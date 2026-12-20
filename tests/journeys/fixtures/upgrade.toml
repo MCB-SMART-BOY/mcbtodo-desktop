@@ -1,0 +1,4 @@
+format = "mcbtodo.vault"
+root = "00000000-0000-4000-9000-000000000001"
+store = "sqlite"
+contract = "sha256:e708a6fb8d19814a7e5a74ce4accb310a10a16c017b25f41183a181a80d5480b"

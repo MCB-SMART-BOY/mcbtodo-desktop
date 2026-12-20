@@ -1,0 +1,10 @@
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let invocation = std::env::args().skip(1).collect::<Vec<_>>();
+    if invocation == ["--version"] {
+        std::fs::write(exe.with_file_name("probed"), "").unwrap();
+        println!("mcbtodo 0.0.0");
+    } else {
+        std::fs::write(exe.with_file_name("unexpected"), invocation.join(" ")).unwrap();
+    }
+}

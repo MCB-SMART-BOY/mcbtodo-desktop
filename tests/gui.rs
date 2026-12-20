@@ -14,39 +14,163 @@ use anyhow::{Context, Result, ensure};
 use mcbtodo_client::host::{WorkspacePaths, is_workspace};
 use serde_json::Value;
 
+mod journeys;
+
 struct Process(Child);
 
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+impl Process {
+    fn stop(&mut self) -> Result<()> {
+        if self.0.try_wait()?.is_none() {
+            self.0.kill()?;
+            self.0.wait()?;
+        }
+        Ok(())
     }
 }
 
-fn wait_for(label: &str, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
-    let start = Instant::now();
-    while !ready()? {
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+fn runtime_dir() -> Result<PathBuf> {
+    let runtime = PathBuf::from(
+        env::var_os("MCB_RUNTIME_DIR")
+            .context("set MCB_RUNTIME_DIR to the absolute directory containing mcbtodo")?,
+    );
+    ensure!(
+        runtime.is_absolute() && runtime.join("mcbtodo").is_file(),
+        "invalid MCB_RUNTIME_DIR {runtime:?}"
+    );
+    Ok(runtime)
+}
+
+fn desktop_binary() -> Result<PathBuf> {
+    let binary = env::var_os("MCB_TEST_DESKTOP_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mcbtodo-desktop")));
+    ensure!(
+        binary.is_absolute() && binary.is_file(),
+        "invalid desktop binary path {binary:?}"
+    );
+    Ok(binary)
+}
+
+#[test]
+#[ignore = "requires the installed Codex and OpenCode programs, Xvfb and mcbtodo"]
+fn native_models() -> Result<()> {
+    journeys::window::connect(&runtime_dir()?, &desktop_binary()?)
+}
+
+#[test]
+#[ignore = "opt-in desktop frame measurement under Xvfb"]
+fn measure_frames() -> Result<()> {
+    let samples = env::var_os("MCB_FRAME_SAMPLES")
+        .map(|n| n.to_string_lossy().parse::<std::num::NonZeroUsize>())
+        .transpose()
+        .context("MCB_FRAME_SAMPLES must be a positive integer")?
+        .map_or(1, std::num::NonZeroUsize::get);
+    let mut releases = vec![("current", runtime_dir()?, desktop_binary()?)];
+    if let Some(dir) = env::var_os("MCB_COMPARE_DIR").map(PathBuf::from) {
+        let desktop = dir.join("mcbtodo-desktop");
         ensure!(
-            start.elapsed() < Duration::from_secs(30),
-            "timed out waiting for {label}"
+            dir.is_absolute() && dir.join("mcbtodo").is_file() && desktop.is_file(),
+            "MCB_COMPARE_DIR must be an absolute directory containing mcbtodo and mcbtodo-desktop"
         );
-        thread::sleep(Duration::from_millis(75));
+        releases.insert(0, ("baseline", dir, desktop));
+    }
+
+    for sample in 1..=samples {
+        for (release, dir, desktop) in &releases {
+            let (paint, update) = journeys::window::measure(dir, desktop)
+                .with_context(|| format!("measuring {release} sample {sample}"))?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "sample": sample, "release": release,
+                    "first_paint_us": paint.as_micros(),
+                    "confirm_to_stable_frame_us": update.as_micros(),
+                })
+            );
+        }
+        // Alternate the first run to balance cache and startup effects.
+        releases.reverse();
     }
     Ok(())
 }
 
-fn isolated(home: &Path, program: &str) -> Command {
+fn poll_for(
+    label: &str,
+    timeout: Duration,
+    mut predicate: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    let end = Instant::now() + timeout;
+    loop {
+        if predicate()? {
+            return Ok(());
+        }
+        ensure!(Instant::now() < end, "timed out waiting for {label}");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn wait_for(label: &str, ready: impl FnMut() -> Result<bool>) -> Result<()> {
+    poll_for(label, Duration::from_secs(30), ready)
+}
+
+// Keep HOME short enough for the service's Unix socket path.
+fn private_dir() -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new()
+        .prefix(".mcb-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?)
+}
+
+fn isolated(home: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(home)
         .env_clear()
         .env("HOME", home)
         .env("XDG_RUNTIME_DIR", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("CODEX_HOME", home.join(".codex"))
         .env("LANG", "C.UTF-8")
         .env("TZ", "UTC")
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null());
     command
+}
+
+fn private_display(home: &Path, screen: &str) -> Result<(Process, String)> {
+    // Never inherit DISPLAY or send keystrokes to a developer's own windows.
+    let number = tempfile::NamedTempFile::new_in(home)?;
+    let mut server = Process(
+        isolated(home, "Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                screen,
+                "-nolisten",
+                "tcp",
+                "-noreset",
+            ])
+            .stdout(number.reopen()?)
+            .spawn()
+            .context("starting Xvfb")?,
+    );
+    wait_for("private X11 display", || {
+        ensure!(server.0.try_wait()?.is_none(), "Xvfb exited during startup");
+        Ok(fs::read_to_string(number.path())?.ends_with('\n'))
+    })?;
+    let display = format!(
+        ":{}",
+        fs::read_to_string(number.path())?.trim().parse::<u32>()?
+    );
+    Ok((server, display))
 }
 
 struct Desktop {
@@ -58,38 +182,9 @@ struct Desktop {
 
 impl Desktop {
     fn new(home: &Path) -> Result<Self> {
-        let runtime = PathBuf::from(
-            env::var_os("MCB_RUNTIME_DIR")
-                .context("set MCB_RUNTIME_DIR to the absolute directory containing mcbtodo")?,
-        );
-        ensure!(
-            runtime.is_absolute() && runtime.join("mcbtodo").is_file(),
-            "invalid MCB_RUNTIME_DIR {runtime:?}"
-        );
+        let runtime = runtime_dir()?;
 
-        // Never inherit DISPLAY or send keystrokes to a developer's own windows.
-        let number = home.join("display");
-        let mut server = Process(
-            isolated(home, "Xvfb")
-                .args([
-                    "-displayfd",
-                    "1",
-                    "-screen",
-                    "0",
-                    "1280x900x24",
-                    "-nolisten",
-                    "tcp",
-                    "-noreset",
-                ])
-                .stdout(fs::File::create(&number)?)
-                .spawn()
-                .context("starting Xvfb")?,
-        );
-        wait_for("private X11 display", || {
-            ensure!(server.0.try_wait()?.is_none(), "Xvfb exited during startup");
-            Ok(fs::read_to_string(&number)?.ends_with('\n'))
-        })?;
-        let display = format!(":{}", fs::read_to_string(number)?.trim().parse::<u32>()?);
+        let (server, display) = private_display(home, "1280x900x24")?;
         Ok(Self {
             paths: WorkspacePaths::from_home(home.to_owned()),
             runtime,
@@ -103,14 +198,8 @@ impl Desktop {
     }
 
     fn open_at(&self, home: &Path, args: &[&str]) -> Result<Process> {
-        let binary = env::var("MCB_TEST_DESKTOP_BINARY")
-            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_mcbtodo-desktop").to_owned());
-        ensure!(
-            Path::new(&binary).is_absolute(),
-            "use an absolute desktop binary path"
-        );
         Ok(Process(
-            isolated(home, &binary)
+            isolated(home, desktop_binary()?)
                 .env("MCB_RUNTIME_DIR", &self.runtime)
                 .env("DISPLAY", &self.display)
                 .env("XDG_SESSION_TYPE", "x11")
@@ -190,9 +279,7 @@ impl Desktop {
 #[test]
 #[ignore = "requires MCB_RUNTIME_DIR, Xvfb, xdotool, GNU timeout and Vulkan"]
 fn creates_completes_and_reopens_work() -> Result<()> {
-    let home = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let home = private_dir()?;
     let app = Desktop::new(home.path())?;
     let head = || app.read(&["workspace", "head"]);
     let show = || app.read(&["show", "smoke", "--json"]);
@@ -259,21 +346,15 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
         sync::mpsc,
     };
 
-    let home = tempfile::tempdir()?;
-    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))?;
+    let home = private_dir()?;
     let app = Desktop::new(home.path())?;
     let core = app.runtime.join("mcbtodo");
     app.run(&core, &["workspace", "init", "Recovery"])?;
-    let _service = Process(
-        isolated(home.path(), core.to_str().unwrap())
-            .arg("serve")
-            .spawn()?,
-    );
+    let _service = Process(isolated(home.path(), &core).arg("serve").spawn()?);
     let service = app.paths.socket_path();
     wait_for("isolated service", || Ok(service.try_exists()?))?;
 
-    let client = tempfile::tempdir()?;
-    fs::set_permissions(client.path(), fs::Permissions::from_mode(0o700))?;
+    let client = private_dir()?;
     let relay = WorkspacePaths::from_home(client.path().into());
     relay.prepare_state()?;
     let endpoint = relay.socket_path();
