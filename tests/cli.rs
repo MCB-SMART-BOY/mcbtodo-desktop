@@ -1,0 +1,70 @@
+//! Public command-line behavior must work without a display, service or user profile.
+use std::process::{Command, Output};
+
+use anyhow::Result;
+
+fn run(args: &[&str]) -> Result<Output> {
+    let home = tempfile::tempdir()?;
+    let output = Command::new(env!("CARGO_BIN_EXE_mcbtodo-desktop"))
+        .args(args)
+        .env_clear()
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .output()?;
+    assert!(
+        home.path().read_dir()?.next().is_none(),
+        "wrote files for {args:?}"
+    );
+    Ok(output)
+}
+
+#[test]
+fn version_and_help_are_available_offline() -> Result<()> {
+    let version = run(&["--version"])?;
+    assert!(version.status.success());
+    assert_eq!(
+        String::from_utf8(version.stdout)?.trim(),
+        concat!("mcbtodo-desktop ", env!("CARGO_PKG_VERSION"))
+    );
+
+    let help = run(&["--help"])?;
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout)?;
+    for flag in [
+        "--setup",
+        "--choose",
+        "--markdown",
+        "--vault",
+        "--scope",
+        "--chat",
+        "--agenda",
+        "--review",
+        "--date",
+        "--timezone",
+        "--appearance",
+    ] {
+        assert!(text.contains(flag), "missing {flag} in --help");
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_conflicting_modes_and_invalid_dates_before_startup() -> Result<()> {
+    for args in [
+        &["--setup", "--chat"][..],
+        &["--choose", "--markdown"],
+        &["--markdown", "--vault", "example"],
+        &["--chat", "--agenda"],
+        &["--agenda", "--review"],
+        &["--date", "2026-02-29"],
+        &["--timezone", "Invalid/Zone"],
+    ] {
+        let output = run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8(output.stderr)?.contains(args[0]),
+            "{args:?}"
+        );
+    }
+    Ok(())
+}
