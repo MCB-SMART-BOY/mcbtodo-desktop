@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+mod native;
+
 const REPO: &str = "MCB-SMART-BOY/mcbtodo-desktop";
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 type Hashes = BTreeMap<String, String>;
@@ -347,8 +349,15 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         }
     }
     let (files, info) = new_output(out, |stage| {
-        let files = collect(builds, stage, &version)?;
+        let mut files = collect(builds, stage, &version)?;
         let info = verify_archives(root, stage)?.info;
+        native::collect(builds, stage, &commit, &info, &mut files)?;
+        let mut sums = String::new();
+        for name in files.iter().filter(|name| !name.ends_with(".sha256")) {
+            sums.push_str(&fs::read_to_string(stage.join(format!("{name}.sha256")))?);
+        }
+        fs::write(stage.join("SHA256SUMS"), sums)?;
+        files.insert("SHA256SUMS".to_string());
         Ok((files, info))
     })?;
     eprintln!(
@@ -357,7 +366,7 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
     );
     if publish {
         let notes = format!(
-            "Linux x86_64 / aarch64 · [mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
+            "Linux、macOS、Windows · ARM64 / x86_64\n\n三个系统使用相同的 GPUI 桌面和 SQLite 工作区。Linux 另有 DEB 和 RPM。macOS 和 Windows 使用配套核心的私有子进程，同一进程的窗口共享工作区。常驻服务、原生 Agent、Markdown 服务和桌面升级恢复仍限 Linux。\n\n请另行下载同平台同架构的 [mcbtodo {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1})。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。\n\n[mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
             info.sdk, info.core
         );
         run(Command::new("gh")

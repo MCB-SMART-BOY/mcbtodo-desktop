@@ -1118,13 +1118,15 @@ impl Workbench {
                             })),
                     );
                 }
-                empty = empty.child(choices).child(
-                    control("connect-agent")
-                        .text_color(rgb(colors().sky))
-                        .child("连接 OpenCode 或 Codex")
-                        .child(icon(Icon::Right, colors().sky))
-                        .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
-                );
+                empty = empty
+                    .child(choices)
+                    .children(cfg!(target_os = "linux").then(|| {
+                        control("connect-agent")
+                            .text_color(rgb(colors().sky))
+                            .child("连接 OpenCode 或 Codex")
+                            .child(icon(Icon::Right, colors().sky))
+                            .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx)))
+                    }));
             } else if !local
                 && desk.agent_access().send
                 && self.input.read(cx).value().is_empty()

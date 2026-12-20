@@ -4163,9 +4163,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.8.1"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a44be65f8e7b79daf2b414443228819939bf5bef483bcd5aa34c6887a2ab9d8"
+checksum = "c2d178123bdbb2f65bff0fd3e92abf07fad3676679154eee7083ddebb5e9ff0d"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4186,13 +4186,14 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
  "clap",
  "gpui-kit",
+ "iana-time-zone",
  "mcbtodo-client",
  "serde",
  "serde_json",
@@ -4201,9 +4202,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-domain"
-version = "0.7.2"
+version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b32bb94fe66c15007891484fcf6c5397512554a756eaa6f15c15e8e50dae632"
+checksum = "360d6d9b729e15165e338aa28e98c94a3a4521d7fb9a842aecebff86b5f9b9be"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4215,9 +4216,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-platform"
-version = "0.7.2"
+version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf27535993eb8620eca165258c42cd6066c9e6a6ac6294de2b92af92556de2ff"
+checksum = "75d3cb0fdebd9c65cd8efc3c58de17acb8c7b43c726a7cd523ff65377339728e"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4228,13 +4229,16 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
+ "winapi-util",
+ "windows-permissions",
+ "winsafe",
 ]
 
 [[package]]
 name = "mcbtodo-ports"
-version = "0.7.2"
+version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec6bba84153292b07b8916c8560303fa6e8edca98c07a3c82eb89e583b96281"
+checksum = "7aa20e42dce5ba6d51912397ab084c455c01ac4fda260602386b56a4efa51e00"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4249,9 +4253,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-protocol"
-version = "0.7.2"
+version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d269d86a4c00055bab22f4ff7ef1a0bd9a09e65020e080a0322f01af92dbe9d8"
+checksum = "cc9e9bb589f23a3c608bb42f56a40637ca43287622baa6d56ccf78667f51604f"
 dependencies = [
  "chrono",
  "hex",
@@ -4269,9 +4273,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-workflow"
-version = "0.7.2"
+version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc693f84d13433e3c06a49fe8864aa4d8ac5fa092fa312aabaec6af45e2e490a"
+checksum = "bd159f6e77d3811e22c1584029cff0d75f96add14e05148676a829595977e5c2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -8250,6 +8254,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-permissions"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e2ccdc3c6bf4d4a094e031b63fadd08d8e42abd259940eb8aa5fdc09d4bf9be"
+dependencies = [
+ "bitflags 1.3.2",
+ "winapi",
+]
+
+[[package]]
 name = "windows-registry"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8545,6 +8559,12 @@ dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "wio"

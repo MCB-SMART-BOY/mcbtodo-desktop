@@ -1,4 +1,5 @@
-//! Desktop workspace window for mcbtodo (Linux-first GPUI front end).
+//! Desktop workspace window for mcbtodo.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -27,7 +28,7 @@ struct Cli {
     /// Inspect and explicitly choose a local workspace or backup directory.
     #[arg(long, conflicts_with_all = ["setup", "chat", "scope", "agenda", "review", "date", "timezone", "markdown"])]
     choose: bool,
-    /// Open the separate Markdown workspace in the original default directory.
+    /// Open the separate Markdown workspace in the original default directory (Linux).
     #[arg(long, conflicts_with_all = ["setup", "vault", "chat", "scope"])]
     markdown: bool,
     /// Open this single-root SQLite workspace. Defaults to the configured Vault.
@@ -63,6 +64,19 @@ fn main() -> ExitCode {
     }
 }
 
+// The SDK's localtime symlink fallback is specific to Linux. Keep its
+// configuration and TZ precedence when the OS supplies a native zone.
+#[cfg(not(target_os = "linux"))]
+fn device_timezone(paths: &WorkspacePaths) -> Option<Tz> {
+    if !matches!(paths.load_optional_config(), Ok(None)) {
+        return None;
+    }
+    std::env::var("TZ")
+        .ok()
+        .and_then(|zone| zone.trim_start_matches(':').parse().ok())
+        .or_else(|| iana_time_zone::get_timezone().ok()?.parse().ok())
+}
+
 fn run(cli: Cli) -> Result<()> {
     if cli.build_info {
         println!(
@@ -76,7 +90,14 @@ fn run(cli: Cli) -> Result<()> {
         );
         return Ok(());
     }
+    anyhow::ensure!(
+        cfg!(target_os = "linux") || !cli.markdown,
+        "--markdown requires the Linux Markdown service"
+    );
     let paths = WorkspacePaths::discover().context("resolving workspace paths")?;
+    let timezone = cli.timezone;
+    #[cfg(not(target_os = "linux"))]
+    let timezone = timezone.or_else(|| device_timezone(&paths));
     mcbtodo_desktop::Appearance::initialize(&paths, cli.appearance);
     let opening = mcbtodo_desktop::Opening {
         date: cli.date,
@@ -95,7 +116,7 @@ fn run(cli: Cli) -> Result<()> {
             && cli.date.is_none()
             && cli.timezone.is_none())
     {
-        return mcbtodo_desktop::run_setup(paths, cli.vault, cli.choose, opening, cli.timezone);
+        return mcbtodo_desktop::run_setup(paths, cli.vault, cli.choose, opening, timezone);
     }
     let root = if cli.markdown {
         paths.vault_root()
@@ -107,7 +128,7 @@ fn run(cli: Cli) -> Result<()> {
             !cli.markdown,
             "SQLite directory cannot be opened as Markdown"
         );
-        let zone = match cli.timezone {
+        let zone = match timezone {
             Some(zone) => zone,
             None => paths.workspace_timezone()?,
         };
@@ -122,6 +143,9 @@ fn run(cli: Cli) -> Result<()> {
         std::env::var_os("MCB_SESSION").is_none(),
         "MCB_SESSION requires a SQLite workspace"
     );
+    if !cfg!(target_os = "linux") {
+        return mcbtodo_desktop::run_setup(paths, None, false, opening, timezone);
+    }
     let config = if cli.markdown {
         paths.initialize_config()?
     } else if let Some(config) = paths.existing_markdown_config()? {
@@ -136,4 +160,20 @@ fn run(cli: Cli) -> Result<()> {
         config.tui_theme,
         opening,
     )
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+#[test]
+fn device_zone_is_only_a_default_for_unconfigured_workspaces() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let paths = WorkspacePaths::from_home(home.path().canonicalize()?);
+    let expected = std::env::var("TZ")
+        .ok()
+        .and_then(|zone| zone.trim_start_matches(':').parse::<Tz>().ok())
+        .unwrap_or(iana_time_zone::get_timezone()?.parse()?);
+    assert_eq!(device_timezone(&paths), Some(expected));
+    assert!(!paths.config_path().exists());
+    paths.initialize_config()?;
+    assert_eq!(device_timezone(&paths), None);
+    Ok(())
 }

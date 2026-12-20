@@ -9,6 +9,7 @@ fn run(args: &[&str]) -> Result<Output> {
         .args(args)
         .env_clear()
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .current_dir(home.path())
         .output()?;
     assert!(
@@ -72,6 +73,15 @@ fn build_info_reports_the_linked_sdk_without_starting_the_desktop() -> Result<()
             "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
         }),
     );
+    Ok(())
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn markdown_requires_linux_before_initializing_the_workspace() -> Result<()> {
+    let output = run(&["--markdown"])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr)?.contains("Linux Markdown service"));
     Ok(())
 }
 

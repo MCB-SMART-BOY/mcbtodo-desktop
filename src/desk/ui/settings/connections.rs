@@ -554,6 +554,15 @@ impl Workbench {
         short: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        if !cfg!(target_os = "linux") {
+            return column()
+                .p_4()
+                .gap_3()
+                .child(title("模型与连接").text_size(px(23.)))
+                .child(caption(
+                    "当前版本仅支持在 Linux 上连接 OpenCode 或 Codex。你仍可使用本机记录。",
+                ));
+        }
         let settings = &panel.forms[panel.selected];
         let provider = &settings.provider;
         let name = provider.name;

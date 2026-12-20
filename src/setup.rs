@@ -21,8 +21,11 @@ use std::path::{Path, PathBuf};
 
 actions!(onboarding, [Continue, Browse, Quit]);
 
+const LINUX: bool = cfg!(target_os = "linux");
+
 fn setup_error(error: &anyhow::Error) -> String {
     match SetupIssue::classify(error) {
+        Some(SetupIssue::OwnerBusy) if !LINUX => "请关闭使用此工作区的其他进程，等核心退出后重试。".into(),
         Some(SetupIssue::MissingCredential) => "已连接到后台服务，但缺少工作区凭据。请用 mcbtodo doctor 核对安装来源。AUR 的服务应运行 /usr/bin/mcbtodo serve。".into(),
         Some(SetupIssue::RootChanged) => "后台服务的工作区或数据版本已变化。请用 mcbtodo doctor 确认服务正在使用的目录，再重新打开目标工作区。".into(),
         Some(SetupIssue::SourceUnavailable) => "无法读取旧库的数据库或配套 WAL。请保留现场，从同一次备份找回整份原库后重试。".into(),
@@ -88,6 +91,13 @@ struct Setup {
 impl Setup {
     fn choose(&mut self, path: Option<&Path>) {
         match Target::discover(&self.paths, path) {
+            Ok(target) if !LINUX && matches!(target.kind, Kind::Backup | Kind::Upgrade) => {
+                self.target = Target {
+                    kind: Kind::Other,
+                    ..target
+                };
+                self.error = Some("请先在 Linux 上升级旧库或恢复备份，再选择生成的工作区。".into());
+            }
             Ok(target) => {
                 self.target = target;
                 self.error = None;
@@ -111,7 +121,14 @@ impl Setup {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择工作区、空目录或备份".into()),
+            prompt: Some(
+                if LINUX {
+                    "选择工作区、空目录或备份"
+                } else {
+                    "选择工作区或空目录"
+                }
+                .into(),
+            ),
         });
         self.busy = true;
         cx.notify();
@@ -188,7 +205,11 @@ impl Render for Setup {
         let (heading, copy, action) = match self.target.kind {
             Kind::Empty => (
                 "欢迎使用 mcbtodo",
-                "在这台设备上创建工作区，记下第一件事。稍后也可以在会话里接入 OpenCode 或 Codex。",
+                if LINUX {
+                    "在这台设备上创建工作区，记下第一件事。稍后也可以在会话里接入 OpenCode 或 Codex。"
+                } else {
+                    "在这台设备上创建工作区，记下第一件事。"
+                },
                 "创建本地工作区",
             ),
             Kind::Current => ("打开工作区", "在工作台继续之前的安排。", "打开工作区"),
@@ -209,7 +230,11 @@ impl Render for Setup {
             ),
             Kind::Unavailable => (
                 "暂时无法打开",
-                "请检查目录或选择已有工作区，也可以选择备份恢复到新目录。",
+                if LINUX {
+                    "请检查目录或选择已有工作区，也可以选择备份恢复到新目录。"
+                } else {
+                    "请检查目录或选择已有工作区。"
+                },
                 "重新检查",
             ),
         };
@@ -286,9 +311,16 @@ impl Render for Setup {
             );
             if self.target.kind != Kind::Other && std::env::var_os("MCB_SESSION").is_none() {
                 actions = actions.child(
-                    button("browse", "打开已有工作区或备份…")
-                        .h(px(40.))
-                        .on_click(cx.listener(|app, _, _, cx| app.browse(cx))),
+                    button(
+                        "browse",
+                        if LINUX {
+                            "打开已有工作区或备份…"
+                        } else {
+                            "打开已有工作区…"
+                        },
+                    )
+                    .h(px(40.))
+                    .on_click(cx.listener(|app, _, _, cx| app.browse(cx))),
                 );
             }
             panel = panel.child(actions);

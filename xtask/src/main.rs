@@ -1,9 +1,16 @@
+#[cfg(target_os = "linux")]
 mod aur;
 mod common;
+#[cfg(target_os = "linux")]
 mod package;
+mod portable;
+#[cfg(target_os = "linux")]
 mod release;
+#[cfg(target_os = "linux")]
 mod sdk;
+#[cfg(target_os = "linux")]
 mod system;
+#[cfg(target_os = "linux")]
 mod upgrade;
 pub(crate) use common::*;
 
@@ -23,12 +30,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    #[cfg(any(target_os = "macos", windows))]
+    /// Build and exercise the desktop distribution from the native release binary.
+    Portable { out: PathBuf },
     /// Check the locked SDK graph and linked build information. Prints JSON.
+    #[cfg(target_os = "linux")]
     CheckSdk {
         #[arg(long)]
         binary: Option<PathBuf>,
     },
     /// Run the isolated GUI suite with the checksum-pinned core release.
+    #[cfg(target_os = "linux")]
     Gui {
         #[arg(long)]
         archive: Option<PathBuf>,
@@ -37,27 +49,34 @@ enum Task {
         core_archive: Option<PathBuf>,
     },
     /// Build a native distribution from the clean, exact desktop tag.
+    #[cfg(target_os = "linux")]
     Package { out: PathBuf },
     /// Build DEB and RPM from an already staged desktop tree.
+    #[cfg(target_os = "linux")]
     SystemPackages { stage: PathBuf, out: PathBuf },
     /// Exercise DEB and RPM upgrades in private databases under an isolated user namespace.
+    #[cfg(target_os = "linux")]
     TestUpgrade {
         core_dir: PathBuf,
         desktop_dir: PathBuf,
         next_binary: PathBuf,
     },
     /// Generate both Arch recipes from validated x86_64 and aarch64 assets.
+    #[cfg(target_os = "linux")]
     Aur { dist: PathBuf, out: PathBuf },
     /// Check the source and prebuilt recipes against a local desktop binary.
+    #[cfg(target_os = "linux")]
     AurTest { binary: PathBuf },
     /// Exercise upgrading Arch packages in an isolated pacman root.
+    #[cfg(target_os = "linux")]
     AurUpgrade {
         old_core: PathBuf,
         core: PathBuf,
         first: PathBuf,
         next: PathBuf,
     },
-    /// Verify and combine the two native builds. Upload only with --publish.
+    /// Verify and combine all six native builds. Upload only with --publish.
+    #[cfg(target_os = "linux")]
     Release {
         builds: PathBuf,
         out: PathBuf,
@@ -70,11 +89,15 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // makepkg, dpkg-deb and our tar checks agree on 0755 directories and 0644 data.
     // Set the child process mask once before starting any build or extraction.
+    #[cfg(target_os = "linux")]
     if !matches!(cli.task, Task::CheckSdk { .. }) {
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     }
     let root = root();
     match cli.task {
+        #[cfg(any(target_os = "macos", windows))]
+        Task::Portable { out } => portable::build(&root, &out),
+        #[cfg(target_os = "linux")]
         Task::CheckSdk { binary } => {
             let bin = match binary {
                 Some(bin) => bin,
@@ -83,25 +106,33 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&sdk::check(&root, &bin)?)?);
             Ok(())
         }
+        #[cfg(target_os = "linux")]
         Task::Gui {
             archive,
             core_archive,
         } => package::gui(&root, archive.as_deref(), core_archive.as_deref()),
+        #[cfg(target_os = "linux")]
         Task::Package { out } => package::build(&root, &out),
+        #[cfg(target_os = "linux")]
         Task::SystemPackages { stage, out } => system::package(&stage, &out, None),
+        #[cfg(target_os = "linux")]
         Task::TestUpgrade {
             core_dir,
             desktop_dir,
             next_binary,
         } => upgrade::test(&core_dir, &desktop_dir, &next_binary),
+        #[cfg(target_os = "linux")]
         Task::Aur { dist, out } => aur::render(&dist, &out),
+        #[cfg(target_os = "linux")]
         Task::AurTest { binary } => aur::test(&binary),
+        #[cfg(target_os = "linux")]
         Task::AurUpgrade {
             old_core,
             core,
             first,
             next,
         } => aur::upgrade(&old_core, &core, &first, &next),
+        #[cfg(target_os = "linux")]
         Task::Release {
             builds,
             out,
