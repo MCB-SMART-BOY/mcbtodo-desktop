@@ -67,18 +67,22 @@ SDK 0.8.1 的待核对记录包含操作来源。切换版本前请用原客户�
 
 ## 集成测试与发行
 
-除编译依赖外，请安装 `jq`。本地打包还需要 `desktop-file-utils`、Git、GNU tar、gzip、dpkg-dev、rpm、rpm2cpio、cpio 和 binutils。运行 `scripts/check-sdk.sh` 核对实际依赖图、启用的 SDK 特性和程序内置版本。用 `scripts/test-sdk.sh` 检查错误来源、非法特性和手填协议号能否被拒绝。安装 Xvfb、xdotool、xclip、ImageMagick、X11 工具、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
+在仓库根目录运行 `cargo xtask --help` 查看[测试与发行命令](docs/xtask.md)。工具有独立的 Cargo 工作区和锁文件。桌面构建只通过 crates.io 使用 SDK，无需检出核心仓库。
 
 ```sh
-export MCB_RUNTIME_DIR=/opt/mcbtodo/bin
-cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames
+cargo xtask check-sdk
+cargo test --locked --manifest-path xtask/Cargo.toml
+cargo xtask aur-test target/debug/mcbtodo-desktop
+cargo xtask gui
 ```
 
-[图形回归](tests/gui.rs)包括首次使用、分开安装、跨窗口同步、拖放、手账、表单、会话、审批、断线恢复、撤销和 Markdown 工作台。CI 在每个 PR 和主分支执行全部 14 个确定性场景，标签构建再对解包后的桌面重复执行。设置 `MCB_TEST_DESKTOP_BINARY` 为某份桌面程序的绝对路径可指定测试对象。另有两项按需检查。用 `cargo test --locked --test gui -- --ignored --exact native_models --nocapture` 在安装了 Codex 和 OpenCode 的机器上测试真实程序与本地模型应答。把 `native_models` 换成 `measure_frames` 可测量窗口响应。用 `MCB_FRAME_SAMPLES` 指定采样次数，设置 `MCB_COMPARE_DIR` 指向包含另一对核心和桌面程序的目录，可交替采样。
+`check-sdk` 构建调试版，校验锁定的依赖、实际启用的特性和链接版本，再输出 JSON。配方测试需要 Bash 和 desktop-file-utils。图形测试需要 curl、Xvfb、xdotool、xclip、ImageMagick、X11 工具、中文字体和 Vulkan 驱动。它在临时目录校验并解出与 SDK 配套的核心，使用隔离的用户目录和显示器。已有对应发行归档时可用 `cargo xtask gui --core-archive 文件路径` 跳过下载。测试已打包的桌面可加 `--archive 桌面归档路径`。
 
-桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.0 可以锁定 SDK 0.8.1。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
+[图形回归](tests/gui.rs)包括首次使用、分开安装、跨窗口同步、拖放、手账、表单、会话、审批、断线恢复、撤销和 Markdown 工作台。CI 在每个 PR 和主分支执行全部 14 个确定性场景，标签构建再对解包后的桌面重复执行。直接运行 `cargo test --locked --test gui` 的忽略用例时，可用 `MCB_RUNTIME_DIR` 指向已安装核心的目录，设置 `MCB_TEST_DESKTOP_BINARY` 指向桌面程序的绝对路径。另有两项按需检查。用 `cargo test --locked --test gui -- --ignored --exact native_models --nocapture` 在安装了 Codex 和 OpenCode 的机器上测试真实程序与本地模型应答。把 `native_models` 换成 `measure_frames` 可测量窗口响应。用 `MCB_FRAME_SAMPLES` 指定采样次数，设置 `MCB_COMPARE_DIR` 指向包含另一对核心和桌面程序的目录，可交替采样。
 
-在 Arch 上下载同一桌面发行的两架构归档、源码、来源记录和校验文件，执行 `scripts/aur.sh /tmp/desktop-dist /tmp/desktop-recipes` 可生成独立配方和 `.SRCINFO`。升级回归在临时包数据库里运行 `unshare --user --map-root-user scripts/test-upgrade.sh CORE_DIR DESKTOP_DIR NEXT_DESKTOP_BINARY`，前两项目录各放当前架构的 DEB 和 RPM，最后一项是保持核心要求不变的更高版本桌面程序。测试检查依赖拒绝、文件归属、升级、卸载、重装和工作区数据。
+桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.0 可以锁定 SDK 0.8.1。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。
+
+在干净的对应标签检出中执行 `cargo xtask package /tmp/desktop-dist` 复现本机架构打包。输出目录须尚不存在。[发行指南](docs/xtask.md)列出系统打包工具、双架构合并校验和隔离升级步骤。[Arch 配方说明](distro/aur/README.md)介绍如何生成源码包与预编译包。
 
 ## 从第一项工作开始
 

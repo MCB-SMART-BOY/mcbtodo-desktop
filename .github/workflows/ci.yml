@@ -37,34 +37,26 @@ jobs:
           sudo apt-get install --yes libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libvulkan-dev libx11-dev desktop-file-utils xvfb xdotool fonts-noto-core \
             fonts-noto-cjk libgl1-mesa-dri mesa-vulkan-drivers x11-xserver-utils x11-xkb-utils \
-            xclip imagemagick dpkg-dev rpm rpm2cpio cpio binutils jq
+            xclip imagemagick dpkg-dev rpm rpm2cpio cpio binutils
+      - name: Check desktop release tooling
+        run: |
+          cargo fmt --manifest-path xtask/Cargo.toml --check
+          cargo test --locked --manifest-path xtask/Cargo.toml
+          cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
       - name: Verify crates.io dependencies and test without a service
         run: |
-          scripts/test-sdk.sh
-          scripts/check-sdk.sh > "$RUNNER_TEMP/sdk.json"
-          scripts/aur-test.sh target/debug/mcbtodo-desktop
+          cargo xtask check-sdk
+          cargo xtask aur-test target/debug/mcbtodo-desktop
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
-      - name: Exercise all deterministic GUI journeys with the matching released core
-        run: |
-          core=$(jq -er .core "$RUNNER_TEMP/sdk.json")
-          package="mcbtodo-linux-$ARCH.tar.gz"
-          curl -fsSL --retry 3 "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v$core/$package" -o "$RUNNER_TEMP/$package"
-          (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/tests/core-$ARCH.sha256")
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$package" usr/bin/mcbtodo
-          test "$("$RUNNER_TEMP/usr/bin/mcbtodo" --version)" = "mcbtodo $core"
-          MCB_RUNTIME_DIR="$RUNNER_TEMP/usr/bin" cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames
+      - name: Exercise deterministic GUI journeys with the matching released core
+        run: cargo xtask gui
       - name: Build from tagged sources and verify the extracted package
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          scripts/package.sh "$RUNNER_TEMP/dist"
-          test "$(jq -r .tag "$RUNNER_TEMP/dist/provenance-desktop-linux-$ARCH.json")" = "$GITHUB_REF_NAME"
-          mkdir "$RUNNER_TEMP/extracted"
-          tar -C "$RUNNER_TEMP/extracted" -xzf "$RUNNER_TEMP/dist/mcbtodo-desktop-linux-$ARCH.tar.gz"
-          MCB_RUNTIME_DIR="$RUNNER_TEMP/usr/bin" \
-            MCB_TEST_DESKTOP_BINARY="$RUNNER_TEMP/extracted/usr/bin/mcbtodo-desktop" \
-            cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames
+          cargo xtask package "$RUNNER_TEMP/dist"
+          cargo xtask gui --archive "$RUNNER_TEMP/dist/mcbtodo-desktop-linux-$ARCH.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -81,27 +73,18 @@ jobs:
       actions: read
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the desktop release tool
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path xtask/Cargo.toml
       - name: Verify both builds and publish one desktop release
         env:
+          RUSTUP_TOOLCHAIN: stable
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --dir builds
-          mkdir dist
-          for arch in x86_64 aarch64; do
-            (
-              cd "builds/desktop-$arch"
-              sha256sum -c ./*.sha256
-              test "$(jq -r .commit "provenance-desktop-linux-$arch.json")" = "$GITHUB_SHA"
-            )
-          done
-          source="mcbtodo-desktop-${GITHUB_REF_NAME#v}-source.tar.gz"
-          cmp "builds/desktop-x86_64/$source" "builds/desktop-aarch64/$source"
-          cp builds/desktop-x86_64/* dist/
-          cp builds/desktop-aarch64/* dist/
-          (cd dist && sha256sum -c ./*.sha256)
-          jq -se 'map({core,sdk,workspace_ipc}) | unique | length == 1' dist/provenance-desktop-linux-*.json
-          sdk=$(jq -er .sdk dist/provenance-desktop-linux-x86_64.json)
-          core=$(jq -er .core dist/provenance-desktop-linux-x86_64.json)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mcbtodo-desktop $GITHUB_REF_NAME" \
-            --notes "Linux x86_64 / aarch64 · [mcbtodo-client $sdk](https://crates.io/crates/mcbtodo-client/$sdk) · [配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v$core) · [安装和启动](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/README.md)" dist/*
+          gh run download "$GITHUB_RUN_ID" --dir "$RUNNER_TEMP/builds"
+          cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist" --publish

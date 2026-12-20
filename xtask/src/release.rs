@@ -1,0 +1,420 @@
+//! One release contract for native builds, Arch recipes and the tag workflow.
+use crate::system::{BIN, NAME, REQUIRES};
+use crate::{
+    BuildInfo, FILES, deb_arch, new_output, package, run, sdk, sha256, system, verify_elf,
+};
+use anyhow::{Context, Result, ensure};
+use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+const REPO: &str = "MCB-SMART-BOY/mcbtodo-desktop";
+const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
+type Hashes = BTreeMap<String, String>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provenance {
+    repository: String,
+    commit: String,
+    tag: String,
+    platform: String,
+    profile: String,
+    sdk: String,
+    core: String,
+    workspace_ipc: u16,
+    binary_sha256: Hashes,
+    asset_sha256: Hashes,
+}
+
+pub fn source_name(v: &str) -> String {
+    format!("{NAME}-{v}-source.tar.gz")
+}
+pub fn tar_name(cpu: &str) -> String {
+    format!("{NAME}-linux-{cpu}.tar.gz")
+}
+fn record(cpu: &str) -> String {
+    format!("provenance-desktop-linux-{cpu}.json")
+}
+fn assets(version: &str, cpu: &str) -> Result<[String; 4]> {
+    let deb = deb_arch(cpu)?;
+    Ok([
+        source_name(version),
+        tar_name(cpu),
+        format!("{NAME}_{version}-1_{deb}.deb"),
+        format!("{NAME}-{version}-1.{cpu}.rpm"),
+    ])
+}
+
+fn verified(dir: &Path, name: &str) -> Result<String> {
+    let file = dir.join(name);
+    let sum = dir.join(format!("{name}.sha256"));
+    ensure!(
+        file.symlink_metadata()?.is_file() && sum.symlink_metadata()?.is_file(),
+        "unexpected link for {name}"
+    );
+    let digest = sha256(&file)?;
+    ensure!(
+        fs::read_to_string(sum)?.trim_end() == format!("{digest}  {name}"),
+        "checksum mismatch for {name}"
+    );
+    Ok(digest)
+}
+
+fn save_digest(dir: &Path, name: &str) -> Result<String> {
+    let hash = sha256(&dir.join(name))?;
+    fs::write(
+        dir.join(format!("{name}.sha256")),
+        format!("{hash}  {name}\n"),
+    )?;
+    Ok(hash)
+}
+
+pub fn write_record(
+    dir: &Path,
+    info: &BuildInfo,
+    cpu: &str,
+    commit: &str,
+    binary: &Path,
+) -> Result<()> {
+    let mut hashes = Hashes::new();
+    for name in assets(&info.version, cpu)? {
+        let hash = save_digest(dir, &name)?;
+        hashes.insert(name, hash);
+    }
+    let provenance = Provenance {
+        repository: REPO.into(),
+        commit: commit.into(),
+        tag: format!("v{}", info.version),
+        platform: format!("linux-{cpu}"),
+        profile: "release".into(),
+        sdk: info.sdk.clone(),
+        core: info.core.clone(),
+        workspace_ipc: info.workspace_ipc,
+        binary_sha256: Hashes::from([(NAME.into(), sha256(binary)?)]),
+        asset_sha256: hashes,
+    };
+    let name = record(cpu);
+    fs::write(dir.join(&name), serde_json::to_vec_pretty(&provenance)?)?;
+    save_digest(dir, &name)?;
+    Ok(())
+}
+
+pub fn unpack_source(file: &Path, dir: &Path, version: &str) -> Result<PathBuf> {
+    tar::Archive::new(GzDecoder::new(File::open(file)?)).unpack(dir)?;
+    Ok(dir.join(format!("{NAME}-{version}")))
+}
+
+pub fn unpack_desktop(file: &Path, dir: &Path, cpu: &str) -> Result<()> {
+    let mut archive = tar::Archive::new(GzDecoder::new(File::open(file)?));
+    let mut files = BTreeSet::from(FILES);
+    fs::create_dir(dir)?;
+    for item in archive.entries()? {
+        let mut entry = item?;
+        let path = entry.path()?.into_owned();
+        let kind = entry.header().entry_type();
+        if kind.is_dir() && FILES.iter().any(|p| Path::new(p).starts_with(&path)) {
+            ensure!(
+                entry.header().mode()? == 0o755,
+                "invalid directory permissions"
+            );
+            continue;
+        }
+        ensure!(
+            kind.is_file() && files.remove(path.to_str().context("non-UTF8 payload path")?),
+            "unexpected or duplicate payload member {}",
+            path.display()
+        );
+        ensure!(entry.unpack_in(dir)?, "bad payload member");
+    }
+    ensure!(files.is_empty(), "missing desktop files: {files:?}");
+    // Only files are extracted. Give their implicit parents a fixed mode regardless of umask.
+    for entry in walkdir::WalkDir::new(dir).min_depth(1) {
+        let entry = entry?;
+        if entry.file_type().is_dir() {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    system::check_tree(dir, false, None)?;
+    verify_elf(&dir.join(BIN), cpu)
+}
+
+// The archive may have been compressed by a different gzip. Compare the Git tar bytes.
+fn source_tree(
+    root: &Path,
+    work: &Path,
+    dist: &Path,
+    version: &str,
+    commit: &str,
+) -> Result<PathBuf> {
+    let name = source_name(version);
+    let source = dist.join(name);
+    let tar = work.join("expected.tar");
+    run(Command::new("git")
+        .current_dir(root)
+        .args([
+            "archive",
+            "--format=tar",
+            &format!("--prefix={NAME}-{version}/"),
+            commit,
+        ])
+        .stdout(File::create_new(&tar)?))?;
+    ensure!(
+        crate::digest(GzDecoder::new(File::open(&source)?))? == sha256(&tar)?,
+        "source does not match tag v{version}"
+    );
+    tar::Archive::new(File::open(tar)?).unpack(work)?;
+    Ok(work.join(format!("{NAME}-{version}")))
+}
+
+pub struct Verified {
+    pub info: BuildInfo,
+    pub source: String,
+    pub binaries: BTreeMap<&'static str, String>,
+}
+
+pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
+    let work = tempfile::tempdir()?;
+    let version = sdk::expected(root)?.version;
+    let tag = format!("v{version}");
+    let commit = package::git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/tags/{tag}^{{commit}}"),
+        ],
+    )?;
+    let source = source_name(&version);
+    let src_hash = verified(dist, &source)?;
+    let src = source_tree(root, work.path(), dist, &version, &commit)?;
+    let expected = sdk::expected(&src)?;
+    ensure!(
+        expected.version == version,
+        "source version does not match tag"
+    );
+    let mut binaries = BTreeMap::new();
+    let mut paired = None;
+    for cpu in ARCHES {
+        let archive = tar_name(cpu);
+        let hash = verified(dist, &archive)?;
+        let filename = record(cpu);
+        verified(dist, &filename)?;
+        let provenance: Provenance = serde_json::from_reader(File::open(dist.join(filename))?)?;
+        let stage = work.path().join(cpu);
+        unpack_desktop(&dist.join(&archive), &stage, cpu)?;
+        let info = BuildInfo {
+            version: version.clone(),
+            sdk: expected.sdk.clone(),
+            core: expected.core.clone(),
+            workspace_ipc: provenance.workspace_ipc,
+        };
+        info.validate()?;
+        let req: serde_json::Value = serde_json::from_reader(File::open(stage.join(REQUIRES))?)?;
+        ensure!(
+            provenance.repository == REPO
+                && provenance.commit == commit
+                && provenance.tag == tag
+                && provenance.profile == "release"
+                && provenance.platform == format!("linux-{cpu}")
+                && provenance.sdk == info.sdk
+                && provenance.core == info.core
+                && req == info.requirements()
+                && provenance.asset_sha256.get(&archive) == Some(&hash)
+                && provenance.asset_sha256.get(&source) == Some(&src_hash)
+                && provenance.binary_sha256
+                    == Hashes::from([(NAME.into(), sha256(&stage.join(BIN))?)]),
+            "desktop provenance or runtime mismatch for {cpu}"
+        );
+        ensure!(
+            paired.as_ref().is_none_or(|p| p == &info),
+            "architectures disagree on runtime"
+        );
+        binaries.insert(cpu, hash);
+        paired = Some(info);
+    }
+    Ok(Verified {
+        info: paired.context("no native desktop builds")?,
+        source: src_hash,
+        binaries,
+    })
+}
+
+fn collect(builds: &Path, dist: &Path, version: &str) -> Result<BTreeSet<String>> {
+    let mut all = BTreeSet::new();
+    for cpu in ARCHES {
+        let dir = builds.join(format!("desktop-{cpu}"));
+        let files = assets(version, cpu)?;
+        let names: BTreeSet<String> = files
+            .iter()
+            .cloned()
+            .chain([record(cpu)])
+            .flat_map(|name| [format!("{name}.sha256"), name])
+            .collect();
+        let found = fs::read_dir(&dir)?
+            .map(|entry| {
+                entry?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid asset name"))
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        ensure!(found == names, "unexpected or missing {cpu} release assets");
+        for name in names {
+            let input = dir.join(&name);
+            let target = dist.join(&name);
+            ensure!(
+                input.symlink_metadata()?.is_file(),
+                "expected a regular asset"
+            );
+            if all.insert(name.clone()) {
+                fs::copy(input, target)?;
+            } else {
+                ensure!(
+                    sha256(&input)? == sha256(&target)?,
+                    "builds disagree on {name}"
+                );
+            }
+        }
+        verified(dist, &record(cpu))?;
+        let meta: Provenance = serde_json::from_reader(File::open(dist.join(record(cpu)))?)?;
+        ensure!(
+            meta.asset_sha256.len() == files.len(),
+            "unexpected asset count"
+        );
+        for name in files {
+            ensure!(
+                meta.asset_sha256.get(&name) == Some(&verified(dist, &name)?),
+                "unverified release file {name}"
+            );
+        }
+    }
+    Ok(all)
+}
+
+pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result<()> {
+    let version = sdk::expected(root)?.version;
+    let tag = format!("v{version}");
+    let commit = package::git(root, &["rev-parse", &format!("refs/tags/{tag}^{{commit}}")])?;
+    ensure!(
+        package::git(root, &["rev-parse", "HEAD"])? == commit,
+        "check out {tag} first"
+    );
+    new_output(out, |stage| {
+        let files = collect(builds, stage, &version)?;
+        let info = verify_archives(root, stage)?.info;
+        eprintln!(
+            "Verified Desktop {version}, SDK {}, required core {}, IPC {}",
+            info.sdk, info.core, info.workspace_ipc
+        );
+        if publish {
+            ensure!(
+                std::env::var("GITHUB_REPOSITORY")? == REPO
+                    && std::env::var("GITHUB_SHA")? == commit
+                    && std::env::var("GITHUB_REF")? == format!("refs/tags/{tag}")
+                    && std::env::var("GITHUB_EVENT_NAME")? == "push",
+                "publishing requires the original tagged push"
+            );
+            let notes = format!(
+                "Linux x86_64 / aarch64 · [mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
+                info.sdk, info.core
+            );
+            run(Command::new("gh")
+                .args([
+                    "release",
+                    "create",
+                    &tag,
+                    "--repo",
+                    REPO,
+                    "--verify-tag",
+                    "--title",
+                    &format!("{NAME} {tag}"),
+                    "--notes",
+                    &notes,
+                ])
+                .args(files.iter().map(|f| stage.join(f))))?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // These fixtures exercise metadata and file selection. They are never installed.
+    fn builds() -> Result<tempfile::TempDir> {
+        let work = tempfile::tempdir()?;
+        let binary = work.path().join(NAME);
+        fs::write(&binary, "test")?;
+        let info = BuildInfo {
+            version: "0.8.0".into(),
+            sdk: "0.8.1".into(),
+            core: "0.7.2".into(),
+            workspace_ipc: 3,
+        };
+        for cpu in ARCHES {
+            let dir = work.path().join(format!("desktop-{cpu}"));
+            fs::create_dir(&dir)?;
+            for name in assets(&info.version, cpu)? {
+                fs::write(dir.join(&name), &name)?;
+            }
+            write_record(&dir, &info, cpu, "test-commit", &binary)?;
+        }
+        Ok(work)
+    }
+
+    #[test]
+    fn collect_exact_files_and_preserve_existing_output() -> Result<()> {
+        let fixture = builds()?;
+        let input = fixture.path();
+        let out = input.join("out");
+        new_output(&out, |dst| {
+            let files = collect(input, dst, "0.8.0")?;
+            assert_eq!(files.len(), 18);
+            Ok(())
+        })?;
+        assert!(new_output(&out, |_| panic!("overwriting output")).is_err());
+        assert_eq!(fs::read_dir(out)?.count(), 18);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_extra_or_replaced_files_without_partial_output() -> Result<()> {
+        let fixture = builds()?;
+        let input = fixture.path();
+        let out = input.join("out");
+        let check = || new_output(&out, |dst| collect(input, dst, "0.8.0").map(drop));
+        let dir = input.join("desktop-aarch64");
+        let extra = dir.join("mcbtodo");
+        fs::write(&extra, "core must ship separately")?;
+        assert!(check().unwrap_err().to_string().contains("unexpected"));
+        fs::remove_file(extra)?;
+        let archive = tar_name("aarch64");
+        fs::write(dir.join(&archive), "replaced")?;
+        assert!(check().unwrap_err().to_string().contains("checksum"));
+        save_digest(&dir, &archive)?;
+        assert!(check().unwrap_err().to_string().contains("unverified"));
+        assert!(!out.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn reject_different_sources_even_with_valid_checksum() -> Result<()> {
+        let fixture = builds()?;
+        let input = fixture.path();
+        let dir = input.join("desktop-aarch64");
+        let source = source_name("0.8.0");
+        fs::write(dir.join(&source), "different source")?;
+        save_digest(&dir, &source)?;
+        let out = tempfile::tempdir()?;
+        let error = collect(input, out.path(), "0.8.0").unwrap_err();
+        assert!(error.to_string().contains("disagree"));
+        Ok(())
+    }
+}

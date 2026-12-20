@@ -9,7 +9,7 @@ license=('Apache-2.0')
 depends=('mcbtodo=@CORE@' 'glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11'
          'fontconfig' 'freetype2' 'noto-fonts' 'noto-fonts-cjk' 'wayland' 'libxcb'
          'libx11' 'vulkan-icd-loader' 'vulkan-driver')
-makedepends=('cargo' 'jq')
+makedepends=('cargo')
 options=('!lto')
 source=("$pkgname-$pkgver-source.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
 sha256sums=('@SOURCE_SHA256@')
@@ -18,13 +18,14 @@ build() {
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src"
   cd "$srcdir/$pkgname-$pkgver"
   cargo build --locked --release --target-dir target --bin mcbtodo-desktop
-  scripts/check-sdk.sh target/release/mcbtodo-desktop > target/build-info.json
-  jq -e '. == @CONTRACT@' target/build-info.json >/dev/null
+  # The generator checked the tagged Cargo graph, including releases predating xtask.
+  [[ $(target/release/mcbtodo-desktop --build-info) == '@CONTRACT@' ]]
 }
 
 check() {
   cd "$srcdir/$pkgname-$pkgver/target/release"
-  [[ $(./mcbtodo-desktop --version) == "mcbtodo-desktop $pkgver" ]]
+  [[ $(./mcbtodo-desktop --version) == "mcbtodo-desktop $pkgver" ]] &&
+    [[ $(./mcbtodo-desktop --build-info) == '@CONTRACT@' ]]
 }
 
 package() {
@@ -35,6 +36,5 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/third-party-notices.md"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  jq '{mcbtodo: ("=" + .core), workspace_ipc}' target/build-info.json \
-    > "$pkgdir/usr/share/doc/$pkgname/requires.json"
+  printf '%s\n' '@REQUIREMENTS@' > "$pkgdir/usr/share/doc/$pkgname/requires.json"
 }
