@@ -311,12 +311,12 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
 
 在桌面源码根目录按[集成测试说明](../README.md#集成测试与发行)运行独立窗口测试。
 
-核心仓库还提供跨客户端验收。已在本仓库构建桌面程序的开发者可在核心仓库运行以下命令。请将路径替换为实际桌面可执行文件的位置。
+从配套核心的发行归档解压 `usr/bin/mcbtodo`，把 `MCB_RUNTIME_DIR` 指向其所在目录。默认使用 Cargo 在本仓库构建的桌面程序。验收发行件时可指定解包后的程序。
 
 ```sh
-desktop=/opt/mcbtodo/bin/mcbtodo-desktop
-cargo xtask smoke gui --gui-binary "$desktop"
-cargo xtask smoke native --gui-binary "$desktop"
+export MCB_RUNTIME_DIR=/opt/mcbtodo/bin
+export MCB_TEST_DESKTOP_BINARY=/opt/desktop/bin/mcbtodo-desktop
+cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames
 ```
 
-[窗口驱动](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui.rs)启动独立 X 服务、临时 HOME 和 Daemon，操作真实窗口。[双窗口演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui/windows.rs)验证 CLI 草案、两窗同时追赶、单窗确认和关闭后继续工作。[桌面演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui/desktop.rs)回读每次保存的工作，覆盖范围切换与后退、四视图选区、审阅中定位、跨日、选择顺序、取消改期、重叠复核、整批提交与撤回、服务退出和恢复。可用 `--gui-binary PATH` 指定已构建窗口程序，用 `--bin-dir DIR` 指定仅含配套 `mcbtodo` 的目录。[安装演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui/install.rs)覆盖同目录、分目录、仅有服务、缺核心、受限身份、协议不匹配以及完成后另一窗口和 CLI 的可见性。[拖放演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui/drag.rs)复查预览、取消和重叠。[连接演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/xtask/src/journeys/gui/connect.rs)需安装 OpenCode 和 Codex，使用临时配置和本机回放的模型响应，验证从空日程连接到首条回复。窗口演练不覆盖原生 Wayland、真实输入法和连续多日使用。旧版逐项鼠标和截图记录见[原演练](https://github.com/MCB-SMART-BOY/mcbtodo/tree/a839eff68a6ab2be8ecad1d21e32675549d347a5/gui)。
+[窗口驱动](../tests/journeys/window.rs)启动独立 X 服务、临时 HOME 和 Daemon，操作真实窗口。[双窗口演练](../tests/journeys/window/windows.rs)验证 CLI 草案、两窗同时追赶、单窗确认和关闭后继续工作。[桌面演练](../tests/journeys/window/desktop.rs)回读每次保存的工作，覆盖范围切换与后退、四视图选区、审阅中定位、跨日、选择顺序、取消改期、重叠复核、整批提交与撤回、服务退出和恢复。[安装演练](../tests/journeys/window/install.rs)覆盖同目录、分目录、仅有服务、缺核心、受限身份、协议不匹配以及完成后另一窗口和 CLI 的可见性。[拖放演练](../tests/journeys/window/drag.rs)复查预览、取消和重叠。[连接演练](../tests/journeys/window/connect.rs)需安装 OpenCode 和 Codex，使用临时配置和本机回放的模型响应，验证从空日程连接到首条回复。窗口演练不覆盖原生 Wayland、真实输入法和连续多日使用。旧版逐项鼠标和截图记录见[原演练](https://github.com/MCB-SMART-BOY/mcbtodo/tree/a839eff68a6ab2be8ecad1d21e32675549d347a5/gui)。
