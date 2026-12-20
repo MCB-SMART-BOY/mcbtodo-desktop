@@ -128,7 +128,7 @@ pub(crate) fn verify_desktop(root: &Path, cpu: &str) -> Result<BuildInfo> {
         "runtime requirement mismatches linked SDK"
     );
     ensure!(
-        output(Command::new(binary).arg("--version"))? == format!("{NAME} {}", info.version),
+        crate::probe(&binary, "--version")? == format!("{NAME} {}", info.version),
         "desktop version differs from build information"
     );
     Ok(info)

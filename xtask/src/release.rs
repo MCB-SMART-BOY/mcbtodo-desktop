@@ -4,11 +4,12 @@ use crate::{
     BuildInfo, FILES, deb_arch, new_output, package, run, sdk, sha256, system, verify_elf,
 };
 use anyhow::{Context, Result, ensure};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
+    io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
@@ -105,13 +106,38 @@ pub fn write_record(
     Ok(())
 }
 
+type Tar = tar::Archive<MultiGzDecoder<File>>;
+
+pub fn open_tar(file: &Path) -> Result<Tar> {
+    Ok(tar::Archive::new(MultiGzDecoder::new(File::open(file)?)))
+}
+
+// tar stops at the first zero block. Read through the gzip trailer to validate
+// its CRC and reject unexpected content in any following compressed member.
+pub fn finish_tar(archive: Tar) -> Result<()> {
+    let mut decoder = archive.into_inner();
+    let mut tail = [0; 8192];
+    loop {
+        let n = decoder.read(&mut tail)?;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(
+            tail[..n].iter().all(|&b| b == 0),
+            "unexpected data after tar end"
+        );
+    }
+}
+
 pub fn unpack_source(file: &Path, dir: &Path, version: &str) -> Result<PathBuf> {
-    tar::Archive::new(GzDecoder::new(File::open(file)?)).unpack(dir)?;
+    let mut archive = open_tar(file)?;
+    archive.unpack(dir)?;
+    finish_tar(archive)?;
     Ok(dir.join(format!("{NAME}-{version}")))
 }
 
 pub fn unpack_desktop(file: &Path, dir: &Path, cpu: &str) -> Result<()> {
-    let mut archive = tar::Archive::new(GzDecoder::new(File::open(file)?));
+    let mut archive = open_tar(file)?;
     let mut files = BTreeSet::from(FILES);
     fs::create_dir(dir)?;
     for item in archive.entries()? {
@@ -132,6 +158,7 @@ pub fn unpack_desktop(file: &Path, dir: &Path, cpu: &str) -> Result<()> {
         );
         ensure!(entry.unpack_in(dir)?, "bad payload member");
     }
+    finish_tar(archive)?;
     ensure!(files.is_empty(), "missing desktop files: {files:?}");
     // Only files are extracted. Give their implicit parents a fixed mode regardless of umask.
     for entry in walkdir::WalkDir::new(dir).min_depth(1) {
@@ -165,7 +192,7 @@ fn source_tree(
         ])
         .stdout(File::create_new(&tar)?))?;
     ensure!(
-        crate::digest(GzDecoder::new(File::open(&source)?))? == sha256(&tar)?,
+        crate::digest(MultiGzDecoder::new(File::open(&source)?))? == sha256(&tar)?,
         "source does not match tag v{version}"
     );
     tar::Archive::new(File::open(tar)?).unpack(work)?;
@@ -305,42 +332,50 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         package::git(root, &["rev-parse", "HEAD"])? == commit,
         "check out {tag} first"
     );
-    new_output(out, |stage| {
+    if publish {
+        let reference = format!("refs/tags/{tag}");
+        for (key, expected) in [
+            ("GITHUB_REPOSITORY", REPO),
+            ("GITHUB_SHA", commit.as_str()),
+            ("GITHUB_REF", reference.as_str()),
+            ("GITHUB_EVENT_NAME", "push"),
+        ] {
+            ensure!(
+                std::env::var(key).as_deref() == Ok(expected),
+                "publishing requires the original tagged push (missing or incorrect {key})"
+            );
+        }
+    }
+    let (files, info) = new_output(out, |stage| {
         let files = collect(builds, stage, &version)?;
         let info = verify_archives(root, stage)?.info;
-        eprintln!(
-            "Verified Desktop {version}, SDK {}, required core {}, IPC {}",
-            info.sdk, info.core, info.workspace_ipc
+        Ok((files, info))
+    })?;
+    eprintln!(
+        "Verified Desktop {version}, SDK {}, required core {}, IPC {}",
+        info.sdk, info.core, info.workspace_ipc
+    );
+    if publish {
+        let notes = format!(
+            "Linux x86_64 / aarch64 · [mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
+            info.sdk, info.core
         );
-        if publish {
-            ensure!(
-                std::env::var("GITHUB_REPOSITORY")? == REPO
-                    && std::env::var("GITHUB_SHA")? == commit
-                    && std::env::var("GITHUB_REF")? == format!("refs/tags/{tag}")
-                    && std::env::var("GITHUB_EVENT_NAME")? == "push",
-                "publishing requires the original tagged push"
-            );
-            let notes = format!(
-                "Linux x86_64 / aarch64 · [mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
-                info.sdk, info.core
-            );
-            run(Command::new("gh")
-                .args([
-                    "release",
-                    "create",
-                    &tag,
-                    "--repo",
-                    REPO,
-                    "--verify-tag",
-                    "--title",
-                    &format!("{NAME} {tag}"),
-                    "--notes",
-                    &notes,
-                ])
-                .args(files.iter().map(|f| stage.join(f))))?;
-        }
-        Ok(())
-    })
+        run(Command::new("gh")
+            .args([
+                "release",
+                "create",
+                &tag,
+                "--repo",
+                REPO,
+                "--verify-tag",
+                "--title",
+                &format!("{NAME} {tag}"),
+                "--notes",
+                &notes,
+            ])
+            .args(files.iter().map(|f| out.join(f))))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -379,8 +414,22 @@ mod tests {
             assert_eq!(files.len(), 18);
             Ok(())
         })?;
-        assert!(new_output(&out, |_| panic!("overwriting output")).is_err());
+        assert!(new_output::<()>(&out, |_| panic!("overwriting output")).is_err());
         assert_eq!(fs::read_dir(out)?.count(), 18);
+        Ok(())
+    }
+
+    #[test]
+    fn output_created_during_verification_is_not_replaced() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dst = root.path().join("out");
+        let result = new_output(&dst, |temp| {
+            fs::write(temp.join("asset"), "staged")?;
+            fs::create_dir(&dst)?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dst)?.count(), 0);
         Ok(())
     }
 

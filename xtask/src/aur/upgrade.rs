@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use walkdir::WalkDir;
 
 use crate::{
-    BuildInfo, output, run, sha256,
+    build_info, output, run, sha256,
     system::{BIN, ENTRY, ICON, NAME, REQUIRES},
 };
 
@@ -179,9 +179,7 @@ impl Sandbox {
             self.root.join(ENTRY).is_file() && self.root.join(ICON).is_file(),
             "missing desktop launcher or icon"
         );
-        let info: BuildInfo =
-            serde_json::from_str(&output(self.command(BIN).arg("--build-info"))?)?;
-        info.validate()?;
+        let info = build_info(&self.root.join(BIN))?;
         let req: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(REQUIRES))?)?;
         ensure!(
             info.core == core.upstream()?

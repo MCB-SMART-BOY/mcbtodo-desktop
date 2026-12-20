@@ -237,8 +237,11 @@ pub fn test(binary: &Path) -> Result<()> {
             run(&mut invoke(&path, function, input, dest))?;
         }
     }
-    check_tree(&stage, false, None)?;
-    check_tree(&repack, false, Some(&stage))?;
+    // Compare the recipes with the actual release payload, not just each other.
+    let expected = work.path().join("release");
+    crate::package::stage(&root, &binary, &expected, &info)?;
+    check_tree(&stage, false, Some(&expected))?;
+    check_tree(&repack, false, Some(&expected))?;
     run(Command::new("desktop-file-validate").arg(repack.join(ENTRY)))?;
     ensure!(
         sha256(&binary)? == sha256(&repack.join(BIN))?,

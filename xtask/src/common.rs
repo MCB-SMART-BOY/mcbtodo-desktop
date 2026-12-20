@@ -69,10 +69,23 @@ impl BuildInfo {
     }
 }
 
+// Probes run before the package tests have an installed root. Give them a private
+// working directory and no inherited vault, session or desktop configuration.
+pub fn probe(binary: &Path, flag: &str) -> Result<String> {
+    let home = tempfile::tempdir()?;
+    output(
+        Command::new(binary.canonicalize()?)
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_RUNTIME_DIR", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .arg(flag),
+    )
+}
+
 pub fn build_info(binary: &Path) -> Result<BuildInfo> {
-    let info: BuildInfo = serde_json::from_str(&output(
-        Command::new(binary.canonicalize()?).arg("--build-info"),
-    )?)?;
+    let info: BuildInfo = serde_json::from_str(&probe(binary, "--build-info")?)?;
     info.validate()?;
     Ok(info)
 }
@@ -95,18 +108,30 @@ pub fn deb_arch(arch: &str) -> Result<&'static str> {
 }
 
 pub fn verify_elf(path: &Path, arch: &str) -> Result<()> {
-    let mut bytes = [0; 20];
-    File::open(path)?.read_exact(&mut bytes)?;
+    let mut bytes = [0; 64];
+    let mut file = File::open(path)?;
+    file.read_exact(&mut bytes)
+        .context("truncated ELF64 header")?;
     let machine = match arch {
         "aarch64" => 183,
         "x86_64" => 62,
         _ => bail!("unexpected ELF target {arch}"),
     };
-    // ELF64, little endian, executable or PIE. Never execute a foreign build.
+    // An ELF64 executable or PIE must also contain its program header table.
+    // Check its bounds without running a binary built for a different host.
+    let offset = u64::from_le_bytes(bytes[32..40].try_into()?);
+    let count = u64::from(u16::from_le_bytes([bytes[56], bytes[57]]));
+    let len = file.metadata()?.len();
     ensure!(
         &bytes[..7] == b"\x7fELF\x02\x01\x01"
             && matches!(u16::from_le_bytes([bytes[16], bytes[17]]), 2 | 3)
-            && u16::from_le_bytes([bytes[18], bytes[19]]) == machine,
+            && u16::from_le_bytes([bytes[18], bytes[19]]) == machine
+            && bytes[20..24] == 1_u32.to_le_bytes()
+            && bytes[52..54] == 64_u16.to_le_bytes()
+            && bytes[54..56] == 56_u16.to_le_bytes()
+            && offset >= 64
+            && count > 0
+            && offset.checked_add(count * 56).is_some_and(|end| end <= len),
         "expected a {arch} executable at {}",
         path.display()
     );
@@ -140,7 +165,8 @@ pub fn install(src: &Path, dst: &Path, mode: u32) -> Result<()> {
 
 // Complete verification before exposing a new directory. Keep temporary outputs
 // on the destination filesystem and refuse to merge into an existing directory.
-pub fn new_output(out: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+pub fn new_output<T>(out: &Path, fill: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
     let out = std::path::absolute(out)?;
     ensure!(
         !out.try_exists()? && !out.is_symlink(),
@@ -150,11 +176,9 @@ pub fn new_output(out: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result<
     let tmp = tempfile::tempdir_in(out.parent().context("output needs a parent")?)?;
     let stage = tmp.path().join("dist");
     fs::create_dir(&stage)?;
-    fill(&stage)?;
-    ensure!(
-        !out.try_exists()? && !out.is_symlink(),
-        "output path was taken"
-    );
-    fs::rename(stage, out)?;
-    Ok(())
+    let result = fill(&stage)?;
+    // A competing build could create even an empty destination during verification.
+    renameat_with(CWD, stage, CWD, &out, RenameFlags::NOREPLACE)
+        .with_context(|| format!("cannot publish output directory {}", out.display()))?;
+    Ok(result)
 }

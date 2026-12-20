@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 fn compile(root: &Path, release_target: Option<(&Path, u64)>) -> Result<PathBuf> {
@@ -96,7 +96,7 @@ pub fn tagged_source(root: &Path, version: &str, commit: &str, file: &Path) -> R
     Ok(())
 }
 
-fn stage(root: &Path, binary: &Path, dst: &Path, info: &BuildInfo) -> Result<()> {
+pub(crate) fn stage(root: &Path, binary: &Path, dst: &Path, info: &BuildInfo) -> Result<()> {
     install(binary, &dst.join(system::BIN), 0o755)?;
     for (input, target) in [
         ("distro/mcbtodo.desktop", system::ENTRY),
@@ -110,10 +110,8 @@ fn stage(root: &Path, binary: &Path, dst: &Path, info: &BuildInfo) -> Result<()>
     ] {
         install(&root.join(input), &dst.join(target), 0o644)?;
     }
-    fs::write(
-        dst.join(system::REQUIRES),
-        serde_json::to_vec_pretty(&info.requirements())?,
-    )?;
+    let requirements = serde_json::to_string_pretty(&info.requirements())?;
+    fs::write(dst.join(system::REQUIRES), format!("{requirements}\n"))?;
     Ok(())
 }
 
@@ -193,9 +191,7 @@ pub fn build(root: &Path, out: &Path) -> Result<()> {
     let extracted = work.join("extracted");
     release::unpack_desktop(&bundle, &extracted, cpu)?;
     system::check_tree(&extracted, false, Some(&staged))?;
-    run(Command::new(extracted.join(system::BIN))
-        .arg("--help")
-        .stdout(Stdio::null()))?;
+    crate::probe(&extracted.join(system::BIN), "--help")?;
     release::write_record(&dist, &info, cpu, &commit, &binary)?;
     clean_tag(root, &tag, &commit)?;
     crate::new_output(out, |dst| {
@@ -226,7 +222,7 @@ fn runtime(root: &Path, dir: &Path, core: &str, cpu: &str, local: Option<&Path>)
     );
     let bin = dir.join("usr/bin/mcbtodo");
     fs::create_dir_all(bin.parent().unwrap())?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(file)?));
+    let mut archive = release::open_tar(&file)?;
     for entry in archive.entries()? {
         let mut item = entry?;
         if item.path()?.as_ref() == Path::new("usr/bin/mcbtodo") {
@@ -237,8 +233,9 @@ fn runtime(root: &Path, dir: &Path, core: &str, cpu: &str, local: Option<&Path>)
             item.unpack(&bin)?;
         }
     }
+    release::finish_tar(archive)?;
     ensure!(
-        output(Command::new(bin).arg("--version"))? == format!("mcbtodo {core}"),
+        crate::probe(&bin, "--version")? == format!("mcbtodo {core}"),
         "unexpected runtime version"
     );
     Ok(())
@@ -280,16 +277,19 @@ pub fn gui(root: &Path, archive: Option<&Path>, core_archive: Option<&Path>) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn archive_is_reproducible_and_rejects_the_wrong_architecture() -> Result<()> {
-        let work = tempfile::tempdir()?;
-        let dir = work.path();
+    fn fixture(dir: &Path) -> Result<PathBuf> {
         let stage = dir.join("stage");
-        // An ELF header suffices here. The archive inspector must never run the binary.
-        let mut elf = [0_u8; 20];
+        // A minimal ELF64 header and program header. Never execute this fixture.
+        let mut elf = [0_u8; 64 + 56];
         elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         elf[16] = 3;
         elf[18] = 183;
+        elf[20] = 1;
+        elf[32] = 64;
+        elf[52] = 64;
+        elf[54] = 56;
+        elf[56] = 1;
+        elf[64] = 1;
         for relative in FILES {
             let file = stage.join(relative);
             fs::create_dir_all(file.parent().unwrap())?;
@@ -302,6 +302,14 @@ mod tests {
                 },
             )?;
         }
+        Ok(stage)
+    }
+
+    #[test]
+    fn archive_is_reproducible_and_rejects_the_wrong_architecture() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let dir = work.path();
+        let stage = fixture(dir)?;
         let first = dir.join("first.tar.gz");
         let second = dir.join("second.tar.gz");
         archive(&stage, &first, 42)?;
@@ -311,6 +319,46 @@ mod tests {
         release::unpack_desktop(&first, &extracted, "aarch64")?;
         system::check_tree(&extracted, false, Some(&stage))?;
         assert!(release::unpack_desktop(&first, &dir.join("wrong"), "x86_64").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_incomplete_elf_headers_and_segments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bin = fixture(dir.path())?.join(system::BIN);
+        let bytes = fs::read(&bin)?;
+        for length in [20, 63, 64, 119] {
+            fs::write(&bin, &bytes[..length])?;
+            assert!(
+                crate::verify_elf(&bin, "aarch64").is_err(),
+                "accepted {length} bytes"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_missing_gzip_trailer() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let dir = work.path();
+        let file = dir.join("truncated.tar.gz");
+        archive(&fixture(dir)?, &file, 42)?;
+        let size = fs::metadata(&file)?.len();
+        File::options().write(true).open(&file)?.set_len(size - 4)?;
+        assert!(release::unpack_desktop(&file, &dir.join("out"), "aarch64").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_content_after_tar_end() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let dir = work.path();
+        let file = dir.join("joined.tar.gz");
+        archive(&fixture(dir)?, &file, 42)?;
+        let mut data = fs::read(&file)?;
+        data.extend_from_within(..);
+        fs::write(&file, data)?;
+        assert!(release::unpack_desktop(&file, &dir.join("out"), "aarch64").is_err());
         Ok(())
     }
 
