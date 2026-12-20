@@ -265,6 +265,8 @@ impl Desktop {
     }
 
     fn close(&self, mut desktop: Process) -> Result<()> {
+        // A CLI read can observe a commit before the window receives its reply.
+        self.focus(&desktop, "工作台")?;
         self.xdo(&["key", "ctrl+q"])?;
         wait_for("desktop and attached service to exit", || {
             let Some(status) = desktop.0.try_wait()? else {
@@ -383,6 +385,11 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
             // on the single newly created item, not on its input field.
             app.xdo(&["key", "x"])?;
             wait_for("completion after recovery", || Ok(head()? == 2))?;
+            // The relay is holding the completion reply. Observe both sides of
+            // the busy transition before trying to close the window.
+            app.focus(&window, "工作台 · 处理中")?;
+            release.send(())?;
+            app.focus(&window, "工作台")?;
             let show = app.read(&["show", "once", "--json"])?;
             assert_eq!(show["rows"].as_array().unwrap().len(), 1);
             assert_eq!(show["rows"][0]["item"]["status"], "completed");
@@ -394,6 +401,7 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
 
         let mut committed = false;
         let mut dropped = false;
+        let mut completion_held = false;
         while !ui.is_finished() {
             let (mut window, _) = match listener.accept() {
                 Ok(pair) => pair,
@@ -412,6 +420,10 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
                 streams.spawn(move || io::copy(&mut input, &mut output));
                 let mut reply = Vec::new();
                 server.read_to_end(&mut reply)?;
+                if dropped && !completion_held && head()? == 2 {
+                    completion_held = true;
+                    resume.recv_timeout(Duration::from_secs(30))?;
+                }
                 let newly_committed = !committed && head()? == 1;
                 let discard = !dropped && if lost_ack { newly_committed } else { committed };
                 committed |= newly_committed;
@@ -428,6 +440,7 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
         }
         ui.join().unwrap()?;
         ensure!(dropped, "test missed the intended fault");
+        ensure!(completion_held, "test missed the completion reply");
         Ok(())
     })
 }
