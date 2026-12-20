@@ -1,22 +1,15 @@
-#[cfg(target_os = "linux")]
-use anyhow::bail;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
+    fs::{self, File, Permissions},
     io::Read,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
-#[cfg(target_os = "linux")]
-use std::{
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt,
-};
 
-#[cfg(target_os = "linux")]
 pub const FILES: [&str; 7] = [
     "usr/bin/mcbtodo-desktop",
     "usr/share/applications/mcbtodo.desktop",
@@ -80,21 +73,15 @@ impl BuildInfo {
 // working directory and no inherited vault, session or desktop configuration.
 pub fn probe(binary: &Path, flag: &str) -> Result<String> {
     let home = tempfile::tempdir()?;
-    let mut cmd = Command::new(binary.canonicalize()?);
-    cmd.current_dir(home.path())
-        .env_clear()
-        .env("HOME", home.path());
-    #[cfg(unix)]
-    cmd.env("XDG_RUNTIME_DIR", home.path())
-        .env("PATH", "/usr/bin:/bin");
-    #[cfg(windows)]
-    {
-        cmd.env("USERPROFILE", home.path());
-        if let Some(system) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", system);
-        }
-    }
-    output(cmd.arg(flag))
+    output(
+        Command::new(binary.canonicalize()?)
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_RUNTIME_DIR", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .arg(flag),
+    )
 }
 
 pub fn build_info(binary: &Path) -> Result<BuildInfo> {
@@ -103,7 +90,6 @@ pub fn build_info(binary: &Path) -> Result<BuildInfo> {
     Ok(info)
 }
 
-#[cfg(target_os = "linux")]
 pub fn arch() -> Result<&'static str> {
     let cpu = std::env::consts::ARCH;
     ensure!(
@@ -113,7 +99,6 @@ pub fn arch() -> Result<&'static str> {
     Ok(cpu)
 }
 
-#[cfg(target_os = "linux")]
 pub fn deb_arch(arch: &str) -> Result<&'static str> {
     match arch {
         "aarch64" => Ok("arm64"),
@@ -122,7 +107,6 @@ pub fn deb_arch(arch: &str) -> Result<&'static str> {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub fn verify_elf(path: &Path, arch: &str) -> Result<()> {
     let mut bytes = [0; 64];
     let mut file = File::open(path)?;
@@ -172,7 +156,6 @@ pub fn digest(mut file: impl Read) -> Result<String> {
     Ok(hex::encode(digest.finalize()))
 }
 
-#[cfg(target_os = "linux")]
 pub fn install(src: &Path, dst: &Path, mode: u32) -> Result<()> {
     fs::create_dir_all(dst.parent().context("destination needs a parent")?)?;
     fs::copy(src, dst).with_context(|| format!("copy {} to {}", src.display(), dst.display()))?;
@@ -182,7 +165,6 @@ pub fn install(src: &Path, dst: &Path, mode: u32) -> Result<()> {
 
 // Complete verification before exposing a new directory. Keep temporary outputs
 // on the destination filesystem and refuse to merge into an existing directory.
-#[cfg(target_os = "linux")]
 pub fn new_output<T>(out: &Path, fill: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     let out = std::path::absolute(out)?;

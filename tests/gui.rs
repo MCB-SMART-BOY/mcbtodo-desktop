@@ -1,5 +1,5 @@
 //! Exercise the built program on its own X server, using an installed mcbtodo.
-#![cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
+#![cfg(target_os = "linux")]
 
 use std::{
     env, fs,

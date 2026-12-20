@@ -30,8 +30,7 @@ fn version_and_help_are_available_offline() -> Result<()> {
     let help = run(&["--help"])?;
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout)?;
-    #[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
-    let flags = [
+    for flag in [
         "--build-info",
         "--setup",
         "--choose",
@@ -44,16 +43,7 @@ fn version_and_help_are_available_offline() -> Result<()> {
         "--date",
         "--timezone",
         "--appearance",
-    ];
-    #[cfg(any(not(target_os = "linux"), feature = "offline-desktop"))]
-    let flags = [
-        "--build-info",
-        "--vault",
-        "--date",
-        "--timezone",
-        "--inspect",
-    ];
-    for flag in flags {
+    ] {
         assert!(text.contains(flag), "missing {flag} in --help");
     }
     Ok(())
@@ -85,7 +75,6 @@ fn build_info_reports_the_linked_sdk_without_starting_the_desktop() -> Result<()
     Ok(())
 }
 
-#[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 #[test]
 fn rejects_conflicting_modes_and_invalid_dates_before_startup() -> Result<()> {
     for args in [

@@ -1,9 +1,7 @@
-//! Linux service-backed GPUI desktop. Other platforms use the offline CLI adapter.
+//! GPUI desktop front end for the mcbtodo workspace.
 //!
 //! The GUI is a thin presentation adapter over [`mcbtodo_client`]: every
 //! query and write travels the same daemon protocol as the TUI and CLI.
-
-#![cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 
 mod desk;
 mod markdown;
