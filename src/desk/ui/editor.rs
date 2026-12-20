@@ -309,7 +309,7 @@ impl Workbench {
                 Input::new(state)
                     .aria_label(label)
                     .tab_index(i)
-                    .disabled(self.sending)
+                    .disabled(!self.can_write())
                     .w_full()
                     .h(px(38.))
                     .bg(rgb(colors().bg)),

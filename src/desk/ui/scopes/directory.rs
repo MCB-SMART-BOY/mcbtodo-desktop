@@ -1,11 +1,5 @@
 use super::*;
 
-enum Mutation {
-    Apply(Vec<Action>),
-    Rename(Id, String),
-    Unlink(Id),
-    Extract(Id, Id, String),
-}
 fn revision_label(media: &str) -> &str {
     if media == "text/markdown" {
         "Markdown 文档"
@@ -44,7 +38,7 @@ impl Workbench {
         };
         if !env.editable
             || self.form.is_some()
-            || self.sending
+            || !self.can_write()
             || self.offline.is_some()
             || self.room.editing()
         {
@@ -152,7 +146,7 @@ impl Workbench {
         }
         let change = match form.op {
             Operation::Write(period, page) => match period.put(env, home, page, text) {
-                Ok(action) => Mutation::Apply(vec![action]),
+                Ok(edit) => edit,
                 Err(error) => {
                     self.error = Some(error.to_string());
                     cx.notify();
@@ -165,7 +159,11 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
-                Mutation::Extract(id, revision, text)
+                ResourceEdit::Extract {
+                    id,
+                    revision,
+                    title: text,
+                }
             }
             Operation::Child | Operation::Rename => {
                 let name = text.trim().to_string();
@@ -175,46 +173,28 @@ impl Workbench {
                     return;
                 }
                 if matches!(form.op, Operation::Child) {
-                    Mutation::Apply(vec![Action::Scope {
-                        id: new_id(),
-                        home,
-                        name,
-                        project: None,
-                    }])
+                    ResourceEdit::Child { home, name }
                 } else {
-                    Mutation::Rename(home, name)
+                    ResourceEdit::Rename { id: home, name }
                 }
             }
-            Operation::Markdown | Operation::Text => {
-                let id = new_id();
-                let md = matches!(form.op, Operation::Markdown);
-                let mut actions = vec![Action::Put {
-                    id,
-                    home,
-                    media: if md { "text/markdown" } else { "text/plain" }.into(),
-                    text,
-                }];
-                if md {
-                    actions.push(Action::Link {
-                        id: new_id(),
-                        item: home,
-                        resource: id,
-                    });
-                }
-                Mutation::Apply(actions)
-            }
+            Operation::Markdown | Operation::Text => ResourceEdit::Create {
+                home,
+                markdown: matches!(form.op, Operation::Markdown),
+                text,
+            },
             Operation::Revise(id) => {
                 let Some(r) = env.resources.iter().find(|r| r.id == id && r.home == home) else {
                     self.error = Some("文档已移出当前范围。请保留草稿，核对文档归属。".into());
                     cx.notify();
                     return;
                 };
-                Mutation::Apply(vec![Action::Put {
+                ResourceEdit::Revise {
                     id,
                     home,
                     media: r.media.clone(),
                     text,
-                }])
+                }
             }
         };
         self.mutate_room(base, change, w, cx);
@@ -222,11 +202,11 @@ impl Workbench {
     fn mutate_room(
         &mut self,
         base: Cursor,
-        change: Mutation,
+        change: ResourceEdit,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || self.offline.is_some() {
+        if !self.can_write() || self.offline.is_some() {
             return;
         }
         if self.shown.view.cursor != base || self.shown.confirm {
@@ -235,46 +215,9 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.error = None;
-        self.notice = None;
-        self.sending = true;
-        let mut desk = self.shown.clone();
-        let extracted = matches!(change, Mutation::Extract(..));
-        cx.spawn_in(w, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    match change {
-                        Mutation::Apply(actions) => desk.manage_at(base, actions),
-                        Mutation::Rename(id, name) => desk.rename_scope(base, id, name),
-                        Mutation::Unlink(id) => desk.unlink(base, id),
-                        Mutation::Extract(id, revision, title) => {
-                            desk.work_from_note(base, id, revision, title).map(|_| ())
-                        }
-                    }
-                })
-                .await;
-            let _ = this.update_in(cx, |a, w, cx| {
-                a.sending = false;
-                match result {
-                    Ok(()) => {
-                        if extracted {
-                            a.notice = Some("已创建工作并关联原文，可以打开工作安排时间。".into());
-                        }
-                        a.room.editor = None;
-                        a.room.picker = None;
-                        if a.page == Page::Scopes {
-                            w.focus(&a.focus, cx);
-                        }
-                        a.request(None, w, cx);
-                    }
-                    Err(e) => a.error = Some(format!("{e:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        self.submit(Source::Resource(base, change), w, cx);
     }
+
     pub(in crate::desk::ui) fn read_object(
         &mut self,
         id: Id,
@@ -422,7 +365,7 @@ impl Workbench {
             .child(title(subtitle).text_size(px(23.)).flex_none())
             .child(
                 Textarea::new(&edit.field)
-                    .disabled(self.sending)
+                    .disabled(!self.can_write())
                     .aria_label(heading)
                     .h(px(if short {
                         56.
@@ -457,15 +400,13 @@ impl Workbench {
         &self,
         id: impl Into<ElementId>,
         name: &'static str,
-        action: Action,
+        action: ResourceEdit,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let base = self.shown.view.cursor.clone();
-        control(id)
-            .child(name)
-            .on_click(cx.listener(move |a, _, w, cx| {
-                a.mutate_room(base.clone(), Mutation::Apply(vec![action.clone()]), w, cx)
-            }))
+        control(id).child(name).on_click(
+            cx.listener(move |a, _, w, cx| a.mutate_room(base.clone(), action.clone(), w, cx)),
+        )
     }
     fn object_row(
         &self,
@@ -525,7 +466,7 @@ impl Workbench {
                 line = line.child(self.action(
                     format!("remove-{id}"),
                     "移出集合",
-                    Action::Remove {
+                    ResourceEdit::Remove {
                         scope: home,
                         item: id,
                     },
@@ -535,7 +476,7 @@ impl Workbench {
                 line = line.child(self.action(
                     format!("collect-{id}"),
                     "收录",
-                    Action::Collect {
+                    ResourceEdit::Collect {
                         scope: home,
                         item: id,
                     },
@@ -598,12 +539,12 @@ impl Workbench {
                 if kind != "范围" || id == item || id == scope {
                     continue;
                 }
-                ("移入", Action::Move { id: item, home: id })
+                ("移入", ResourceEdit::Move { id: item, home: id })
             } else {
                 if env.members.iter().any(|m| m.item == id && m.scope == scope) {
                     continue;
                 }
-                ("收录", Action::Collect { scope, item: id })
+                ("收录", ResourceEdit::Collect { scope, item: id })
             };
             let path = home.map_or_else(|| "根".into(), |h| agenda::scope_name(&self.shown, h));
             list = list.child(
@@ -697,15 +638,14 @@ impl Workbench {
                     let base = env.cursor.clone();
                     actions = actions.child(control("unlink").child("解除说明关联").on_click(
                         cx.listener(move |a, _, w, cx| {
-                            a.mutate_room(base.clone(), Mutation::Unlink(link), w, cx)
+                            a.mutate_room(base.clone(), ResourceEdit::Unlink { id: link }, w, cx)
                         }),
                     ));
                 } else {
                     actions = actions.child(self.action(
                         "describe",
                         "关联为说明",
-                        Action::Link {
-                            id: new_id(),
+                        ResourceEdit::Link {
                             item: home,
                             resource: id,
                         },

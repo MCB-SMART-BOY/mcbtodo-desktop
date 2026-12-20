@@ -513,7 +513,7 @@ impl Workbench {
                                         }
                                         app.remember();
                                         app.nav.filter = value;
-                                        app.nav.reset_focus(&mut app.shown);
+                                        app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                                         cx.notify();
                                     });
                                 },
@@ -684,7 +684,7 @@ impl Workbench {
                         .on_click(cx.listener(|app, _, _, cx| {
                             if !app.sending && app.form.is_none() {
                                 app.nav.query.clear();
-                                app.nav.reset_focus(&mut app.shown);
+                                app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                                 cx.notify();
                             }
                         })),
@@ -713,7 +713,7 @@ impl Workbench {
                             if !app.sending && app.form.is_none() {
                                 app.nav.filter = Filter::All;
                                 app.nav.query.clear();
-                                app.nav.reset_focus(&mut app.shown);
+                                app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                                 cx.notify();
                             }
                         })),

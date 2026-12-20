@@ -15,6 +15,9 @@ use mcbtodo_client::model::WorkspacePaths;
     about = "Daily workbench, shared plans, dependencies and focus timer for mcbtodo"
 )]
 struct Cli {
+    /// Print linked SDK, required core and IPC versions as JSON and exit.
+    #[arg(long, exclusive = true)]
+    build_info: bool,
     /// Override the saved appearance for this session.
     #[arg(long, value_enum)]
     appearance: Option<mcbtodo_desktop::Appearance>,
@@ -61,6 +64,18 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if cli.build_info {
+        println!(
+            "{}",
+            serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "sdk": mcbtodo_client::SDK_VERSION,
+                "core": mcbtodo_client::CORE_VERSION,
+                "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
+            })
+        );
+        return Ok(());
+    }
     let paths = WorkspacePaths::discover().context("resolving workspace paths")?;
     mcbtodo_desktop::Appearance::initialize(&paths, cli.appearance);
     let opening = mcbtodo_desktop::Opening {

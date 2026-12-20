@@ -208,7 +208,7 @@ impl Workbench {
                     div().mt_2().child(
                         Textarea::new(&edit.field)
                             .aria_label(page.label())
-                            .disabled(self.sending)
+                            .disabled(!self.can_write())
                             .h(px(h)),
                     ),
                 );
@@ -318,9 +318,7 @@ impl Workbench {
             .gap_1()
             .border_b_1()
             .border_color(rgb(colors().rule));
-        let available = writable
-            && row_data.is_some_and(|r| r.ready)
-            && CompletionState::read(&self.shown).can_submit(self.sending);
+        let available = writable && row_data.is_some_and(|r| r.ready) && self.can_write();
         let mut name = div()
             .truncate()
             .text_size(px(15.))

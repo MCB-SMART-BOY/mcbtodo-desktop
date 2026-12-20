@@ -1,6 +1,9 @@
 //! Read the actual scope, then review each persistent authorization separately.
 use super::*;
-use mcbtodo_client::desk::{GrantEdit, ScopeAccess};
+use mcbtodo_client::{
+    GrantOutcome,
+    desk::{GrantEdit, ScopeAccess},
+};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -86,12 +89,21 @@ impl Workbench {
             ..Default::default()
         };
         cx.spawn_in(w, async move |this, cx| {
-            let result = cx
+            let (confirmed, result) = cx
                 .background_spawn(async move {
-                    if let Some((base, edit)) = request {
-                        desk.update_scope_access(&base, edit)?;
-                    }
-                    desk.scope_access()
+                    let confirmed = if let Some((base, edit)) = request {
+                        match desk.update_scope_access(&base, edit) {
+                            Ok(GrantOutcome::Acknowledged(_)) => true,
+                            Ok(GrantOutcome::NotSent(e) | GrantOutcome::Rejected(e)) => {
+                                return (false, Err(e.into()));
+                            }
+                            Err(e) => return (false, Err(e)),
+                            _ => return (false, Err(anyhow::anyhow!("授权结果未知，未重新提交"))),
+                        }
+                    } else {
+                        false
+                    };
+                    (confirmed, desk.scope_access())
                 })
                 .await;
             let _ = this.update_in(cx, |app, _, cx| {
@@ -103,13 +115,17 @@ impl Workbench {
                     match result {
                         Ok(list) if list.scope == app.shown.scope => {
                             page.snapshot = Some(list);
-                            page.message = submit.then(|| "授权已更新".into());
+                            page.message = confirmed.then(|| "授权已更新".into());
                         }
                         Ok(_) => *page = Default::default(),
                         Err(e) => {
                             let error = e.to_string();
                             let error = error.strip_prefix("workspace: ").unwrap_or(&error);
-                            page.message = Some(format!("{error}。请刷新授权列表。"));
+                            page.message = Some(if confirmed {
+                                format!("授权已更新，列表读取失败。请刷新授权列表。{error}")
+                            } else {
+                                format!("{error}。请刷新授权列表。")
+                            });
                         }
                     }
                     cx.notify();

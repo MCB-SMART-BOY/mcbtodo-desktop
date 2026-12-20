@@ -80,13 +80,20 @@ impl Workbench {
         });
     }
 
+    fn finish_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.form.take().is_some() || self.room.editing()) && self.page != Page::Chat {
+            window.focus(&self.focus, cx);
+        }
+        self.room.finish_edit();
+    }
+
     pub(super) fn request(
         &mut self,
         submission: Option<Submission>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((mut desk, ticket)) = self.session.begin() else {
+        let Some(ticket) = self.session.begin(&self.shown) else {
             // Never let an idle poll swallow Enter. A changed observation
             // invalidates this queued intent before it can be interpreted.
             if submission.is_some() && self.queued.is_none() {
@@ -95,7 +102,7 @@ impl Workbench {
             return;
         };
         let focus = self.shown.focus;
-        desk.focus = focus;
+        let mut desk = Arc::clone(&self.shown);
         if let Some(prompt) = submission
             .as_ref()
             .and_then(|s| s.source.chat()?.prompt_label())
@@ -112,34 +119,21 @@ impl Workbench {
                 .is_some_and(|s| matches!(s.source, Source::Form(DeskAction::Schedule { .. })));
         let reconnect = submission.is_none() && std::mem::take(&mut self.reconnect);
         cx.spawn_in(window, async move |this, cx| {
-            let (mut desk, submission, result, transcript, move_error) = cx
+            let (mut desk, submission, result, feedback, move_error) = cx
                 .background_spawn(async move {
-                    // Keep desktop feedback out of the Scope conversation, including
-                    // on failure and when its 100-message transcript is already full.
-                    let transcript = submission
-                        .as_ref()
-                        .filter(|s| {
-                            !s.transcript
-                                && matches!(
-                                    s.source,
-                                    Source::Button(_)
-                                        | Source::Complete(_)
-                                        | Source::Form(_)
-                                        | Source::Slots(..)
-                                        | Source::Shift(..)
-                                )
-                        })
-                        .map(|_| std::mem::take(&mut desk.messages));
                     let result = match &submission {
-                        None if reconnect => desk.reconnect(),
-                        None => desk.poll_workspace(),
-                        Some(cmd) => cmd.apply(&mut desk),
+                        None if reconnect => {
+                            Arc::make_mut(&mut desk).with_feedback(Desk::reconnect)
+                        }
+                        None => Desk::poll_snapshot(&mut desk),
+                        Some(cmd) => cmd.apply(Arc::make_mut(&mut desk)),
                     };
                     // Follow the date of the acknowledged block only. A failed
                     // read must never turn a successful save into a retry.
                     let mut move_error = None;
                     if follow_move
                         && matches!(result, Ok(true))
+                        && desk.write_status() == WriteStatus::Ready
                         && !desk.confirm
                         && let Some(block) = desk
                             .view
@@ -150,20 +144,21 @@ impl Workbench {
                     {
                         let date = block.start.with_timezone(&desk.zone).date_naive();
                         if date != desk.view.date
-                            && let Err(error) = desk.set_day(Some(date))
+                            && let Err(error) =
+                                Arc::make_mut(&mut desk).with_feedback(|d| d.set_day(Some(date)))
                         {
                             move_error = Some(format!("已保存到 {date}，打开该日期失败。{error}"));
                         }
                     }
-                    (desk, submission, result, transcript, move_error)
+                    let feedback = Arc::get_mut(&mut desk).and_then(Desk::take_feedback);
+                    (desk, submission, result, feedback, move_error)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
-                if !app.session.expects(&ticket) {
+                if !app.session.finish(&ticket) {
                     return;
                 }
                 if !ticket.valid(&app.shown, &desk) {
-                    app.session.restore(app.shown.clone());
                     app.sending = false;
                     app.queued = None;
                     app.live = None;
@@ -179,13 +174,31 @@ impl Workbench {
                     window.remove_window();
                     return;
                 }
+                // A lookup can succeed even when a subsequent board read fails.
+                // Only a receipt matching this request may close its pending editor.
+                let recovered = app.shown.scope == desk.scope
+                    && app
+                        .shown
+                        .pending_write()
+                        .is_some_and(|p| desk.last_acknowledged_write() == Some(p.id()));
+                let follow_creation =
+                    recovered && app.form.as_ref().is_some_and(|f| f.kind == FormKind::Add);
+                if recovered {
+                    app.finish_editor(window, cx);
+                }
                 let mut destination = None;
                 let refresh = submission.is_none();
                 let was_offline = app.offline.is_some();
                 let mut travel = None;
                 if let Some(sent) = submission {
                     app.sending = false;
-                    app.error = result.err().map(|e| format!("{e:#}")).or(move_error);
+                    app.error = match result {
+                        Err(e) if e.is::<mcbtodo_client::desk::UnconfirmedPlan>() => {
+                            app.notice = Some(e.to_string());
+                            None
+                        }
+                        other => other.err().map(|e| format!("{e:#}")).or(move_error),
+                    };
                     let selecting_agent =
                         matches!(sent.source, Source::Button(DeskAction::Agent(_)));
                     if selecting_agent {
@@ -232,11 +245,14 @@ impl Workbench {
                     if live.is_some() && app.page == Page::Chat {
                         app.input.update(cx, |s, cx| s.focus(window, cx));
                     }
-                    if matches!(sent.source, Source::Form(_) | Source::Slots(..)) && changed {
-                        app.form = None;
-                        if app.page != Page::Chat {
-                            window.focus(&app.focus, cx);
-                        }
+                    if changed
+                        && matches!(
+                            sent.source,
+                            Source::Form(_) | Source::Slots(..) | Source::Resource(..)
+                        )
+                        && !matches!(desk.write_status(), WriteStatus::Pending(_))
+                    {
+                        app.finish_editor(window, cx);
                     }
                     if !changed {
                         app.trail.origin = None;
@@ -252,7 +268,7 @@ impl Workbench {
                             travel = Some((back, app.location(), *to));
                         } else {
                             let before = app.location();
-                            destination = app.after_submit(&sent, &desk);
+                            destination = app.after_submit(&sent, &desk, feedback.clone());
                             app.recent_edit = app
                                 .notice
                                 .clone()
@@ -273,7 +289,8 @@ impl Workbench {
                                     Source::Switch(Page::Board, DeskAction::Day(_))
                                 ) {
                                     app.nav.weekly_load = false;
-                                    app.notice = app.nav.switch_view(Mode::Day, &mut desk);
+                                    app.notice =
+                                        app.nav.switch_view(Mode::Day, Arc::make_mut(&mut desk));
                                 }
                             }
                             let followed = follow_move
@@ -300,30 +317,27 @@ impl Workbench {
                     }
                     app.read_denied = hide;
                     let offline = result.err().map(|e| format!("{e:#}"));
-                    let reconciled = app.shown.pending_completion() != desk.pending_completion()
-                        || app.shown.completion_needs_refresh() != desk.completion_needs_refresh();
+                    let reconciled = app.shown.write_status() != desk.write_status();
                     if !reconnect
                         && !changed
                         && !reconciled
                         && offline == app.offline
                         && app.queued.is_none()
                     {
-                        app.session.restore(desk);
                         return;
                     }
                     app.offline = offline;
                     if reconciled {
                         app.checking = None;
-                        app.notice = desk.completion_notice().map(str::to_owned);
+                        app.notice = desk.write_notice().map(str::to_owned);
                         app.recent_edit = app
                             .notice
                             .clone()
-                            .filter(|_| CompletionState::read(&desk) == CompletionState::Ready)
+                            .filter(|_| desk.write_status() == WriteStatus::Ready)
                             .map(|text| (text, desk.view.cursor.seq, std::time::Instant::now()));
                     }
                     if let Some(queued) = app.queued.take() {
                         if !changed && !reconciled && app.offline.is_none() {
-                            app.session.restore(desk);
                             app.request(Some(queued), window, cx);
                             return;
                         }
@@ -338,11 +352,8 @@ impl Workbench {
                         && let Some(id) = app.shown.focus
                         && desk.view.rows.iter().any(|r| r.item.id == id)
                     {
-                        desk.focus = Some(id);
+                        Arc::make_mut(&mut desk).focus = Some(id);
                     }
-                }
-                if let Some(history) = transcript {
-                    desk.messages = history;
                 }
                 if app.palette.is_some()
                     && (app.shown.view.cursor != desk.view.cursor
@@ -360,7 +371,15 @@ impl Workbench {
                     app.nav.clear_marks();
                     app.error = Some("工作区或日期已变化，请重新选择改期事项。".into());
                 }
-                app.reconcile_navigation(&mut desk, travel.is_some(), refresh);
+                // The receipt may identify a created item before the next board
+                // read can display it. Never replace that ID with a stale row.
+                if !desk.write_needs_refresh() {
+                    app.reconcile_navigation(
+                        Arc::make_mut(&mut desk),
+                        travel.is_some(),
+                        refresh && !follow_creation,
+                    );
+                }
                 if !app.sending
                     && app.page == Page::Board
                     && destination.is_none()
@@ -377,11 +396,7 @@ impl Workbench {
                     && app.error.is_none()
                     && destination.is_none()
                 {
-                    app.notice = desk
-                        .messages
-                        .last()
-                        .filter(|m| !m.user)
-                        .map(|m| m.text.clone());
+                    app.notice = feedback;
                 }
                 if app.shown.user_id() != desk.user_id()
                     || app.shown.view.cursor.root != desk.view.cursor.root
@@ -409,13 +424,12 @@ impl Workbench {
                     && destination == Some(Page::Board)
                     && let Some(&id) = app.nav.marked.last()
                 {
-                    desk.focus = Some(id);
+                    Arc::make_mut(&mut desk).focus = Some(id);
                 }
                 if app.shown.scopes != desk.scopes {
                     app.preference_layers.reload();
                 }
-                app.shown = desk.clone();
-                app.session.restore(desk);
+                app.shown = desk;
                 if was_offline && app.offline.is_none() {
                     app.load_connections_if_needed(window, cx);
                 }

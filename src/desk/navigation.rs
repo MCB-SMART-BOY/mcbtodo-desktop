@@ -302,7 +302,7 @@ impl Workbench {
         if self.page != page {
             return;
         }
-        self.notice = self.nav.switch_view(mode, &mut self.shown);
+        self.notice = self.nav.switch_view(mode, Arc::make_mut(&mut self.shown));
         if mode == Mode::Canvas && !was_canvas {
             self.refresh_room(w, cx);
         }

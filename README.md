@@ -6,7 +6,7 @@ Linux 桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和
 
 ## 下载与安装
 
-在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。桌面 0.7.0 使用 [mcbtodo-client 0.7.0](https://crates.io/crates/mcbtodo-client/0.7.0)，对接[核心 0.7.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.0) 和 IPC v3。
+在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。当前源码使用 [mcbtodo-client 0.8.0](https://crates.io/crates/mcbtodo-client/0.8.0)，对接[核心 0.7.1](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.1) 和 IPC v3。
 
 在空目录下载同架构的桌面、核心归档和校验文件后，可解压到同一目录试用。系统菜单入口适用于安装到 `/usr` 的布局。
 
@@ -33,9 +33,9 @@ cargo tree --locked -e normal --depth 1
 
 也可以解压桌面发行页上的源码包，在源码根目录运行上述 Cargo 命令。构建和单元测试只需要本仓库和 crates.io 依赖。
 
-**连接服务。** 已有工作区和同版运行中服务时，直接启动 `./target/debug/mcbtodo-desktop`，无需在桌面旁另放核心程序。受限用户可通过 `MCB_SESSION` 指定私有会话票据。服务离线时，具名会话不会代替设备所有者启动服务。桌面不直接打开工作区数据库。
+**连接服务。** 已有工作区和符合 SDK 运行时要求的服务时，直接启动 `./target/debug/mcbtodo-desktop`，无需在桌面旁另放核心程序。受限用户可通过 `MCB_SESSION` 指定私有会话票据。服务离线时，具名会话不会代替设备所有者启动服务。桌面不直接打开工作区数据库。
 
-**首次建库或启动服务。** 准备同版本的核心可执行文件 `mcbtodo`，可以放在桌面程序旁边。分目录安装时，把下面的示例目录换成实际的绝对路径。
+**首次建库或启动服务。** 准备符合 SDK 运行时要求的核心可执行文件 `mcbtodo`，可以放在桌面程序旁边。分目录安装时，把下面的示例目录换成实际的绝对路径。
 
 ```sh
 MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
@@ -47,13 +47,13 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 
 ## 集成测试与发行
 
-除编译依赖外，请安装 `jq`。本地打包还需要 `desktop-file-utils`、Git、GNU tar 和 gzip。运行 `scripts/check-sdk.sh` 核对 Cargo 实际解析的依赖来源。安装 Xvfb、xdotool、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
+除编译依赖外，请安装 `jq`。本地打包还需要 `desktop-file-utils`、Git、GNU tar 和 gzip。运行 `scripts/check-sdk.sh` 核对实际依赖图、启用的 SDK 特性和程序内置版本。用 `scripts/test-sdk.sh` 检查错误来源、非法特性和手填协议号能否被拒绝。安装 Xvfb、xdotool、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
 
 ```sh
 MCB_RUNTIME_DIR=/opt/mcbtodo/bin cargo test --locked --test gui -- --ignored --nocapture
 ```
 
-桌面按自己的 `Cargo.toml` 版本打标签。只有升级 SDK 时才需要更新精确版本、锁文件、IPC 元数据和 CI 测试核心的校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面程序、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
+桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面程序、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
 
 ## 从第一项工作开始
 
@@ -95,7 +95,7 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin cargo test --locked --test gui -- --ignored --n
 
 按 `Ctrl+Shift+P` 搜索命令，`F1` 查看指南。若连接中断，按 `F5` 尝试重连，检查工作状态后再决定是否重试。
 
-勾选工作、按 `X` 和输入 `/done` 使用同一条 SDK 提交路径。如果显示「已保存」，只需等待视图更新。若显示「正在核对」，桌面会用原请求标识查询回执。退出重开后，同一身份进入原范围可继续核对。待核对记录仅保存在设备私有目录，不含会话密钥、工作正文或可重新提交的动作。
+新增、改名、日期、排期、完成、重开、撤销和资源管理通过 SDK 的统一写入流程执行。结构化标题按实际内容限制为 4096 字节。如果显示「已保存」，只需等待视图更新。若显示「正在核对」，桌面会用原请求标识查询回执。退出重开后，同一身份进入原范围可继续核对。待核对记录仅保存在设备私有目录，不含会话密钥、工作正文或可重新提交的动作。
 
 ## 开发入口
 

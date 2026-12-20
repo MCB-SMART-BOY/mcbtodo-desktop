@@ -11,7 +11,7 @@ use navigation::{Filter, Mode, Navigation};
 
 use crate::{
     Opening,
-    workspace_client::{Completion, CompletionState, Observation, WindowSession},
+    workspace_client::{Completion, Observation, WindowSession},
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, ScrollHandle, ScrollStrategy,
@@ -22,13 +22,13 @@ use mcbtodo_client::model::{
     Edit, Id,
     edit::parse_block,
     planning::PlanStatus,
-    workspace::{Row, TimeBlock},
+    workspace::{Cursor, Row, TimeBlock},
 };
 use mcbtodo_client::{
     Pending,
-    desk::{AgentSelection, Desk, DeskAction, Message},
+    desk::{AgentSelection, Desk, DeskAction, Message, WriteStatus, environment::ResourceEdit},
 };
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const CONTEXT: &str = "DailyDesk";
 const BOARD: &str = "DailyBoard";
@@ -157,6 +157,7 @@ struct Submission {
 
 enum Source {
     Complete(Completion),
+    Resource(Cursor, ResourceEdit),
     DismissReceipt(Pending),
     Home,
     Travel(bool, Box<travel::Location>),
@@ -371,7 +372,7 @@ pub struct Workbench {
     palette: Option<ui::Palette>,
     command_input: Entity<InputState>,
     session: WindowSession,
-    shown: Desk,
+    shown: Arc<Desk>,
     nav: Navigation,
     week_scroll: ScrollHandle,
     search: Entity<InputState>,
@@ -456,7 +457,7 @@ impl Workbench {
                         return;
                     }
                     app.nav.query = query;
-                    app.nav.reset_focus(&mut app.shown);
+                    app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -560,9 +561,9 @@ impl Workbench {
             review_picker: false,
             room: Default::default(),
             scope_scroll: Default::default(),
-            session: WindowSession::new(desk.clone()),
-            notice: desk.completion_notice().map(str::to_owned),
-            shown: desk,
+            session: WindowSession::default(),
+            notice: desk.write_notice().map(str::to_owned),
+            shown: Arc::new(desk),
             nav,
             week_scroll: Default::default(),
             search,
@@ -607,9 +608,13 @@ impl Workbench {
         }
     }
 
+    fn can_write(&self) -> bool {
+        !self.sending && self.shown.write_status() == WriteStatus::Ready
+    }
+
     fn select(&mut self, id: Id, cx: &mut Context<Self>) {
         if !self.sending && self.form.is_none() {
-            self.shown.focus = Some(id);
+            Arc::make_mut(&mut self.shown).focus = Some(id);
             self.nav.calendar_details = navigation::CalendarDetails::Work;
             self.notice = None;
             cx.notify();

@@ -90,7 +90,8 @@ impl Workbench {
         cx.spawn_in(w, async move |this, cx| {
             let error = cx
                 .background_spawn(async move {
-                    desk.set_agent_capability(cap, enable)
+                    Arc::make_mut(&mut desk)
+                        .set_agent_capability(cap, enable)
                         .err()
                         .map(|e| e.to_string())
                 })
@@ -99,10 +100,7 @@ impl Workbench {
                 if !seen.same_scope(&app.shown) {
                     return;
                 }
-                app.shown.refresh_agent_access();
-                if let Some(live) = app.session.as_mut() {
-                    live.refresh_agent_access();
-                }
+                Arc::make_mut(&mut app.shown).refresh_agent_access();
                 if let Some(s) = &mut app.settings
                     && s.access.pending == Some(token)
                 {

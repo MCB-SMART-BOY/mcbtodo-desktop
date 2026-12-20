@@ -80,14 +80,23 @@ impl Source {
 
     pub(super) fn is_edit(&self) -> bool {
         match self {
-            Self::Complete(_) => true,
-            Self::Button(action) | Self::Form(action) => matches!(
+            Self::Complete(_)
+            | Self::Resource(..)
+            | Self::Form(_)
+            | Self::Slots(..)
+            | Self::Shift(..) => true,
+            Self::Button(action) => matches!(
                 action,
                 DeskAction::Rename(_)
                     | DeskAction::Due(_)
                     | DeskAction::Schedule { .. }
                     | DeskAction::Unschedule
                     | DeskAction::Add(_)
+                    | DeskAction::Done
+                    | DeskAction::Toggle(_)
+                    | DeskAction::Set { .. }
+                    | DeskAction::SetDue { .. }
+                    | DeskAction::SetSchedule { .. }
                     | DeskAction::Undo
                     | DeskAction::Redo
                     | DeskAction::Confirm
@@ -118,9 +127,18 @@ impl Submission {
     }
 
     pub(super) fn apply(&self, desk: &mut Desk) -> anyhow::Result<bool> {
+        if self.transcript {
+            self.run(desk)
+        } else {
+            desk.with_feedback(|desk| self.run(desk))
+        }
+    }
+
+    fn run(&self, desk: &mut Desk) -> anyhow::Result<bool> {
         match &self.source {
+            Source::Resource(base, edit) => desk.edit_resource(base.clone(), edit.clone())?,
             Source::Complete(action) => action.apply(desk)?,
-            Source::DismissReceipt(pending) => desk.dismiss_completion(*pending)?,
+            Source::DismissReceipt(pending) => desk.dismiss_write(*pending)?,
             Source::Home => {
                 let mut home = desk.clone();
                 home.enter_scope(home.view.cursor.root)?;
@@ -155,10 +173,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.offline.is_some()
-            || self.shown.pending_completion() != Some(pending)
-        {
+        if self.sending || self.offline.is_some() || self.shown.pending_write() != Some(pending) {
             return;
         }
         if self.checking != Some(pending) {
@@ -179,10 +194,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.form.is_some()
-            || self.shown.confirm
-            || self.offline.is_some()
-            || !CompletionState::read(&self.shown).can_submit(self.sending)
+        if self.form.is_some() || self.shown.confirm || self.offline.is_some() || !self.can_write()
         {
             return;
         }
@@ -270,7 +282,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.sending {
+        if self.sending || (source.is_edit() && !self.can_write()) {
             return;
         }
         if source.navigate() {
@@ -288,9 +300,28 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn after_submit(&mut self, sent: &Submission, desk: &Desk) -> Option<Page> {
+    pub(super) fn after_submit(
+        &mut self,
+        sent: &Submission,
+        desk: &Desk,
+        feedback: Option<String>,
+    ) -> Option<Page> {
+        // Confirmation and recovery take precedence over all optimistic copy,
+        // including a cursor that hasn't advanced yet on a failed refresh.
+        if desk.write_status() != WriteStatus::Ready && sent.source.is_edit() {
+            self.notice = None;
+            return None;
+        }
+        if let Source::Resource(_, edit) = &sent.source {
+            self.notice = if matches!(edit, ResourceEdit::Extract { .. }) {
+                Some("已创建工作并关联原文，可以打开工作安排时间。".into())
+            } else {
+                desk.write_notice().map(str::to_owned)
+            };
+            return None;
+        }
         if matches!(sent.source, Source::DismissReceipt(_) | Source::Complete(_)) {
-            self.notice = desk.completion_notice().map(str::to_owned);
+            self.notice = desk.write_notice().map(str::to_owned);
             if matches!(sent.source, Source::Complete(_))
                 && let Some(title) = self.shown.focus_title()
                 && let Some(message) = self.notice.as_deref()
@@ -319,11 +350,7 @@ impl Workbench {
             Source::Button(action) | Source::Form(action) => action,
             _ => return None,
         };
-        self.notice = desk
-            .messages
-            .last()
-            .filter(|m| !m.user)
-            .map(|m| m.text.clone());
+        self.notice = feedback;
         if !matches!(self.page, Page::Board | Page::Review | Page::Scopes)
             && !matches!(action, DeskAction::Undo | DeskAction::Redo)
         {
@@ -489,6 +516,15 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_writes_block_plan_changes_but_leave_read_only_navigation_available() {
+        assert!(Source::Shift(vec![], 1).is_edit());
+        assert!(Source::Button(DeskAction::Toggle(0)).is_edit());
+        assert!(Source::Form(DeskAction::SetDue { row: 0, date: None }).is_edit());
+        assert!(!Source::OpenPlan(Id::new_v4()).is_edit());
+        assert!(!Source::Button(DeskAction::Day(None)).is_edit());
+    }
 
     #[test]
     fn control_transcripts_depend_on_the_action_and_page_never_the_display_label() {

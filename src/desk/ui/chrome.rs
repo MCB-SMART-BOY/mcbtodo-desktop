@@ -149,7 +149,7 @@ impl Workbench {
                     |app, _, w, cx| {
                         app.nav.finding = false;
                         app.nav.query.clear();
-                        app.nav.reset_focus(&mut app.shown);
+                        app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                         w.focus(&app.focus, cx);
                         cx.notify();
                     },

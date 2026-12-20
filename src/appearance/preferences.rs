@@ -59,7 +59,7 @@ impl Settings {
                 .is_none_or(|s| Preferences::decode(s).is_some()),
             "桌面设置格式不正确"
         );
-        Preference::Desktop.save(&self.paths, self.raw.as_deref(), &encoded)?;
+        Preference::Device(FILE).save(&self.paths, self.raw.as_deref(), &encoded)?;
         self.raw = Some(encoded);
         self.value = value;
         Ok(())
@@ -71,7 +71,7 @@ thread_local! {
 }
 
 pub(super) fn load(paths: &WorkspacePaths) {
-    let (raw, value, error) = match Preference::Desktop.read(paths) {
+    let (raw, value, error) = match Preference::Device(FILE).read(paths) {
         Ok(None) => (None, Preferences::default(), None),
         Ok(Some(text)) => match Preferences::decode(&text) {
             Some(value) => (Some(text), value, None),

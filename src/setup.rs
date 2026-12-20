@@ -14,12 +14,23 @@ use gpui_kit::{
     Styled as _, Window, actions, div, px, rgb,
 };
 use mcbtodo_client::{
-    desk::workspace::{Kind, Target, setup_error},
+    desk::workspace::{Kind, SetupIssue, Target},
     model::WorkspacePaths,
 };
 use std::path::{Path, PathBuf};
 
 actions!(onboarding, [Continue, Browse, Quit]);
+
+fn setup_error(error: &anyhow::Error) -> String {
+    match SetupIssue::classify(error) {
+        Some(SetupIssue::MissingCredential) => "已连接到后台服务，但缺少工作区凭据。请用 mcbtodo doctor 核对安装来源。AUR 的服务应运行 /usr/bin/mcbtodo serve。".into(),
+        Some(SetupIssue::RootChanged) => "后台服务的工作区或数据版本已变化。请用 mcbtodo doctor 确认服务正在使用的目录，再重新打开目标工作区。".into(),
+        Some(SetupIssue::SourceUnavailable) => "无法读取旧库的数据库或配套 WAL。请保留现场，从同一次备份找回整份原库后重试。".into(),
+        Some(SetupIssue::OwnerBusy) => "请先退出使用原库的客户端。用 mcbtodo doctor 确认服务来源。若由用户服务管理，请运行 systemctl --user stop mcbtodo-daemon.service 后重试。".into(),
+        Some(SetupIssue::DestinationExists) => "目标已存在，已保留两份数据。请点「选择目录」检查已有副本，或用命令行指定另一个新目录。".into(),
+        _ => format!("{error:#}"),
+    }
+}
 
 pub fn run_setup(
     paths: WorkspacePaths,
@@ -149,7 +160,9 @@ impl Setup {
             // Retain the published target even if the subsequent service launch
             // fails. Retrying must never repeat an import or initialize again.
             let (ready, result) = cx
-                .background_spawn(async move { target.connect(&paths, timezone, opening.date) })
+                .background_spawn(async move {
+                    target.connect(&paths, timezone, opening.date, "我的工作")
+                })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.busy = false;

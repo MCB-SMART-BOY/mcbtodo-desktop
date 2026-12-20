@@ -82,36 +82,6 @@ impl Completion {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompletionState {
-    Ready,
-    Pending,
-    Saved,
-}
-
-impl CompletionState {
-    pub(crate) fn read(desk: &Desk) -> Self {
-        Self::from_flags(
-            desk.pending_completion().is_some(),
-            desk.completion_needs_refresh(),
-        )
-    }
-
-    fn from_flags(pending: bool, needs_refresh: bool) -> Self {
-        if pending {
-            Self::Pending
-        } else if needs_refresh {
-            Self::Saved
-        } else {
-            Self::Ready
-        }
-    }
-
-    pub(crate) fn can_submit(self, sending: bool) -> bool {
-        !sending && self == Self::Ready
-    }
-}
-
 pub(crate) struct Ticket {
     id: Id,
     seen: Observation,
@@ -126,39 +96,32 @@ impl Ticket {
     }
 }
 
+/// The window retains one immutable observation. Only the issued ticket
+/// may replace it. Read-only requests share the same Arc until it changes.
+#[derive(Default)]
 pub(crate) struct WindowSession {
-    idle: Option<Desk>,
     active: Option<Id>,
 }
 
 impl WindowSession {
-    pub(crate) fn new(desk: Desk) -> Self {
-        Self {
-            idle: Some(desk),
-            active: None,
+    pub(crate) fn begin(&mut self, shown: &Desk) -> Option<Ticket> {
+        if self.active.is_some() {
+            return None;
         }
-    }
-
-    pub(crate) fn as_mut(&mut self) -> Option<&mut Desk> {
-        self.idle.as_mut()
-    }
-
-    pub(crate) fn begin(&mut self) -> Option<(Desk, Ticket)> {
-        let desk = self.idle.take()?;
         let ticket = Ticket {
             id: Id::new_v4(),
-            seen: Observation::capture(&desk),
+            seen: Observation::capture(shown),
         };
         self.active = Some(ticket.id);
-        Some((desk, ticket))
+        Some(ticket)
     }
 
-    pub(crate) fn expects(&self, ticket: &Ticket) -> bool {
-        self.active == Some(ticket.id)
-    }
-
-    pub(crate) fn restore(&mut self, desk: Desk) {
-        *self = Self::new(desk);
+    pub(crate) fn finish(&mut self, ticket: &Ticket) -> bool {
+        if self.active != Some(ticket.id) {
+            return false;
+        }
+        self.active = None;
+        true
     }
 }
 
@@ -223,48 +186,41 @@ mod tests {
     fn two_windows_reject_each_others_results_and_delayed_callbacks() {
         let first = example();
         let second = first.independent_view();
-        let mut a = WindowSession::new(first.clone());
-        let mut b = WindowSession::new(second.clone());
-        let (desk_a, ticket_a) = a.begin().unwrap();
-        assert!(a.begin().is_none());
-        let (desk_b, ticket_b) = b.begin().unwrap();
-        assert!(!a.expects(&ticket_b));
-        assert!(!b.expects(&ticket_a));
-        assert!(ticket_a.valid(&first, &desk_a));
-        b.restore(desk_b);
-        assert!(!b.expects(&ticket_b));
-        let (_, newer) = b.begin().unwrap();
-        assert!(b.expects(&newer));
-        assert!(!b.expects(&ticket_b));
-        assert!(a.expects(&ticket_a));
+        let mut a = WindowSession::default();
+        let mut b = WindowSession::default();
+        let ticket_a = a.begin(&first).unwrap();
+        assert!(a.begin(&first).is_none());
+        let ticket_b = b.begin(&second).unwrap();
+        assert!(!a.finish(&ticket_b));
+        assert!(!b.finish(&ticket_a));
+        assert!(ticket_a.valid(&first, &first));
+        assert!(b.finish(&ticket_b));
+        assert!(!b.finish(&ticket_b));
+        let newer = b.begin(&second).unwrap();
+        assert!(!b.finish(&ticket_b));
+        assert!(b.finish(&newer));
+        assert!(a.finish(&ticket_a));
         let mut stale = first.clone();
         std::sync::Arc::make_mut(&mut stale.view).cursor.seq += 1;
-        assert!(!ticket_a.valid(&stale, &desk_a));
+        assert!(!ticket_a.valid(&stale, &first));
         assert!(ticket_a.valid(&first, &stale));
         std::sync::Arc::make_mut(&mut stale.view).cursor.epoch = Id::from_u128(8);
         assert!(!ticket_a.valid(&first, &stale));
         let mut foreign = ticket_a;
         foreign.seen.user = Id::from_u128(9);
-        assert!(!foreign.valid(&first, &desk_a));
+        assert!(!foreign.valid(&first, &first));
     }
 
     #[test]
-    fn lost_reply_and_failed_refresh_are_distinct_and_neither_resubmits() {
-        assert_eq!(
-            CompletionState::from_flags(false, false),
-            CompletionState::Ready
-        );
-        assert_eq!(
-            CompletionState::from_flags(true, false),
-            CompletionState::Pending
-        );
-        assert_eq!(
-            CompletionState::from_flags(false, true),
-            CompletionState::Saved
-        );
-        assert!(CompletionState::Ready.can_submit(false));
-        assert!(!CompletionState::Ready.can_submit(true));
-        assert!(!CompletionState::Pending.can_submit(false));
-        assert!(!CompletionState::Saved.can_submit(false));
+    fn focus_on_a_snapshot_cannot_change_an_in_flight_target() {
+        let mut shown = std::sync::Arc::new(example());
+        let mut session = WindowSession::default();
+        let ticket = session.begin(&shown).unwrap();
+        let original = shown.clone();
+        let action = Completion::capture(&original).unwrap();
+        std::sync::Arc::make_mut(&mut shown).focus = None;
+        assert!(action.current(&original));
+        assert!(!action.current(&shown));
+        assert!(ticket.valid(&shown, &original));
     }
 }

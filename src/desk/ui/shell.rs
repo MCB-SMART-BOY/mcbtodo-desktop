@@ -34,7 +34,7 @@ impl Workbench {
         let panel = row().px_4().py_1().flex_wrap().flex_none();
         let Some(pending) = self
             .shown
-            .pending_completion()
+            .pending_write()
             .filter(|_| !self.sending && self.offline.is_none())
         else {
             return panel.child(caption(hint));
@@ -82,17 +82,14 @@ impl Workbench {
         if self.offline.is_some() {
             surface = surface.child(self.connection_banner(cx));
         }
-        if self.shown.completion_needs_refresh() {
-            let note = self
-                .shown
-                .completion_notice()
-                .unwrap_or("正在重新读取工作台。");
+        if self.shown.write_needs_refresh() {
+            let note = self.shown.write_notice().unwrap_or("正在重新读取工作台。");
             surface = surface.child(row().px_4().py_1().flex_none().child(caption(note)));
-        } else if self.shown.pending_completion().is_some() {
+        } else if self.shown.pending_write().is_some() {
             surface = surface.child(self.receipt_banner(cx));
         } else if self.page == Page::Chat
             && let Some(note) = self.notice.as_deref()
-            && Some(note) == self.shown.completion_notice()
+            && Some(note) == self.shown.write_notice()
         {
             surface = surface.child(row().px_4().py_1().flex_none().child(caption(note)));
         }

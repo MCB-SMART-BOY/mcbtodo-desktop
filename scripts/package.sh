@@ -26,7 +26,6 @@ git archive --format=tar --prefix="$root/" "$commit" | gzip -n > "$work/dist/$so
 tar -C "$work" -xzf "$work/dist/$source"
 (
   cd "$work/$root"
-  contract=$(scripts/check-sdk.sh)
   for key in $(compgen -e); do
     case "$key" in
       *RUSTFLAGS|CARGO_PROFILE_RELEASE_*|*RUSTC_WRAPPER|*RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_TARGET|CARGO_BUILD_BUILD_DIR|CARGO_INCREMENTAL)
@@ -34,17 +33,20 @@ tar -C "$work" -xzf "$work/dist/$source"
     esac
   done
   export CARGO_TARGET_DIR="$work/target"
+  cargo metadata --locked --format-version 1 --filter-platform "$arch-unknown-linux-gnu" |
+    jq -e -f scripts/sdk-graph.jq >/dev/null
   cargo build --locked --release --bin mcbtodo-desktop --message-format=json-render-diagnostics > "$work/messages"
   binary="$CARGO_TARGET_DIR/release/mcbtodo-desktop"
   jq -se --arg bin "$binary" 'any(.[]; .reason=="compiler-artifact" and .target.name=="mcbtodo-desktop" and
       .executable==$bin and .profile.opt_level=="3" and .profile.test==false and .profile.debug_assertions==false and .fresh==false)' "$work/messages"
   test "$("$binary" --version)" = "mcbtodo-desktop $version"
+  contract=$(scripts/check-sdk.sh "$binary")
   usr="$work/stage/usr"
   install -Dm755 "$binary" "$usr/bin/mcbtodo-desktop"
   desktop-file-validate distro/mcbtodo.desktop
   install -Dm644 distro/mcbtodo.desktop "$usr/share/applications/mcbtodo.desktop"
   install -Dm644 README.md "$usr/share/doc/mcbtodo-desktop/README.md"
-  jq '{mcbtodo: ("=" + .sdk), workspace_ipc}' <<< "$contract" > "$usr/share/doc/mcbtodo-desktop/requires.json"
+  jq '{mcbtodo: ("=" + .core), workspace_ipc}' <<< "$contract" > "$usr/share/doc/mcbtodo-desktop/requires.json"
   install -Dm644 LICENSE "$usr/share/licenses/mcbtodo-desktop/LICENSE"
   install -Dm644 THIRD-PARTY-NOTICES.md "$usr/share/licenses/mcbtodo-desktop/third-party-notices.md"
   cd "$work/dist"
@@ -58,7 +60,7 @@ tar -C "$work" -xzf "$work/dist/$source"
     --arg archive "$archive" --arg source "$source" --arg binary "$(digest "$binary")" \
     --arg src "$(digest "$source")" --arg asset "$(digest "$archive")" \
     '{repository:"MCB-SMART-BOY/mcbtodo-desktop",commit:$commit,tag:$tag,platform:("linux-"+$arch),
-      profile:"release",sdk:$contract.sdk,workspace_ipc:$contract.workspace_ipc,
+      profile:"release",sdk:$contract.sdk,core:$contract.core,workspace_ipc:$contract.workspace_ipc,
       binary_sha256:{"mcbtodo-desktop":$binary},asset_sha256:{($source):$src,($archive):$asset}}' > "$record"
   for name in "$archive" "$source" "$record"; do sha256sum "$name" > "$name.sha256"; done
   sha256sum -c ./*.sha256

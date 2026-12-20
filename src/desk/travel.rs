@@ -134,9 +134,7 @@ impl Location {
             next.select_plan(id)?;
         }
         if dismiss && next.confirm {
-            let messages = std::mem::take(&mut next.messages);
-            next.execute(DeskAction::Cancel)?;
-            next.messages = messages;
+            next.with_feedback(|desk| desk.execute(DeskAction::Cancel))?;
         }
         // Changing the last active thread updates device-local state. Resolve
         // all fallible workspace lookups before making that selection.
@@ -325,9 +323,11 @@ impl Workbench {
             Trail::push(&mut self.trail.back, old);
         }
         self.trail.origin = None;
-        self.notice = to
-            .board
-            .restore(&mut self.nav, &mut self.shown, &self.week_scroll);
+        self.notice = to.board.restore(
+            &mut self.nav,
+            Arc::make_mut(&mut self.shown),
+            &self.week_scroll,
+        );
         self.activate(to.page, w, cx);
         if self.page == Page::Chat {
             self.follow_latest = to.chat_y.is_none();
@@ -356,11 +356,12 @@ impl Workbench {
                 cx,
                 move |w, cx| {
                     let mut app = Workbench::new(desk, opening, w, cx);
-                    app.notice = position.restore(&mut app.nav, &mut app.shown, &app.week_scroll);
+                    app.notice = position.restore(
+                        &mut app.nav,
+                        Arc::make_mut(&mut app.shown),
+                        &app.week_scroll,
+                    );
                     app.nav.clear_marks();
-                    if let Some(session) = app.session.as_mut() {
-                        session.focus = app.shown.focus;
-                    }
                     if app.nav.mode == Mode::Canvas && !opening.chat {
                         app.refresh_room(w, cx);
                     }

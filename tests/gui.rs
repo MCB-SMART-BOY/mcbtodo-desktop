@@ -99,6 +99,10 @@ impl Desktop {
     }
 
     fn open(&self, args: &[&str]) -> Result<Process> {
+        self.open_at(self.paths.home_dir(), args)
+    }
+
+    fn open_at(&self, home: &Path, args: &[&str]) -> Result<Process> {
         let binary = env::var("MCB_TEST_DESKTOP_BINARY")
             .unwrap_or_else(|_| env!("CARGO_BIN_EXE_mcbtodo-desktop").to_owned());
         ensure!(
@@ -106,7 +110,7 @@ impl Desktop {
             "use an absolute desktop binary path"
         );
         Ok(Process(
-            isolated(self.paths.home_dir(), &binary)
+            isolated(home, &binary)
                 .env("MCB_RUNTIME_DIR", &self.runtime)
                 .env("DISPLAY", &self.display)
                 .env("XDG_SESSION_TYPE", "x11")
@@ -233,4 +237,116 @@ fn creates_completes_and_reopens_work() -> Result<()> {
     assert_eq!(reopened["cursor"], completed["cursor"]);
     assert_eq!(reopened["rows"][0]["item"], completed["rows"][0]["item"]);
     app.close(third)
+}
+
+/// Drop either the write acknowledgement or its following board read. The
+/// relay observes the commit via the CLI without parsing private IPC messages.
+/// Hold the next connection until the window displays the expected state.
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR, Xvfb, xdotool, GNU timeout and Vulkan"]
+fn lost_responses_do_not_leave_a_resubmittable_editor() -> Result<()> {
+    for (lost_ack, status) in [(true, "待核对"), (false, "刷新中")] {
+        exercise_write_recovery(lost_ack, status).with_context(|| format!("expected {status}"))?;
+    }
+    Ok(())
+}
+
+fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
+    use std::{
+        io::{self, Read, Write},
+        net::Shutdown,
+        os::unix::net::{UnixListener, UnixStream},
+        sync::mpsc,
+    };
+
+    let home = tempfile::tempdir()?;
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))?;
+    let app = Desktop::new(home.path())?;
+    let core = app.runtime.join("mcbtodo");
+    app.run(&core, &["workspace", "init", "Recovery"])?;
+    let _service = Process(
+        isolated(home.path(), core.to_str().unwrap())
+            .arg("serve")
+            .spawn()?,
+    );
+    let service = app.paths.socket_path();
+    wait_for("isolated service", || Ok(service.try_exists()?))?;
+
+    let client = tempfile::tempdir()?;
+    fs::set_permissions(client.path(), fs::Permissions::from_mode(0o700))?;
+    let relay = WorkspacePaths::from_home(client.path().into());
+    relay.prepare_state()?;
+    let endpoint = relay.socket_path();
+    fs::copy(
+        service.with_extension("owner"),
+        endpoint.with_extension("owner"),
+    )?;
+    let listener = UnixListener::bind(&endpoint)?;
+    listener.set_nonblocking(true)?;
+    let head = || Ok::<_, anyhow::Error>(app.read(&["workspace", "head"])?["seq"].clone());
+    thread::scope(|scope| -> Result<()> {
+        let (release, resume) = mpsc::channel();
+        let app = &app;
+        let ui = scope.spawn(move || -> Result<()> {
+            let root = app.paths.vault_root();
+            let mut window = app.open_at(client.path(), &["--vault", root.to_str().unwrap()])?;
+            app.focus(&window, "工作台")?;
+            app.xdo(&["key", "--delay", "80", "a"])?;
+            app.xdo(&["type", "--delay", "50", "once"])?;
+            app.xdo(&["key", "Return"])?;
+            app.focus(&window, &format!("工作台 · {status}"))?;
+            assert_eq!(head()?, 1);
+            release.send(())?;
+            app.focus(&window, "工作台")?;
+            // The foreground editor has closed. A completion shortcut acts
+            // on the single newly created item, not on its input field.
+            app.xdo(&["key", "x"])?;
+            wait_for("completion after recovery", || Ok(head()? == 2))?;
+            let show = app.read(&["show", "once", "--json"])?;
+            assert_eq!(show["rows"].as_array().unwrap().len(), 1);
+            assert_eq!(show["rows"][0]["item"]["status"], "completed");
+            app.xdo(&["key", "ctrl+q"])?;
+            wait_for("desktop exit", || Ok(window.0.try_wait()?.is_some()))?;
+            ensure!(window.0.wait()?.success(), "unexpected desktop exit");
+            Ok(())
+        });
+
+        let mut committed = false;
+        let mut dropped = false;
+        while !ui.is_finished() {
+            let (mut window, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let mut server = UnixStream::connect(&service)?;
+            let mut input = window.try_clone()?;
+            let mut output = server.try_clone()?;
+            input.set_read_timeout(Some(Duration::from_secs(15)))?;
+            server.set_read_timeout(Some(Duration::from_secs(15)))?;
+            let drop_reply = thread::scope(|streams| -> Result<bool> {
+                streams.spawn(move || io::copy(&mut input, &mut output));
+                let mut reply = Vec::new();
+                server.read_to_end(&mut reply)?;
+                let newly_committed = !committed && head()? == 1;
+                let discard = !dropped && if lost_ack { newly_committed } else { committed };
+                committed |= newly_committed;
+                if !discard {
+                    window.write_all(&reply)?;
+                }
+                window.shutdown(Shutdown::Both)?;
+                Ok(discard)
+            })?;
+            if drop_reply {
+                dropped = true;
+                resume.recv_timeout(Duration::from_secs(30))?;
+            }
+        }
+        ui.join().unwrap()?;
+        ensure!(dropped, "test missed the intended fault");
+        Ok(())
+    })
 }

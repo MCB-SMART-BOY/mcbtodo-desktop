@@ -6,6 +6,7 @@ use mcbtodo_client::{model::WorkspacePaths, preferences::Preference};
 pub(super) const SPLIT: f32 = 780.;
 const REVIEW_SPLIT: f32 = 900.;
 const SIDEBAR: f32 = 1100.;
+const VISIBILITY: Preference = Preference::Device("desktop-sidebar");
 
 pub(super) struct Panels {
     pub sidebar: bool,
@@ -20,7 +21,7 @@ impl Default for Panels {
     fn default() -> Self {
         let sidebar_setting = WorkspacePaths::discover()
             .ok()
-            .and_then(|p| Preference::Sidebar.read(&p).ok().flatten());
+            .and_then(|p| VISIBILITY.read(&p).ok().flatten());
         let sidebar = sidebar_setting
             .as_deref()
             .is_none_or(|s| s.trim() != "hidden");
@@ -42,8 +43,8 @@ impl Panels {
         }
         let paths = WorkspacePaths::discover()?;
         let value = if self.sidebar { "hidden" } else { "shown" };
-        if let Err(err) = Preference::Sidebar.save(&paths, self.sidebar_setting.as_deref(), value) {
-            self.sidebar_setting = Preference::Sidebar.read(&paths)?;
+        if let Err(err) = VISIBILITY.save(&paths, self.sidebar_setting.as_deref(), value) {
+            self.sidebar_setting = VISIBILITY.read(&paths)?;
             self.sidebar = self
                 .sidebar_setting
                 .as_deref()

@@ -18,7 +18,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
+        if !self.can_write()
             || self.form.is_some()
             || (self.page == Page::Review && kind.plan_row().is_none())
         {
@@ -141,6 +141,9 @@ impl Workbench {
     }
 
     pub(super) fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write() {
+            return;
+        }
         let Some(form) = self.form.as_ref() else {
             return;
         };

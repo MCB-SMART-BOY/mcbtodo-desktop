@@ -186,9 +186,9 @@ impl Render for Workbench {
             Some("无访问权限")
         } else if self.offline.is_some() {
             Some("重连中")
-        } else if self.shown.pending_completion().is_some() {
+        } else if self.shown.pending_write().is_some() {
             Some("待核对")
-        } else if self.shown.completion_needs_refresh() {
+        } else if self.shown.write_needs_refresh() {
             Some("刷新中")
         } else if self.error.is_some() {
             Some("需处理")
@@ -626,7 +626,7 @@ impl Render for Workbench {
                 } else if app.page == Page::Board && app.nav.finding {
                     app.nav.finding = false;
                     app.nav.query.clear();
-                    app.nav.reset_focus(&mut app.shown);
+                    app.nav.reset_focus(Arc::make_mut(&mut app.shown));
                     w.focus(&app.focus, cx);
                     cx.notify();
                 } else if app.page == Page::Review {

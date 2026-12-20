@@ -3,8 +3,8 @@
 use super::*;
 use chrome::{control, outline};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use mcbtodo_client::desk::environment::{Environment, new_id};
-use mcbtodo_client::model::workspace::{Action, Cursor, RelationKind, Scope};
+use mcbtodo_client::desk::environment::Environment;
+use mcbtodo_client::model::workspace::{Cursor, RelationKind, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod boundary;
 mod directory;
@@ -108,6 +108,11 @@ impl Room {
     pub(in crate::desk) fn is_journal(&self) -> bool {
         self.tab == Tab::Journal
     }
+    pub(in crate::desk) fn finish_edit(&mut self) {
+        self.editor = None;
+        self.picker = None;
+    }
+
     pub(in crate::desk) fn unsaved(&self, cx: &App) -> bool {
         self.editor.as_ref().is_some_and(|edit| edit.dirty(cx))
     }

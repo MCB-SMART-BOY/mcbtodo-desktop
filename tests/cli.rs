@@ -31,6 +31,7 @@ fn version_and_help_are_available_offline() -> Result<()> {
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout)?;
     for flag in [
+        "--build-info",
         "--setup",
         "--choose",
         "--markdown",
@@ -49,9 +50,26 @@ fn version_and_help_are_available_offline() -> Result<()> {
 }
 
 #[test]
+fn build_info_reports_the_linked_sdk_without_starting_the_desktop() -> Result<()> {
+    let output = run(&["--build-info"])?;
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)?,
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "sdk": mcbtodo_client::SDK_VERSION,
+            "core": mcbtodo_client::CORE_VERSION,
+            "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
+        }),
+    );
+    Ok(())
+}
+
+#[test]
 fn rejects_conflicting_modes_and_invalid_dates_before_startup() -> Result<()> {
     for args in [
-        &["--setup", "--chat"][..],
+        &["--build-info", "--setup"][..],
+        &["--setup", "--chat"],
         &["--choose", "--markdown"],
         &["--markdown", "--vault", "example"],
         &["--chat", "--agenda"],

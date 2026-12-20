@@ -243,7 +243,7 @@ impl Workbench {
                     && write
                     && !self.shown.confirm
                     && target.is_some_and(|r| r.ready)
-                    && CompletionState::read(&self.shown).can_submit(self.sending)
+                    && self.can_write()
             }
             Rename | Due => single && write && target.is_some_and(|r| r.item.status.is_active()),
             Schedule if self.nav.multi => board && write && !self.nav.marked.is_empty(),
