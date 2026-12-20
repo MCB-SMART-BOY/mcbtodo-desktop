@@ -50,15 +50,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## Vault parse cache
-
-The Vault uses [blake3](https://github.com/BLAKE3-team/BLAKE3) 1.8.9 for
-content fingerprints and keyed authentication. The newly resolved dependencies
-include [constant_time_eq](https://github.com/cesarb/constant_time_eq) 0.6.2
-and [cpufeatures](https://github.com/RustCrypto/utils) 0.3.2. This workspace
-uses the Apache-2.0 option for all three. The release archive carries the
-license text at `usr/share/licenses/mcbtodo-desktop/LICENSE`.
-
 ## WorkUnit graph
 
 The SDK depends on `mcbtodo-domain`, which uses

@@ -47,7 +47,7 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 
 ## 集成测试与发行
 
-运行 `scripts/check-sdk.sh` 核对 Cargo 实际解析的依赖来源。安装 Xvfb、xdotool、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
+除编译依赖外，请安装 `jq`。本地打包还需要 `desktop-file-utils`、Git、GNU tar 和 gzip。运行 `scripts/check-sdk.sh` 核对 Cargo 实际解析的依赖来源。安装 Xvfb、xdotool、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
 
 ```sh
 MCB_RUNTIME_DIR=/opt/mcbtodo/bin cargo test --locked --test gui -- --ignored --nocapture

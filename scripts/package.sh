@@ -13,7 +13,8 @@ test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$commit"
 arch=$(uname -m)
 case "$arch" in x86_64|aarch64) ;; *) exit 1 ;; esac
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$arch-unknown-linux-gnu"
-export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$commit")
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$commit")
+export SOURCE_DATE_EPOCH
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 root="mcbtodo-desktop-$version"
@@ -26,12 +27,17 @@ tar -C "$work" -xzf "$work/dist/$source"
 (
   cd "$work/$root"
   contract=$(scripts/check-sdk.sh)
-  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET
+  for key in $(compgen -e); do
+    case "$key" in
+      *RUSTFLAGS|CARGO_PROFILE_RELEASE_*|*RUSTC_WRAPPER|*RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_TARGET|CARGO_BUILD_BUILD_DIR|CARGO_INCREMENTAL)
+        unset "$key" ;;
+    esac
+  done
   export CARGO_TARGET_DIR="$work/target"
   cargo build --locked --release --bin mcbtodo-desktop --message-format=json-render-diagnostics > "$work/messages"
   binary="$CARGO_TARGET_DIR/release/mcbtodo-desktop"
   jq -se --arg bin "$binary" 'any(.[]; .reason=="compiler-artifact" and .target.name=="mcbtodo-desktop" and
-      .executable==$bin and .profile.opt_level=="3" and .profile.test==false and .fresh==false)' "$work/messages"
+      .executable==$bin and .profile.opt_level=="3" and .profile.test==false and .profile.debug_assertions==false and .fresh==false)' "$work/messages"
   test "$("$binary" --version)" = "mcbtodo-desktop $version"
   usr="$work/stage/usr"
   install -Dm755 "$binary" "$usr/bin/mcbtodo-desktop"
