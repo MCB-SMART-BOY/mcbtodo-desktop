@@ -45,10 +45,12 @@ tar -C "$work" -xzf "$work/dist/$source"
   install -Dm755 "$binary" "$usr/bin/mcbtodo-desktop"
   desktop-file-validate distro/mcbtodo.desktop
   install -Dm644 distro/mcbtodo.desktop "$usr/share/applications/mcbtodo.desktop"
+  install -Dm644 distro/mcbtodo.svg "$usr/share/icons/hicolor/scalable/apps/mcbtodo.svg"
   install -Dm644 README.md "$usr/share/doc/mcbtodo-desktop/README.md"
   jq '{mcbtodo: ("=" + .core), workspace_ipc}' <<< "$contract" > "$usr/share/doc/mcbtodo-desktop/requires.json"
   install -Dm644 LICENSE "$usr/share/licenses/mcbtodo-desktop/LICENSE"
   install -Dm644 THIRD-PARTY-NOTICES.md "$usr/share/licenses/mcbtodo-desktop/third-party-notices.md"
+  scripts/system-packages.sh "$work/stage" "$work/dist"
   cd "$work/dist"
   tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -C "$work/stage" -cf - usr | gzip -n > "$archive"
   mkdir "$work/test"
@@ -56,13 +58,15 @@ tar -C "$work" -xzf "$work/dist/$source"
   diff -r "$usr" "$work/test/usr"
   "$work/test/usr/bin/mcbtodo-desktop" --help >/dev/null
   digest() { sha256sum "$1" | cut -d' ' -f1; }
+  assets=("$archive" "$source" *.deb *.rpm)
+  for name in "${assets[@]}"; do sha256sum "$name" > "$name.sha256"; done
   jq -n --arg commit "$commit" --arg tag "$tag" --arg arch "$arch" --argjson contract "$contract" \
-    --arg archive "$archive" --arg source "$source" --arg binary "$(digest "$binary")" \
-    --arg src "$(digest "$source")" --arg asset "$(digest "$archive")" \
+    --arg binary "$(digest "$binary")" --rawfile hashes <(cat ./*.sha256) \
     '{repository:"MCB-SMART-BOY/mcbtodo-desktop",commit:$commit,tag:$tag,platform:("linux-"+$arch),
       profile:"release",sdk:$contract.sdk,core:$contract.core,workspace_ipc:$contract.workspace_ipc,
-      binary_sha256:{"mcbtodo-desktop":$binary},asset_sha256:{($source):$src,($archive):$asset}}' > "$record"
-  for name in "$archive" "$source" "$record"; do sha256sum "$name" > "$name.sha256"; done
+      binary_sha256:{"mcbtodo-desktop":$binary},
+      asset_sha256:($hashes | split("\n") | map(select(length > 0) | split("  ") | {(.[1]):.[0]}) | add)}' > "$record"
+  sha256sum "$record" > "$record.sha256"
   sha256sum -c ./*.sha256
 )
 test "$(git rev-parse HEAD)" = "$commit"

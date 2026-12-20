@@ -1,0 +1,40 @@
+# Maintainer: MCB-SMART-BOY <2720838051@qq.com>
+pkgname=mcbtodo-desktop
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Desktop client for mcbtodo workspaces'
+arch=('x86_64' 'aarch64')
+url='https://github.com/MCB-SMART-BOY/mcbtodo-desktop'
+license=('Apache-2.0')
+depends=('mcbtodo=@CORE@' 'glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11'
+         'fontconfig' 'freetype2' 'noto-fonts' 'noto-fonts-cjk' 'wayland' 'libxcb'
+         'libx11' 'vulkan-icd-loader' 'vulkan-driver')
+makedepends=('cargo' 'jq')
+options=('!lto')
+source=("$pkgname-$pkgver-source.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src"
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo build --locked --release --target-dir target --bin mcbtodo-desktop
+  scripts/check-sdk.sh target/release/mcbtodo-desktop > target/build-info.json
+  jq -e '. == @CONTRACT@' target/build-info.json >/dev/null
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver/target/release"
+  [[ $(./mcbtodo-desktop --version) == "mcbtodo-desktop $pkgver" ]]
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 target/release/mcbtodo-desktop "$pkgdir/usr/bin/mcbtodo-desktop"
+  install -Dm644 distro/mcbtodo.desktop "$pkgdir/usr/share/applications/mcbtodo.desktop"
+  install -Dm644 distro/mcbtodo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mcbtodo.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/third-party-notices.md"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  jq '{mcbtodo: ("=" + .core), workspace_ipc}' target/build-info.json \
+    > "$pkgdir/usr/share/doc/$pkgname/requires.json"
+}

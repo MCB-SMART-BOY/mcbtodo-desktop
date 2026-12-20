@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=mcbtodo
+Icon=mcbtodo
 Comment=Task and workflow workspace
 Exec=/usr/bin/mcbtodo-desktop --setup
 TryExec=/usr/bin/mcbtodo-desktop
