@@ -6,20 +6,32 @@ Linux 桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和
 
 ## 下载与安装
 
-[Linux 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.0)提供独立桌面 `mcbtodo-desktop-linux-<arch>.tar.gz` 和带核心的组合包 `mcbtodo-suite-linux-<arch>.tar.gz`。请选 `aarch64` 或 `x86_64`，核对同名 `.sha256` 后解压。自行编译可下载[独立桌面源码](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.7.0/mcbtodo-desktop-0.7.0-source.tar.gz)。
+在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。桌面 0.7.0 使用 [mcbtodo-client 0.7.0](https://crates.io/crates/mcbtodo-client/0.7.0)，对接[核心 0.7.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.0) 和 IPC v3。
+
+在空目录下载同架构的桌面、核心归档和校验文件后，可解压到同一目录试用。系统菜单入口适用于安装到 `/usr` 的布局。
+
+```sh
+for package in mcbtodo mcbtodo-desktop; do
+  archive="$package-linux-$(uname -m).tar.gz"
+  sha256sum -c "$archive.sha256" && tar xzf "$archive" || exit 1
+done
+./usr/bin/mcbtodo-desktop --setup
+```
 
 ## 独立构建与启动
 
 在本目录使用 stable Rust 1.100 或更新版本、C 编译工具链及 Linux 桌面开发库。Ubuntu 的依赖列表见[桌面 CI](.github/workflows/ci.yml)。运行需要可用的图形会话、Vulkan 驱动和中文字体，推荐 Noto Sans CJK SC。
 
 ```sh
+git clone https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
+cd mcbtodo-desktop
 cargo build --locked
 cargo test --locked
 cargo tree --locked -e normal --depth 1
 ./target/debug/mcbtodo-desktop --help
 ```
 
-独立源码包可整体移动。0.7.0 桌面搭配 0.7.0 核心和 SDK，共享 IPC v3。源码包的 `sdk/` 目录包含 Cargo 打包的 SDK 及其五个内部依赖，由相对路径补丁绑定。请连同清单和锁文件一起保留。首次构建仍需从 crates.io 下载第三方依赖或使用已填充的 Cargo 缓存。0.6.0 服务使用 IPC v2，升级时请先停用旧服务。
+也可以解压桌面发行页上的源码包，在源码根目录运行上述 Cargo 命令。构建和单元测试只需要本仓库和 crates.io 依赖。
 
 **连接服务。** 已有工作区和同版运行中服务时，直接启动 `./target/debug/mcbtodo-desktop`，无需在桌面旁另放核心程序。受限用户可通过 `MCB_SESSION` 指定私有会话票据。服务离线时，具名会话不会代替设备所有者启动服务。桌面不直接打开工作区数据库。
 
@@ -33,19 +45,19 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 
 **日程与审阅快捷入口。** 新设备上使用 `--agenda`、`--review`、`--date` 或 `--timezone` 也会先进入首次启动页。确认后会保留指定的视图、日期与时区。已有初始化完成的默认 Markdown 工作区时，这些快捷入口可以继续打开它。使用 `--markdown` 可明确选择默认 Markdown 工作区并初始化缺失配置。
 
-## 从核心开发树导出
+## 集成测试与发行
 
-已有独立源码包可跳过这一步。在核心开发树中，`desktop/` 使用开发路径联调。以下命令在核心仓库根目录运行一次，目标目录必须尚不存在。
+运行 `scripts/check-sdk.sh` 核对 Cargo 实际解析的依赖来源。安装 Xvfb、xdotool、GNU coreutils、中文字体和 Vulkan 驱动后，可用已安装的核心执行独立的图形测试。测试使用临时用户目录和独立显示器。
 
 ```sh
-cargo xtask desktop-checkout ../mcbtodo-desktop
-cd ../mcbtodo-desktop
-cargo build --locked
+MCB_RUNTIME_DIR=/opt/mcbtodo/bin cargo test --locked --test gui -- --ignored --nocapture
 ```
 
-默认从同一棵开发树打包 SDK。可用 `--client PATH` 从另一份完整工作区的 `crates/client` 打包。使用 `--registry-version 0.7.0` 可直接从 [crates.io](https://crates.io/crates/mcbtodo-client/0.7.0) 解析 SDK，无需随附 `sdk/`。两个选项互斥。导出失败时不会覆盖已有项目。
+桌面按自己的 `Cargo.toml` 版本打标签。只有升级 SDK 时才需要更新精确版本、锁文件、IPC 元数据和 CI 测试核心的校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面程序、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
 
 ## 从第一项工作开始
+
+[桌面使用指南](docs/gui-daily.md)包含截图、快捷键、隔离试用和 Markdown 工作台操作。
 
 首次打开时，核对位置后点「创建本地工作区」。已有数据可选「打开已有工作区或备份」，也可以用 `mcbtodo-desktop --choose` 重新选择。以下操作适用于单根 SQLite 工作台。
 
@@ -92,4 +104,4 @@ cargo build --locked
 - [工作台](src/desk.rs)协调界面和客户端请求。[窗口布局](src/desk/ui/shell.rs)负责范围树和面板开关，[顶栏](src/desk/ui/chrome.rs)负责视图切换。[导航](src/desk/navigation.rs)记录选区和视图，[浏览记录](src/desk/travel.rs)负责位置恢复。[设置](src/desk/ui/settings.rs)管理窗口内的设置页。[会话](src/desk/ui/chat.rs)与[计划审阅](src/desk/ui/plans.rs)通过 `mcbtodo-client` 访问业务能力。
 - [启动页](src/setup.rs)处理工作区选择。[Markdown 工作区](src/markdown.rs)通过 `--markdown` 独立打开，使用自己的视图和快捷键。
 
-在桌面目录运行 `cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。需要联动后台服务复测时，回到主仓库运行 `cargo xtask smoke gui --gui-binary /absolute/path/to/mcbtodo-desktop`。
+提交前运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。

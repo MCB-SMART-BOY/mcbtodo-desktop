@@ -1,27 +1,95 @@
 name: Desktop
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   desktop:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prepare Rust and Linux dependencies
+      - name: Prepare native Rust and Linux dependencies
         run: |
+          test "$(uname -m)" = "$ARCH"
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           sudo apt-get update
-          sudo apt-get install --yes libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev libx11-dev
-      - name: Check the SDK consumer
+          sudo apt-get install --yes libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev \
+            libxcb1-dev libvulkan-dev libx11-dev desktop-file-utils xvfb xdotool fonts-noto-core \
+            fonts-noto-cjk libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Verify crates.io dependencies and test without a service
         run: |
-          cargo +stable fmt --check
-          cargo +stable tree --locked -e normal --depth 1
-          cargo +stable build --locked
-          cargo +stable test --locked
-          cargo +stable clippy --locked --all-targets -- -D warnings
+          scripts/check-sdk.sh > "$RUNNER_TEMP/sdk.json"
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Exercise a private X11 window with the matching released core
+        run: |
+          sdk=$(jq -er .sdk "$RUNNER_TEMP/sdk.json")
+          package="mcbtodo-linux-$ARCH.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v$sdk/$package" -o "$RUNNER_TEMP/$package"
+          (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/tests/core-$ARCH.sha256")
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$package" usr/bin/mcbtodo
+          MCB_RUNTIME_DIR="$RUNNER_TEMP/usr/bin" cargo test --locked --test gui -- --ignored --nocapture
+      - name: Build from tagged sources and verify the extracted package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          scripts/package.sh "$RUNNER_TEMP/dist"
+          test "$(jq -r .tag "$RUNNER_TEMP/dist/provenance-desktop-linux-$ARCH.json")" = "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: desktop-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: desktop
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify both builds and publish one desktop release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir builds
+          mkdir dist
+          for arch in x86_64 aarch64; do
+            (
+              cd "builds/desktop-$arch"
+              sha256sum -c ./*.sha256
+              test "$(jq -r .commit "provenance-desktop-linux-$arch.json")" = "$GITHUB_SHA"
+            )
+          done
+          source="mcbtodo-desktop-${GITHUB_REF_NAME#v}-source.tar.gz"
+          cmp "builds/desktop-x86_64/$source" "builds/desktop-aarch64/$source"
+          cp builds/desktop-x86_64/* dist/
+          cp builds/desktop-aarch64/*-linux-aarch64.* dist/
+          sdk=$(jq -er .sdk dist/provenance-desktop-linux-x86_64.json)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "mcbtodo-desktop $GITHUB_REF_NAME" \
+            --notes "Linux x86_64 / aarch64 · [mcbtodo-client $sdk](https://crates.io/crates/mcbtodo-client/$sdk) · [配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v$sdk) · [安装和启动](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/README.md)" dist/*

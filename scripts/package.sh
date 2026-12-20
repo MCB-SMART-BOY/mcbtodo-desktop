@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build only the sources in the exact desktop release tag, in an empty target.
+set -euo pipefail
+umask 022
+out=$(realpath -m "${1:?usage: scripts/package.sh NEW_OUTPUT_DIRECTORY}")
+test ! -e "$out"
+cd "$(dirname "$0")/.."
+commit=$(git rev-parse HEAD)
+test -z "$(git status --porcelain --untracked-files=all)"
+version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+tag="v$version"
+test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$commit"
+arch=$(uname -m)
+case "$arch" in x86_64|aarch64) ;; *) exit 1 ;; esac
+test "$(rustc -vV | sed -n 's/^host: //p')" = "$arch-unknown-linux-gnu"
+export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$commit")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+root="mcbtodo-desktop-$version"
+source="$root-source.tar.gz"
+archive="mcbtodo-desktop-linux-$arch.tar.gz"
+record="provenance-desktop-linux-$arch.json"
+mkdir "$work/dist"
+git archive --format=tar --prefix="$root/" "$commit" | gzip -n > "$work/dist/$source"
+tar -C "$work" -xzf "$work/dist/$source"
+(
+  cd "$work/$root"
+  contract=$(scripts/check-sdk.sh)
+  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET
+  export CARGO_TARGET_DIR="$work/target"
+  cargo build --locked --release --bin mcbtodo-desktop --message-format=json-render-diagnostics > "$work/messages"
+  binary="$CARGO_TARGET_DIR/release/mcbtodo-desktop"
+  jq -se --arg bin "$binary" 'any(.[]; .reason=="compiler-artifact" and .target.name=="mcbtodo-desktop" and
+      .executable==$bin and .profile.opt_level=="3" and .profile.test==false and .fresh==false)' "$work/messages"
+  test "$("$binary" --version)" = "mcbtodo-desktop $version"
+  usr="$work/stage/usr"
+  install -Dm755 "$binary" "$usr/bin/mcbtodo-desktop"
+  desktop-file-validate distro/mcbtodo.desktop
+  install -Dm644 distro/mcbtodo.desktop "$usr/share/applications/mcbtodo.desktop"
+  install -Dm644 README.md "$usr/share/doc/mcbtodo-desktop/README.md"
+  jq '{mcbtodo: ("=" + .sdk), workspace_ipc}' <<< "$contract" > "$usr/share/doc/mcbtodo-desktop/requires.json"
+  install -Dm644 LICENSE "$usr/share/licenses/mcbtodo-desktop/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.md "$usr/share/licenses/mcbtodo-desktop/third-party-notices.md"
+  cd "$work/dist"
+  tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner -C "$work/stage" -cf - usr | gzip -n > "$archive"
+  mkdir "$work/test"
+  tar -C "$work/test" -xzf "$archive"
+  diff -r "$usr" "$work/test/usr"
+  "$work/test/usr/bin/mcbtodo-desktop" --help >/dev/null
+  digest() { sha256sum "$1" | cut -d' ' -f1; }
+  jq -n --arg commit "$commit" --arg tag "$tag" --arg arch "$arch" --argjson contract "$contract" \
+    --arg archive "$archive" --arg source "$source" --arg binary "$(digest "$binary")" \
+    --arg src "$(digest "$source")" --arg asset "$(digest "$archive")" \
+    '{repository:"MCB-SMART-BOY/mcbtodo-desktop",commit:$commit,tag:$tag,platform:("linux-"+$arch),
+      profile:"release",sdk:$contract.sdk,workspace_ipc:$contract.workspace_ipc,
+      binary_sha256:{"mcbtodo-desktop":$binary},asset_sha256:{($source):$src,($archive):$asset}}' > "$record"
+  for name in "$archive" "$source" "$record"; do sha256sum "$name" > "$name.sha256"; done
+  sha256sum -c ./*.sha256
+)
+test "$(git rev-parse HEAD)" = "$commit"
+test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$commit"
+test -z "$(git status --porcelain --untracked-files=all)"
+mkdir "$out"
+cp "$work/dist/"* "$out/"
