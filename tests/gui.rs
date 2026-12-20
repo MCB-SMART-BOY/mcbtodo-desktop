@@ -99,8 +99,14 @@ impl Desktop {
     }
 
     fn open(&self, args: &[&str]) -> Result<Process> {
+        let binary = env::var("MCB_TEST_DESKTOP_BINARY")
+            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_mcbtodo-desktop").to_owned());
+        ensure!(
+            Path::new(&binary).is_absolute(),
+            "use an absolute desktop binary path"
+        );
         Ok(Process(
-            isolated(self.paths.home_dir(), env!("CARGO_BIN_EXE_mcbtodo-desktop"))
+            isolated(self.paths.home_dir(), &binary)
                 .env("MCB_RUNTIME_DIR", &self.runtime)
                 .env("DISPLAY", &self.display)
                 .env("XDG_SESSION_TYPE", "x11")

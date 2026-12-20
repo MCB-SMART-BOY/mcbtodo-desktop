@@ -56,6 +56,11 @@ jobs:
         run: |
           scripts/package.sh "$RUNNER_TEMP/dist"
           test "$(jq -r .tag "$RUNNER_TEMP/dist/provenance-desktop-linux-$ARCH.json")" = "$GITHUB_REF_NAME"
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -C "$RUNNER_TEMP/extracted" -xzf "$RUNNER_TEMP/dist/mcbtodo-desktop-linux-$ARCH.tar.gz"
+          MCB_RUNTIME_DIR="$RUNNER_TEMP/usr/bin" \
+            MCB_TEST_DESKTOP_BINARY="$RUNNER_TEMP/extracted/usr/bin/mcbtodo-desktop" \
+            cargo test --locked --test gui -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
