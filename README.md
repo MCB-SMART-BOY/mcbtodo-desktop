@@ -10,12 +10,12 @@ Linux 桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和
 
 ### 通过包管理器安装
 
-桌面版本 0.7.1 对应核心 0.7.2。桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。两者分别计版本。DEB、RPM 精确依赖 `mcbtodo = 0.7.2-1`。选取同一架构的[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面发行页的对应包，先核对各自的 SHA-256。核心 0.7.2 的独立系统包由核心仓库的打包工作流从正式发行归档生成。
+桌面版本 0.8.0 对应核心 0.7.2。桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。两者分别计版本。DEB、RPM 精确依赖 `mcbtodo = 0.7.2-1`。选取同一架构的[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面发行页的对应包，先核对各自的 SHA-256。核心 0.7.2 的独立系统包由核心仓库的打包工作流从正式发行归档生成。
 
 | 操作 | Debian / Ubuntu | Fedora |
 | --- | --- | --- |
 | 只安装核心 | `sudo apt install ./mcbtodo_0.7.2-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.7.2-1.x86_64.rpm` |
-| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.7.1-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.7.1-1.x86_64.rpm` |
+| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.8.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.8.0-1.x86_64.rpm` |
 | 只卸载桌面 | `sudo apt remove mcbtodo-desktop` | `sudo dnf remove mcbtodo-desktop` |
 
 AArch64 的包名分别用 `arm64` 和 `aarch64`。仅升级桌面时，用新文件名执行安装命令即可。若新版要求更换核心，把匹配的一对包交给包管理器同时升级。请核对事务清单。卸载核心前先退出桌面，移除桌面包并停止正在使用的用户服务。卸载不会删除用户目录下的工作区。Arch 源码与预编译配方分别在 [aur](distro/aur/PKGBUILD.in) 和 [aur-bin](distro/aur-bin/PKGBUILD.in)，只依赖要求版本的核心。
@@ -76,7 +76,7 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 
 [图形回归](tests/gui.rs)包括首次使用、分开安装、跨窗口同步、拖放、手账、表单、会话、审批、断线恢复、撤销和 Markdown 工作台。CI 在每个 PR 和主分支执行全部 14 个确定性场景，标签构建再对解包后的桌面重复执行。设置 `MCB_TEST_DESKTOP_BINARY` 为某份桌面程序的绝对路径可指定测试对象。另有两项按需检查。用 `cargo test --locked --test gui -- --ignored --exact native_models --nocapture` 在安装了 Codex 和 OpenCode 的机器上测试真实程序与本地模型应答。把 `native_models` 换成 `measure_frames` 可测量窗口响应。用 `MCB_FRAME_SAMPLES` 指定采样次数，设置 `MCB_COMPARE_DIR` 指向包含另一对核心和桌面程序的目录，可交替采样。
 
-桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
+桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.0 可以锁定 SDK 0.8.1。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。要在本机复现打包，在干净的对应标签检出中执行 `scripts/package.sh /tmp/desktop-dist`，输出目录须尚不存在。
 
 在 Arch 上下载同一桌面发行的两架构归档、源码、来源记录和校验文件，执行 `scripts/aur.sh /tmp/desktop-dist /tmp/desktop-recipes` 可生成独立配方和 `.SRCINFO`。升级回归在临时包数据库里运行 `unshare --user --map-root-user scripts/test-upgrade.sh CORE_DIR DESKTOP_DIR NEXT_DESKTOP_BINARY`，前两项目录各放当前架构的 DEB 和 RPM，最后一项是保持核心要求不变的更高版本桌面程序。测试检查依赖拒绝、文件归属、升级、卸载、重装和工作区数据。
 

@@ -1,6 +1,6 @@
 # 在桌面上安排和完成工作
 
-本页适用于 Linux 的 `mcbtodo-desktop` 0.7.1。首次安装请参阅[下载与安装](../README.md#下载与安装)。已有 0.3.0 或 0.3.1 单根请先[转换到新目录](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/migration.md#升级旧-sqlite-工作区)。
+本页适用于 Linux 的 `mcbtodo-desktop` 0.8.0。首次安装请参阅[下载与安装](../README.md#下载与安装)。已有 0.3.0 或 0.3.1 单根请先[转换到新目录](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/migration.md#升级旧-sqlite-工作区)。
 
 ## 工作台实拍
 

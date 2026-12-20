@@ -51,6 +51,16 @@ fn version_and_help_are_available_offline() -> Result<()> {
 
 #[test]
 fn build_info_reports_the_linked_sdk_without_starting_the_desktop() -> Result<()> {
+    assert_eq!(
+        mcbtodo_client::SDK_VERSION
+            .split('.')
+            .take(2)
+            .collect::<Vec<_>>(),
+        [
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR")
+        ]
+    );
     let output = run(&["--build-info"])?;
     assert!(output.status.success());
     assert_eq!(

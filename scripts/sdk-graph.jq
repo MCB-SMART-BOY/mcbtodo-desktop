@@ -16,6 +16,8 @@ require(all(.packages[] | select(.id != $root);
 require(($clients | length) == 1 and ($direct | length) == 1 and $direct[0].name == "mcbtodo-client";
         "desktop must use only the client SDK") |
 $clients[0] as $sdk |
+require(($app.version | split(".")[:2]) == ($sdk.version | split(".")[:2]);
+        "Desktop and SDK must share major and minor versions") |
 require($direct[0].req == ("=" + $sdk.version) and $direct[0].kind == null and
         $direct[0].uses_default_features == false;
         "pin the SDK exactly without defaults") |

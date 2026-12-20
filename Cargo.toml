@@ -4,7 +4,7 @@
 [package]
 name = "mcbtodo-desktop"
 description = "Linux desktop for mcbtodo workspaces using the mcbtodo-client SDK"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 repository = "https://github.com/MCB-SMART-BOY/mcbtodo-desktop"

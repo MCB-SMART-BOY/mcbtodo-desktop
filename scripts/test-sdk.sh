@@ -16,6 +16,13 @@ reject() {
     exit 1
   fi
 }
+# A patch release of either component can ship without the other.
+app='(.packages[] | select(.name == "mcbtodo-desktop") | .version)'
+jq -ce "$app |= (split(\".\") | .[2] |= (tonumber + 1 | tostring) | join(\".\"))" "$work/graph" |
+  jq -e -f scripts/sdk-graph.jq >/dev/null
+for part in 0 1; do
+  reject "$app |= (split(\".\") | .[$part] |= (tonumber + 1 | tostring) | join(\".\"))" 'share major and minor'
+done
 for invalid in 999 -3.5; do
   reject "(.packages[] | select(.name == \"mcbtodo-desktop\") | .metadata.mcbtodo[\"workspace-ipc\"]) = $invalid" 'workspace IPC'
 done
