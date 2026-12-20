@@ -1,3 +1,6 @@
+# Never inherit dependencies or build profiles from an enclosing Cargo workspace.
+[workspace]
+
 [package]
 name = "mcbtodo-desktop"
 description = "Linux desktop for mcbtodo workspaces using the mcbtodo-client SDK"
