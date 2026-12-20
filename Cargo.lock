@@ -4163,9 +4163,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17849bb87099a283f753a7d1cb1f86578e913c688944c7299d48b5cd6606c8b7"
+checksum = "7a44be65f8e7b79daf2b414443228819939bf5bef483bcd5aa34c6887a2ab9d8"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4201,9 +4201,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-domain"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6db5b217352b4e5644f9255657732e6845ae72d7b8d40f688138f1e40d7707c"
+checksum = "1b32bb94fe66c15007891484fcf6c5397512554a756eaa6f15c15e8e50dae632"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4215,9 +4215,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-platform"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb62a9ee2c5165264a564275f16246c96d75fb7bb1171a0e12f43f507d51b9ac"
+checksum = "bf27535993eb8620eca165258c42cd6066c9e6a6ac6294de2b92af92556de2ff"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4232,9 +4232,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-ports"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf154dd732b82b4afe3e09b1c76f4b56a69ebf867b7895b640ee68fcb0b5ccc1"
+checksum = "5ec6bba84153292b07b8916c8560303fa6e8edca98c07a3c82eb89e583b96281"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4249,9 +4249,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-protocol"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32d0a430ba10cea0eac111e0f47c2490c8bbd5576304de9a2ea533596f0f29d9"
+checksum = "d269d86a4c00055bab22f4ff7ef1a0bd9a09e65020e080a0322f01af92dbe9d8"
 dependencies = [
  "chrono",
  "hex",
@@ -4269,9 +4269,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-workflow"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa52d06959dbd77602dd00573ecdb6f2e31571040ba1b8223dbddba8c3ddecd6"
+checksum = "bc693f84d13433e3c06a49fe8864aa4d8ac5fa092fa312aabaec6af45e2e490a"
 dependencies = [
  "chrono",
  "chrono-tz",
