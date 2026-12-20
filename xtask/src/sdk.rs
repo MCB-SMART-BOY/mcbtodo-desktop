@@ -105,15 +105,17 @@ fn validate(graph: Metadata) -> Result<Expected> {
         "expected crates.io packages only"
     );
     let mut clients = external.clone().filter(|p| p.name == "mcbtodo-client");
-    let mut direct = app
+    let direct: Vec<_> = app
         .dependencies
         .iter()
-        .filter(|d| d.name.starts_with("mcbtodo"));
+        .filter(|d| d.name.starts_with("mcbtodo"))
+        .collect();
     let message = "desktop must use only the client SDK";
     let sdk = clients.next().context(message)?;
-    let dep = direct.next().context(message)?;
     ensure!(
-        clients.next().is_none() && direct.next().is_none() && dep.name == sdk.name,
+        clients.next().is_none()
+            && !direct.is_empty()
+            && direct.iter().all(|dep| dep.name == sdk.name),
         "{message}"
     );
     let desktop = Version::parse(&app.version)?;
@@ -123,7 +125,11 @@ fn validate(graph: Metadata) -> Result<Expected> {
         "Desktop and SDK must share major and minor versions"
     );
     ensure!(
-        dep.req == format!("={}", sdk.version) && dep.kind.is_none() && !dep.uses_default_features,
+        direct
+            .iter()
+            .all(|dep| dep.req == format!("={}", sdk.version)
+                && dep.kind.is_none()
+                && !dep.uses_default_features),
         "pin the SDK exactly without defaults"
     );
     // Only resolved features account for feature unification through other dependencies.

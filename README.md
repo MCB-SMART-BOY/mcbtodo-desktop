@@ -1,21 +1,39 @@
 # mcbtodo-desktop
 
-Linux 桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和 CI。桌面只直接依赖一个业务包 `mcbtodo-client`，通过它访问工作区、刷新视图、管理会话和提交操作。保留日程、工作项、关系图、画布、手账、计划、权限、Agent 和 Markdown 工作台。
+`mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和 CI。桌面只直接依赖一个业务包 `mcbtodo-client`。Linux 版通过 SDK 连接工作区服务。macOS 和 Windows 版通过独立的配套核心在本地操作 Markdown 工作区。Linux 版保留日程、工作项、关系图、画布、手账、计划、权限、Agent 和 Markdown 工作台。
 
 按钮、快捷键、拖放排期和计划审阅通过 SDK 的类型化操作执行。输入框仍接受原有斜杠命令。界面状态由各窗口独立维护，设备偏好按读取时的内容保存，遇到其他窗口先行修改时请重新读取再决定。助手在等待工具确认时仍可取消，结束本轮后可以切换对话或范围。
 
 ## 下载与安装
 
-在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。当前源码使用 [mcbtodo-client 0.8.1](https://crates.io/crates/mcbtodo-client/0.8.1)，对接[核心 0.7.2](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.2) 和 IPC v3。
+[Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)提供六种原生构建。桌面和核心分开发行。Desktop 0.8.1 要求 [mcbtodo 0.7.3](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.3)，请为两者选择相同的系统和架构，下载后核对同名 `.sha256`。
+
+| 平台 | ARM64 | x86_64 |
+| --- | --- | --- |
+| Linux | `mcbtodo-desktop-linux-aarch64.tar.gz` | `mcbtodo-desktop-linux-x86_64.tar.gz` |
+| macOS | `mcbtodo-desktop-macos-aarch64.tar.gz` | `mcbtodo-desktop-macos-x86_64.tar.gz` |
+| Windows | `mcbtodo-desktop-windows-aarch64.zip` | `mcbtodo-desktop-windows-x86_64.zip` |
+
+### macOS 和 Windows 离线工作台
+
+1. 下载桌面及核心的 `mcbtodo-cli-<平台>-<架构>` 归档并分别解压。macOS 使用 `.tar.gz`，Windows 使用 `.zip`。
+2. 将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁边，或将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁边。也可以把 `MCB_RUNTIME_DIR` 设为核心所在目录的绝对路径。
+3. 打开桌面程序并选择已有的 Markdown 工作区。首次试用可选择核心包里的 `example` 目录。支持查看日程、大纲与诊断，新增、完成及重开原生任务。用 Cmd 或 Ctrl 加数字 1 至 4 切换页面。
+
+离线版不使用 Linux 后台服务，不打开 SQLite 工作区或备份，也不提供后台自动化和在线会话。macOS 应用采用临时签名，未经 Apple 公证。Windows 可执行文件未使用发布者证书签名。系统可能显示安全提示。下文的服务、会话、SQLite 工作台和高级操作说明适用于 Linux。
+
+### Linux 完整工作台
+
+在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。当前源码使用 [mcbtodo-client 0.8.2](https://crates.io/crates/mcbtodo-client/0.8.2)，对接[核心 0.7.3](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.3) 和 IPC v3。
 
 ### 通过包管理器安装
 
-桌面版本 0.8.0 对应核心 0.7.2。桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。两者分别计版本。DEB、RPM 精确依赖 `mcbtodo = 0.7.2-1`。选取同一架构的[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面发行页的对应包，先核对各自的 SHA-256。核心 0.7.2 的独立系统包由核心仓库的打包工作流从正式发行归档生成。
+桌面版本 0.8.1 对应核心 0.7.3。桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。两者分别计版本。DEB、RPM 精确依赖 `mcbtodo = 0.7.3-1`。选取同一架构的[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面发行页的对应包，先核对各自的 SHA-256。核心 0.7.3 的独立系统包由核心仓库的打包工作流从正式发行归档生成。
 
 | 操作 | Debian / Ubuntu | Fedora |
 | --- | --- | --- |
-| 只安装核心 | `sudo apt install ./mcbtodo_0.7.2-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.7.2-1.x86_64.rpm` |
-| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.8.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.8.0-1.x86_64.rpm` |
+| 只安装核心 | `sudo apt install ./mcbtodo_0.7.3-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.7.3-1.x86_64.rpm` |
+| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.8.1-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.8.1-1.x86_64.rpm` |
 | 只卸载桌面 | `sudo apt remove mcbtodo-desktop` | `sudo dnf remove mcbtodo-desktop` |
 
 AArch64 的包名分别用 `arm64` 和 `aarch64`。仅升级桌面时，用新文件名执行安装命令即可。若新版要求更换核心，把匹配的一对包交给包管理器同时升级。请核对事务清单。卸载核心前先退出桌面，移除桌面包并停止正在使用的用户服务。卸载不会删除用户目录下的工作区。Arch 源码与预编译配方分别在 [aur](distro/aur/PKGBUILD.in) 和 [aur-bin](distro/aur-bin/PKGBUILD.in)，只依赖要求版本的核心。
@@ -34,7 +52,7 @@ done
 
 ## 独立构建与启动
 
-在本目录使用 stable Rust 1.100 或更新版本、C 编译工具链及 Linux 桌面开发库。Ubuntu 的依赖列表见[桌面 CI](.github/workflows/ci.yml)。运行需要可用的图形会话、Vulkan 驱动和中文字体，推荐 Noto Sans CJK SC。
+在本目录使用 stable Rust 1.100 或更新版本和对应系统的本地编译工具链。macOS 需要 Xcode，Windows 需要 MSVC 和 Windows SDK。两者使用 `cargo build --release --locked` 构建离线版，运行 `cargo xtask portable target/dist` 可打包并验证。Linux 默认构建完整工作台，使用 `cargo run --locked --features offline-desktop` 可单独测试离线版。Linux 需要桌面开发库。Ubuntu 的依赖列表见[桌面 CI](.github/workflows/ci.yml)。运行需要可用的图形会话、Vulkan 驱动和中文字体，推荐 Noto Sans CJK SC。
 
 ```sh
 git clone https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
@@ -63,7 +81,7 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 
 显示「已保存，视图待更新」时只需恢复连接，程序会重新读取。显示「正在核对」时保留原请求 ID，窗口会查找该请求的回执。关闭后用原身份、原会话和原范围重新打开可以继续核对。查不到回执时，先检查工作区中的实际结果，再决定是否手动停止核对。停止核对不会取消原请求。
 
-SDK 0.8.1 的待核对记录包含操作来源。切换版本前请用原客户端核对所有未决请求。新版会拒绝旧格式的非空记录并阻止后续提交，不会删除或重放记录。计划与授权变更要重新读取对应的计划详情或权限列表。
+SDK 0.8.2 的待核对记录包含操作来源。切换版本前请用原客户端核对所有未决请求。新版会拒绝旧格式的非空记录并阻止后续提交，不会删除或重放记录。计划与授权变更要重新读取对应的计划详情或权限列表。
 
 ## 集成测试与发行
 
@@ -80,7 +98,7 @@ cargo xtask gui
 
 [图形回归](tests/gui.rs)包括首次使用、分开安装、跨窗口同步、拖放、手账、表单、会话、审批、断线恢复、撤销和 Markdown 工作台。CI 在每个 PR 和主分支执行全部 14 个确定性场景，标签构建再对解包后的桌面重复执行。直接运行 `cargo test --locked --test gui` 的忽略用例时，可用 `MCB_RUNTIME_DIR` 指向已安装核心的目录，设置 `MCB_TEST_DESKTOP_BINARY` 指向桌面程序的绝对路径。另有两项按需检查。用 `cargo test --locked --test gui -- --ignored --exact native_models --nocapture` 在安装了 Codex 和 OpenCode 的机器上测试真实程序与本地模型应答。把 `native_models` 换成 `measure_frames` 可测量窗口响应。用 `MCB_FRAME_SAMPLES` 指定采样次数，设置 `MCB_COMPARE_DIR` 指向包含另一对核心和桌面程序的目录，可交替采样。
 
-桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.0 可以锁定 SDK 0.8.1。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。
+桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.1 可以锁定 SDK 0.8.2。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在三个系统的两个原生架构上验证、从标签源码重新构建，核对源码归档一致性后发布桌面归档、DEB、RPM、源码、来源记录和 SHA-256 文件。
 
 在干净的对应标签检出中执行 `cargo xtask package /tmp/desktop-dist` 复现本机架构打包。输出目录须尚不存在。[发行指南](docs/xtask.md)列出系统打包工具、双架构合并校验和隔离升级步骤。[Arch 配方说明](distro/aur/README.md)介绍如何生成源码包与预编译包。
 

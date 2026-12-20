@@ -17,15 +17,16 @@
 | `aur-test.sh` | `cargo xtask aur-test target/debug/mcbtodo-desktop` | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
 | `aur-upgrade.sh` | `cargo xtask aur-upgrade OLD_CORE CORE DESKTOP NEXT_DESKTOP` | 用四个本地包验证临时 pacman 根目录内的真实事务 |
 | CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` | 校验核心摘要和版本，在独立显示器运行 14 个确定性场景 |
-| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF 架构、核心和协议，合并两套产物 |
+| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O、PE 架构、核心和协议，合并六套产物 |
 
 ## 原生发行
 
 在 Linux x86_64 或 aarch64 使用原生 GNU 工具链。除[编译依赖](../README.md#独立构建与启动)外，准备 Git、desktop-file-utils、dpkg-dev、binutils、rpm、rpm2cpio 和 cpio。打包前要求工作区干净，HEAD 与桌面版本对应的 `v<版本>` 标签一致。打包使用独立的编译目录，归档仅含桌面程序、启动项、图标、运行要求、文档及许可证。
 
 1. 在两台原生构建机上分别运行 `cargo xtask package NEW_OUT`，将输出分别放在 `BUILDS/desktop-x86_64`、`BUILDS/desktop-aarch64`。
-2. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。默认只在本地合并验证。只有原仓库推送对应标签的 CI 显式传入 `--publish` 才调用 GitHub CLI 发布。
-3. [生成 Arch 配方](../distro/aur/README.md)只需源码、桌面归档、来源记录及对应摘要。生成器读取 ELF 头检查外来架构，不执行另一架构的程序。
+2. 在 macOS 和 Windows 的 ARM64、x86_64 四台原生运行器上，分别用 `cargo build --locked --release --bin mcbtodo-desktop` 和 `cargo xtask portable target/dist` 生成桌面归档、来源记录与摘要。命令从核心发行页下载已固定校验值的 CLI，在隔离目录中测试解压后桌面的日程、大纲与诊断。将输出放入 `BUILDS/desktop-<macos 或 windows>-<aarch64 或 x86_64>`。
+3. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。默认只在本地合并验证。只有原仓库推送对应标签的 CI 显式传入 `--publish` 才调用 GitHub CLI 发布。
+4. [生成 Arch 配方](../distro/aur/README.md)只需源码、桌面归档、来源记录及对应摘要。生成器读取 ELF 头检查外来架构，不执行另一架构的程序。
 
 DEB 和 RPM 升级回归需要允许用户命名空间的 Linux 和 util-linux。用普通账户运行以下命令，工具会用 `unshare` 单独为升级测试映射用户身份。前两个目录各放一对当前架构的 DEB 和 RPM，最后一项是核心要求不变的更高版本桌面可执行文件。只使用可信的本地包。测试在临时根目录和私有包数据库中检查依赖拒绝、文件归属、升级、卸载、重装和示例工作区数据。
 

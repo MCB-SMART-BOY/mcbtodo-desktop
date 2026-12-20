@@ -1,4 +1,5 @@
-//! Desktop workspace window for mcbtodo (Linux-first GPUI front end).
+//! Desktop workspace window for mcbtodo.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -6,9 +7,12 @@ use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use chrono_tz::Tz;
 use clap::Parser;
+#[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 use mcbtodo_client::desk::{Desk, is_workspace, location};
+#[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 use mcbtodo_client::model::WorkspacePaths;
 
+#[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 #[derive(Parser)]
 #[command(
     version,
@@ -63,17 +67,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(all(target_os = "linux", not(feature = "offline-desktop")))]
 fn run(cli: Cli) -> Result<()> {
     if cli.build_info {
-        println!(
-            "{}",
-            serde_json::json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "sdk": mcbtodo_client::SDK_VERSION,
-                "core": mcbtodo_client::CORE_VERSION,
-                "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
-            })
-        );
+        print_build_info();
         return Ok(());
     }
     let paths = WorkspacePaths::discover().context("resolving workspace paths")?;
@@ -136,4 +133,63 @@ fn run(cli: Cli) -> Result<()> {
         config.tui_theme,
         opening,
     )
+}
+
+fn print_build_info() {
+    println!(
+        "{}",
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "sdk": mcbtodo_client::SDK_VERSION,
+            "core": mcbtodo_client::CORE_VERSION,
+            "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
+        })
+    );
+}
+
+#[cfg(any(not(target_os = "linux"), feature = "offline-desktop"))]
+mod portable;
+
+#[cfg(any(not(target_os = "linux"), feature = "offline-desktop"))]
+#[derive(Parser)]
+#[command(version, about = "Offline Markdown workbench for mcbtodo")]
+struct Cli {
+    /// Print linked SDK and required core versions and exit.
+    #[arg(long, exclusive = true)]
+    build_info: bool,
+    /// Open a Markdown Vault. Without a path, choose a folder in the window.
+    #[arg(long)]
+    vault: Option<PathBuf>,
+    /// Calendar date in the selected timezone (YYYY-MM-DD).
+    #[arg(long)]
+    date: Option<NaiveDate>,
+    /// IANA timezone. Uses the local zone when available.
+    #[arg(long)]
+    timezone: Option<Tz>,
+    /// Print one offline view without opening a window.
+    #[arg(long, value_enum, requires = "vault")]
+    inspect: Option<portable::View>,
+}
+
+#[cfg(any(not(target_os = "linux"), feature = "offline-desktop"))]
+fn run(cli: Cli) -> Result<()> {
+    if cli.build_info {
+        print_build_info();
+        return Ok(());
+    }
+    let zone = cli
+        .timezone
+        .or_else(|| iana_time_zone::get_timezone().ok()?.parse().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let date = cli
+        .date
+        .unwrap_or_else(|| chrono::Utc::now().with_timezone(&zone).date_naive());
+    if let Some(view) = cli.inspect {
+        let path = cli.vault.context("--inspect requires --vault")?;
+        for line in portable::query(&path, date, zone.name(), view)? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    portable::ui::run(cli.vault, date, zone.name().to_owned())
 }
