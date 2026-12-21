@@ -383,9 +383,15 @@ fn visible_windows(ws: &Workspace, display: &str, pid: u32) -> Result<Vec<String
             .args(["search", "--onlyvisible", "--pid", &pid.to_string()])
             .output()
     };
+    use std::os::unix::process::ExitStatusExt as _;
     let mut out = search()?;
     for _ in 0..3 {
-        if out.status.code() != Some(1) || !window_disappeared(&out.stderr) {
+        // Some xdotool builds crash on the same stale PID property.
+        // Only retry the read-only helper with that exact diagnostic.
+        // Keep the application's exit status independent of this probe.
+        let stale = (out.status.code() == Some(1) && window_disappeared(&out.stderr))
+            || (out.status.signal() == Some(11) && out.stderr == b"XGetWindowProperty failed!\n");
+        if !stale {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -413,6 +419,7 @@ pub(crate) fn measure(dir: &Path, desktop: &Path) -> Result<(Duration, Duration)
     let b = ws.cli(&["add", "Check", "--after", a.trim(), "--ids"])?;
     let win = Window::open(&ws, desktop, &["--timezone", "UTC"])?;
     win.title("工作台")?;
+    win.key("F8")?;
     win.key("x")?;
     let before = win.frame()?;
     let start = Instant::now();
@@ -449,7 +456,7 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.xdo(&["key", "g"])?;
     win.key("r")?;
     win.key("ctrl+o")?;
-    win.key("F5")?;
+    win.key("F6")?;
     win.key("ctrl+l")?;
     win.paste("/to")?;
     win.key("Tab")?;
@@ -527,8 +534,24 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     if ws.paths.socket_path().try_exists()? {
         fs::remove_file(ws.paths.socket_path())?;
     }
+    // A listening socket does not mean the chat accepted the new service.
+    // Observe both sides of reconnect, then verify the composer contents.
+    win.title("会话 · 重连中")?;
     let _restarted = ws.start()?;
-    send("/review")?;
+    win.xdo(&["key", "F5"])?;
+    win.title("会话 · 已提交")?;
+    win.xdo(&[
+        "key", "--delay", "40", "ctrl+a", "slash", "r", "e", "v", "i", "e", "w", "ctrl+a", "ctrl+c",
+    ])?;
+    poll("review command after reconnect", || {
+        let out = win
+            .tool("/usr/bin/xclip")
+            .args(["-out", "-selection", "clipboard"])
+            .output()?;
+        Ok(out.status.success() && out.stdout == b"/review")
+    })?;
+    win.xdo(&["key", "Right"])?;
+    win.key("Return")?;
     win.title("会话 · 待撤回")?;
     send("/confirm")?;
     win.title("会话 · 已撤回")?;

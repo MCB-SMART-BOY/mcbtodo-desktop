@@ -6,7 +6,6 @@ mod package;
 mod portable;
 #[cfg(target_os = "linux")]
 mod release;
-#[cfg(target_os = "linux")]
 mod sdk;
 #[cfg(target_os = "linux")]
 mod system;

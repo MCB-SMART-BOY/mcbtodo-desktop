@@ -382,7 +382,9 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
 
 Windows 将 `mcbtodo.exe` 放在桌面程序旁，macOS 将 `mcbtodo` 放在 .app 旁。也可以将 `MCB_RUNTIME_DIR` 设为核心所在目录。用 `mcbtodo --build-info` 查看核心契约。外部接口和协议不变时，核心可独立升级。
 
-三个系统共用 GPUI 桌面和 SQLite 工作区。macOS 和 Windows 使用私有子进程。常驻服务、原生 Agent、Markdown 服务和桌面升级恢复仍限 Linux。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。"#,
+三个系统共用 GPUI 桌面和 SQLite 工作区，默认支持收件整理、工作指派、实际执行记录和复核。同窗切换账号、常驻服务、原生与后台 Agent、Markdown 服务和桌面升级恢复限 Linux。
+
+macOS 和 Windows 使用私有子进程。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。"#,
             ipc = info.workspace_ipc,
             sdk = info.sdk
         );
@@ -414,9 +416,9 @@ mod tests {
         let binary = work.path().join(NAME);
         fs::write(&binary, "test")?;
         let info = BuildInfo {
-            version: "0.8.0".into(),
-            sdk: "0.8.1".into(),
-            workspace_ipc: 4,
+            version: "0.10.0".into(),
+            sdk: "0.10.0".into(),
+            workspace_ipc: 5,
         };
         for cpu in ARCHES {
             let dir = work.path().join(format!("desktop-{cpu}"));
@@ -435,14 +437,14 @@ mod tests {
         let input = fixture.path();
         let out = input.join("out");
         new_output(&out, |dst| {
-            let files = collect(input, dst, "0.8.0")?;
+            let files = collect(input, dst, "0.10.0")?;
             assert_eq!(files.len(), 18);
             for cpu in ARCHES {
                 let record: serde_json::Value =
                     serde_json::from_reader(File::open(dst.join(record(cpu)))?)?;
-                assert_eq!(record["version"], "0.8.0");
-                assert_eq!(record["sdk"], "0.8.1");
-                assert_eq!(record["workspace_ipc"], 4);
+                assert_eq!(record["version"], "0.10.0");
+                assert_eq!(record["sdk"], "0.10.0");
+                assert_eq!(record["workspace_ipc"], 5);
                 assert!(record.get("core").is_none());
             }
             Ok(())
@@ -471,7 +473,7 @@ mod tests {
         let fixture = builds()?;
         let input = fixture.path();
         let out = input.join("out");
-        let check = || new_output(&out, |dst| collect(input, dst, "0.8.0").map(drop));
+        let check = || new_output(&out, |dst| collect(input, dst, "0.10.0").map(drop));
         let dir = input.join("desktop-aarch64");
         let extra = dir.join("mcbtodo");
         fs::write(&extra, "core must ship separately")?;
@@ -491,11 +493,11 @@ mod tests {
         let fixture = builds()?;
         let input = fixture.path();
         let dir = input.join("desktop-aarch64");
-        let source = source_name("0.8.0");
+        let source = source_name("0.10.0");
         fs::write(dir.join(&source), "different source")?;
         save_digest(&dir, &source)?;
         let out = tempfile::tempdir()?;
-        let error = collect(input, out.path(), "0.8.0").unwrap_err();
+        let error = collect(input, out.path(), "0.10.0").unwrap_err();
         assert!(error.to_string().contains("disagree"));
         Ok(())
     }

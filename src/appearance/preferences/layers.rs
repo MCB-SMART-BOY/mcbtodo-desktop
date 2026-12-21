@@ -49,12 +49,36 @@ impl OptionKey {
     }
 }
 
+/// Minutes on the Vault's local wall clock. 24:00 is an exclusive end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Hours {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Default for Hours {
+    fn default() -> Self {
+        Self {
+            start: 7 * 60,
+            end: 23 * 60,
+        }
+    }
+}
+
+impl Hours {
+    pub fn valid(self) -> bool {
+        self.start < self.end && self.end <= 24 * 60
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Overrides {
     ctrl_enter: Option<bool>,
     expand_tools: Option<bool>,
     show_context: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_hours: Option<Hours>,
 }
 
 impl Overrides {
@@ -143,12 +167,16 @@ impl Layer {
         #[cfg(windows)]
         let paths = &preference_paths(paths)?;
         let raw = preference.read(paths)?;
-        let patch = raw
+        let patch: Overrides = raw
             .as_deref()
             .map(serde_json::from_str)
             .transpose()
-            .with_context(|| format!("{label}的会话设置无法读取"))?
+            .with_context(|| format!("{label}的偏好设置无法读取"))?
             .unwrap_or_default();
+        ensure!(
+            patch.schedule_hours.is_none_or(Hours::valid),
+            "{label}的排期范围无效"
+        );
         Ok(Self {
             level,
             preference,
@@ -160,6 +188,9 @@ impl Layer {
     fn write(&mut self, paths: &WorkspacePaths, key: OptionKey, value: Option<bool>) -> Result<()> {
         let mut patch = self.patch;
         *patch.field(key) = value;
+        self.store(paths, patch)
+    }
+    fn store(&mut self, paths: &WorkspacePaths, patch: Overrides) -> Result<()> {
         if patch == self.patch {
             return Ok(());
         }
@@ -184,6 +215,37 @@ pub(crate) struct ChatPreferences {
 }
 
 impl ChatPreferences {
+    // Scheduling is shared across this user's views of the same Vault.
+    // Switching conversations must never change the hours.
+    pub fn hours(&self) -> Hours {
+        self.layers
+            .iter()
+            .find(|l| l.level == Level::Vault)
+            .and_then(|l| l.patch.schedule_hours)
+            .unwrap_or_default()
+    }
+    pub fn set_hours(&mut self, desk: &Desk, hours: Hours) -> Result<()> {
+        ensure!(hours.valid(), "结束时间应晚于开始时间");
+        ensure!(
+            self.key == Some(Identity::from_desk(desk)),
+            "工作区已切换，请重试"
+        );
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|l| l.level == Level::Vault)
+            .context("无法载入工作区偏好，请重新打开设置")?;
+        let patch = Overrides {
+            schedule_hours: (hours != Hours::default()).then_some(hours),
+            ..layer.patch
+        };
+        SETTINGS.with_borrow(|s| {
+            let paths = &s.as_ref().context("桌面设置未初始化")?.paths;
+            layer.store(paths, patch)
+        })?;
+        REVISION.set(REVISION.get().wrapping_add(1));
+        Ok(())
+    }
     fn load(desk: &Desk, id: Identity, paths: &WorkspacePaths) -> Result<Vec<Layer>> {
         let mut layers = Vec::new();
         let mut add = |level: Level, scope, name| -> Result<()> {
@@ -376,6 +438,67 @@ mod tests {
         std::fs::remove_dir_all(home.home_dir()).unwrap();
     }
 
+    #[test]
+    fn schedule_hours_follow_the_vault_and_user_and_survive_chat_changes() {
+        let (paths, desk, id) = fixture();
+        let mut prefs = snapshot(&paths, &desk, id);
+        assert_eq!(
+            prefs.hours(),
+            Hours {
+                start: 420,
+                end: 1380
+            }
+        );
+        let hours = Hours {
+            start: 510,
+            end: 1320,
+        };
+        prefs.key = Some(Identity::from_desk(&desk));
+        prefs.set_hours(&desk, hours).unwrap();
+        prefs.layers[1]
+            .write(&paths, OptionKey::Context, Some(true))
+            .unwrap();
+        let fresh = |id| snapshot(&paths, &desk, id).hours();
+        assert_eq!(
+            fresh(Identity {
+                chat: Id::new_v4(),
+                ..id
+            }),
+            hours
+        );
+        assert_eq!(
+            fresh(Identity {
+                user: Id::new_v4(),
+                ..id
+            }),
+            Hours::default()
+        );
+        assert_eq!(
+            fresh(Identity {
+                epoch: Id::new_v4(),
+                ..id
+            }),
+            Hours::default()
+        );
+        for invalid in [
+            Hours {
+                start: 600,
+                end: 600,
+            },
+            Hours {
+                start: 1200,
+                end: 1441,
+            },
+        ] {
+            assert!(prefs.set_hours(&desk, invalid).is_err());
+            assert_eq!(fresh(id), hours);
+        }
+        prefs.set_hours(&desk, Hours::default()).unwrap();
+        let saved = snapshot(&paths, &desk, id);
+        assert!(saved.resolve(Level::Vault).0.show_context);
+        assert_eq!(saved.hours(), Hours::default());
+        std::fs::remove_dir_all(paths.home_dir()).unwrap();
+    }
     #[test]
     fn nearest_explicit_value_wins_per_key_and_reset_reveals_the_parent() {
         let (paths, mut desk, id) = fixture();

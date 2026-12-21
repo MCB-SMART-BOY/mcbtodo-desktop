@@ -1,4 +1,16 @@
 //! Daily workbench and plan editor. Conversation has its own page and input.
+#[cfg(all(feature = "team", target_os = "linux"))]
+mod background;
+#[cfg(all(feature = "team", target_os = "linux"))]
+pub(super) use background::{Background, BackgroundAction};
+#[cfg(all(feature = "team", target_os = "linux"))]
+mod account;
+#[cfg(all(feature = "team", target_os = "linux"))]
+pub(super) use account::{AccountMenu, Identities, Profile};
+#[cfg(all(feature = "team", target_os = "linux"))]
+mod agents;
+#[cfg(all(feature = "team", target_os = "linux"))]
+pub(super) use agents::AgentKit;
 mod agenda;
 mod calendar;
 pub(super) mod canvas;
@@ -15,7 +27,8 @@ use palette::{Panel, Task};
 mod chrome;
 mod graph;
 mod icons;
-mod inspect;
+pub(super) mod inspect;
+mod overview;
 mod reschedule;
 pub(super) mod scopes;
 mod shell;
@@ -100,6 +113,26 @@ fn conflict_label(msg: &str, desk: &Desk) -> String {
 }
 
 impl Workbench {
+    #[cfg(feature = "team")]
+    pub(in crate::desk) fn known_program(&self, name: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if self
+            .agents
+            .programs
+            .iter()
+            .any(|program| program.name == name)
+        {
+            return true;
+        }
+        chat::composer::NATIVE.contains(&name)
+    }
+    fn choose_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        self.open_programs(w, cx);
+        #[cfg(not(all(feature = "team", target_os = "linux")))]
+        self.open_agent_settings(w, cx);
+    }
+
     // The directory belongs to the Scope. The active review and pending
     // confirmation belong only to the window that made that choice.
     fn has_pending_plan(&self) -> bool {
@@ -124,12 +157,10 @@ impl Workbench {
 
     fn change_view_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let mode = match key {
-            "f5" => Mode::Day,
             "f6" => Mode::Week,
             "f7" => Mode::Month,
             "f8" => Mode::Items,
             "f9" => Mode::Graph,
-            "f10" => Mode::Canvas,
             _ => return false,
         };
         self.set_mode(mode, w, cx);
@@ -169,6 +200,10 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.identities.starting() {
+            return self.startup_account(window, cx);
+        }
         self.sync_chat_options(cx);
         self.finish_jump();
         // The native window switcher should reflect the active page and any
@@ -244,6 +279,13 @@ impl Render for Workbench {
                         .on_click(cx.listener(|_, _, w, _| w.remove_window())),
                 );
             }
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            if self.identities.can_return() {
+                cover = cover.child(
+                    button("return-after-revoke", "返回本机库主")
+                        .on_click(cx.listener(|app, _, w, cx| app.return_owner(w, cx))),
+                );
+            }
             return cover;
         }
         let width = window.viewport_size().width.to_f64() as f32;
@@ -251,7 +293,103 @@ impl Render for Workbench {
         if let Some(settings) = &self.settings {
             return self.settings_view(settings, width, height, cx);
         }
+        self.fit_week(height);
         let body = self.surface(width, height, window, cx);
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if let Some(menu) = &self.account {
+            return self.account_menu(menu, body, width, height, cx);
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.agents.showing() {
+            return self.agent_sheet(body, width, height, cx);
+        }
+        #[cfg(feature = "team")]
+        if let Some(id) = self.team_panel.reading {
+            if let Some((work, run)) = self
+                .shown
+                .view
+                .rows
+                .iter()
+                .find(|r| Some(r.item.id) == self.shown.focus)
+                .and_then(|r| {
+                    r.item
+                        .execution
+                        .runs
+                        .iter()
+                        .find(|run| run.id == id)
+                        .map(|run| (&r.item, run))
+                })
+            {
+                let who = team::actor(&run.executor, Some(run.assigned_by), self.shown.user_id());
+                let panel = dialog(width)
+                    .w(px((width - 60.).min(740.)))
+                    .p_5()
+                    .gap_3()
+                    .child(
+                        row()
+                            .child(
+                                caption(self.members.label(&self.shown, &who))
+                                    .text_color(rgb(colors().blue)),
+                            )
+                            .child(caption(team::status(run.status)))
+                            .child(div().flex_1())
+                            .child(button("close-reading", "关闭").on_click(cx.listener(
+                                |app, _, _, cx| {
+                                    app.team_panel.reading = None;
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(work.title.clone()),
+                    )
+                    .child(
+                        column()
+                            .id("result-scroll")
+                            .overflow_y_scroll()
+                            .max_h(px((height - 260.).max(100.)))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .line_height(px(28.))
+                                    .child(run.result.clone()),
+                            ),
+                    )
+                    .child(caption("关闭阅读窗口后，可在工作详情通过或退回。"));
+                return window_content()
+                    .relative()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|app, e: &gpui_kit::KeyDownEvent, _, cx| {
+                        if e.keystroke.key == "escape" {
+                            app.team_panel.reading = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.header(width, cx))
+                    .child(body)
+                    .child(
+                        row()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .bg(gpui_kit::rgba(colors().scrim))
+                            .justify_center()
+                            .child(panel),
+                    );
+            }
+            self.team_panel.reading = None;
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.background.viewing() {
+            return self.center_view(body, width, height, cx);
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.background.reviewing() {
+            return self.background_sheet(body, width, height, cx);
+        }
         let mut root = window_content()
             .relative()
             .key_context(if self.scope_picker {
@@ -370,11 +508,6 @@ impl Render for Workbench {
             .capture_action(cx.listener(|app, _: &Reconnect, w, cx| {
                 if app.offline.is_some() {
                     app.reconnect(w, cx)
-                } else if matches!(app.page, Page::Board | Page::Review)
-                    && app.form.is_none()
-                    && !app.nav.finding
-                {
-                    app.set_mode(Mode::Day, w, cx)
                 }
             }))
             .on_action(cx.listener(|app, _: &Find, w, cx| app.find(w, cx)))
@@ -452,7 +585,7 @@ impl Render for Workbench {
                     return;
                 }
                 if app.nav.multi
-                    && !matches!(app.nav.mode, Mode::Day | Mode::Items)
+                    && app.nav.mode != Mode::Items
                     && matches!(
                         event.keystroke.key.as_str(),
                         "j" | "k" | "enter" | "m" | "space"
@@ -460,7 +593,7 @@ impl Render for Workbench {
                 {
                     return;
                 }
-                if event.keystroke.key == "v" && !matches!(app.nav.mode, Mode::Day | Mode::Items) {
+                if event.keystroke.key == "v" && app.nav.mode != Mode::Items {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
@@ -491,7 +624,8 @@ impl Render for Workbench {
                     "space" if !app.nav.multi => app.open_panel(Panel::Actions, w, cx),
                     "o" | "a" => app.perform(Task::Add, w, cx),
                     "e" => app.perform(Task::Rename, w, cx),
-                    "t" | "m" => app.perform(Task::Schedule, w, cx),
+                    "m" if app.enabled(Task::Schedule) => app.schedule_editor(true, w, cx),
+                    "t" => app.perform(Task::Schedule, w, cx),
                     "d" => app.perform(Task::Due, w, cx),
                     "n" => app.perform(Task::Unschedule, w, cx),
                     "u" => app.perform(Task::Undo, w, cx),
@@ -503,12 +637,8 @@ impl Render for Workbench {
                     "j" | "k" if app.nav.multi => {
                         app.extend_selection(if key == "j" { 1 } else { -1 }, cx)
                     }
-                    "up" | "k" if matches!(app.nav.mode, Mode::Day | Mode::Items) => {
-                        app.move_selection(-1, cx)
-                    }
-                    "down" | "j" if matches!(app.nav.mode, Mode::Day | Mode::Items) => {
-                        app.move_selection(1, cx)
-                    }
+                    "up" | "k" if app.nav.mode == Mode::Items => app.move_selection(-1, cx),
+                    "down" | "j" if app.nav.mode == Mode::Items => app.move_selection(1, cx),
                     "v" if app.shown.can_write_work() => {
                         app.toggle_selection(cx);
                     }
@@ -543,7 +673,7 @@ impl Render for Workbench {
                     && app.shown.can_write_work()
                     && app.selected().is_some_and(|r| r.ready)
                 {
-                    app.complete_selection(w, cx);
+                    app.perform(Task::Done, w, cx);
                 }
             }))
             .on_action(cx.listener(|app, _: &ReviewPlan, w, cx| {
@@ -624,21 +754,21 @@ impl Render for Workbench {
                 } else if app.shown.confirm && matches!(app.page, Page::Review | Page::Chat) {
                     app.submit(Source::Button(DeskAction::Cancel), w, cx);
                 } else if app.page == Page::Board && app.nav.finding {
-                    app.nav.finding = false;
-                    app.nav.query.clear();
-                    app.nav.reset_focus(Arc::make_mut(&mut app.shown));
-                    w.focus(&app.focus, cx);
-                    cx.notify();
+                    app.clear_search(w, cx);
                 } else if app.page == Page::Review {
                     app.close_review(w, cx);
                 } else if app.page == Page::Board
-                    && app.nav.mode == Mode::Canvas
+                    && app.nav.mode == Mode::Graph
                     && app.nav.canvas.clear()
                 {
                     cx.notify();
                 } else if app.page == Page::Board && app.nav.multi {
                     app.nav.clear_marks();
                     cx.notify();
+                } else if app.page == Page::Board
+                    && app.panes(w.viewport_size().width.to_f64() as f32).floating
+                {
+                    app.details(w, cx);
                 } else if app.page == Page::Board && app.nav.compact_details {
                     app.nav.compact_details = false;
                     cx.notify();
@@ -664,7 +794,7 @@ impl Render for Workbench {
             }))
             .child(self.header(width, cx))
             .child(body);
-        root = self.decorate(root, width, cx);
+        root = self.decorate(root, width, height, cx);
         if self.scope_picker {
             root = root.child(self.scope_menu(width, height, cx));
         }

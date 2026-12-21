@@ -1,17 +1,15 @@
-//! One card per visible work item. Geometry follows the dependency graph.
-//! Membership, focus and hypothetical dates change paint, never the graph.
+//! One relationship panel, one layout and one camera. Collection outlines and
+//! trial dates only change the paint on authorized work, never the graph.
 use super::*;
 pub(super) mod camera;
 use camera::Frame;
 use chrono::NaiveDate;
-use graph::{HEIGHT, Layout, Node};
+use graph::{HEIGHT, INSET, Layout, Node};
 use mcbtodo_client::model::workspace::Member;
 use scopes::{boundary::outlines, sets::reachable};
 use std::collections::{BTreeMap, HashSet};
 
 const MARKS: [&str; 3] = ["▲", "■", "◆"];
-const INSET: f32 = 30.;
-const LIMIT: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
@@ -22,8 +20,8 @@ enum Group {
 
 #[derive(Clone, Default, PartialEq)]
 pub(in crate::desk) struct Lens {
-    pub(in crate::desk) cameras: [camera::Camera; 2],
-    hidden: bool,
+    pub(in crate::desk) camera: camera::Camera,
+    overlay: bool,
     pair: Vec<Group>,
     operation: usize,
     references: bool,
@@ -33,11 +31,19 @@ pub(in crate::desk) struct Lens {
 
 impl Lens {
     fn trial_for(&self, row: &Row, day: NaiveDate) -> bool {
-        row.item.status.is_active() && self.trial == Some((row.item.id, row.item.rev, day))
+        self.overlay
+            && row.item.status.is_active()
+            && self.trial == Some((row.item.id, row.item.rev, day))
     }
     pub(in crate::desk) fn clear(&mut self) -> bool {
+        if !self.overlay {
+            return false;
+        }
         if self.pair.is_empty() {
-            return self.trial.take().is_some();
+            if self.trial.take().is_none() {
+                self.overlay = false;
+            }
+            return true;
         }
         self.pair.clear();
         self.references = false;
@@ -55,9 +61,12 @@ impl Lens {
         }
         self.references = false;
         self.operation = 0;
-        self.hidden = false;
+        self.overlay = true;
     }
     fn accepts(&self, id: Id, groups: &Groups) -> bool {
+        if !self.overlay {
+            return true;
+        }
         let has = |key| groups.get(key).is_some_and(|s| s.contains(&id));
         match &self.pair[..] {
             [a, b] => match self.operation {
@@ -72,127 +81,22 @@ impl Lens {
     }
 }
 
-struct Flow {
-    layout: Layout,
-    columns: usize,
-    cell: [f32; 2],
-    local: bool,
-    lone: bool,
-}
-
-impl Flow {
-    fn new(rows: &[Row], focus: &Row, width: f32) -> Self {
-        // Use the same DAG ordering and high-degree fallback as the graph.
-        // Leave enough space around every card for three inset boundaries.
-        let lone = |r: &Row| r.requires.is_empty() && r.dependents.is_empty();
-        let isolated = lone(focus);
-        let vertical = !isolated && width < 600.;
-        let (mut levels, mut local) = if isolated {
-            let mut items: Vec<_> = rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| lone(r).then_some(i))
-                .collect();
-            items.sort_by_key(|&i| (rows[i].item.home, rows[i].item.id));
-            let page = items
-                .iter()
-                .position(|&i| rows[i].item.id == focus.item.id)
-                .unwrap_or(0)
-                / LIMIT;
-            let count = ((width / 218.) as usize).clamp(1, 5);
-            let levels = items[page * LIMIT..]
-                .iter()
-                .take(LIMIT)
-                .copied()
-                .collect::<Vec<_>>()
-                .chunks(count)
-                .map(<[_]>::to_vec)
-                .collect();
-            (levels, items.len() > LIMIT)
-        } else {
-            let scaled = if vertical {
-                (width - 48.).clamp(0., 529.)
-            } else {
-                // Allow one extra level when the terminal pair can stack.
-                (width * 0.86 + 168.).max(530.)
-            };
-            let graph = graph::layers(rows, focus, scaled, true);
-            (graph.levels, graph.local)
-        };
-        // Turn a linear tail down beside a fork/join. Only a terminal
-        // one-to-one edge can do this without changing the reading order.
-        if !isolated && !vertical && !local {
-            if let [_, _, .., previous, last] = levels.as_slice()
-                && let ([a], [b]) = (previous.as_slice(), last.as_slice())
-                && levels.iter().any(|items| items.len() > 1)
-                && rows[*b].requires.as_slice() == [rows[*a].item.id]
-                && rows[*a].dependents.as_slice() == [rows[*b].item.id]
-            {
-                let tail = *b;
-                levels.pop();
-                levels.last_mut().unwrap().push(tail);
-            }
-            if levels.len() as f32 * 182. + 10. > width {
-                let graph = graph::layers(rows, focus, width * 0.86, true);
-                levels = graph.levels;
-                local = graph.local;
-            }
-        }
-        let down = vertical || isolated;
-        let breadth = levels.iter().map(Vec::len).max().unwrap_or(1);
-        let (columns, count) = if down {
-            (breadth, levels.len())
-        } else {
-            (levels.len(), breadth)
-        };
-        let cw = ((width - 10.) / columns as f32).clamp(182., 264.);
-        let ch = HEIGHT + INSET * 2. + 32.;
-        let mut nodes = vec![];
-        for (lane, items) in levels.iter().enumerate() {
-            let indent = if isolated {
-                0.
-            } else {
-                (breadth - items.len()) as f32 / 2.
-            };
-            for (slot, &index) in items.iter().enumerate() {
-                let (x, y) = if down {
-                    (slot as f32 + indent, lane as f32)
-                } else {
-                    (lane as f32, slot as f32 + indent)
-                };
-                nodes.push(Node {
-                    index,
-                    x: cw * x + INSET,
-                    y: ch * y + (ch - HEIGHT) / 2.,
-                });
-            }
-        }
-        Self {
-            layout: Layout {
-                nodes,
-                card: cw - INSET * 2.,
-                width: cw * columns as f32,
-                height: ch * count as f32,
-                vertical,
-            },
-            columns,
-            cell: [cw, ch],
-            local,
-            lone: isolated,
-        }
-    }
-
+impl Layout {
     fn masks(&self, rows: &[Row], groups: &Groups, painted: &[Group]) -> Vec<u8> {
+        // Joins are centred between inputs on both horizontal and vertical
+        // graphs. Use half cells along both axes to avoid cutting through a card.
         let [cw, ch] = self.cell;
-        let mut bits = vec![0; self.columns * 2 * (self.layout.height / ch).round() as usize];
-        for n in &self.layout.nodes {
-            // Half cells let a single join sit between two parallel inputs.
-            let i = (2. * (n.y - (ch - HEIGHT) / 2.) / ch).round() as usize * self.columns
-                + (n.x / cw) as usize;
+        let stride = self.columns * 2;
+        let mut bits = vec![0; stride * 2 * (self.height / ch).round() as usize];
+        for n in &self.nodes {
+            let x = ((n.x - INSET) * 2. / cw).round() as usize;
+            let y = ((n.y - (ch - HEIGHT) / 2.) * 2. / ch).round() as usize;
+            let i = y * stride + x;
             for (j, key) in painted.iter().enumerate() {
                 if groups[key].contains(&rows[n.index].item.id) {
-                    bits[i] |= 1 << j;
-                    bits[i + self.columns] |= 1 << j;
+                    for cell in [i, i + 1, i + stride, i + stride + 1] {
+                        bits[cell] |= 1 << j;
+                    }
                 }
             }
         }
@@ -322,7 +226,7 @@ fn group_order(groups: &Groups, lens: &Lens, visible: usize) -> (Vec<Group>, Vec
 }
 
 struct Drawing {
-    flow: Flow,
+    layout: Layout,
     groups: Groups,
     lens: Lens,
     painted: Vec<Group>,
@@ -354,9 +258,13 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn canvas(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn graph(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let rows = &self.shown.view.rows;
-        let Some(focus) = self.selected().or_else(|| rows.first()) else {
+        let Some(focus) = self.selected().or_else(|| {
+            rows.iter()
+                .find(|r| !r.requires.is_empty() || !r.dependents.is_empty())
+                .or_else(|| rows.first())
+        }) else {
             let mut blank = column()
                 .flex_1()
                 .items_center()
@@ -377,109 +285,157 @@ impl Workbench {
                 .child(blank);
         };
         let mut lens = self.nav.canvas.clone();
-        let flow = Flow::new(rows, focus, width);
-        let layout = &flow.layout;
-        let visible = || layout.nodes.iter().map(|n| &rows[n.index]);
-        let members = self
-            .room
-            .inventory
-            .as_ref()
-            .filter(|env| env.cursor == self.shown.view.cursor && env.date == self.shown.view.date)
-            .map_or(&[][..], |env| env.members.as_slice());
-        let groups = groups(visible(), members, &lens, self.shown.view.date);
-        lens.pair.retain(|g| groups.contains_key(g));
-        let (keys, painted) = group_order(&groups, &lens, layout.nodes.len());
-
-        let frame = Frame::new(self, layout, focus.item.id, true);
+        let layout = Layout::new(rows, focus, width);
+        let frame = Frame::new(self, &layout, focus.item.id);
+        let (groups, keys, painted) = if lens.overlay {
+            let members = self
+                .room
+                .visible_env(&self.shown)
+                .map_or(&[][..], |env| env.members.as_slice());
+            let visible = layout.nodes.iter().map(|n| &rows[n.index]);
+            let groups = groups(visible, members, &lens, self.shown.view.date);
+            lens.pair.retain(|g| groups.contains_key(g));
+            let (keys, painted) = group_order(&groups, &lens, layout.nodes.len());
+            (groups, keys, painted)
+        } else {
+            (Groups::new(), vec![], vec![])
+        };
         let view = Drawing {
             frame,
-            flow,
+            layout,
             groups,
             lens,
             painted,
         };
-        let mut plane = self.canvas_regions(&view, cx);
-        let layout = &view.flow.layout;
-        for n in &layout.nodes {
-            plane = plane.child(self.canvas_card(&view, n, cx));
+        let layout = &view.layout;
+        let mut plane = div()
+            .relative()
+            .w(px(layout.width * frame.scale()))
+            .h(px(layout.height * frame.scale()));
+        if view.lens.overlay {
+            plane = plane.child(self.collection_regions(&view, cx));
         }
-        let field = frame.viewport(
-            self,
-            div()
-                .w(px(layout.width * frame.scale()))
-                .h(px(layout.height * frame.scale()))
-                .child(graph::links(
-                    layout,
-                    rows,
-                    focus.item.id,
-                    view.flow.local,
-                    true,
-                    frame.scale(),
-                ))
-                .child(plane),
-            cx,
-        );
-        let (tags, bottom) = self.canvas_legend(&view, &keys, cx);
-        let bar = self.canvas_controls(&view, focus, width, cx);
-        column()
+        plane = plane.child(graph::links(layout, rows, focus.item.id, frame.scale()));
+        for n in &layout.nodes {
+            plane = plane.child(self.graph_card(&view, n, cx));
+        }
+        let panel = column()
             .flex_1()
             .overflow_hidden()
-            .child(self.toolbar(width, Some(view.frame), cx))
-            .child(bar)
-            .child(field)
-            .child(tags)
-            .children(bottom)
+            .child(self.toolbar(width, Some(frame), cx))
+            .child(self.graph_controls(&view, focus, width, cx))
+            .child(frame.viewport(self, plane, cx));
+        // Keep the centre of the graph fixed while switching the footer.
+        let footer = column()
+            .flex_none()
+            .h(px(80.))
+            .justify_center()
+            .border_t_1()
+            .border_color(rgb(colors().rule));
+        if view.lens.overlay {
+            let (tags, actions) = self.collection_legend(&view, &keys, cx);
+            panel.child(footer.child(tags).children(actions))
+        } else if layout.nodes.len() > 1 {
+            panel.child(footer.child(self.graph_order(layout, focus.item.id, cx)))
+        } else {
+            panel
+        }
     }
-    fn canvas_controls(
+
+    fn graph_controls(
         &self,
         view: &Drawing,
         focus: &Row,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let flow = &view.flow;
-        let layout = &flow.layout;
-        let rows = &self.shown.view.rows;
-        let visible = || layout.nodes.iter().map(|n| &rows[n.index]);
+        let layout = &view.layout;
         let lens = &view.lens;
+        let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
         let trial = visible().find(|r| lens.trial_for(r, self.shown.view.date));
-        let trial_to = visible()
-            .find(|r| r.item.id == focus.item.id && r.item.status.is_active() && !r.today)
-            .or_else(|| {
-                visible().find(|r| r.item.status.is_active() && !r.today && r.item.block.is_none())
-            });
         let count = layout.nodes.len();
-        let context = match (flow.lone, flow.local) {
-            (true, true) => "部分无依赖工作",
-            (true, false) => "无依赖工作",
-            (false, true) => "直接关联",
-            (false, false) => "关联工作",
+        let outside = focus.outside_blockers.unwrap_or_default();
+        let total = focus.requires.len() + outside;
+        let done = total.saturating_sub(agenda::waiting(focus));
+        let direction = if layout.vertical {
+            "前置 ↓ 后续"
+        } else {
+            "前置 → 后续"
         };
-        let mut bar = row().h(px(36.)).px_5().flex_none().child(
-            caption(if (525. ..700.).contains(&width) {
-                format!("{count} 项")
+        let context = if layout.lone {
+            if layout.local {
+                "部分独立工作"
             } else {
-                format!("{context}  {count} 项")
-            })
-            .truncate()
-            .min_w_0()
-            .flex_1(),
-        );
-        if let Some(r) = trial.or(trial_to) {
+                "独立工作"
+            }
+        } else {
+            direction
+        };
+        let note = if outside > 0 {
+            format!("另有 {outside} 项范围外前置")
+        } else if layout.lone {
+            format!("{count} 项")
+        } else if layout.local && count - 1 < focus.requires.len() + focus.dependents.len() {
+            format!(
+                "直接关联 {}/{}",
+                count - 1,
+                focus.requires.len() + focus.dependents.len()
+            )
+        } else if total > 0 {
+            format!("前置已完成 {done}/{total}")
+        } else {
+            format!("后续 {} 项", focus.dependents.len())
+        };
+        let mut bar = row()
+            .h(px(42.))
+            .flex_none()
+            .px(px(if width < 500. { 12. } else { 22. }))
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(colors().rule))
+            .child(
+                caption(context)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(colors().text)),
+            );
+        if width >= 480. {
+            bar = bar.child(caption(note).truncate().min_w_0());
+        }
+        if width >= 815. {
+            let blocked = visible()
+                .filter(|r| r.item.status.is_active() && !r.ready)
+                .count();
+            let unscheduled = visible()
+                .filter(|r| r.item.status.is_active() && r.item.block.is_none())
+                .count();
+            bar = bar.child(
+                caption(format!("·  {blocked} 项受阻   ·  {unscheduled} 项未排期")).truncate(),
+            );
+        }
+        bar = bar.child(div().flex_1());
+        // A trial is always tied to the indicated card, never a different
+        // unscheduled work item chosen on the user's behalf.
+        if let Some(r) = trial.or_else(|| {
+            self.selected()
+                .filter(|r| r.item.status.is_active() && !r.today)
+        }) {
             let id = (r.item.id, r.item.rev, self.shown.view.date);
             let next = trial.is_none().then_some(id);
-            let label = if trial.is_some() {
-                "撤销试排".into()
-            } else if width < 700. {
-                "试排当日".into()
-            } else {
-                format!("试排「{}」", r.item.title)
-            };
-            let tip = format!("仅预览「{}」进入当日待办，不改动日程和依赖", r.item.title);
+            let tip = format!("仅预览「{}」进入当日待办，不改动日程或依赖", r.item.title);
             bar = bar.child(
-                outline("canvas-trial")
-                    .max_w(px(210.))
-                    .child(div().truncate().child(label))
+                control("graph-trial")
+                    .h(px(29.))
+                    .text_size(px(13.))
+                    .text_color(rgb(if trial.is_some() {
+                        colors().amber
+                    } else {
+                        colors().subtle
+                    }))
+                    .child(if trial.is_some() {
+                        "撤销试排"
+                    } else {
+                        "试排当日"
+                    })
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                     })
@@ -487,133 +443,133 @@ impl Workbench {
                         app.canvas_change(
                             |lens| {
                                 lens.trial = next;
-                                lens.hidden = false;
+                                lens.overlay = true;
                             },
                             cx,
                         )
                     })),
             );
         }
-        bar = bar.child(
-            control("canvas-show")
-                .child(icon(
-                    Icon::Scope,
-                    if lens.hidden {
-                        colors().muted
-                    } else {
-                        colors().jade
-                    },
-                ))
-                .child(if lens.hidden {
-                    "显示边界"
+        let mut toggle = control("graph-collections")
+            .h(px(29.))
+            .text_size(px(13.))
+            .child(icon(
+                Icon::Scope,
+                if lens.overlay {
+                    colors().blue
                 } else {
-                    "隐藏边界"
-                })
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.canvas_change(|lens| lens.hidden = !lens.hidden, cx)
-                })),
-        );
-
-        bar
+                    colors().muted
+                },
+            ))
+            .child(if lens.overlay {
+                "隐藏集合"
+            } else {
+                "显示集合"
+            })
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.canvas_change(|lens| lens.overlay = !lens.overlay, cx)
+            }));
+        if lens.overlay {
+            toggle = toggle
+                .bg(rgb(colors().select))
+                .text_color(rgb(colors().blue));
+        }
+        bar.child(toggle)
     }
 
-    fn canvas_regions(&self, view: &Drawing, cx: &mut Context<Self>) -> Div {
+    fn collection_regions(&self, view: &Drawing, cx: &mut Context<Self>) -> Div {
         let Drawing {
-            flow,
+            layout,
             lens,
             painted,
             groups,
             frame,
         } = view;
         let z = frame.scale();
-        let layout = &flow.layout;
         let rows = &self.shown.view.rows;
-        let masks = flow.masks(rows, groups, painted);
+        let masks = layout.masks(rows, groups, painted);
         let mut order = [0, 1, 2];
         order.sort_by_key(|&i| std::cmp::Reverse(painted.get(i).map_or(0, |k| groups[k].len())));
         let mut plane = div()
             .flex_none()
-            .relative()
+            .absolute()
             .w(px(layout.width * z))
             .h(px(layout.height * z));
-        if !lens.hidden {
-            plane = plane.child(outlines(
-                masks,
-                flow.columns,
-                flow.cell[1] * z / 2.,
-                z,
-                order,
-                std::array::from_fn(|i| view.ink(i)),
-            ));
-            // Place each label on a member cell, never over another label.
-            let mut occupied = HashSet::new();
-            for (rank, &j) in order.iter().enumerate() {
-                let Some(&key) = painted.get(j) else { continue };
-                let mut choices = layout
-                    .nodes
-                    .iter()
-                    .filter(|n| groups[&key].contains(&rows[n.index].item.id))
-                    .collect::<Vec<_>>();
-                choices.sort_by_key(|n| (n.y as usize, n.x as usize));
-                let Some(node) = choices.into_iter().find(|n| occupied.insert(n.index)) else {
-                    continue;
-                };
-                let short = key.name(&self.shown);
-                let color = view.ink(j);
-                let hint = key.hint(&self.shown);
-                let current = lens.pair.clone();
-                plane = plane.child(
-                    control(("canvas-label", j))
-                        .absolute()
-                        .left(px((node.x + 4.) * z))
-                        .top(px((node.y - (flow.cell[1] - HEIGHT) / 2.
-                            + 9. * rank as f32
-                            - 9.)
-                            * z))
-                        .h(px(26. * z))
-                        .px(px(8. * z))
-                        .gap(px(6. * z))
-                        .line_height(px(17. * z))
-                        .max_w(px((layout.card - 8.) * z))
-                        .border_1()
-                        .border_color(rgb(color))
-                        .bg(rgb(colors().panel))
-                        .text_color(rgb(color))
-                        .text_size(px(12. * z))
-                        .child(MARKS[j])
-                        .child(
-                            div()
-                                .truncate()
-                                .child(format!("{short}  {}", groups[&key].len())),
+        plane = plane.child(outlines(
+            masks,
+            layout.columns * 2,
+            layout.cell[1] * z / 2.,
+            z,
+            order,
+            std::array::from_fn(|i| view.ink(i)),
+        ));
+        // Place each label on a member cell, never over another label.
+        let mut occupied = HashSet::new();
+        for (rank, &j) in order.iter().enumerate() {
+            let Some(&key) = painted.get(j) else { continue };
+            let mut choices = layout
+                .nodes
+                .iter()
+                .filter(|n| groups[&key].contains(&rows[n.index].item.id))
+                .collect::<Vec<_>>();
+            choices.sort_by_key(|n| (n.y as usize, n.x as usize));
+            let Some(node) = choices.into_iter().find(|n| occupied.insert(n.index)) else {
+                continue;
+            };
+            let short = key.name(&self.shown);
+            let color = view.ink(j);
+            let hint = key.hint(&self.shown);
+            let current = lens.pair.clone();
+            plane = plane.child(
+                control(("canvas-label", j))
+                    .absolute()
+                    .left(px((node.x + 4.) * z))
+                    .top(px((node.y - (layout.cell[1] - HEIGHT) / 2.
+                        + 9. * rank as f32
+                        - 9.)
+                        * z))
+                    .h(px(26. * z))
+                    .px(px(8. * z))
+                    .gap(px(6. * z))
+                    .line_height(px(17. * z))
+                    .max_w(px((layout.card - 8.) * z))
+                    .border_1()
+                    .border_color(rgb(color))
+                    .bg(rgb(colors().panel))
+                    .text_color(rgb(color))
+                    .text_size(px(12. * z))
+                    .child(MARKS[j])
+                    .child(
+                        div()
+                            .truncate()
+                            .child(format!("{short}  {}", groups[&key].len())),
+                    )
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.canvas_change(
+                            |s| {
+                                s.pair = current.clone();
+                                s.toggle(key)
+                            },
+                            cx,
                         )
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                        })
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.canvas_change(
-                                |s| {
-                                    s.pair = current.clone();
-                                    s.toggle(key)
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
+                    })),
+            );
         }
         plane
     }
 
-    fn canvas_card(&self, view: &Drawing, n: &Node, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn graph_card(&self, view: &Drawing, n: &Node, cx: &mut Context<Self>) -> Stateful<Div> {
         let Drawing {
-            flow,
+            layout,
             lens,
             painted,
             groups,
             frame,
         } = view;
         let z = frame.scale();
-        let layout = &flow.layout;
         let rows = &self.shown.view.rows;
         let r = &rows[n.index];
         let id = r.item.id;
@@ -621,21 +577,35 @@ impl Workbench {
         let marked = self.nav.marked.iter().position(|&v| v == id);
         let hit = lens.accepts(id, groups);
         let (status, ink) = inspect::status(r);
-        let mut head = row().min_w_0().gap(px(4. * z)).child(
-            caption(status)
-                .text_size(px(13. * z))
-                .line_height(px(17. * z))
-                .text_color(rgb(ink))
-                .flex_1()
-                .truncate(),
-        );
+        let active = r.item.status.is_active();
+        let (label, fill) = if !active {
+            (status, colors().green_fill)
+        } else if r.ready {
+            (status, colors().blue_fill)
+        } else {
+            ("受阻", colors().amber_fill)
+        };
+        let mut head = row()
+            .min_w_0()
+            .gap(px(3. * z))
+            .child(
+                caption(label)
+                    .px(px(6. * z))
+                    .rounded_full()
+                    .bg(rgb(fill))
+                    .text_size(px(12. * z))
+                    .line_height(px(18. * z))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(ink)),
+            )
+            .child(div().flex_1());
         if let Some(i) = marked {
             head = head.child(
                 mono(format!("{}", i + 1))
                     .text_size(px(13. * z))
                     .text_color(rgb(colors().violet)),
             );
-        } else if !lens.hidden {
+        } else if lens.overlay {
             for (i, g) in painted.iter().enumerate() {
                 if groups[g].contains(&id) {
                     head = head.child(
@@ -650,29 +620,33 @@ impl Workbench {
         let time = if trial_here {
             "当日 · 试排".into()
         } else if let Some(block) = r.item.block {
-            block
-                .start
-                .with_timezone(&self.shown.zone)
-                .format("%m-%d  %R")
-                .to_string()
+            let day = block.start.with_timezone(&self.shown.zone);
+            if layout.card >= 162. {
+                format!(
+                    "{}  {}",
+                    day.format("%m-%d"),
+                    agenda::time_label(&self.shown, block)
+                )
+            } else {
+                day.format("%m-%d %R").to_string()
+            }
         } else if let Some(day) = r.item.due {
             format!("{} 截止", day.format("%m-%d"))
         } else {
             "未排期".into()
         };
         let border = if selected {
-            colors().jade
+            colors().blue
         } else if marked.is_some() {
             colors().violet
-        } else if hit && !lens.pair.is_empty() {
+        } else if lens.overlay && hit && !lens.pair.is_empty() {
             colors().sky
         } else {
             colors().border
         };
-        let title = r.item.title.clone();
-        let active = r.item.status.is_active();
+        let tip = format!("{}  ·  {status}  ·  {time}", r.item.title);
         column()
-            .id(format!("canvas-card-{id}"))
+            .id(format!("graph-node-{id}"))
             .absolute()
             .left(px(n.x * z))
             .top(px(n.y * z))
@@ -682,13 +656,14 @@ impl Workbench {
             .line_height(px(18. * z))
             .overflow_hidden()
             .justify_between()
-            .rounded(px(11. * z))
+            .rounded(px(13. * z))
+            .shadow_sm()
             .border(px(if selected { 2. * z } else { z }))
             .border_color(rgb(border))
             .bg(rgb(if selected {
                 colors().select
             } else {
-                colors().card
+                colors().bg
             }))
             .opacity(if hit || selected || marked.is_some() {
                 1.
@@ -698,25 +673,25 @@ impl Workbench {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(colors().hover)).border_color(rgb(colors().sky)))
             .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
             })
             .child(head)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15. * z))
-                    .truncate()
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .text_ellipsis()
                     .child(r.item.title.clone()),
             )
-            .child(
-                mono(time)
-                    .text_size(px(12. * z))
-                    .text_color(rgb(if trial_here {
-                        colors().amber
-                    } else {
-                        colors().muted
-                    })),
-            )
+            .child(mono(time).truncate().text_size(px(12. * z)).text_color(rgb(
+                if trial_here || r.item.block.is_none() && active {
+                    colors().amber
+                } else {
+                    colors().muted
+                },
+            )))
             .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
                 if app.form.is_some() || app.sending {
                     return;
@@ -727,7 +702,10 @@ impl Workbench {
                     && (app.nav.multi || e.modifiers().control)
                 {
                     if !app.nav.multi {
-                        app.toggle_selection(cx)
+                        app.toggle_selection(cx);
+                        if app.nav.marked.contains(&id) {
+                            return;
+                        }
                     }
                     app.mark(id, cx);
                 } else if e.click_count() == 2 {
@@ -738,39 +716,29 @@ impl Workbench {
             }))
     }
 
-    fn canvas_legend(
+    fn collection_legend(
         &self,
         view: &Drawing,
         keys: &[Group],
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Option<Stateful<Div>>) {
         let Drawing {
-            flow,
+            layout,
             lens,
             painted,
             groups,
             ..
         } = view;
-        let visible = || {
-            flow.layout
-                .nodes
-                .iter()
-                .map(|n| &self.shown.view.rows[n.index])
-        };
+        let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
         let mut tags = row()
             .id("canvas-legend")
             .mx(px(48.))
-            .h(px(48.))
+            .h(px(39.))
             .px_3()
             .flex_none()
-            .border_t_1()
-            .border_color(rgb(colors().border))
             .overflow_x_scroll();
         for (i, &key) in keys.iter().enumerate() {
-            let rank = painted
-                .iter()
-                .position(|&k| k == key)
-                .filter(|_| !lens.hidden);
+            let rank = painted.iter().position(|&k| k == key);
             let tone = rank.map_or(colors().muted, |j| view.ink(j));
             let mut tag = control(("canvas-group", i))
                 .max_w(px(202.))
@@ -807,7 +775,7 @@ impl Workbench {
             .id("canvas-results")
             .mx(px(48.))
             .min_w_0()
-            .h(px(44.))
+            .h(px(39.))
             .flex_none()
             .bg(rgb(colors().panel))
             .border_t_1()
@@ -842,8 +810,6 @@ impl Workbench {
         if lens.pair.is_empty() {
             let hint = if visible().any(|r| lens.trial_for(r, self.shown.view.date)) {
                 "试排中，未改动日程或依赖"
-            } else if lens.hidden {
-                "边界已隐藏"
             } else {
                 return (tags, None);
             };
@@ -879,17 +845,59 @@ mod tests {
     use graph::tests::fixture;
 
     #[test]
+    fn hiding_collections_restores_the_unfiltered_graph_and_keeps_the_camera() {
+        let day = NaiveDate::default();
+        let rows = fixture(2, &[(0, 1)]);
+        let [a, b] = std::array::from_fn(|n| rows[n].item.id);
+        let key = Group::Collection(Id::from_u128(42));
+        let groups = Groups::from([(key, HashSet::from([a]))]);
+        let mut lens = Lens::default();
+        assert!(!lens.overlay && !lens.clear());
+        lens.camera.scale = 1.5;
+        lens.camera.pan = gpui_kit::point(px(20.), px(-50.));
+        let camera = lens.camera;
+        lens.toggle(key);
+        lens.trial = Some((a, rows[0].item.rev, day));
+        assert!(lens.trial_for(&rows[0], day));
+        assert!(!lens.accepts(b, &groups));
+        lens.overlay = false;
+        assert!(lens.accepts(b, &Groups::new()));
+        assert!(!lens.trial_for(&rows[0], day));
+        lens.overlay = true;
+        assert!(!lens.accepts(b, &groups));
+        assert!(lens.clear() && lens.pair.is_empty());
+        assert!(lens.clear() && lens.trial.is_none());
+        assert!(lens.clear() && !lens.overlay);
+        assert_eq!(lens.camera, camera);
+    }
+
+    #[test]
+    fn a_centred_join_has_its_own_whole_region_in_both_orientations() {
+        let rows = fixture(3, &[(0, 2), (1, 2)]);
+        let groups = Groups::from([(Group::Today, HashSet::from([rows[2].item.id]))]);
+        for (width, expected) in [(440., [9, 10, 13, 14]), (940., [6, 7, 10, 11])] {
+            let layout = Layout::new(&rows, &rows[2], width);
+            let cells = layout.masks(&rows, &groups, &[Group::Today]);
+            let occupied = cells
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &mask)| (mask == 1).then_some(i))
+                .collect::<Vec<_>>();
+            assert_eq!(occupied, expected);
+        }
+    }
+
+    #[test]
     fn one_card_per_work_and_trial_moves_only_the_day_boundary() {
         let day = NaiveDate::default();
         let mut rows = fixture(5, &[(0, 1), (0, 2), (1, 3), (2, 3)]);
         rows[1].today = true;
         let mut lens = Lens::default();
-        let flow = Flow::new(&rows, &rows[3], 940.);
+        let flow = Layout::new(&rows, &rows[3], 940.);
         let before = groups(rows[..4].iter(), &[], &lens, day);
-        assert_eq!(flow.layout.nodes.len(), 4);
+        assert_eq!(flow.nodes.len(), 4);
         assert_eq!(
-            flow.layout
-                .nodes
+            flow.nodes
                 .iter()
                 .map(|n| n.index)
                 .collect::<HashSet<_>>()
@@ -899,6 +907,7 @@ mod tests {
         let (_, keys) = group_order(&before, &lens, 4);
         let bits = flow.masks(&rows, &before, &keys);
         let item = rows[2].item.id;
+        lens.overlay = true;
         lens.trial = Some((item, rows[2].item.rev, day));
         assert_eq!(
             groups(rows[..4].iter(), &[], &lens, day.succ_opt().unwrap()),
@@ -912,16 +921,15 @@ mod tests {
                 .zip(&bits)
                 .filter(|(a, b)| a != b)
                 .count(),
-            2
+            4
         );
         assert!(!rows[2].today);
         assert!(!rows[3].ready);
         rows[2].item.rev += 1;
         assert_eq!(groups(rows[..4].iter(), &[], &lens, day), before);
-        let shifted = Flow::new(&rows, &rows[1], 940.);
-        let positions = |f: &Flow| {
-            f.layout
-                .nodes
+        let shifted = Layout::new(&rows, &rows[1], 940.);
+        let positions = |f: &Layout| {
+            f.nodes
                 .iter()
                 .map(|n| (n.index, n.x, n.y))
                 .collect::<Vec<_>>()
@@ -958,6 +966,7 @@ mod tests {
         assert!(!lens.accepts(a, &refs));
         assert!(lens.accepts(b, &refs));
         assert!(lens.clear());
+        assert!(lens.clear());
         assert!(!lens.clear());
     }
 
@@ -988,15 +997,15 @@ mod tests {
     #[test]
     fn terminal_pair_stacks_without_reversing_any_arrows() {
         let rows = fixture(6, &[(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 5)]);
-        let flow = Flow::new(&rows, &rows[3], 850.);
+        let flow = Layout::new(&rows, &rows[3], 850.);
         assert_eq!(flow.columns, 4);
-        let n = &flow.layout.nodes;
+        let n = &flow.nodes;
         assert_eq!(n.len(), 6);
         assert_eq!(n[4].x, n[5].x);
         assert!(n[4].y + HEIGHT < n[5].y);
         assert!(n[1].y < n[3].y && n[3].y < n[2].y);
         let joined = fixture(6, &[(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 5), (2, 5)]);
-        assert_eq!(Flow::new(&joined, &joined[3], 1120.).columns, 5);
+        assert_eq!(Layout::new(&joined, &joined[3], 1120.).columns, 5);
     }
 
     #[test]
@@ -1004,10 +1013,10 @@ mod tests {
         for edges in [vec![], (0..99).map(|i| (i, 99)).collect()] {
             let rows = fixture(100, &edges);
             for w in [320., 485., 800., 1210.] {
-                let f = Flow::new(&rows, &rows[99], w);
-                assert!(f.local && f.layout.nodes.len() <= LIMIT);
-                assert!(f.layout.nodes.iter().any(|n| n.index == 99));
-                assert!(f.layout.width <= w);
+                let f = Layout::new(&rows, &rows[99], w);
+                assert!(f.local && f.nodes.len() <= graph::ISOLATED_PAGE);
+                assert!(f.nodes.iter().any(|n| n.index == 99));
+                assert!(f.width <= w);
             }
         }
     }

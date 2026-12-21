@@ -6,26 +6,24 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Mode {
     #[default]
-    Day,
     Week,
     Month,
     Items,
     Graph,
-    Canvas,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Scale {
     #[default]
-    Day,
     Week,
     Month,
+    Items,
 }
 
 impl Scale {
     pub(super) fn tab(self) -> (Mode, &'static str) {
         match self {
-            Self::Day => (Mode::Day, "F5"),
+            Self::Items => (Mode::Items, "F8"),
             Self::Week => (Mode::Week, "F6"),
             Self::Month => (Mode::Month, "F7"),
         }
@@ -37,9 +35,18 @@ pub(super) enum Filter {
     #[default]
     All,
     Review,
+    Unscheduled,
     Ready,
     Waiting,
     Completed,
+    #[cfg(feature = "team")]
+    Agents,
+    #[cfg(feature = "team")]
+    PendingReview,
+    #[cfg(feature = "team")]
+    Running,
+    #[cfg(feature = "inbox")]
+    Inbox,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +54,11 @@ pub(super) enum CalendarDetails {
     #[default]
     Work,
     Date,
+    Parallel {
+        date: NaiveDate,
+        start: u32,
+        end: u32,
+    },
     Project(Id),
 }
 
@@ -64,14 +76,20 @@ pub(super) struct Navigation {
     pub compact_details: bool,
     pub retain_selection: bool,
     pub list: UniformListScrollHandle,
-    pub day_scroll: ScrollHandle,
     pub month_scroll: ScrollHandle,
     pub graph_viewport: ScrollHandle,
-    pub weekly_load: bool,
+    pub week_unit: f32,
+    pub week_expanded: bool,
+    #[cfg(feature = "team")]
+    pub week_executor: Option<Option<mcbtodo_client::desk::Performer>>,
     pub multi: bool,
     pub repeat: usize,
     pub shift: Option<(NaiveDate, NaiveDate)>,
     pub marked: Vec<Id>,
+}
+
+pub(super) fn unscheduled(row: &Row) -> bool {
+    row.item.status.is_active() && !row.item.inbox && row.item.block.is_none()
 }
 
 pub(super) fn scheduled(row: &Row, desk: &Desk) -> bool {
@@ -89,10 +107,30 @@ pub(super) fn on_day(row: &Row, desk: &Desk) -> bool {
 }
 
 impl Navigation {
+    pub fn matches_query(&self, item: &mcbtodo_client::model::workspace::WorkItem) -> bool {
+        self.query.is_empty()
+            || item.title.to_lowercase().contains(&self.query)
+            || item.id.to_string().contains(&self.query)
+            || {
+                #[cfg(feature = "team")]
+                {
+                    item.execution
+                        .assignment
+                        .executor
+                        .as_ref()
+                        .is_some_and(|p| team::label(p).to_lowercase().contains(&self.query))
+                }
+                #[cfg(not(feature = "team"))]
+                {
+                    false
+                }
+            }
+    }
+
     pub fn indices(&self, desk: &Desk) -> Vec<usize> {
         let day = desk.view.date;
         let rows = &desk.view.rows;
-        if matches!(self.mode, Mode::Graph | Mode::Canvas) {
+        if self.mode == Mode::Graph {
             return (0..rows.len()).collect();
         }
         let mut ids: Vec<_> = (0..rows.len())
@@ -101,15 +139,29 @@ impl Navigation {
                 if self.mode != Mode::Items {
                     return on_day(r, desk);
                 }
-                (self.query.is_empty()
-                    || r.item.title.to_lowercase().contains(&self.query)
-                    || r.item.id.to_string().contains(&self.query))
+                self.matches_query(&r.item)
                     && match self.filter {
                         Filter::All => true,
+                        #[cfg(feature = "team")]
+                        Filter::Agents => matches!(
+                            &r.item.execution.assignment.executor,
+                            Some(mcbtodo_client::desk::Performer::Agent(_))
+                        ),
+                        #[cfg(feature = "team")]
+                        Filter::Running => {
+                            team::has_status(r, mcbtodo_client::desk::RunStatus::Running)
+                        }
+                        #[cfg(feature = "team")]
+                        Filter::PendingReview => {
+                            team::has_status(r, mcbtodo_client::desk::RunStatus::PendingReview)
+                        }
                         Filter::Review => r.overdue || r.unscheduled,
+                        Filter::Unscheduled => unscheduled(r),
                         Filter::Ready => r.ready,
                         Filter::Waiting => r.item.status.is_active() && !r.ready,
                         Filter::Completed => !r.item.status.is_active(),
+                        #[cfg(feature = "inbox")]
+                        Filter::Inbox => false,
                     }
             })
             .collect();
@@ -152,10 +204,6 @@ impl Navigation {
         ids
     }
     pub fn scroll_to(&self, desk: &Desk, indices: &[usize], n: usize) {
-        if self.mode == Mode::Day && !self.multi {
-            self.scroll_day_target(desk, indices, n);
-            return;
-        }
         let headers = if self.mode == Mode::Items && !self.multi {
             1 + indices
                 .iter()
@@ -219,12 +267,16 @@ impl Navigation {
     /// list is local to that list. Never let it silently retarget an edit
     /// after following a dependency, or discard a deliberate multi-selection.
     pub(super) fn switch_view(&mut self, mode: Mode, desk: &mut Desk) -> Option<String> {
+        #[cfg(feature = "team")]
+        if mode != Mode::Week {
+            self.week_executor = None;
+        }
         self.mode = mode;
         self.calendar = match mode {
-            Mode::Day => Scale::Day,
+            Mode::Items => Scale::Items,
             Mode::Week => Scale::Week,
             Mode::Month => Scale::Month,
-            _ => self.calendar,
+            Mode::Graph => self.calendar,
         };
         self.compact_details = false;
         self.repeat = 0;
@@ -232,13 +284,13 @@ impl Navigation {
         if desk.focus.is_some() {
             self.calendar_details = CalendarDetails::Work;
         }
-        if !matches!(mode, Mode::Day | Mode::Items) {
+        if mode != Mode::Items {
             return None;
         }
         let mut visible = self.indices(desk);
         let rows = &desk.view.rows;
         let mut notice = None;
-        if mode == Mode::Items && (self.filter != Filter::All || !self.query.is_empty()) {
+        if self.filter != Filter::All || !self.query.is_empty() {
             let matches: HashSet<_> = visible.iter().map(|&i| rows[i].item.id).collect();
             if desk
                 .focus
@@ -257,19 +309,8 @@ impl Navigation {
             .position(|&i| Some(rows[i].item.id) == desk.focus)
         {
             self.scroll_to(desk, &visible, n);
-        } else if desk.focus.is_some() && mode == Mode::Day {
-            self.hide_details = false;
-            notice = Some("所选工作不在这一天，仍保留详情。".into());
         } else if desk.focus.is_none() && !self.multi {
             self.reset_focus(desk);
-            return notice;
-        }
-        if self.multi && mode == Mode::Day {
-            let ids: HashSet<_> = visible.iter().map(|&i| rows[i].item.id).collect();
-            let outside = self.marked.iter().filter(|id| !ids.contains(*id)).count();
-            if outside > 0 {
-                notice = Some(format!("选区有 {outside} 项不在本日，可切到工作项查看。"));
-            }
         }
         notice
     }
@@ -297,13 +338,13 @@ impl Workbench {
         } else {
             Page::Board
         };
-        let was_canvas = self.nav.mode == Mode::Canvas;
         self.navigate(page, w, cx);
         if self.page != page {
             return;
         }
+        let was_loading = self.needs_inventory();
         self.notice = self.nav.switch_view(mode, Arc::make_mut(&mut self.shown));
-        if mode == Mode::Canvas && !was_canvas {
+        if !was_loading && self.needs_inventory() {
             self.refresh_room(w, cx);
         }
     }
@@ -334,6 +375,11 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Date changes normally reset focus. Never drop an ordered batch
+        // just because an arrow or PageDown reached the calendar.
+        if self.nav.multi || self.form.is_some() || self.sending {
+            return;
+        }
         let date = self.shown.view.date;
         let dest = if month || self.nav.mode == Mode::Month {
             if delta < 0 {
@@ -350,6 +396,9 @@ impl Workbench {
             }
         };
         if let Some(day) = dest {
+            if self.nav.mode == Mode::Items {
+                self.nav.retain_selection = true;
+            }
             self.set_date(day, w, cx);
         }
     }
@@ -359,8 +408,15 @@ impl Workbench {
         }
     }
     pub(super) fn go_day(&mut self, date: NaiveDate, w: &mut Window, cx: &mut Context<Self>) {
-        self.set_mode(Mode::Day, w, cx);
-        self.set_date(date, w, cx);
+        if self.sending || self.form.is_some() || self.room.editing() || self.nav.shift.is_some() {
+            return;
+        }
+        if self.page != Page::Board || !matches!(self.nav.mode, Mode::Week | Mode::Month) {
+            self.set_mode(Mode::Week, w, cx);
+        }
+        if matches!(self.nav.mode, Mode::Week | Mode::Month) {
+            self.show_date(date, w, cx);
+        }
     }
     pub(super) fn pick_event(
         &mut self,

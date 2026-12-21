@@ -4,8 +4,7 @@ use super::*;
 use chrome::control;
 use mcbtodo_client::model::planning::{DayPlan, PlanRow, PlanSummary};
 
-// Replaying an individual time change may create a new draft when another
-// reservation overlaps it. Only a previously applied plan reverses its diff.
+// Only a previously applied plan reverses its diff.
 fn review(status: PlanStatus, replay: Option<bool>) -> (&'static str, &'static str) {
     match (status, replay) {
         (PlanStatus::Applied, _) => ("撤回预览", "确认撤回"),
@@ -20,11 +19,7 @@ pub(super) fn review_labels(desk: &Desk) -> (&'static str, String) {
         desk.plan.as_ref().map_or(PlanStatus::Draft, |p| p.status),
         desk.pending_redo(),
     );
-    let mut label = label.to_string();
-    if desk.plan.as_ref().is_some_and(|p| !p.conflicts.is_empty()) {
-        label.push_str("并保留重叠");
-    }
-    (heading, label)
+    (heading, label.to_owned())
 }
 
 fn issue_label(msg: &str) -> String {
@@ -163,6 +158,15 @@ fn proposal_label(plan: &DayPlan) -> String {
     format!("{source} · {}{more}", first.title)
 }
 
+// Skip the directory and second click only when the pending confirmation
+// belongs to an editable schedule, never when replaying history.
+fn amendable(p: &DayPlan, i: usize) -> bool {
+    p.status == PlanStatus::Draft
+        && p.rows
+            .get(i)
+            .is_some_and(|r| r.selected && matches!(r.edit, Edit::Schedule { .. }))
+}
+
 enum Intent {
     Toggle(usize),
     Edit(usize),
@@ -240,6 +244,22 @@ impl Observed {
                     app.close_review(w, cx);
                 }
             }
+            Intent::Edit(i)
+                if self.confirm
+                    && self.replay.is_none()
+                    && app.shown.can_decide()
+                    && amendable(plan, i) =>
+            {
+                app.submit(
+                    Source::Readjust {
+                        plan: self.id,
+                        proof: self.proof.clone(),
+                        row: i,
+                    },
+                    w,
+                    cx,
+                );
+            }
             _ if self.confirm || plan.status != PlanStatus::Draft || !app.shown.can_decide() => {}
             Intent::Toggle(i) if i < plan.rows.len() => {
                 app.submit(Source::Button(DeskAction::Toggle(i)), w, cx)
@@ -271,6 +291,31 @@ impl Observed {
 }
 
 impl Workbench {
+    pub(in crate::desk) fn resume_adjustment(
+        &mut self,
+        id: Id,
+        proof: &str,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Review || self.review_picker {
+            return;
+        }
+        if let Some(p) = self.shown.plan.as_ref()
+            && p.id == id
+            && p.proof == proof
+            && !self.shown.confirm
+            && self.shown.pending_redo().is_none()
+            && self.shown.can_decide()
+            && amendable(p, index)
+        {
+            Observed::new(&self.shown, p).apply(self, Intent::Edit(index), w, cx);
+        } else {
+            self.error = Some("计划已变化，未打开旧时段。请核对最新草案。".into());
+        }
+    }
+
     fn plan_ready(&self) -> bool {
         self.form.is_none() && !self.sending && self.offline.is_none()
     }
@@ -323,7 +368,7 @@ impl Workbench {
         };
         self.remember();
         self.select(id, cx);
-        if matches!(self.nav.mode, Mode::Day | Mode::Items) {
+        if self.nav.mode == Mode::Items {
             let indices = self.nav.indices(&self.shown);
             if let Some(pos) = indices.iter().position(|&i| i == index) {
                 self.nav.scroll_to(&self.shown, &indices, pos);
@@ -551,10 +596,15 @@ impl Workbench {
                 msg.split_once(" · ")
                     .is_some_and(|(key, _)| key.parse::<Id>().ok() == Some(r.id))
             });
+        let hours = self.preference_layers.hours();
+        let outside = r.selected
+            && (p.status == PlanStatus::Draft || reverse)
+            && editor::proposed_time(&r.edit, reverse, desk.zone)
+                .is_some_and(|slot| !hours.contains(slot, desk.zone));
         let ink = if !r.selected {
             colors().muted
         } else if overlaps && (p.status == PlanStatus::Draft || reverse) {
-            colors().amber
+            colors().sky
         } else {
             colors().text
         };
@@ -623,7 +673,12 @@ impl Workbench {
                 }));
         }
         head = head.child(name).child(caption(operation(&r.edit, reverse)));
-        if editable && editable_field(&r.edit).is_some() {
+        let quick = self.plan_available()
+            && desk.confirm
+            && desk.can_decide()
+            && desk.pending_redo().is_none()
+            && amendable(p, i);
+        if quick || editable && editable_field(&r.edit).is_some() {
             let observed = Observed::new(desk, p);
             let mut edit = control(format!("adjust-{i}"))
                 .px_1()
@@ -631,8 +686,10 @@ impl Workbench {
                 .tooltip(|w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("调整这项改动").build(w, cx)
                 });
-            if width >= 400. {
-                edit = edit.child(caption("调整").text_color(rgb(colors().sky)));
+            if quick || width >= 400. {
+                edit = edit.child(
+                    caption(if quick { "改期" } else { "调整" }).text_color(rgb(colors().blue)),
+                );
             }
             head = head.child(edit.on_click(
                 cx.listener(move |app, _, w, cx| observed.apply(app, Intent::Edit(i), w, cx)),
@@ -672,6 +729,10 @@ impl Workbench {
             }))
             .child(head)
             .child(delta)
+            .children(outside.then(|| {
+                caption(format!("在偏好时段 {} 之外。", hours.label()))
+                    .text_color(rgb(colors().subtle))
+            }))
     }
 
     fn impact(&self, p: &DayPlan) -> Option<Div> {
@@ -697,22 +758,22 @@ impl Workbench {
         }
         if !p.conflicts.is_empty() {
             let label = if p.status == PlanStatus::Applied {
-                "撤回后重叠"
+                "撤回后的并行安排"
             } else {
-                "时间重叠"
+                "并行安排"
             };
             let mut conflict = column()
                 .flex_none()
                 .rounded_md()
                 .p_3()
                 .gap_2()
-                .bg(rgb(colors().amber_fill))
+                .bg(rgb(colors().card))
                 .border_1()
-                .border_color(rgb(colors().amber))
+                .border_color(rgb(colors().border))
                 .child(
-                    row().child(icon(Icon::Clock, colors().amber)).child(
+                    row().child(icon(Icon::Clock, colors().subtle)).child(
                         title(format!("{label}  ·  {} 处", p.conflicts.len()))
-                            .text_color(rgb(colors().amber))
+                            .text_color(rgb(colors().subtle))
                             .text_size(px(15.)),
                     ),
                 );
@@ -720,16 +781,6 @@ impl Workbench {
                 conflict =
                     conflict.child(div().flex_none().child(conflict_label(msg, &self.shown)));
             }
-            conflict = conflict.child(
-                caption(if p.status == PlanStatus::Applied {
-                    "确认撤回将恢复原时段并保留重叠。"
-                } else if self.shown.confirm {
-                    "确认后将保留这些重叠。"
-                } else {
-                    "可调整时段或跳过对应项。确认提交将保留重叠。"
-                })
-                .text_color(rgb(colors().amber)),
-            );
             panel = panel.child(conflict);
         }
 
@@ -769,12 +820,28 @@ impl Workbench {
                 (true, _) => "取消撤回",
                 (_, Some(true)) => "取消重做",
                 (_, Some(false)) => "取消撤销",
-                _ => "返回调整",
+                _ => "返回草案",
             };
             let label = review_labels(desk).1;
-            bar = bar
-                .child(plan_action(desk, p, back, DeskAction::Cancel, cx))
-                .child(div().flex_1());
+            let mut slots = (0..p.rows.len()).filter(|&i| amendable(p, i));
+            if let Some(row) = slots.next()
+                && slots.next().is_none()
+                && desk.can_decide()
+                && desk.pending_redo().is_none()
+                && !p.conflicts.is_empty()
+            {
+                let seen = Observed::new(desk, p);
+                bar = bar.child(
+                    button("readjust-slot", "修改时段")
+                        .text_color(rgb(colors().blue))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            seen.apply(app, Intent::Edit(row), w, cx)
+                        })),
+                );
+            } else {
+                bar = bar.child(plan_action(desk, p, back, DeskAction::Cancel, cx));
+            }
+            bar = bar.child(div().flex_1());
             if desk.can_decide() && p.issues.is_empty() {
                 return bar.child(
                     primary(plan_action(desk, p, &label, DeskAction::Confirm, cx)).tooltip(
@@ -982,6 +1049,21 @@ mod tests {
         assert_eq!(proposal_label(&plan), "命令行 · 跳过等");
         plan.rows.iter_mut().for_each(|r| r.selected = false);
         assert_eq!(proposal_label(&plan), "命令行");
+        assert!(!amendable(&plan, 1));
+        plan.rows[1].edit = Edit::Schedule {
+            target: "工作".into(),
+            revision: None,
+            start: "09:00".into(),
+            end: "10:00".into(),
+            replace: None,
+            preview: false,
+        };
+        assert!(!amendable(&plan, 1));
+        plan.rows[1].selected = true;
+        assert!(amendable(&plan, 1));
+        assert!(!amendable(&plan, 3));
+        plan.status = PlanStatus::Applied;
+        assert!(!amendable(&plan, 1));
     }
 
     #[test]

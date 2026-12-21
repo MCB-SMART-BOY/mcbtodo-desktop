@@ -1,4 +1,4 @@
-//! Window-local camera shared by both graph projections. Positions are measured
+//! One camera for the graph and its optional collection layer. Positions are measured
 //! relative to the viewport centre. Zooming does not reflow or re-query the DAG.
 use super::*;
 use gpui_kit::{AppContext as _, DragMoveEvent, Pixels, Point, ScrollEvent, point};
@@ -48,19 +48,13 @@ impl Render for Hand {
 
 #[derive(Clone, Copy)]
 pub(in crate::desk::ui) struct Frame {
-    canvas: bool,
     extent: Vector,
     focus: Vector,
     camera: Camera,
 }
 
 impl Frame {
-    pub(in crate::desk::ui) fn new(
-        app: &Workbench,
-        layout: &Layout,
-        selected: Id,
-        canvas: bool,
-    ) -> Self {
+    pub(in crate::desk::ui) fn new(app: &Workbench, layout: &Layout, selected: Id) -> Self {
         let extent = point(px(layout.width), px(layout.height));
         let focus = layout
             .nodes
@@ -68,10 +62,9 @@ impl Frame {
             .find(|n| app.shown.view.rows[n.index].item.id == selected)
             .map(|n| point(px(n.x + layout.card / 2.), px(n.y + HEIGHT / 2.)) - extent * 0.5)
             .unwrap_or_default();
-        let mut camera = app.nav.canvas.cameras[canvas as usize];
+        let mut camera = app.nav.canvas.camera;
         camera.pan = camera.bounded(extent);
         Self {
-            canvas,
             extent,
             focus,
             camera,
@@ -88,7 +81,7 @@ impl Frame {
         cx: &mut Context<Workbench>,
         edit: impl FnOnce(&mut Camera),
     ) {
-        let camera = &mut app.nav.canvas.cameras[self.canvas as usize];
+        let camera = &mut app.nav.canvas.camera;
         camera.pan = camera.bounded(self.extent);
         edit(camera);
         camera.pan = camera.bounded(self.extent);
@@ -176,11 +169,7 @@ impl Frame {
     ) -> Stateful<Div> {
         let offset = self.camera.pan - self.extent * (self.scale() * 0.5);
         div()
-            .id(if self.canvas {
-                "canvas-view"
-            } else {
-                "graph-view"
-            })
+            .id("graph-view")
             .flex_1()
             .min_h_0()
             .relative()

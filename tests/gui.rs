@@ -140,6 +140,11 @@ fn isolated(home: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
         .env("TZ", "UTC")
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null());
+    // An isolated X server may need an explicit software Vulkan driver.
+    // Keep the process environment private unless the test opts in.
+    if let Some(driver) = env::var_os("MCB_TEST_VK_DRIVER_FILES") {
+        command.env("VK_DRIVER_FILES", driver);
+    }
     command
 }
 
@@ -311,6 +316,9 @@ fn creates_completes_and_reopens_work() -> Result<()> {
     let second = app.open(&[])?;
     app.focus(&second, board)?;
     assert_eq!(head()?, created["cursor"]);
+    // A calendar opened without its inspector cannot act on a hidden item.
+    app.xdo(&["key", "--delay", "100", "x", "F8"])?;
+    assert_eq!(head()?, created["cursor"]);
     app.xdo(&["key", "x"])?;
     wait_for("completion", || Ok(head()?["seq"] == 2))?;
     let completed = show()?;
@@ -328,9 +336,10 @@ fn creates_completes_and_reopens_work() -> Result<()> {
     app.close(third)
 }
 
-/// Drop either the write acknowledgement or its following board read. The
-/// relay observes the commit via the CLI without parsing private IPC messages.
-/// Hold the next connection until the window displays the expected state.
+/// Drop either the write acknowledgement or the read responses after the
+/// commit until the window acknowledges the interruption. A directory poll
+/// can arrive before the board read. Don't block that read behind the poll.
+/// Observe the commit via the CLI without parsing private IPC messages.
 #[test]
 #[ignore = "requires MCB_RUNTIME_DIR, Xvfb, xdotool, GNU timeout and Vulkan"]
 fn lost_responses_do_not_leave_a_resubmittable_editor() -> Result<()> {
@@ -383,7 +392,7 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
             app.focus(&window, "工作台")?;
             // The foreground editor has closed. A completion shortcut acts
             // on the single newly created item, not on its input field.
-            app.xdo(&["key", "x"])?;
+            app.xdo(&["key", "--delay", "100", "F8", "x"])?;
             wait_for("completion after recovery", || Ok(head()? == 2))?;
             // The relay is holding the completion reply. Observe both sides of
             // the busy transition before trying to close the window.
@@ -402,6 +411,7 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
         let mut committed = false;
         let mut dropped = false;
         let mut completion_held = false;
+        let mut recovering = false;
         while !ui.is_finished() {
             let (mut window, _) = match listener.accept() {
                 Ok(pair) => pair,
@@ -420,12 +430,16 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
                 streams.spawn(move || io::copy(&mut input, &mut output));
                 let mut reply = Vec::new();
                 server.read_to_end(&mut reply)?;
-                if dropped && !completion_held && head()? == 2 {
+                // Status may have changed while waiting for this connection.
+                if dropped && !recovering && resume.try_recv().is_ok() {
+                    recovering = true;
+                }
+                if recovering && !completion_held && head()? == 2 {
                     completion_held = true;
                     resume.recv_timeout(Duration::from_secs(30))?;
                 }
                 let newly_committed = !committed && head()? == 1;
-                let discard = !dropped && if lost_ack { newly_committed } else { committed };
+                let discard = !recovering && if lost_ack { newly_committed } else { committed };
                 committed |= newly_committed;
                 if !discard {
                     window.write_all(&reply)?;
@@ -433,9 +447,12 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
                 window.shutdown(Shutdown::Both)?;
                 Ok(discard)
             })?;
-            if drop_reply {
-                dropped = true;
+            dropped |= drop_reply;
+            if drop_reply && lost_ack {
+                // A lost acknowledgement has a unique commit boundary.
+                // Keep its reconciliation request pending until observed.
                 resume.recv_timeout(Duration::from_secs(30))?;
+                recovering = true;
             }
         }
         ui.join().unwrap()?;

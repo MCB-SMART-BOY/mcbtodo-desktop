@@ -13,6 +13,7 @@ pub(super) struct Query {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Destination {
     Appearance,
+    Schedule,
     Send,
     Tools,
     Sidebar,
@@ -29,8 +30,9 @@ enum Destination {
 use Destination::*;
 
 impl Destination {
-    const ITEMS: [Self; 13] = [
+    const ITEMS: [Self; 14] = [
         Appearance,
+        Schedule,
         Send,
         Tools,
         Sidebar,
@@ -50,6 +52,11 @@ impl Destination {
                 Tab::Appearance,
                 "主题与外观",
                 "深色 浅色 跟随系统 夜间 亮色 暗色 配色 theme dark light appearance",
+            ),
+            Schedule => (
+                Tab::Schedule,
+                "偏好排期时段",
+                "周历 小时 显示 缩放 并行 重叠 睡眠 休息 时间范围 工作时间 开始时间 结束时间 日历 推荐 空档 schedule calendar hours",
             ),
             Send => (
                 Tab::Chat,
@@ -417,6 +424,8 @@ mod tests {
             ("ctrl shift m", Keys),
             ("侧栏", Sidebar),
             ("深色", Appearance),
+            ("偏好排期时段", Schedule),
+            ("并行 空档", Schedule),
         ] {
             assert_eq!(results(q).first(), Some(&target), "{q}");
         }

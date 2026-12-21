@@ -5,6 +5,8 @@ use mcbtodo_client::{
     desk::{GrantEdit, ScopeAccess},
 };
 use std::collections::BTreeSet;
+#[cfg(all(feature = "team", target_os = "linux"))]
+mod members;
 
 #[derive(Default)]
 pub(super) struct Grants {
@@ -15,6 +17,10 @@ pub(super) struct Grants {
     snapshot: Option<ScopeAccess>,
     edit: Option<GrantEdit>,
     reviewing: bool,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    account: Option<members::Review>,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    sessions: Option<Vec<mcbtodo_client::workspace::SessionInfo>>,
 }
 
 fn rights_label(rights: &BTreeSet<ScopeRight>) -> String {
@@ -103,7 +109,18 @@ impl Workbench {
                     } else {
                         false
                     };
-                    (confirmed, desk.scope_access())
+                    let result = desk.scope_access().map(|list| {
+                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        let sessions = if desk.is_owner() && desk.session_id().is_none() {
+                            desk.member_sessions(&list).ok()
+                        } else {
+                            None
+                        };
+                        #[cfg(not(all(feature = "team", target_os = "linux")))]
+                        let sessions = ();
+                        (list, sessions)
+                    });
+                    (confirmed, result)
                 })
                 .await;
             let _ = this.update_in(cx, |app, _, cx| {
@@ -113,7 +130,11 @@ impl Workbench {
                     let page = &mut s.access.grants;
                     page.pending = None;
                     match result {
-                        Ok(list) if list.scope == app.shown.scope => {
+                        Ok((list, _sessions)) if list.scope == app.shown.scope => {
+                            #[cfg(all(feature = "team", target_os = "linux"))]
+                            {
+                                page.sessions = _sessions;
+                            }
                             page.snapshot = Some(list);
                             page.message = confirmed.then(|| "授权已更新".into());
                         }
@@ -196,6 +217,13 @@ impl Workbench {
             return panel.child(self.grant_review(list, edit, page.reviewing, cx));
         }
         if owner {
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            if desk.session_id().is_none() {
+                if let Some(review) = &page.account {
+                    return panel.child(self.member_review(list, review, cx));
+                }
+                panel = panel.child(self.member_controls(page, list, cx));
+            }
             panel = panel.child(caption(
                 "工作区成员 · 仅授权到当前范围，同一工作区的所有会话生效。",
             ));
@@ -206,27 +234,49 @@ impl Workbench {
             }
             for (i, u) in list.users.iter().filter(|u| !u.owner).enumerate() {
                 let user = u.id;
-                panel = panel.child(
-                    row()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .child(member(desk, list, user)),
-                        )
-                        .child(button(("give-access", i), "授权…").on_click(cx.listener(
-                            move |app, _, _, cx| {
-                                app.change_grants(cx, |g| {
-                                    g.edit = Some(GrantEdit::Give {
-                                        user,
-                                        rights: [ScopeRight::Read].into(),
-                                    });
-                                    g.message = None;
-                                });
-                            },
-                        ))),
+                let tip = format!("{} · {user}", u.name);
+                let account = row().gap_1().child(
+                    div()
+                        .id(("grant-member", i))
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(member(desk, list, user))
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        }),
                 );
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                let account = if desk.session_id().is_none()
+                    && list
+                        .grants
+                        .iter()
+                        .any(|g| g.user == user && g.rights.contains(&ScopeRight::Read))
+                {
+                    account.child(
+                        control(("open-as", i))
+                            .child("以此成员打开…")
+                            .text_color(rgb(colors().blue))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.change_grants(cx, |g| {
+                                    g.account = Some(members::Review::Open(user))
+                                });
+                            })),
+                    )
+                } else {
+                    account
+                };
+                panel = panel.child(account.child(button(("give-access", i), "授权…").on_click(
+                    cx.listener(move |app, _, _, cx| {
+                        app.change_grants(cx, |g| {
+                            g.edit = Some(GrantEdit::Give {
+                                user,
+                                rights: [ScopeRight::Read].into(),
+                            });
+                            g.message = None;
+                        });
+                    }),
+                )));
             }
         }
         panel = panel.child(caption(format!("生效中的授权 · {}", list.grants.len())));

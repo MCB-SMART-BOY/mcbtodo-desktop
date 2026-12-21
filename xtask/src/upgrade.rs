@@ -425,12 +425,12 @@ mod tests {
     #[test]
     fn fixtures_only_satisfy_external_libraries_and_fonts() {
         assert_eq!(
-            deb_provides("mcbtodo-workspace-ipc-4, libc6 (>= 2.43), fonts-noto-cjk, other")
+            deb_provides("mcbtodo-workspace-ipc-5, libc6 (>= 2.43), fonts-noto-cjk, other")
                 .collect::<Vec<_>>(),
             ["libc6 (= 100.0)", "fonts-noto-cjk (= 100.0)"]
         );
         assert_eq!(
-            rpm_provides("mcbtodo-workspace-ipc-4\nrtld(GNU_HASH)\nfont(notosans)\nother")
+            rpm_provides("mcbtodo-workspace-ipc-5\nrtld(GNU_HASH)\nfont(notosans)\nother")
                 .collect::<Vec<_>>(),
             ["Provides: rtld(GNU_HASH)", "Provides: font(notosans)"]
         );

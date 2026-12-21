@@ -2,6 +2,23 @@
 use super::*;
 
 impl ComposerInput {
+    fn send(&self, desk: &mut Desk) -> anyhow::Result<()> {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if let Self::Question {
+            entered,
+            focus,
+            skills,
+        } = self
+            && !skills.is_empty()
+        {
+            return desk.ask_with_skills(entered.trim(), *focus, skills);
+        }
+        match self.question() {
+            Some(action) => desk.execute_recorded(action),
+            None => desk.send(self.entered()),
+        }
+    }
+
     pub(super) fn entered(&self) -> &str {
         match self {
             Self::Text(line) => line,
@@ -26,7 +43,7 @@ impl ComposerInput {
     pub(super) fn question(&self) -> Option<DeskAction> {
         match self {
             Self::Text(_) => None,
-            Self::Question { entered, focus } => Some(DeskAction::Ask {
+            Self::Question { entered, focus, .. } => Some(DeskAction::Ask {
                 prompt: entered.trim().to_owned(),
                 focus: *focus,
             }),
@@ -71,15 +88,37 @@ impl Source {
     }
 
     pub(super) fn chat(&self) -> Option<&ComposerInput> {
-        if let Self::Chat(input) = self {
-            Some(input)
-        } else {
-            None
+        match self {
+            Self::Chat(input) => Some(input),
+            #[cfg(feature = "team")]
+            Self::TimedChat(input, ..) => Some(input),
+            _ => None,
         }
+    }
+
+    pub(super) fn offers_undo(&self) -> bool {
+        #[cfg(feature = "team")]
+        if matches!(
+            self,
+            Self::Assign(..) | Self::Runs(_) | Self::Agents(_) | Self::TimedChat(..)
+        ) {
+            return false;
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if matches!(self, Self::Background(_)) {
+            return false;
+        }
+        self.is_edit()
     }
 
     pub(super) fn is_edit(&self) -> bool {
         match self {
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            Self::Background(_) => true,
+            #[cfg(feature = "inbox")]
+            Self::Inbox(..) => true,
+            #[cfg(feature = "team")]
+            Self::Assign(..) | Self::Runs(_) | Self::Agents(_) | Self::TimedChat(..) => true,
             Self::Complete(_)
             | Self::Resource(..)
             | Self::Form(_)
@@ -110,6 +149,8 @@ impl Submission {
     fn new(source: Source, page: Page) -> Self {
         let transcript = match &source {
             Source::Chat(_) => true,
+            #[cfg(feature = "team")]
+            Source::TimedChat(..) => true,
             Source::Button(
                 DeskAction::Agent(_) | DeskAction::Undo | DeskAction::Redo | DeskAction::Day(_),
             ) => false,
@@ -136,8 +177,47 @@ impl Submission {
 
     fn run(&self, desk: &mut Desk) -> anyhow::Result<bool> {
         match &self.source {
+            #[cfg(feature = "inbox")]
+            Source::Inbox(seen, action) => {
+                anyhow::ensure!(
+                    *seen == Observation::capture(desk),
+                    "范围或收件箱已变化，请核对后重试"
+                );
+                let base = desk.view.cursor.clone();
+                match action {
+                    InboxAction::Capture(title) => desk.capture_inbox(desk.scope, &base, title)?,
+                    InboxAction::File { id, schedule: None } => {
+                        desk.file_inbox(desk.scope, &base, *id)?
+                    }
+                    InboxAction::File {
+                        id,
+                        schedule: Some(block),
+                    } => desk.schedule_inbox(desk.scope, &base, *id, *block)?,
+                    InboxAction::Move { id, home } => {
+                        anyhow::ensure!(
+                            desk.is_owner() && desk.session_id().is_none(),
+                            "只有本地所有者可以移动收件"
+                        );
+                        desk.edit_resource(
+                            base,
+                            ResourceEdit::Move {
+                                id: *id,
+                                home: *home,
+                            },
+                        )?;
+                    }
+                }
+            }
             Source::Resource(base, edit) => desk.edit_resource(base.clone(), edit.clone())?,
             Source::Complete(action) => action.apply(desk)?,
+            #[cfg(feature = "team")]
+            Source::Assign(id, assignment) => desk.assign_work(*id, assignment.clone())?,
+            #[cfg(feature = "team")]
+            Source::Runs(changes) => desk.update_runs(changes.clone())?,
+            #[cfg(feature = "team")]
+            Source::Agents(ids) => team::execute(desk, ids)?,
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            Source::Background(action) => action.apply(desk)?,
             Source::DismissReceipt(pending) => desk.dismiss_write(*pending)?,
             Source::Home => {
                 let mut home = desk.clone();
@@ -149,14 +229,36 @@ impl Submission {
             Source::Shift(ids, days) => desk.propose_shift(ids, *days)?,
             Source::Travel(_, to) => return to.load(desk),
             Source::OpenPlan(id) => desk.select_plan(*id)?,
+            Source::Readjust { plan, proof, row } => {
+                anyhow::ensure!(
+                    desk.confirm
+                        && desk.can_decide()
+                        && desk.pending_redo().is_none()
+                        && desk.plan.as_ref().is_some_and(|p| p.id == *plan
+                            && &p.proof == proof
+                            && p.status == PlanStatus::Draft
+                            && p.rows.get(*row).is_some_and(|r| r.selected)),
+                    "计划已改变，请重新核对。"
+                );
+                // Only dismiss the pending confirmation. The editor opens on
+                // this exact returned revision, never submitting an edit here.
+                desk.execute(DeskAction::Cancel)?;
+            }
             // Calendar navigation is silent, including a jump from a journal page.
             Source::Button(DeskAction::Day(day)) | Source::Switch(_, DeskAction::Day(day)) => {
                 desk.set_day(*day)?
             }
-            Source::Chat(input) => match input.question() {
-                Some(action) => desk.execute_recorded(action)?,
-                None => desk.send(input.entered())?,
-            },
+            // Capture the local reply without generating a user message or touching the draft.
+            Source::VaultPermission(command) => desk.send_ephemeral(command)?,
+            Source::Chat(input) => input.send(desk)?,
+            #[cfg(feature = "team")]
+            Source::TimedChat(input, id, agent) => {
+                anyhow::ensure!(
+                    input.asks() && input.shares_focus(),
+                    "计时仅用于附上工作的提问"
+                );
+                team::timed_turn(desk, *id, agent, |desk| input.send(desk))?;
+            }
             Source::Button(action) if self.transcript => desk.execute_recorded(action.clone())?,
             Source::Button(action) | Source::Switch(_, action) | Source::Form(action) => {
                 desk.execute(action.clone())?
@@ -215,8 +317,19 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_chat_as(text, None, window, cx)
+    }
+
+    pub(super) fn submit_chat_as(
+        &mut self,
+        text: String,
+        timed: Option<(Id, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sending
             || text.trim().is_empty()
+            || self.checking_vault_permission()
             || self.page != Page::Chat
             || self.settings.is_some()
             || self.offline.is_some()
@@ -256,7 +369,27 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.submit(Source::Chat(input), window, cx);
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let input = {
+            let mut input = input;
+            if !self.agents.chat.is_empty() {
+                let ComposerInput::Question { skills, .. } = &mut input else {
+                    self.error = Some("已选技能仅能附在问题中。执行命令前请移除技能。".into());
+                    cx.notify();
+                    return;
+                };
+                *skills = std::mem::take(&mut self.agents.chat);
+            }
+            input
+        };
+        if let Some((id, name)) = timed {
+            #[cfg(feature = "team")]
+            self.submit(Source::TimedChat(input, id, name), window, cx);
+            #[cfg(not(feature = "team"))]
+            let _ = (id, name);
+        } else {
+            self.submit(Source::Chat(input), window, cx);
+        }
     }
 
     pub(super) fn submit(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +425,9 @@ impl Workbench {
     }
 
     fn dispatch(&mut self, submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(submission.source, Source::VaultPermission(_)) {
+            self.clear_vault_prompt();
+        }
         self.sending = true;
         self.checking = None;
         self.error = None;
@@ -310,6 +446,10 @@ impl Workbench {
         // including a cursor that hasn't advanced yet on a failed refresh.
         if desk.write_status() != WriteStatus::Ready && sent.source.is_edit() {
             self.notice = None;
+            return None;
+        }
+        if let Source::VaultPermission(command) = sent.source {
+            self.show_vault_feedback(command, feedback);
             return None;
         }
         if let Source::Resource(_, edit) = &sent.source {
@@ -331,6 +471,26 @@ impl Workbench {
             return None;
         }
         let action = match &sent.source {
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            Source::Background(action) => {
+                self.nav.clear_marks();
+                self.team_panel.clear_editor();
+                self.notice = Some(action.message());
+                return None;
+            }
+            #[cfg(feature = "team")]
+            Source::Assign(..) | Source::Runs(_) | Source::Agents(_) => {
+                self.team_panel.clear_editor();
+                self.notice = Some(match &sent.source {
+                    Source::Agents(ids) => {
+                        self.nav.clear_marks();
+                        format!("已记录 {} 项实际执行，请在工作详情核对结果。", ids.len())
+                    }
+                    Source::Assign(..) => "已更新分工，工作归属和时间不变。".into(),
+                    _ => "执行记录已更新。".into(),
+                });
+                return None;
+            }
             Source::Button(DeskAction::Agent(_)) => {
                 self.notice = None;
                 return None;
@@ -381,7 +541,7 @@ impl Workbench {
                 if let Some(plan) = &desk.plan
                     && (plan.status == PlanStatus::Undone
                         || self.shown.pending_redo() == Some(false))
-                    && matches!(self.nav.mode, Mode::Day | Mode::Items)
+                    && self.nav.mode == Mode::Items
                     && desk.can_write_work()
                 {
                     let rows = &desk.view.rows;
@@ -548,5 +708,35 @@ mod tests {
             )
             .transcript
         );
+    }
+}
+
+#[test]
+fn permission_menu_keeps_a_full_transcript_intact_even_on_an_older_sdk() {
+    let mut desk = super::tests::desk();
+    desk.messages = (0..100)
+        .map(|i| Message {
+            user: true,
+            text: format!("草稿 {i}"),
+            actor: None,
+            model: None,
+            plan: None,
+            tools: vec![],
+        })
+        .collect();
+    let existing = desk.messages.clone();
+    for command in ["/agent-root", "/agent-cli"] {
+        let typed = Submission::new(
+            Source::Chat(ComposerInput::Text(command.into())),
+            Page::Chat,
+        );
+        assert!(typed.transcript);
+        let button = Submission::new(Source::VaultPermission(command), Page::Chat);
+        assert!(!button.transcript);
+        // Published SDKs can reject the newer command. Either way, a click
+        // consumes no chat history slot, and only a successful call has a reply.
+        let result = button.apply(&mut desk);
+        assert_eq!(result.is_ok(), desk.take_feedback().is_some());
+        assert_eq!(desk.messages, existing);
     }
 }

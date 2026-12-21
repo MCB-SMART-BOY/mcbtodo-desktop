@@ -3,6 +3,8 @@ use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 
+pub(super) const CORNER_INSET: f32 = 48.;
+
 impl Workbench {
     pub(super) fn lost_access(&self) -> bool {
         self.read_denied
@@ -107,7 +109,7 @@ impl Workbench {
             .flex_1()
             .overflow_hidden();
         if panes.rail > 0. && !panes.drawer {
-            content = content.child(self.scope_rail(panes.rail, cx))
+            content = content.child(self.scope_rail(panes.rail, height, cx))
         }
         if panes.center > 0. {
             if self.page == Page::Scopes {
@@ -126,7 +128,7 @@ impl Workbench {
         }
         if self.page == Page::Review {
             content = content.child(self.review_panel(panes.right, height, w, cx))
-        } else if panes.inspector {
+        } else if panes.inspector && !panes.floating {
             content = content.child(self.details_panel(panes.right, panes.center > 0., cx))
         }
         surface = surface.child(content);
@@ -139,7 +141,7 @@ impl Workbench {
         surface
     }
 
-    fn scope_rail(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn scope_rail(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         // The resident already returns visible scopes in tree order. The
         // menu's pending keyboard cursor must never select a row in this tree.
         let list = uniform_list(
@@ -163,7 +165,7 @@ impl Workbench {
                                 break;
                             }
                             if parent == Some(ancestor.id) {
-                                indent += 17.;
+                                indent += 12.;
                                 parent = ancestor.home;
                             }
                         }
@@ -181,14 +183,16 @@ impl Workbench {
                             .when(selected, |s| {
                                 s.bg(rgb(colors().select)).font_weight(FontWeight::MEDIUM)
                             })
-                            .child(icon(
-                                if scope.home.is_none() {
-                                    Icon::Scope
-                                } else {
-                                    Icon::Folder
-                                },
-                                if selected { ink } else { colors().muted },
-                            ))
+                            .child(if scope.home.is_none() {
+                                icon(Icon::Scope, ink)
+                            } else {
+                                let tone = overview::tone(i);
+                                row()
+                                    .justify_center()
+                                    .size(px(17.))
+                                    .flex_none()
+                                    .child(div().size(px(10.)).rounded_full().bg(rgb(tone.line)))
+                            })
                             .child(div().flex_1().truncate().child(scope.name.clone()))
                             .on_click(cx.listener(move |app, _, w, cx| {
                                 if app.room.editing() {
@@ -221,7 +225,7 @@ impl Workbench {
                     .mt_4()
                     .mb_2()
                     .justify_between()
-                    .child(caption("工作范围"))
+                    .child(caption("工作范围").font_weight(FontWeight::SEMIBOLD))
                     .child(
                         control("manage-docs")
                             .px_1()
@@ -232,6 +236,10 @@ impl Workbench {
                     ),
             )
             .child(list)
+            .when(
+                height > 415. && self.page == Page::Board && self.nav.mode != Mode::Graph,
+                |p| p.child(self.week_summary(height, cx)),
+            )
             .pb(px(45.))
     }
 
@@ -281,7 +289,7 @@ impl Workbench {
                 .bottom_0()
                 .occlude()
                 .h(px(42.))
-                .w(px(46.))
+                .w(px(CORNER_INSET - 2.))
                 .bg(rgb(if active { colors().panel } else { colors().bg }))
                 .px_0()
                 .when(left, |b| b.left_0())
@@ -365,10 +373,95 @@ impl Workbench {
         Some(feedback)
     }
 
-    pub(super) fn decorate(&self, mut root: Div, width: f32, cx: &mut Context<Self>) -> Div {
-        if !self.day_inline_notice()
-            && let Some(feedback) = self.notice_bar(width - 102., cx)
-        {
+    pub(super) fn decorate(
+        &self,
+        mut root: Div,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // A floating inspector occludes the entire calendar, including
+        // the scrim. Leave all grid hit targets exposed during a drag.
+        // GPUI refreshes on drop and Escape, restoring the same inspector
+        // without changing the user's pane size or navigation history.
+        let calendar_drag = self.page == Page::Board
+            && matches!(self.nav.mode, Mode::Week | Mode::Month)
+            && self.form.is_none()
+            && cx.has_active_drag();
+        let panes = self.panes(width);
+        if panes.floating && !calendar_drag {
+            root = root.child(
+                row()
+                    .absolute()
+                    .inset_0()
+                    .top(px(HEADER_HEIGHT))
+                    .items_stretch()
+                    .gap_0()
+                    .occlude()
+                    .child(
+                        div()
+                            .id("dismiss-calendar-inspector")
+                            .flex_1()
+                            .bg(gpui_kit::rgba(colors().scrim))
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                cx.stop_propagation();
+                                app.details(w, cx);
+                            })),
+                    )
+                    .child(self.details_panel(panes.right, false, cx).shadow_lg()),
+            );
+        }
+        // Draw the receipt above a restored floating inspector so its Undo
+        // action stays visible and clickable after a successful drop.
+        let folded =
+            self.panels.fold_form && self.form.as_ref().is_some_and(|f| f.page == self.page);
+        if folded {
+            // Keep a collapsed editor reachable. Board commands deliberately
+            // stay disabled until this draft is saved or explicitly cancelled.
+            root = root.child(
+                row()
+                    .absolute()
+                    .bottom(px(10.))
+                    .left(px(48.))
+                    .right(px(48.))
+                    .justify_center()
+                    .child(
+                        row()
+                            .id("resume-editor")
+                            .occlude()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_lg()
+                            .bg(rgb(colors().panel))
+                            .border_1()
+                            .border_color(rgb(colors().border))
+                            .shadow_sm()
+                            .child(caption("编辑已收起"))
+                            .child(
+                                control("continue-editor")
+                                    .text_color(rgb(colors().blue))
+                                    .child("继续编辑")
+                                    .on_click(cx.listener(|app, _, w, cx| {
+                                        if app.panels.fold_form {
+                                            app.details(w, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                control("cancel-folded")
+                                    .text_color(rgb(colors().red))
+                                    .child("取消编辑")
+                                    .on_click(cx.listener(|app, _, w, cx| {
+                                        if app.panels.fold_form {
+                                            app.cancel_form(w, cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    ),
+            );
+        } else if !calendar_drag && let Some(feedback) = self.notice_bar(width - 102., cx) {
             root = root.child(
                 row()
                     .absolute()
@@ -379,7 +472,6 @@ impl Workbench {
                     .child(feedback),
             );
         }
-        let panes = self.panes(width);
         if panes.drawer && self.page != Page::Chat {
             root = root.child(
                 div()
@@ -390,7 +482,10 @@ impl Workbench {
                     .left_0()
                     .right_0()
                     .flex()
-                    .child(self.scope_rail(panes.rail, cx).shadow_lg())
+                    .child(
+                        self.scope_rail(panes.rail, height - HEADER_HEIGHT, cx)
+                            .shadow_lg(),
+                    )
                     .child(
                         div()
                             .id("close-tree")
@@ -402,6 +497,9 @@ impl Workbench {
                             })),
                     ),
             );
+        }
+        if calendar_drag {
+            return root;
         }
         for left in [true, false] {
             if !left && panes.drawer && self.page != Page::Chat {

@@ -4,6 +4,8 @@ use std::{env, path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use chrono_tz::{Asia::Shanghai, UTC};
+#[cfg(feature = "team")]
+use mcbtodo_client::desk::{Assignment, Performer};
 use mcbtodo_client::{
     desk::{
         Desk, DeskAction, place_block,
@@ -73,6 +75,14 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
         start: "00:30".into(),
         end: "01:30".into(),
     })?;
+    #[cfg(feature = "team")]
+    desk.assign_work(
+        id,
+        Assignment {
+            executor: Some(Performer::Me),
+            ..Assignment::default()
+        },
+    )?;
     // A calendar window still needs the item after navigating off its day.
     // A daily-only query would lose the block and break week/month views.
     let block = place_block(day.and_hms_opt(0, 30, 0).unwrap(), None, Shanghai)
@@ -80,6 +90,11 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     assert!(other.poll_workspace()?);
     assert_eq!(other.view.rows.len(), 1);
     assert_eq!(other.view.rows[0].item.block, Some(block));
+    #[cfg(feature = "team")]
+    assert_eq!(
+        other.view.rows[0].item.execution.assignment.executor,
+        Some(Performer::Me)
+    );
     assert!(other.view.rows[0].today);
     let previous = day.pred_opt().unwrap();
     other.execute(DeskAction::Day(Some(previous)))?;
@@ -102,5 +117,7 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     assert_eq!(row.item.id, id);
     assert_eq!(row.item.title, title);
     assert_eq!(row.item.block, Some(block));
+    #[cfg(feature = "team")]
+    assert_eq!(row.item.execution.assignment.executor, Some(Performer::Me));
     Ok(())
 }

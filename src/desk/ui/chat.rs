@@ -8,10 +8,13 @@ use gpui_kit::{
 };
 
 use mcbtodo_client::desk::{Conversation, Tool};
+mod approval;
 pub(super) mod composer;
 mod picker;
 mod rich_text;
-use composer::{agent_label, prompt_text};
+mod vault;
+pub(in crate::desk::ui) use composer::agent_label;
+use composer::prompt_text;
 pub(in crate::desk) use picker::ModelPicker;
 
 const SESSIONS: f32 = 218.;
@@ -26,6 +29,8 @@ pub(in crate::desk) struct ChatPanels {
     context: bool,
     prefer_sessions: bool,
     drawer: Option<bool>,
+    permission: Option<vault::Panel>,
+    expanded_write: Option<u64>,
 }
 
 impl Default for ChatPanels {
@@ -35,6 +40,8 @@ impl Default for ChatPanels {
             context: false,
             prefer_sessions: true,
             drawer: None,
+            permission: None,
+            expanded_write: None,
         }
     }
 }
@@ -78,9 +85,16 @@ const PROMPTS: &[(&str, &str)] = &[
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
     ("/focus ", "选择工作项"),
+    #[cfg(target_os = "linux")]
     ("/agent ", "查看或选择输入程序"),
-    ("/ask ", "只发送问题"),
-    ("/ask --focus ", "附上工作和日期"),
+    #[cfg(target_os = "linux")]
+    ("/agent-root", "核对 Vault 根目录访问"),
+    #[cfg(target_os = "linux")]
+    ("/agent-cli", "核对原生 CLI 权限"),
+    #[cfg(target_os = "linux")]
+    ("/ask ", "不附上当前工作"),
+    #[cfg(target_os = "linux")]
+    ("/ask --focus ", "附上工作和日期，CLI 仅可查询"),
     ("/chat-new ", "另开会话，可指定标题"),
     ("/chat-title ", "修改会话标题"),
     ("/switch ", "切换到其他会话"),
@@ -101,14 +115,31 @@ const PROMPTS: &[(&str, &str)] = &[
     ("/help", "查看完整命令"),
 ];
 
-fn tool_status(status: &str) -> (&'static str, u32, Icon) {
+fn tool_status(name: &str, status: &str) -> (&'static str, u32, Icon) {
     match status {
-        "completed" => ("已完成", colors().mint, Icon::Check),
+        "completed" => match name {
+            "shell" | "commandExecution" | "bash" | "mcbtodo · 原生 CLI" => {
+                ("命令结束", colors().muted, Icon::Command)
+            }
+            "mcbtodo · 日历统计" => ("查询结果", colors().muted, Icon::Calendar),
+            "mcbtodo · 预览" => ("未提交", colors().muted, Icon::Command),
+            "mcbtodo · 无变更" => ("无变更", colors().muted, Icon::Command),
+            "mcbtodo · 写入回执" => ("已提交", colors().mint, Icon::Check),
+            "mcbtodo · 计划回执" => ("已确认", colors().mint, Icon::Check),
+            _ => ("已完成", colors().mint, Icon::Check),
+        },
         "running" => ("运行中", colors().amber, Icon::Clock),
         "pending" => ("待审批", colors().amber, Icon::Lock),
+        "denied" | "rejected" if name == "mcbtodo · 变更确认" => {
+            ("已拒绝写入", colors().subtle, Icon::Lock)
+        }
         "denied" | "rejected" => ("已拒绝", colors().muted, Icon::Lock),
         "cancelled" | "canceled" => ("已停止", colors().muted, Icon::Close),
         "failed" => ("失败", colors().red, Icon::Close),
+        "unknown" if matches!(name, "shell" | "commandExecution" | "bash") => {
+            ("无退出状态", colors().muted, Icon::Command)
+        }
+        "unknown" => ("未收到结果", colors().muted, Icon::Command),
         _ => ("未知", colors().muted, Icon::Command),
     }
 }
@@ -243,7 +274,8 @@ impl Workbench {
     pub(super) fn close_chat_popovers(&mut self, window: &Window) -> bool {
         let drawer =
             self.chat_panels.drawer.take().is_some() && window.viewport_size().width < px(DRAWER);
-        self.model_picker.take().is_some() || drawer
+        let permission = self.chat_panels.permission.take().is_some();
+        self.model_picker.take().is_some() || drawer || permission
     }
 
     pub(in crate::desk) fn dismiss_chat_controls(
@@ -571,7 +603,7 @@ impl Workbench {
         } else {
             rail = rail.child(caption("尚未选择工作")).child(
                 control("chat-select")
-                    .child("打开工作项")
+                    .child("日程 · 工作项")
                     .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Items, w, cx))),
             );
         }
@@ -613,10 +645,7 @@ impl Workbench {
                 ));
             }
             if !p.conflicts.is_empty() {
-                rail = rail.child(
-                    caption(format!("{} 处时段重叠", p.conflicts.len()))
-                        .text_color(rgb(colors().amber)),
-                );
+                rail = rail.child(caption(format!("{} 处并行安排", p.conflicts.len())));
             }
             rail = rail.child(
                 open_page(
@@ -698,7 +727,7 @@ impl Workbench {
                         .line_height(px(21.)),
                     );
             } else {
-                rail = rail.child(caption("每次只发送当次提问和附件。").line_height(px(21.)));
+                rail = rail.child(caption("发送前请核对接收方和工作附件。").line_height(px(21.)));
             }
         }
         column()
@@ -777,7 +806,7 @@ impl Workbench {
             plans::review_labels(&self.shown).0
         );
         if !plan.conflicts.is_empty() {
-            summary.push_str(&format!(" · {} 处重叠", plan.conflicts.len()));
+            summary.push_str(&format!(" · {} 处并行", plan.conflicts.len()));
         }
         // Keep conversation and review linked to the very same decision.
         Some(
@@ -802,35 +831,32 @@ impl Workbench {
     }
 
     fn tool_activity(&self, i: usize, index: usize, tool: &Tool, cx: &mut Context<Self>) -> Div {
-        let (label, color, symbol) = tool_status(&tool.status);
+        let (label, color, symbol) = tool_status(&tool.name, &tool.status);
         let key = (self.shown.conversation_id(), i, tool.id.clone());
         let open = self.chat_details
             || (self.chat_options.expand_tools ^ self.tool_overrides.contains(&key));
         let has_details = !tool.detail.is_empty();
+        let (name, summary) = if self.chat_details {
+            (tool.name.as_str(), String::new())
+        } else {
+            approval::tool_line(&tool.name, &tool.detail)
+        };
         let mut header = control(format!("tool-row-{i}-{index}"))
-            .h(px(30.))
-            .px_1()
-            .gap_1p5()
+            .h(px(35.))
+            .px_2()
+            .gap_2()
             .justify_start()
             .child(icon(symbol, color))
             .child(
-                mono(tool.name.clone())
+                caption(name)
                     .min_w_0()
                     .flex_shrink(1.)
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(colors().subtle)),
-            );
-        if !open && has_details {
-            let line = tool.detail.lines().next().unwrap_or_default();
-            header = header.child(
-                mono(line)
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(rgb(colors().muted)),
-            );
-        } else {
-            header = header.child(div().flex_1());
-        }
-        header = header.child(caption(label).text_size(px(12.)).text_color(rgb(color)));
+            )
+            .child(caption(summary).flex_1().min_w_0().truncate())
+            .child(chip(label, rgb(color)));
         if !self.chat_details && has_details {
             header = header
                 .child(icon(
@@ -850,8 +876,8 @@ impl Workbench {
         }
         let mut section = column()
             .flex_none()
-            .bg(rgb(colors().card))
-            .rounded_md()
+            .bg(rgb(colors().panel))
+            .rounded_lg()
             .px_1()
             .child(header);
         if open && has_details {
@@ -886,7 +912,19 @@ impl Workbench {
         } else {
             reply_text(actor, &message.text)
         };
+        // A refused write has a definitive decision even if the outer
+        // command was interrupted. Never extrapolate it to other actions.
         let text = if !self.chat_details
+            && !user
+            && !live
+            && body == "本轮未完成 · 已拒绝写入"
+            && message
+                .tools
+                .iter()
+                .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
+        {
+            "已拒绝这次写入，相应的变更未提交。".to_owned()
+        } else if !self.chat_details
             && message.plan.is_some()
             && actor.is_some()
             && let Some(diff) = body.strip_prefix("共享草稿 · 尚未提交\n")
@@ -896,7 +934,7 @@ impl Workbench {
             body.to_owned()
         };
         let copy = (!text.is_empty() && !live).then(|| {
-            let content = text.clone();
+            let content = body.to_owned();
             control(("copy", i))
                 .h(px(25.))
                 .px_1()
@@ -927,7 +965,7 @@ impl Workbench {
                 .bg(rgb(colors().select))
                 .px_4()
                 .py_2p5()
-                .rounded_xl();
+                .rounded(px(18.));
             if Desk::shares_focus(&message.text) {
                 bubble = bubble.child(caption("已附工作与日期").text_color(rgb(colors().sky)));
             }
@@ -980,21 +1018,17 @@ impl Workbench {
             .group("chat-message")
             .flex_none()
             .self_start()
-            .max_w(gpui_kit::relative(0.87))
-            .bg(rgb(colors().panel))
-            .border_1()
-            .border_color(rgb(colors().rule))
-            .rounded_xl()
+            .max_w(gpui_kit::relative(0.96))
+            .rounded(px(16.))
             .gap_2()
-            .px_4()
-            .pt_2()
-            .pb_3()
+            .px_2()
+            .py_1()
             .child(head.child(div().flex_1()).children(copy));
         if user {
             block = block.self_end().bg(rgb(colors().select));
         }
         if !message.tools.is_empty() || message.plan.is_some() {
-            block = block.w(gpui_kit::relative(0.87));
+            block = block.w(gpui_kit::relative(0.96));
         }
         for (index, tool) in message.tools.iter().enumerate() {
             block = block.child(self.tool_activity(i, index, tool, cx));
@@ -1057,7 +1091,7 @@ impl Workbench {
                 });
             }))
             .flex_1()
-            .gap_3()
+            .gap(px(if short { 12. } else { 20. }))
             .py(px(if short { 6. } else { 16. }));
         if desk.messages.is_empty() && !desk.confirm && !self.sending && self.model_picker.is_none()
         {
@@ -1088,9 +1122,9 @@ impl Workbench {
                     } else if let Some(reason) = desk.agent_access().blocked(false) {
                         reason
                     } else if attached {
-                        "发送前请核对下方的工作和日期，点 × 可移除。"
+                        "请核对工作和日期，点 × 可移除。附上工作时 CLI 只读。"
                     } else if !desk.agent_access().focus {
-                        "只发送问题。此范围的工作附件已关闭。"
+                        "此范围的工作附件已关闭。Vault 文件和 CLI 需单独授权。"
                     } else if self.selected().is_some() && self.input.read(cx).value().is_empty() {
                         "选择一个示例会附上当前工作，核对后再发送。"
                     } else if self.selected().is_some() {
@@ -1111,6 +1145,9 @@ impl Workbench {
                     choices = choices.child(
                         control(label)
                             .h(px(36.))
+                            .rounded_full()
+                            .bg(rgb(colors().panel))
+                            .px_3()
                             .child(icon(glyph, colors().muted))
                             .child(label)
                             .on_click(cx.listener(move |app, _, w, cx| {
@@ -1123,9 +1160,9 @@ impl Workbench {
                     .children(cfg!(target_os = "linux").then(|| {
                         control("connect-agent")
                             .text_color(rgb(colors().sky))
-                            .child("连接 OpenCode 或 Codex")
+                            .child("选择或连接 Agent")
                             .child(icon(Icon::Right, colors().sky))
-                            .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx)))
+                            .on_click(cx.listener(|app, _, w, cx| app.choose_programs(w, cx)))
                     }));
             } else if !local
                 && desk.agent_access().send
@@ -1328,16 +1365,22 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.new_conversation(w, cx))),
             );
         }
+        // Keep this control at the right edge when the transcript toggle appears.
+        if cfg!(target_os = "linux") && self.chat_rename.is_none() {
+            head = head.child(self.vault_menu(compact, cx));
+        }
         let mut page = column()
             .flex_1()
             .w_full()
             .max_w(px(920.))
             .px(px(if compact { 18. } else { 42. }))
             .pt(px(if short { 8. } else { 18. }))
-            .pb(px(if short && left && right && !drawer {
+            .pb(px(if self.live.is_some() {
+                10.
+            } else if short {
                 14.
             } else {
-                46.
+                28.
             }))
             .gap_2()
             .child(head);
@@ -1366,19 +1409,27 @@ impl Workbench {
                     })),
             );
         }
-        page = page.child(thread);
+        let permissions = self.vault_receipt(height, cx);
+        let hide_composer = self.checking_vault_permission() || short && permissions.is_some();
+        if permissions.is_some() && desk.messages.is_empty() {
+            thread = column().flex_1();
+        }
+        page = page.children(permissions).child(thread);
         if let Some(review) = self.chat_review(cx) {
             page = page.child(review);
         }
         if let Some(error) = self.feedback() {
             page = page.child(error);
         }
-        if !self.sending
+        if !hide_composer
+            && !self.sending
             && let Some(suggestions) = self.chat_suggestions(&line, short, cx)
         {
             page = page.child(suggestions);
         }
-        page = page.child(self.composer(compact, short, cx));
+        if !hide_composer {
+            page = page.child(self.composer(compact, short, height, cx));
+        }
         if let Some(warning) = desk.conversation_warning() {
             page = page.child(caption(warning).text_color(rgb(colors().amber)).flex_none());
         }
@@ -1452,13 +1503,22 @@ mod tests {
 
     #[test]
     fn tools_keep_failed_and_unknown_results_distinct_from_success() {
-        assert_eq!(tool_status("completed").0, "已完成");
-        assert_eq!(tool_status("failed").0, "失败");
-        assert_eq!(tool_status("running").0, "运行中");
-        assert_eq!(tool_status("pending").0, "待审批");
-        assert_eq!(tool_status("cancelled").0, "已停止");
-        assert_eq!(tool_status("denied").0, "已拒绝");
-        assert_eq!(tool_status("incomplete").0, "未知");
+        assert_eq!(tool_status("generic", "completed").0, "已完成");
+        for shell in ["shell", "commandExecution", "mcbtodo · 原生 CLI"] {
+            assert_eq!(tool_status(shell, "completed").0, "命令结束");
+            assert_eq!(tool_status(shell, "failed").0, "失败");
+        }
+        assert_eq!(tool_status("mcbtodo · 写入回执", "completed").0, "已提交");
+        assert_eq!(tool_status("mcbtodo · 预览", "completed").0, "未提交");
+        assert_eq!(tool_status("generic", "failed").0, "失败");
+        assert_eq!(tool_status("generic", "running").0, "运行中");
+        assert_eq!(tool_status("generic", "pending").0, "待审批");
+        assert_eq!(tool_status("generic", "cancelled").0, "已停止");
+        assert_eq!(tool_status("generic", "denied").0, "已拒绝");
+        assert_eq!(tool_status("shell", "unknown").0, "无退出状态");
+        assert_eq!(tool_status("mcbtodo · 变更确认", "denied").0, "已拒绝写入");
+        assert_eq!(tool_status("mcbtodo · 变更确认", "unknown").0, "未收到结果");
+        assert_eq!(tool_status("generic", "incomplete").0, "未知");
         assert_eq!(reply_text(Some("a"), "a · b · c"), "b · c");
         assert_eq!(reply_text(Some("b"), "a · b"), "a · b");
         assert_eq!(reply_text(None, "a · b"), "a · b");
@@ -1491,9 +1551,12 @@ mod tests {
     #[test]
     fn shell_completions_never_replace_user_arguments() {
         let first = |text: &str| completions(text).next().map(|(cmd, _)| cmd);
-        assert_eq!(first("  /ag"), Some("/agent "));
+        assert_eq!(
+            first("  /ag"),
+            cfg!(target_os = "linux").then_some("/agent ")
+        );
         assert_eq!(first("/"), Some("/today"));
-        assert_eq!(first("/ask"), Some("/ask "));
+        assert_eq!(first("/ask"), cfg!(target_os = "linux").then_some("/ask "));
         assert_eq!(first("/chat-n"), Some("/chat-new "));
         assert_eq!(first("/sw"), Some("/switch "));
         assert_eq!(first("/switch 3"), None);

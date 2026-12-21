@@ -5,6 +5,8 @@ mod forms;
 mod layout;
 mod navigation;
 mod session;
+#[cfg(feature = "team")]
+mod team;
 mod travel;
 mod ui;
 use navigation::{Filter, Mode, Navigation};
@@ -156,18 +158,44 @@ struct Submission {
 }
 
 enum Source {
+    #[cfg(feature = "team")]
+    Assign(Id, mcbtodo_client::desk::Assignment),
+    #[cfg(feature = "team")]
+    Runs(Vec<mcbtodo_client::desk::RunUpdate>),
+    #[cfg(feature = "team")]
+    Agents(Vec<Id>),
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    Background(ui::BackgroundAction),
+    #[cfg(feature = "inbox")]
+    Inbox(Observation, InboxAction),
     Complete(Completion),
     Resource(Cursor, ResourceEdit),
     DismissReceipt(Pending),
     Home,
-    Travel(bool, Box<travel::Location>),
+    Travel(travel::Direction, Box<travel::Location>),
     OpenPlan(Id),
+    Readjust {
+        plan: Id,
+        proof: String,
+        row: usize,
+    },
     Switch(Page, DeskAction),
     Slots(Vec<Id>, TimeBlock),
     Shift(Vec<Id>, i64),
     Chat(ComposerInput),
+    #[cfg(feature = "team")]
+    TimedChat(ComposerInput, Id, String),
+    VaultPermission(&'static str),
     Form(DeskAction),
     Button(DeskAction),
+}
+
+#[cfg(feature = "inbox")]
+#[derive(Clone)]
+enum InboxAction {
+    Capture(String),
+    File { id: Id, schedule: Option<TimeBlock> },
+    Move { id: Id, home: Id },
 }
 
 // Only explicit user text goes through the text parser. An implicit question
@@ -175,7 +203,12 @@ enum Source {
 #[derive(Debug, PartialEq)]
 enum ComposerInput {
     Text(String),
-    Question { entered: String, focus: bool },
+    Question {
+        entered: String,
+        focus: bool,
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        skills: Vec<mcbtodo_client::desk::VaultSkill>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +225,8 @@ enum FormKind {
     Rename,
     Due,
     Schedule,
+    #[cfg(feature = "inbox")]
+    ScheduleInbox(Id),
     Slots,
     SetTitle(usize),
     SetDue(usize),
@@ -374,8 +409,26 @@ pub struct Workbench {
     session: WindowSession,
     shown: Arc<Desk>,
     nav: Navigation,
+    #[cfg(feature = "team")]
+    team_panel: ui::inspect::TeamPanel,
+    #[cfg(feature = "team")]
+    members: team::Members,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    background: ui::Background,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    agents: ui::AgentKit,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    account: Option<ui::AccountMenu>,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    identities: ui::Identities,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    profile: ui::Profile,
     week_scroll: ScrollHandle,
     search: Entity<InputState>,
+    #[cfg(feature = "inbox")]
+    inbox_drafts: HashMap<Id, Entity<InputState>>,
+    #[cfg(feature = "inbox")]
+    pending_capture: Option<Pending>,
     page: Page,
     window_title: String,
     unsent: HashMap<Id, Unsent>,
@@ -417,6 +470,21 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    pub(crate) fn initial(
+        desk: Desk,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let app = Self::new(desk, opening, window, cx);
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let app = {
+            let mut app = app;
+            app.choose_startup_account(window, cx);
+            app
+        };
+        app
+    }
     pub fn new(
         mut desk: Desk,
         opening: Opening,
@@ -430,6 +498,7 @@ impl Workbench {
         if opening.review {
             nav.mode = Mode::Items;
             nav.filter = Filter::Review;
+            nav.calendar = navigation::Scale::Items;
         }
         nav.reset_focus(&mut desk);
         let command_input =
@@ -531,6 +600,10 @@ impl Workbench {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update_in(cx, |app, window, cx| {
+                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        if app.identities.starting() {
+                            return;
+                        }
                         if let Some((label, seq, at)) = &app.recent_edit
                             && (at.elapsed() >= Duration::from_secs(6)
                                 || *seq != app.shown.view.cursor.seq)
@@ -541,6 +614,8 @@ impl Workbench {
                             }
                             app.recent_edit = None;
                         }
+                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        app.poll_background(cx);
                         app.request(None, window, cx)
                     })
                     .is_err()
@@ -554,8 +629,26 @@ impl Workbench {
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |app, cx| app.can_close(cx)).unwrap_or(true)
         });
-        Self {
+        let mut app = Self {
             unsent: HashMap::new(),
+            #[cfg(feature = "inbox")]
+            inbox_drafts: HashMap::new(),
+            #[cfg(feature = "team")]
+            team_panel: Default::default(),
+            #[cfg(feature = "team")]
+            members: Default::default(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            background: Default::default(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            agents: Default::default(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            account: None,
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            identities: Default::default(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            profile: ui::Profile::load(&desk, desk.user_id()),
+            #[cfg(feature = "inbox")]
+            pending_capture: None,
             picker_scope: desk.scope,
             scope_picker: false,
             review_picker: false,
@@ -605,7 +698,15 @@ impl Workbench {
             error: None,
             offline: None,
             reconnect: false,
+        };
+        #[cfg(feature = "team")]
+        app.sync_members(cx);
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        app.load_programs(cx);
+        if app.needs_inventory() {
+            app.refresh_room(window, cx);
         }
+        app
     }
 
     fn can_write(&self) -> bool {
@@ -655,7 +756,7 @@ impl Workbench {
         self.scope_picker = false;
         self.review_picker = false;
         self.page = page;
-        if matches!(page, Page::Board | Page::Review) && self.nav.mode == Mode::Canvas {
+        if self.needs_inventory() {
             self.refresh_room(window, cx);
         }
         self.nav.finding = false;
@@ -666,7 +767,6 @@ impl Workbench {
             window.focus(&self.focus, cx);
             self.picker_scope = self.shown.scope;
             self.move_scope(0, cx);
-            self.refresh_room(window, cx);
         } else if self.form.is_some() {
             self.field.update(cx, |s, cx| s.focus(window, cx));
         } else {
@@ -720,6 +820,11 @@ impl Workbench {
         self.chat_share = None;
         self.tool_overrides.clear();
         let input = self.input.read(cx).value().to_string();
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if next.scope != self.shown.scope {
+            self.identities.remember_blank(&self.shown, &input);
+            self.identities.recover_blank(next, &mut self.drafts);
+        }
         let (text, draft) = self.drafts.exchange(
             (self.shown.scope, self.shown.conversation_id()),
             (next.scope, next.conversation_id()),
@@ -777,7 +882,7 @@ mod tests {
         workspace::{Cursor, Scope, View},
     };
 
-    fn desk() -> Desk {
+    pub(super) fn desk() -> Desk {
         let view = View {
             cursor: Cursor {
                 root: Id::from_u128(1),
@@ -800,6 +905,50 @@ mod tests {
         let request = Submission::completion(&desk).unwrap();
         assert!(matches!(request.source, Source::Complete(_)));
         assert!(!request.transcript);
+    }
+
+    #[test]
+    #[cfg(feature = "inbox")]
+    fn inbox_schedule_binds_the_original_item_even_when_another_work_is_focused() {
+        let mut desk = desk();
+        desk.focus = Some(Id::from_u128(12));
+        let inbox = Id::from_u128(13);
+        let form = Form {
+            page: Page::Board,
+            slots: vec![],
+            caption: String::new(),
+            kind: FormKind::ScheduleInbox(inbox),
+            context: DraftContext::new(&desk),
+            day: desk.view.date,
+        };
+        assert!(form.kind.schedule());
+        assert_eq!(form.kind.inbox_target(), Some(inbox));
+        assert!(form.submission("09:00", "not a time", desk.zone).is_err());
+        let Source::Inbox(
+            seen,
+            InboxAction::File {
+                id,
+                schedule: Some(block),
+            },
+        ) = form.submission("09:00", "09:45", desk.zone).unwrap()
+        else {
+            panic!("expected a single filing and scheduling intent")
+        };
+        assert_eq!(seen, Observation::capture(&desk));
+        assert_eq!(id, inbox);
+        assert_eq!(block.end - block.start, chrono::TimeDelta::minutes(45));
+        Arc::make_mut(&mut desk.view).cursor.seq += 1;
+        let submission = Submission {
+            source: form.submission("10:00", "10:45", desk.zone).unwrap(),
+            transcript: false,
+        };
+        assert!(
+            submission
+                .apply(&mut desk)
+                .unwrap_err()
+                .to_string()
+                .contains("收件箱已变化")
+        );
     }
 
     #[test]
@@ -935,6 +1084,20 @@ mod tests {
     }
 
     #[test]
+    fn a_previous_days_plan_remains_on_its_original_day_when_reopened() {
+        let desk = desk();
+        let yesterday = desk.view.date.pred_opt().unwrap();
+        let block = schedule_value("08:00", "09:30", yesterday, desk.zone).unwrap();
+        let value = FormValue::schedule(&desk, Some(block));
+        let anchor = value.anchor(&desk);
+        assert_eq!(anchor, yesterday);
+        let FormValue::Time(a, b) = value else {
+            panic!()
+        };
+        assert_eq!(schedule_value(&a, &b, anchor, desk.zone).unwrap(), block);
+    }
+
+    #[test]
     fn adjusting_a_repeated_hour_keeps_both_offsets() {
         let mut desk = desk();
         desk.zone = chrono_tz::America::New_York;
@@ -998,6 +1161,8 @@ mod tests {
         assert!(draft.stale(&changed, &ComposerInput::Text("/ask --focus 分享".into())));
         let question = |focus| ComposerInput::Question {
             entered: "分享".into(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            skills: vec![],
             focus,
         };
         assert!(draft.stale(&changed, &question(true)));

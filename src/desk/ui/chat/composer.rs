@@ -11,11 +11,21 @@ use gpui_kit::{
 
 pub(in crate::desk::ui) const NATIVE: [&str; 2] = ["opencode", "codex"];
 const RECIPIENTS: [&str; 3] = ["local", NATIVE[0], NATIVE[1]];
+const LOCAL_ONLY: &str = "此平台可使用本机记录和工作区命令。外部 Agent 仅能在 Linux 运行。";
+
+// Keep old conversations readable on a different host. Never silently turn
+// a question for an unavailable program into a local note.
+fn unavailable_question(line: &str, local: bool) -> bool {
+    !cfg!(target_os = "linux")
+        && (line.split_whitespace().next() == Some("/ask")
+            || (!local && !line.trim_start().starts_with('/')))
+}
 
 pub(in crate::desk::ui) fn agent_label(id: &str) -> &str {
     match id {
         "local" => "本机记录",
         "codex" => "Codex",
+        "pi" => "Pi",
         "opencode" => "OpenCode",
         _ => id,
     }
@@ -60,6 +70,8 @@ fn routed(line: &str, local: bool, attached: bool) -> Result<ComposerInput, Stri
     Ok(ComposerInput::Question {
         entered: line.into(),
         focus: attached,
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        skills: vec![],
     })
 }
 
@@ -76,7 +88,7 @@ fn restored(input: &str, local: bool) -> String {
     }
 }
 
-fn stop_button(cx: &mut Context<Workbench>) -> Stateful<Div> {
+pub(super) fn stop_button(cx: &mut Context<Workbench>) -> Stateful<Div> {
     outline("stop-agent")
         .h(px(35.))
         .px_3()
@@ -131,6 +143,9 @@ impl Workbench {
         for (label, prompt, glyph) in choices {
             let example = control(label)
                 .h(px(36.))
+                .rounded_full()
+                .px_3()
+                .bg(rgb(colors().panel))
                 .child(icon(glyph, colors().blue))
                 .child(label);
             group = group.child(example.on_click(cx.listener(move |app, _, w, cx| {
@@ -163,6 +178,9 @@ impl Workbench {
 
     pub(in crate::desk) fn chat_submission(&self, line: &str) -> Result<ComposerInput, String> {
         let local = self.shown.agent_name() == "local";
+        if unavailable_question(line, local) {
+            return Err(LOCAL_ONLY.into());
+        }
         if local && line.split_whitespace().next() == Some("/ask") {
             return Err("请点输入框下方的「本机记录」，选择接收提问的 Agent。".into());
         }
@@ -181,7 +199,12 @@ impl Workbench {
         Ok(routed)
     }
 
-    fn pick_recipient(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desk::ui) fn pick_recipient(
+        &mut self,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sending {
             return;
         }
@@ -196,7 +219,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn choose_recipient(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desk::ui) fn choose_recipient(
+        &mut self,
+        name: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if name == "local" {
             self.pick_recipient(name, w, cx);
         } else if self.shown.agent_name() != name
@@ -221,13 +249,22 @@ impl Workbench {
 
     fn recipient_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.shown.agent_name();
+        if !cfg!(target_os = "linux") {
+            if current != "local" {
+                return control("recipient-local")
+                    .child("切回本机记录")
+                    .on_click(cx.listener(|app, _, w, cx| app.pick_recipient("local", w, cx)))
+                    .into_any_element();
+            }
+            return caption("本机记录").px_1().into_any_element();
+        }
         let label = agent_label(current).to_owned();
         let owner = cx.weak_entity();
         let conversation = self.shown.conversation_id();
         Button::new("recipient")
             .ghost()
             .accessibility_label(format!("选择接收方，当前为{label}"))
-            .tooltip(format!("{label} · 选择本机记录、OpenCode 或 Codex"))
+            .tooltip(format!("{label} · 选择本机记录或 Agent"))
             .child(div().max_w(px(116.)).truncate().child(label))
             .child(icon(Icon::Down, colors().muted))
             .dropdown_menu(move |mut menu, _, cx| {
@@ -253,6 +290,30 @@ impl Workbench {
                             }),
                     );
                 }
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                for profile in app
+                    .agents
+                    .programs
+                    .iter()
+                    .filter(|p| !RECIPIENTS.contains(&p.name.as_str()))
+                {
+                    let name = profile.name.clone();
+                    let target = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(agent_label(&name).to_owned())
+                            .checked(name == selected)
+                            .on_click(move |_, w, cx| {
+                                let _ = target.update(cx, |app, cx| {
+                                    if app.page == Page::Chat
+                                        && !app.sending
+                                        && app.shown.conversation_id() == conversation
+                                    {
+                                        app.pick_recipient(&name, w, cx);
+                                    }
+                                });
+                            }),
+                    );
+                }
                 let target = owner.clone();
                 menu.separator()
                     .item(
@@ -261,7 +322,7 @@ impl Workbench {
                                 if app.page == Page::Chat
                                     && app.shown.conversation_id() == conversation
                                 {
-                                    app.open_agent_settings(w, cx)
+                                    app.choose_programs(w, cx)
                                 }
                             });
                         }),
@@ -294,8 +355,9 @@ impl Workbench {
             );
         }
         if slash {
-            let (label, ink) = if agent == "local" && line.split_whitespace().next() == Some("/ask")
-            {
+            let (label, ink) = if unavailable_question(line, agent == "local") {
+                ("此平台不支持提问".into(), colors().muted)
+            } else if agent == "local" && line.split_whitespace().next() == Some("/ask") {
                 ("请先选择 Agent".into(), colors().sky)
             } else if Desk::shares_focus(line) {
                 (
@@ -303,7 +365,7 @@ impl Workbench {
                     colors().amber,
                 )
             } else if line.split_whitespace().next() == Some("/ask") {
-                (format!("仅发问题给 {}", agent_label(agent)), colors().sky)
+                (format!("不附工作 · {}", agent_label(agent)), colors().sky)
             } else if desk.drafting() && draft_edit(line) {
                 (
                     format!(
@@ -374,13 +436,13 @@ impl Workbench {
             bar = bar.child(attach);
         }
         if !sharing && !compact && self.selected().is_none() {
-            bar = bar.child(caption("仅发送问题").truncate());
+            bar = bar.child(caption("未附工作").truncate());
         }
         bar
     }
 
-    fn progress(&self, short: bool, cx: &mut Context<Self>) -> Div {
-        let mut panel = column()
+    fn progress(&self, height: f32, cx: &mut Context<Self>) -> Div {
+        let panel = column()
             .flex_none()
             .rounded_lg()
             .bg(rgb(colors().panel))
@@ -407,80 +469,18 @@ impl Workbench {
                     .child(stop_button(cx)),
             );
         };
-        let id = request.id;
-        let mut actions = row()
-            .flex_wrap()
-            .child(stop_button(cx))
-            .child(div().flex_1());
-        for (allow, label) in [(false, "拒绝"), (true, "仅允许这次")] {
-            let mut choice = outline(label)
-                .px_3()
-                .h(px(35.))
-                .child(label)
-                .on_click(
-                    cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
-                        if event.click_count() > 1 {
-                            return;
-                        }
-                        if !app.shown.answer_agent(id, allow) {
-                            app.error = Some("这项工具请求已结束，请核对当前状态。".into());
-                        }
-                        cx.notify();
-                    }),
-                );
-            if allow {
-                choice = choice
-                    .bg(rgb(colors().select))
-                    .text_color(rgb(colors().sky))
-                    .font_weight(FontWeight::SEMIBOLD);
-            }
-            actions = actions.child(choice);
-        }
-        panel = panel
-            .border_color(rgb(colors().amber))
-            .child(
-                row().child(icon(Icon::Lock, colors().amber)).child(
-                    title(format!(
-                        "{} 请求使用工具",
-                        agent_label(self.shown.agent_name())
-                    ))
-                    .text_size(px(16.)),
-                ),
-            )
-            .child(
-                column()
-                    .id(format!("permission-{id}"))
-                    .overflow_scroll()
-                    .max_h(px(if short { 78. } else { 160. }))
-                    .bg(rgb(colors().bg))
-                    .rounded_md()
-                    .p_3()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(request.name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .line_height(px(22.))
-                            .font_family("monospace")
-                            .child(request.detail),
-                    ),
-            )
-            .child(
-                caption("允许后会立即运行一次，可能联网。更改工作仍需审阅计划。")
-                    .line_height(px(20.)),
-            )
-            .child(actions);
-        panel
+        self.approval_card(request, height, cx)
     }
 
-    pub(super) fn composer(&self, compact: bool, short: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn composer(
+        &self,
+        compact: bool,
+        short: bool,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if self.live.is_some() {
-            return self.progress(short, cx);
+            return self.progress(height, cx);
         }
         let desk = &self.shown;
         let line = self.input.read(cx).value();
@@ -488,7 +488,9 @@ impl Workbench {
         let local = agent == "local";
         let slash = line.trim_start().starts_with('/');
         let ask = line.split_whitespace().next() == Some("/ask");
-        let blocked = if !local && (ask || !slash) {
+        let blocked = if unavailable_question(&line, local) {
+            Some(LOCAL_ONLY)
+        } else if !local && (ask || !slash) {
             desk.agent_access().blocked(if ask {
                 Desk::shares_focus(&line)
             } else {
@@ -499,6 +501,7 @@ impl Workbench {
         };
         let ctrl_enter = self.chat_options.ctrl_enter;
         let enabled = !self.sending
+            && !self.checking_vault_permission()
             && blocked.is_none()
             && self.offline.is_none()
             && !line.trim().is_empty()
@@ -528,6 +531,7 @@ impl Workbench {
             button("send", label).min_w(px(58.))
         }
         .h(px(34.))
+        .rounded_full()
         .tooltip(move |w, cx| {
             let label = if let Some(reason) = blocked {
                 reason
@@ -552,10 +556,27 @@ impl Workbench {
         if !self.sending
             && let Some(input) = desk.retry_prompt()
         {
+            let rejected = desk.messages.last().is_some_and(|m| {
+                !m.user
+                    && m.tools
+                        .iter()
+                        .any(|t| t.name == "mcbtodo · 变更确认" && t.status == "denied")
+            });
             let mut recovery = row()
                 .flex_none()
-                .child(icon(Icon::Undo, colors().amber))
-                .child(caption("上次提问未完成").flex_1().truncate());
+                .child(icon(
+                    if rejected { Icon::Lock } else { Icon::Undo },
+                    colors().muted,
+                ))
+                .child(
+                    caption(if rejected {
+                        "可取回原问题重新编辑"
+                    } else {
+                        "上次提问未完成"
+                    })
+                    .flex_1()
+                    .truncate(),
+                );
             if line.is_empty() {
                 recovery = recovery.child(outline("restore-prompt").child("恢复提问").on_click(
                     cx.listener(move |app, _, w, cx| {
@@ -596,12 +617,13 @@ impl Workbench {
                     app.complete(command, w, cx);
                 }
             }))
-            .bg(rgb(colors().panel))
+            .bg(rgb(colors().bg))
             .border_1()
             .border_color(rgb(colors().border))
-            .rounded_xl()
+            .shadow_sm()
+            .rounded(px(19.))
             .px_3()
-            .py_3()
+            .py(px(if short { 8. } else { 12. }))
             .gap_2();
         input = input.child(
             div().min_w_0().child(
@@ -611,7 +633,7 @@ impl Workbench {
                     .w_full()
                     .min_h(px(if short { 30. } else { 40. }))
                     .text_size(px(16.))
-                    .bg(rgb(colors().panel)),
+                    .bg(rgb(colors().bg)),
             ),
         );
         if (!slash && !local && self.chat_share.is_some() && !self.attachment_is_stale()
@@ -634,6 +656,37 @@ impl Workbench {
             );
             let ready = if work.ready { "可开始" } else { "未就绪" };
             let description = &work.item.title;
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            if enabled
+                && self.can_write()
+                && desk.can_write_work()
+                && work.item.home == desk.scope
+                && work.item.execution.assigned_by == Some(desk.user_id())
+                && team::can_time(work, agent)
+            {
+                let id = work.item.id;
+                let recipient = agent.to_owned();
+                input = input.child(
+                    row()
+                        .gap_2()
+                        .flex_none()
+                        .child(
+                            control("time-and-send")
+                                .bg(rgb(colors().select))
+                                .text_color(rgb(colors().blue))
+                                .child("发送并计时")
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    let text = app.input.read(cx).value().to_string();
+                                    app.submit_chat_as(text, Some((id, recipient.clone())), w, cx);
+                                })),
+                        )
+                        .child(
+                            caption("向工作写入本轮起止与状态，对话内容仍留在会话。")
+                                .flex_1()
+                                .min_w_0(),
+                        ),
+                );
+            }
             input = input.child(
                 div()
                     .id("attachment-preview")
@@ -646,11 +699,29 @@ impl Workbench {
                     .flex_none()
                     .child(
                         caption(format!(
-                            "{description} · {ready} · {due} · {block}\n工作日 {} · {}",
+                            "{description} · {ready} · {due} · {block}\n工作日 {} · {} · 附上工作时 CLI 只读",
                             desk.view.date, desk.zone
                         ))
                         .line_height(px(20.))
                         .text_color(rgb(colors().text)),
+                    ),
+            );
+        }
+        if cfg!(target_os = "linux") && NATIVE.contains(&agent) && (!slash || ask) {
+            input = input.child(
+                row()
+                    .flex_none()
+                    .gap_1p5()
+                    .px_1()
+                    .child(icon(Icon::Lock, colors().muted))
+                    .child(
+                        caption(
+                            "Vault 文件与 CLI 需单独授权。即使未附工作，已授权内容也可能发往模型。",
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(18.)),
                     ),
             );
         }
@@ -661,9 +732,24 @@ impl Workbench {
             && desk.active_model().is_some_and(|(_, personal)| personal)
         {
             input = input.child(
-                caption("使用已有配置，发送问题和附件可能联网、计费。")
-                    .text_color(rgb(colors().amber)),
+                caption("沿用已有配置，发送内容可能联网、计费。").text_color(rgb(colors().amber)),
             );
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if !self.sending {
+            let mut tools = row().min_w_0().gap_1();
+            tools = tools.child(
+                control("programs-chat")
+                    .child("Agent")
+                    .child(icon(Icon::Right, colors().muted))
+                    .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx))),
+            );
+            if !local {
+                tools = tools.child(self.skill_button(false, cx));
+            } else if !compact {
+                tools = tools.child(caption("切换接收方后，可为本次提问附上技能。").truncate());
+            }
+            input = input.child(tools);
         }
         area.child(
             input.child(
@@ -671,8 +757,11 @@ impl Workbench {
                     .flex_none()
                     .min_w_0()
                     .gap_1()
+                    .border_t_1()
+                    .border_color(rgb(colors().rule))
+                    .pt_1p5()
                     .child(self.recipient_menu(cx))
-                    .child(self.model_button(compact, cx))
+                    .children(cfg!(target_os = "linux").then(|| self.model_button(compact, cx)))
                     .child(self.disclosure(&line, compact, cx))
                     .child(send),
             ),
@@ -683,6 +772,27 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_notes_and_commands_remain_available_without_native_programs() {
+        assert!(!unavailable_question("本地笔记", true));
+        for cmd in ["/today", "/agent local", "/ask-other"] {
+            assert!(!unavailable_question(cmd, true));
+            assert!(!unavailable_question(cmd, false));
+        }
+        for line in ["/ask", " /ask --focus 提问"] {
+            for local in [true, false] {
+                assert_eq!(
+                    unavailable_question(line, local),
+                    !cfg!(target_os = "linux")
+                );
+            }
+        }
+        assert_eq!(
+            unavailable_question("提问", false),
+            !cfg!(target_os = "linux")
+        );
+    }
+
     #[test]
     fn draft_labels_only_describe_edits_that_join_the_plan() {
         for line in [

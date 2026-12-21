@@ -1,5 +1,7 @@
 //! One calendar projection over the selected Scope. The grid uses civil
 //! hours, but duration and day membership are computed on absolute instants.
+mod details;
+mod rhythm;
 mod schedule;
 use super::*;
 use chrome::{control, minutes};
@@ -10,10 +12,53 @@ use mcbtodo_client::model::{
     time::{DateSpan, date_window},
     workspace::{Cursor, Scope},
 };
-use navigation::{CalendarDetails, scheduled};
+use navigation::CalendarDetails;
 use schedule::DragBlock;
 
-const HOUR: f32 = 48.;
+const COLUMNS: usize = 7;
+// Use the actual scrolling viewport, in GPUI logical pixels. A minimal
+// scale keeps the 30-minute targets usable in unusually short windows.
+const MIN_HOUR: f32 = 31.;
+
+fn week_unit(viewport: f32, hours: u8) -> f32 {
+    (viewport / f32::from(hours.max(1))).ceil().max(MIN_HOUR)
+}
+
+impl Workbench {
+    pub(super) fn fit_week(&mut self, height: f32) {
+        if self.nav.mode != Mode::Week {
+            return;
+        }
+        let viewport = f32::from(self.week_scroll.bounds().size.height);
+        // Before GPUI lays out the headers, project strips and optional
+        // tray, estimate the first frame only. The timeline measures itself.
+        let viewport = if viewport > 0. {
+            viewport
+        } else {
+            height * 0.72
+        };
+        let next = week_unit(viewport, crate::appearance::preferences().week_hours());
+        let previous = self.nav.week_unit;
+        if next != previous {
+            if previous > 0. {
+                let top = self.week_scroll.offset().y.to_f64() as f32 / previous;
+                self.week_scroll.set_offset(point(px(0.), px(top * next)));
+            }
+            self.nav.week_unit = next;
+        }
+    }
+    // An item may be outside working hours or below the old scroll position.
+    // Align to its local time even when we enter the week from a different view.
+    pub(super) fn reveal_week_time(&mut self, start: DateTime<Tz>, height: f32) {
+        self.fit_week(height);
+        let hour = start.num_seconds_from_midnight() as f32 / 3600.;
+        let y = (hour - 1.).max(0.) * self.hour_height();
+        self.week_scroll.set_offset(point(px(0.), px(-y)));
+    }
+    fn hour_height(&self) -> f32 {
+        self.nav.week_unit.max(MIN_HOUR)
+    }
+}
 
 fn monday(date: NaiveDate) -> NaiveDate {
     date - TimeDelta::days(date.weekday().num_days_from_monday().into())
@@ -32,6 +77,7 @@ fn clipped(block: TimeBlock, date: NaiveDate, zone: Tz) -> Option<TimeBlock> {
     (start < end).then_some(TimeBlock { start, end })
 }
 
+#[cfg(test)]
 pub(super) fn day_minutes(block: TimeBlock, date: NaiveDate, zone: Tz) -> i64 {
     clipped(block, date, zone).map_or(0, |s| (s.end - s.start).num_minutes())
 }
@@ -49,6 +95,32 @@ fn hhmm(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+// The same note serves a full-width schedule, a 30-pixel lane and the
+// member chooser. Let the title wrap independently of its metadata.
+pub(super) fn hover_note(text: &str) -> gpui_kit::component::tooltip::Tooltip {
+    let text = text.to_owned();
+    gpui_kit::component::tooltip::Tooltip::element(move |w, _| {
+        let width = (f32::from(w.viewport_size().width) - 64.).clamp(100., 360.);
+        let note = column()
+            .max_w(px(width))
+            .whitespace_normal()
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .py_1();
+        if let Some((heading, detail)) = text.split_once('\n') {
+            note.gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(heading.to_owned()),
+                )
+                .child(div().text_size(px(12.)).child(detail.to_owned()))
+        } else {
+            note.child(text.clone())
+        }
+    })
+}
+
 struct Event<'a> {
     row: &'a Row,
     start: u32,
@@ -58,10 +130,10 @@ struct Event<'a> {
 }
 
 impl Event<'_> {
-    // Reserve one line for a very short event. Two tiny appointments must
-    // still be selectable even if their rendered labels would overlap.
+    // A short event doesn't reserve a whole half-hour. Use the very same
+    // bounds for layout and painting, even on a repeated civil clock hour.
     fn visual_end(&self) -> u32 {
-        self.end.max(self.start + 26).min(1440)
+        self.end.max(self.start + 1).min(1440)
     }
 }
 
@@ -97,22 +169,103 @@ fn assign_lanes(events: &mut [Event<'_>]) {
     }
 }
 
+// Equal columns inside one connected set of simultaneous appointments.
+// Keep a pair side by side even on a narrow phone-sized grid. Larger
+// clusters get a separate rail for "+N" instead of illegible slivers.
+#[derive(Debug, Clone, Copy)]
+struct Lanes {
+    visible: usize,
+    fraction: f32,
+}
+
+impl Lanes {
+    const MORE: f32 = 28.;
+    const READABLE: f32 = 43.;
+
+    fn for_column(width: f32, lanes: usize) -> Self {
+        if lanes <= 2 || width >= lanes as f32 * Self::READABLE {
+            return Self {
+                visible: lanes,
+                fraction: 1. / lanes as f32,
+            };
+        }
+        let space = (width - Self::MORE).max(0.);
+        let visible = (space / Self::READABLE).floor().max(1.) as usize;
+        Self {
+            visible,
+            fraction: space / width.max(1.) / visible as f32,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct More {
+    start: u32,
+    end: u32,
+    count: usize,
+    preview: Vec<String>,
+}
+
+impl More {
+    fn push(groups: &mut Vec<Self>, event: &Event) {
+        if let Some(last) = groups.last_mut()
+            && last.end > event.start
+        {
+            last.end = last.end.max(event.visual_end());
+            last.count += 1;
+            if last.preview.len() < 2 {
+                last.preview.push(event.row.item.title.clone());
+            }
+        } else {
+            groups.push(Self {
+                start: event.start,
+                end: event.visual_end(),
+                count: 1,
+                preview: vec![event.row.item.title.clone()],
+            });
+        }
+    }
+}
+
+fn event_bounds(start: u32, end: u32, unit: f32) -> (f32, f32) {
+    let top = start as f32 * unit / 60.;
+    let span = (end - start) as f32 * unit / 60.;
+    let inset = (span * 0.08).min(1.);
+    (top + inset, (span - 2. * inset).max(1.))
+}
+
 struct Day<'a> {
     date: NaiveDate,
     events: Vec<Event<'a>>,
     deadlines: Vec<&'a Row>,
-    minutes: i64,
 }
 
-fn days_from<const N: usize>(desk: &Desk, start: NaiveDate) -> [Day<'_>; N] {
+impl<'a> Day<'a> {
+    fn retain(&mut self, keep: impl Fn(&Row) -> bool) {
+        self.deadlines.retain(|r| keep(r));
+        self.events.retain(|e| keep(e.row));
+        assign_lanes(&mut self.events);
+    }
+
+    // The month cell and the selected date must count the same rows. A
+    // scheduled deadline appears once, at its time, after due-only work.
+    fn items(&self) -> impl Iterator<Item = &'a Row> + '_ {
+        self.deadlines
+            .iter()
+            .copied()
+            .filter(move |r| !self.events.iter().any(|e| e.row.item.id == r.item.id))
+            .chain(self.events.iter().map(|e| e.row))
+    }
+}
+
+fn days_from(desk: &Desk, start: NaiveDate) -> [Day<'_>; COLUMNS] {
     let mut days = std::array::from_fn(|i| Day {
         date: start + TimeDelta::days(i as i64),
         events: vec![],
         deadlines: vec![],
-        minutes: 0,
     });
     let zone = desk.zone;
-    for row in desk.view.rows.iter().filter(|r| !r.item.inbox) {
+    for row in desk.view.rows.iter().filter(|r| overview::on_calendar(r)) {
         if let Some(due) = row.item.due
             && let Some(day) = days.get_mut((due - start).num_days() as usize)
         {
@@ -126,7 +279,7 @@ fn days_from<const N: usize>(desk: &Desk, start: NaiveDate) -> [Day<'_>; N] {
             .max(0);
         let last = (block.end.with_timezone(&zone).date_naive() - start)
             .num_days()
-            .min(N as i64 - 1);
+            .min(COLUMNS as i64 - 1);
         for n in first..=last {
             let day = &mut days[n as usize];
             let Some(part) = clipped(block, day.date, zone) else {
@@ -134,7 +287,6 @@ fn days_from<const N: usize>(desk: &Desk, start: NaiveDate) -> [Day<'_>; N] {
             };
             let start = clock(part.start, day.date, zone);
             let end = clock(part.end, day.date, zone);
-            day.minutes += (part.end - part.start).num_minutes();
             day.events.push(Event {
                 row,
                 start,
@@ -173,16 +325,23 @@ fn date_badge(day: NaiveDate, selected: NaiveDate, today: NaiveDate) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .size(px(25.))
+        .size(px(28.))
         .flex_none()
-        .rounded_md()
+        .rounded_full()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(ink))
         .child(day.day().to_string());
     if active {
-        badge.bg(rgb(colors().blue))
+        badge.bg(rgb(if day == today {
+            colors().red
+        } else {
+            colors().blue
+        }))
     } else if day == today {
-        badge.border_1().border_color(rgb(colors().blue))
+        badge
+            .border_1()
+            .border_color(rgb(colors().red))
+            .text_color(rgb(colors().red))
     } else if day.month() != selected.month() {
         badge.text_color(rgb(colors().muted))
     } else {
@@ -190,18 +349,9 @@ fn date_badge(day: NaiveDate, selected: NaiveDate, today: NaiveDate) -> Div {
     }
 }
 
-fn project_color(index: usize) -> (u32, u32) {
-    [
-        (colors().blue, colors().blue_fill),
-        (colors().violet, colors().purple_fill),
-        (colors().mint, colors().green_fill),
-        (colors().amber, colors().amber_fill),
-        (colors().sky, colors().cyan_fill),
-    ][index % 5]
-}
-
 pub(super) fn scope_color(desk: &Desk, id: Id) -> (u32, u32) {
-    project_color(desk.scopes.iter().position(|s| s.id == id).unwrap_or(0))
+    let t = overview::scope_tone(desk, id);
+    (t.ink, t.fill)
 }
 
 /// A project has its own dates, even before it owns any scheduled work.
@@ -211,7 +361,7 @@ pub(super) fn active_projects(desk: &Desk) -> Vec<&Scope> {
         .view
         .rows
         .iter()
-        .filter(|r| !r.item.inbox)
+        .filter(|r| overview::on_calendar(r))
         .map(|r| r.item.home)
         .collect();
     homes.insert(desk.scope);
@@ -228,6 +378,7 @@ fn project_deadline(
     cx: &mut Context<Workbench>,
 ) -> Stateful<Div> {
     let id = s.id;
+    let hint = format!("{}\n{date} 截止", s.name);
     let label = if narrow {
         "◇ 截止".into()
     } else {
@@ -236,6 +387,7 @@ fn project_deadline(
     caption(label)
         .id(format!("project-due-{date}"))
         .cursor_pointer()
+        .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
         .hover(|s| s.underline())
         .on_click(cx.listener(move |app, _, w, cx| {
             app.show_calendar_details(CalendarDetails::Project(id), w, cx)
@@ -252,7 +404,7 @@ fn strip(
     cap: usize,
     cx: &mut Context<Workbench>,
 ) -> Option<Div> {
-    let sunday = monday + TimeDelta::days(6);
+    let sunday = monday + TimeDelta::days(COLUMNS as i64 - 1);
     let mut tracks = column().flex_none().gap_0p5().py_0p5();
     let mut count = 0;
     for project in projects {
@@ -272,12 +424,34 @@ fn strip(
         } else {
             ""
         };
+        let mut total = 0;
+        let mut done = 0;
+        for r in desk
+            .view
+            .rows
+            .iter()
+            .filter(|r| r.item.home == id && overview::on_calendar(r))
+        {
+            total += 1;
+            done += usize::from(!r.item.status.is_active());
+        }
+        let progress = if total > 0 {
+            format!("    {done}/{total}")
+        } else {
+            String::new()
+        };
+        let hint = format!(
+            "{}   {} 至 {}   已完成 {done}/{total} 项",
+            project.name,
+            range.start(),
+            range.through()
+        );
         tracks = tracks.child(
             div().h(px(19.)).relative().w_full().child(
                 div()
                     .absolute()
-                    .left(relative(left / 7.))
-                    .w(relative((right - left) / 7.))
+                    .left(relative(left / COLUMNS as f32))
+                    .w(relative((right - left) / COLUMNS as f32))
                     .px_0p5()
                     .child(
                         div()
@@ -291,13 +465,14 @@ fn strip(
                             .h(px(19.))
                             .line_height(px(18.))
                             .px_1()
-                            .rounded_sm()
+                            .rounded(px(5.))
                             .border_l_2()
                             .border_color(rgb(accent))
                             .bg(rgb(bg))
                             .text_size(px(12.))
                             .text_color(rgb(accent))
-                            .child(format!("{before}{}{after}", project.name)),
+                            .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
+                            .child(format!("{before}{}{progress}{after}", project.name)),
                     ),
             ),
         );
@@ -309,278 +484,230 @@ fn strip(
     (count > 0).then_some(tracks)
 }
 
+fn appointment_label(title: &str, date: NaiveDate) -> &str {
+    title
+        .strip_suffix(&format!(" · {}", date.format("%m/%d")))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title)
+}
+
+// Fit an initial glyph plus an ellipsis in a narrow parallel lane.
+// Leave shaping and grapheme-safe truncation to GPUI.
+fn card_font(available: f32, height: f32, compact: bool) -> f32 {
+    let normal = if height < 18. {
+        11.
+    } else if compact {
+        12.
+    } else {
+        13.
+    };
+    ((available - 1.) / 2.).clamp(10., normal)
+}
+
+// Avoid wasting a tall parallel lane on a single clipped line. Preserve
+// clock space when two title lines and the time comfortably fit together.
+fn card_text(label: &str, width: f32, height: f32, size: f32, line: f32) -> (usize, bool) {
+    let mut timed = width >= 34. && height >= line + 17.;
+    if width < 2. * size {
+        return (1, timed);
+    }
+    let ink: f32 = label
+        .chars()
+        .map(|c| if c.is_ascii() { 0.57 } else { 1. })
+        .sum();
+    let needed = ((ink * size / width).ceil() as usize).clamp(1, 3);
+    if needed > 1 && width < 80. && height < line * 2. + 18. && height >= line * 2. + 3. {
+        timed = false;
+    }
+    let budget = height - if timed { 18. } else { 3. };
+    let lines = ((budget / line).floor() as usize).clamp(1, needed);
+    (lines, timed)
+}
+
 impl Workbench {
-    pub(super) fn show_calendar_details(
-        &mut self,
-        details: CalendarDetails,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.stop_propagation();
-        if self.form.is_some() || self.sending {
-            return;
-        }
-        self.remember();
-        self.nav.calendar_details = details;
-        self.nav.hide_details = false;
-        self.nav.compact_details = w.viewport_size().width < px(layout::SPLIT);
-        cx.notify();
-    }
-
-    fn show_date(&mut self, date: NaiveDate, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_calendar_details(CalendarDetails::Date, w, cx);
-        if self.shown.view.date != date {
-            self.set_date(date, w, cx);
-        }
-    }
-
-    pub(super) fn calendar_inspector(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
-        if !matches!(self.nav.mode, Mode::Day | Mode::Week | Mode::Month)
-            || self.page == Page::Scopes
-        {
-            return None;
-        }
-        let desk = &self.shown;
-        let date = desk.view.date;
-        let projects = active_projects(desk);
-        let project = match self.nav.calendar_details {
-            CalendarDetails::Work => return None,
-            CalendarDetails::Date => None,
-            CalendarDetails::Project(id) => projects.iter().copied().find(|s| s.id == id),
-        };
-        let mut rows: Vec<_> = desk
-            .view
-            .rows
-            .iter()
-            .filter(|r| {
-                !r.item.inbox
-                    && project.map_or_else(
-                        || scheduled(r, desk) || r.item.due == Some(date),
-                        |p| r.item.home == p.id,
-                    )
-            })
-            .collect();
-        rows.sort_by_key(|r| {
-            (
-                r.item.block.is_none(),
-                r.item.block.map(|b| b.start),
-                r.item.due,
-                r.item.id,
-            )
-        });
-        let mut content = column()
-            .id("calendar-inspector")
-            .flex_1()
-            .overflow_y_scroll()
-            .p_4()
-            .gap_1();
-        if let Some(s) = project {
-            content = content
-                .child(title(s.name.clone()))
-                .child(caption(scope_caption(desk, s.id)));
-            if let Some(span) = s.project.and_then(|p| p.active) {
-                content = content.child(caption(format!(
-                    "活动期   {} 至 {}",
-                    span.start(),
-                    span.through()
-                )));
-            }
-            if let Some(due) = s.project.and_then(|p| p.due) {
-                content =
-                    content.child(caption(format!("◇ {due} 截止")).text_color(rgb(colors().amber)));
-            }
-            content = content
-                .child(caption(format!("当前范围的相关工作 · {} 项", rows.len())).mt_3())
-                .child(
-                    control("back-agenda")
-                        .child(icon(Icon::Left, colors().blue))
-                        .child("当日安排")
-                        .on_click(cx.listener(|app, _, w, cx| {
-                            app.show_calendar_details(CalendarDetails::Date, w, cx)
-                        })),
-                );
-        } else {
-            let total = rows
-                .iter()
-                .filter_map(|r| r.item.block)
-                .map(|b| day_minutes(b, date, desk.zone))
-                .sum();
-            content = content
-                .child(title(format!(
-                    "{} 月 {} 日   周{}",
-                    date.month(),
-                    date.day(),
-                    WEEK[date.weekday().num_days_from_monday() as usize]
-                )))
-                .child(caption(format!(
-                    "{} 项    ·    已安排 {}",
-                    rows.len(),
-                    minutes(total)
-                )));
-            if self.nav.mode != Mode::Day {
-                content = content.child(
-                    row().child(
-                        control("open-day")
-                            .bg(rgb(colors().card))
-                            .child(icon(Icon::Calendar, colors().blue))
-                            .child("打开日程")
-                            .on_click(cx.listener(move |app, _, w, cx| app.go_day(date, w, cx))),
-                    ),
-                );
-            }
-        }
-        if project.is_none()
-            && projects
-                .iter()
-                .any(|s| s.project.is_some_and(|p| p.on(date)))
-        {
-            content = content.child(caption("当日项目").mt_3());
-            for s in projects
-                .iter()
-                .filter(|s| s.project.is_some_and(|p| p.on(date)))
-            {
-                let id = s.id;
-                content = content.child(
-                    control(format!("today-plan-{id}"))
-                        .child(icon(Icon::Calendar, scope_color(desk, id).0))
-                        .child(div().flex_1().truncate().child(s.name.clone()))
-                        .child(icon(Icon::Right, colors().muted))
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            app.show_calendar_details(CalendarDetails::Project(id), w, cx)
-                        })),
-                );
-            }
-        }
-        content = content.child(div().h(px(1.)).flex_none().bg(rgb(colors().border)).my_2());
-        if rows.is_empty() {
-            content = content.child(caption("暂无工作项"));
-        }
-        for r in rows {
-            let id = r.item.id;
-            let (status, _) = inspect::status(r);
-            let when = match r.item.block {
-                Some(b) if project.is_some() => format!(
-                    "{}  {}",
-                    b.start.with_timezone(&desk.zone).format("%m-%d"),
-                    agenda::time_label(desk, b)
-                ),
-                Some(b) if scheduled(r, desk) => agenda::time_label(desk, b),
-                _ if r.item.due == Some(date) => "当日截止".into(),
-                _ => "未排期".into(),
-            };
-            let color = scope_color(desk, r.item.home).0;
-            let target = if project.is_some() {
-                r.item
-                    .block
-                    .map(|b| b.start.with_timezone(&desk.zone).date_naive())
-                    .or(r.item.due)
-                    .unwrap_or(date)
-            } else {
-                date
-            };
-            let mut line = column()
-                .id(format!("day-row-{id}"))
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .border_l_2()
-                .border_color(rgb(color))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(colors().hover)))
-                .on_click(cx.listener(move |app, _, w, cx| app.pick_event(id, target, w, cx)))
-                .child(div().truncate().child(r.item.title.clone()))
-                .child(caption(format!("{when}    ·    {status}")).truncate());
-            if desk.focus == Some(id) {
-                line = line.bg(rgb(colors().select));
-            }
-            content = content.child(line);
-        }
-        Some(
-            inspect::inspector_panel(
-                if project.is_some() {
-                    "项目详情"
-                } else {
-                    "当日安排"
-                },
-                width,
-                cx,
-            )
-            .child(content),
-        )
-    }
-
     fn day_header(
         &self,
         day: &Day,
         today: NaiveDate,
         width: f32,
+        elapsed: TimeDelta,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let date = day.date;
         let selected = self.shown.view.date;
-        let mut head = if width < 630. {
-            column().gap_0().items_center().justify_center()
+        let stats = overview::totals_matching(&self.shown, date, date, |r| self.week_matches(r));
+        let weekday = WEEK[date.weekday().num_days_from_monday() as usize];
+        let cell = (width - schedule::axis(width)) / 7.;
+        let day_text = if cell < 70. {
+            weekday.to_owned()
         } else {
-            row().gap_1().px_2()
-        }
-        .id(format!("week-head-{date}"))
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .border_l_1()
-        .border_color(rgb(colors().rule))
-        .bg(rgb(selected_bg(date, selected)))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(colors().hover)))
-        .on_click(cx.listener(move |app, _, w, cx| app.go_day(date, w, cx)))
-        .child(date_badge(date, selected, today))
-        .child(
-            caption(format!(
-                "周{}",
-                WEEK[date.weekday().num_days_from_monday() as usize]
-            ))
-            .text_color(rgb(if date == selected {
-                colors().blue
+            format!("周{weekday}")
+        };
+        let actual = (elapsed > TimeDelta::zero()).then(|| rhythm::duration_text(elapsed));
+        let mut load = if stats.blocks == 0
+            && let Some(actual) = &actual
+        {
+            format!("实 {actual}")
+        } else if stats.blocks == 0 {
+            "—".to_owned()
+        } else if stats.covered == 0 {
+            "<1 分".to_owned()
+        } else if cell >= 100. && stats.parallel == 0 {
+            format!("{} 项  ·  {}", stats.blocks, minutes(stats.covered))
+        } else {
+            minutes(stats.covered)
+        };
+        let ink = if stats.parallel > 0 {
+            if cell >= 124. {
+                load.push_str(&format!("  并行 {}", minutes(stats.parallel)));
             } else {
-                colors().muted
-            })),
+                load.push_str(" ∥");
+            }
+            colors().violet
+        } else if stats.blocks == 0 && actual.is_some() {
+            colors().mint
+        } else {
+            colors().subtle
+        };
+        let mut tip = format!(
+            "{date}  ·  已排 {}  ·  并行 {}  ·  累计工时 {}",
+            minutes(stats.covered),
+            minutes(stats.parallel),
+            minutes(stats.planned)
         );
-        if width >= 960. && day.minutes > 0 {
-            head = head.child(div().flex_1()).child(
-                mono(minutes(day.minutes))
-                    .text_size(px(11.))
-                    .text_color(rgb(colors().muted)),
-            );
+        if let Some(actual) = actual {
+            tip.push_str(&format!("\n实际累计 {actual}"));
         }
-        head
+        let mut progress = row()
+            .gap_0()
+            .w_full()
+            .flex_none()
+            .rounded_full()
+            .overflow_hidden()
+            .h(px(3.))
+            .bg(rgb(colors().rule));
+        // Equal 24-hour baselines make busy days visible across the week.
+        if stats.covered > 0 {
+            progress = progress.child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .w(relative(
+                        ((stats.covered - stats.parallel) as f32 / 1440.).min(1.),
+                    ))
+                    .bg(rgb(if date == selected {
+                        colors().blue
+                    } else {
+                        colors().sky
+                    })),
+            );
+            if stats.parallel > 0 {
+                progress = progress.child(
+                    div()
+                        .h_full()
+                        .min_w(px(3.))
+                        .flex_none()
+                        .w(relative(stats.parallel as f32 / 1440.))
+                        .bg(rgb(colors().violet)),
+                );
+            }
+        }
+        column()
+            .id(format!("week-head-{date}"))
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .justify_center()
+            .items_center()
+            .border_l_1()
+            .border_color(rgb(colors().rule))
+            .bg(rgb(selected_bg(date, selected)))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(colors().hover)))
+            .on_click(cx.listener(move |app, _, w, cx| app.show_date(date, w, cx)))
+            .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
+            .child(
+                row()
+                    .gap(px(if cell < 60. { 0. } else { 4. }))
+                    .child(date_badge(date, selected, today))
+                    .child(
+                        caption(day_text)
+                            .text_size(px(if cell < 85. { 11.5 } else { 13.5 }))
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(px(15.))
+                            .text_color(rgb(if date == selected {
+                                colors().blue
+                            } else {
+                                colors().muted
+                            })),
+                    ),
+            )
+            .child(
+                caption(load)
+                    .w_full()
+                    .text_center()
+                    .truncate()
+                    .text_size(px(if cell < 75. { 10. } else { 12. }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(14.))
+                    .text_color(rgb(ink)),
+            )
+            .child(div().w_full().pt(px(3.)).px(px(6.)).child(progress))
     }
 
-    fn week_grid(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn week_grid(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
-        let selected = desk.view.date;
-        let first = monday(selected);
-        let days = days_from::<7>(desk, first);
+        let first = monday(desk.view.date);
+        let mut days = days_from(desk, first);
+        let selection = self.week_actor();
+        let rhythm = rhythm::Rhythm::new(desk, &days, selection.as_ref());
+        if selection.is_some() {
+            for day in &mut days {
+                day.retain(|r| self.week_matches(r));
+            }
+        }
         let today = Utc::now().with_timezone(&desk.zone).date_naive();
-        let narrow = width < 630.;
-        let axis = schedule::axis(Mode::Week, width);
-        let axis_label = |s: &'static str| caption(s).w(px(axis)).text_center().flex_none();
+        let narrow = width < 720.;
+        let axis = schedule::axis(width);
+        let axis_label = |s: &'static str| {
+            caption(s)
+                .w(px(axis))
+                .text_center()
+                .text_size(px(12.))
+                .flex_none()
+        };
         let header = row()
-            .h(px(49.))
+            .h(px(if height < 475. { 51. } else { 58. }))
             .gap_0()
             .flex_none()
             .border_b_1()
             .border_color(rgb(colors().border))
-            .child(axis_label("日期"))
-            .children(days.iter().map(|d| self.day_header(d, today, width, cx)));
-        let mut grid = column().size_full().child(header);
+            .child(rhythm.legend(self, width, height, selection.is_some(), cx))
+            .children(days.iter().enumerate().map(|(i, d)| {
+                self.day_header(d, today, width, rhythm.elapsed(i, selection.as_ref()), cx)
+            }));
+        let mut grid = column().size_full().child(header).children(rhythm.band(
+            first,
+            width,
+            height,
+            selection.as_ref(),
+            self.nav.week_expanded,
+            cx,
+        ));
         let projects = active_projects(desk);
-        if let Some(bars) = strip(desk, &projects, first, 3, cx) {
+        let cap = if height < 555. {
+            1
+        } else if height < 760. {
+            2
+        } else {
+            3
+        };
+        if let Some(bars) = strip(desk, &projects, first, cap, cx) {
             grid = grid.child(
                 row()
                     .gap_0()
                     .flex_none()
-                    .child(axis_label("跨日"))
+                    .child(axis_label("项目"))
                     .child(bars.flex_1().border_l_1().border_color(rgb(colors().rule))),
             );
         }
@@ -598,7 +725,7 @@ impl Workbench {
                 row()
                     .gap_0()
                     .flex_none()
-                    .h(px(30.))
+                    .h(px(24.))
                     .border_b_1()
                     .border_color(rgb(colors().rule))
                     .child(axis_label("截止"))
@@ -627,8 +754,10 @@ impl Workbench {
                         } else if let Some(s) = project_due(date).next() {
                             col = col.child(project_deadline(s, date, narrow, cx));
                         } else if let Some(event) = day.deadlines.first() {
+                            let hint = self.appointment_note(event);
                             col = col.child(
                                 self.event_button(event, date, "deadline", cx)
+                                    .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
                                     .text_color(rgb(colors().amber))
                                     .text_size(px(12.))
                                     .hover(|s| s.bg(rgb(colors().hover)))
@@ -642,110 +771,264 @@ impl Workbench {
             );
         }
         grid.child(self.timeline(&days, width, cx))
-            .child(self.to_schedule(width, cx))
+            .children(self.to_schedule(width, cx))
     }
 
-    fn week_event(&self, date: NaiveDate, e: &Event, width: f32, cx: &mut Context<Self>) -> Div {
-        let desk = &self.shown;
-        let r = e.row;
-        let focus =
-            self.nav.calendar_details == CalendarDetails::Work && Some(r.item.id) == desk.focus;
-        let complete = !r.item.status.is_active();
-        let (accent, fill) = if complete {
-            (colors().muted, colors().panel)
-        } else if !r.ready {
-            (colors().amber, colors().amber_fill)
-        } else {
-            (colors().blue, colors().blue_fill)
-        };
-        let height = ((e.visual_end() - e.start) as f32 * HOUR / 60. - 2.).max(17.);
-        let day = self.nav.mode == Mode::Day;
-        let wide = day && width >= 300.;
-        let mut card = self
-            .event_button(r, date, "week-event", cx)
-            .size_full()
-            .px(px(if wide {
-                9.
-            } else if width < 65. {
-                1.
-            } else {
-                4.
-            }))
-            .rounded_md()
-            .bg(rgb(if focus && !complete {
-                colors().select
-            } else {
-                fill
-            }))
-            .border_l_2()
-            .border_color(rgb(accent))
-            .text_size(px(if wide {
-                14.
-            } else if width < 75. {
-                12.
-            } else {
-                13.
-            }))
-            .line_height(px(if wide { 19. } else { 16. }))
-            .text_color(rgb(accent))
-            .hover(|s| s.bg(rgb(colors().select)));
-        let mut text = div().truncate().child(r.item.title.clone());
-        if complete {
-            text = text.line_through();
+    fn open_appointment(
+        &mut self,
+        id: Id,
+        date: NaiveDate,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_some() || self.sending {
+            return;
         }
-        if wide {
-            let mut line = row().h_full().min_w_0().gap_2();
-            if height >= 28. {
-                line = line.child(self.calendar_check(r, cx))
+        self.pick_event(id, date, w, cx);
+        #[cfg(feature = "team")]
+        if self
+            .selected()
+            .is_some_and(|r| r.item.id == id && r.item.execution.runs.len() > 1)
+        {
+            self.team_panel.history = Some(id);
+        }
+    }
+
+    // Show the complete source title across the week, month and tray.
+    // Keep the original plan across midnight, even on day two.
+    fn appointment_note(&self, row: &Row) -> String {
+        let desk = &self.shown;
+        let mut tip = format!(
+            "{}\n{}   ·   {}",
+            row.item.title,
+            agenda::scope_name(desk, row.item.home),
+            inspect::status(row).0
+        );
+        if let Some(block) = row.item.block {
+            tip.push_str(&format!(
+                "\n计划 {}  {}",
+                block.start.with_timezone(&desk.zone).format("%m/%d"),
+                agenda::time_label(desk, block)
+            ));
+        }
+        if let Some(due) = row.item.due {
+            tip.push_str(&format!("\n{due} 截止"));
+        }
+        #[cfg(feature = "team")]
+        {
+            if row.item.execution.assignment.executor.is_some() {
+                tip.push_str(&format!(
+                    "\n执行者  {}",
+                    rhythm::Actor::for_row(desk, row).full_name(self)
+                ));
             }
-            line = line.child(text.min_w_0().flex_1()).child(
-                caption(format!("{} – {}", hhmm(e.start), hhmm(e.end))).text_color(rgb(accent)),
-            );
-            if !r.ready && !complete && width > 485. {
-                line = line.child(caption("等待前置").text_color(rgb(colors().amber)))
+            if let Some(run) = row.item.execution.runs.last() {
+                tip.push_str(&format!("\n{}", self.run_description(run)));
+                if row.item.execution.runs.len() > 1 {
+                    tip.push_str(&format!(
+                        "\n查看全部 {} 次执行",
+                        row.item.execution.runs.len()
+                    ));
+                }
             }
-            if r.overdue && width > 536. {
-                line = line.child(caption("已逾期").text_color(rgb(colors().red)))
-            }
-            card = card.child(line);
+        }
+        tip
+    }
+
+    fn week_event(
+        &self,
+        date: NaiveDate,
+        event: &Event,
+        column: f32,
+        lanes: Lanes,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let desk = &self.shown;
+        let row = event.row;
+        let focus = self.nav.calendar_details == CalendarDetails::Work
+            && Some(row.item.id) == desk.focus
+            && !self.nav.hide_details;
+        let complete = !row.item.status.is_active();
+        let tone = overview::scope_tone(desk, row.item.home);
+        let stripe = if complete { colors().edge } else { tone.line };
+        let (top, height) = event_bounds(event.start, event.visual_end(), self.hour_height());
+        let width = column * lanes.fraction;
+        let tiny = height < 12. || width < 24.;
+        let compact = width < 78. || height < 25.;
+        let clock = format!("{}–{}", hhmm(event.start), hhmm(event.end));
+        let tip = self.appointment_note(row);
+        #[cfg(feature = "team")]
+        let executor = self.event_executor(row);
+        let fill = if tiny {
+            rgb(stripe)
+        } else if complete {
+            rgb(colors().panel)
         } else {
-            card = card.child(text);
-            if height >= 34. && width >= 42. {
-                let times = if width < 92. {
-                    hhmm(e.start)
-                } else {
-                    format!("{}–{}", hhmm(e.start), hhmm(e.end))
-                };
-                card = card.child(mono(times).text_size(px(11.)).text_color(rgb(accent)));
+            // Use a subtle, opaque tint to mask the grid line beneath a card.
+            rgb(colors().bg).blend(gpui_kit::rgba(
+                stripe << 8 | if focus { 0x30 } else { 0x1b },
+            ))
+        };
+        let mut card = self
+            .event_button(row, date, "week-event", cx)
+            .size_full()
+            .rounded(px(if compact { 4. } else { 6. }))
+            .bg(fill)
+            .border_l_2()
+            .border_color(rgb(stripe))
+            .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
+            .hover(|s| s.border_1().border_l_2().border_color(rgb(stripe)));
+        if focus {
+            card = card
+                .border_1()
+                .border_l_2()
+                .border_color(rgb(colors().blue));
+        }
+        if !tiny {
+            let label = appointment_label(&row.item.title, date);
+            let padding = if width < 50. {
+                1.
+            } else if width < 95. {
+                3.
+            } else {
+                5.
+            };
+            let available = width - padding * 2. - 6.;
+            let text_size = card_font(available, height, compact);
+            let line = (text_size + 2.0_f32).min(height);
+            let (lines, timed) = card_text(label, available, height, text_size, line);
+            let mut title = if lines > 1 {
+                div()
+                    .whitespace_normal()
+                    .line_clamp(lines)
+                    .text_ellipsis()
+                    .max_h(px(lines as f32 * line))
+            } else {
+                div().truncate()
             }
-            if height >= 52. && width >= 76. && !complete && (!r.ready || r.item.home != desk.scope)
+            .min_w_0()
+            .w_full()
+            .overflow_hidden()
+            .flex_none()
+            .text_size(px(text_size))
+            .line_height(px(line))
+            .font_weight(if compact {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::SEMIBOLD
+            })
+            .text_color(rgb(if complete {
+                colors().muted
+            } else {
+                colors().text
+            }))
+            .child(label.to_owned());
+            if complete {
+                title = title.line_through();
+            }
+            let used = line * lines as f32 + if timed { 14. } else { 0. };
+            let inset = ((height - used - 2.) / 2.).clamp(0., 5.);
+            card = card.px(px(padding)).pt(px(inset)).child(title);
+            #[cfg(feature = "team")]
+            let actor_line = executor
+                .as_ref()
+                .filter(|_| available >= 35. && height - used - inset >= 17.);
+            #[cfg(feature = "team")]
+            let clock = if actor_line.is_none()
+                && timed
+                && available >= 92.
+                && let Some((actor, _)) = &executor
             {
+                format!("{}   {actor}", hhmm(event.start))
+            } else {
+                clock
+            };
+            if timed {
                 card = card.child(
-                    caption(if !r.ready {
-                        "等待前置".into()
+                    caption(if available >= 72. {
+                        clock
                     } else {
-                        agenda::scope_name(desk, r.item.home)
+                        hhmm(event.start)
                     })
-                    .text_size(px(11.))
                     .truncate()
-                    .text_color(rgb(if r.ready {
-                        colors().muted
-                    } else {
-                        colors().amber
-                    })),
+                    .flex_none()
+                    .line_height(px(14.))
+                    .text_size(px(11.5))
+                    .text_color(rgb(colors().subtle)),
+                );
+            }
+            #[cfg(feature = "team")]
+            let used = if let Some((label, ink)) = actor_line {
+                card = card.child(
+                    caption(label)
+                        .truncate()
+                        .flex_none()
+                        .line_height(px(14.))
+                        .text_size(px(11.))
+                        .text_color(rgb(*ink)),
+                );
+                used + 14.
+            } else {
+                used
+            };
+            if !complete && !row.ready && available >= 50. && height - used - inset >= 18. {
+                card = card.child(
+                    caption("等待前置")
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(rgb(colors().muted)),
                 );
             }
         }
         div()
             .absolute()
-            .left(relative(e.lane as f32 / e.width as f32))
-            .w(relative(1. / e.width as f32))
-            .top(px(
-                (e.start as f32 * HOUR / 60. + 1.).min(24. * HOUR - height)
-            ))
+            .left(relative(event.lane as f32 * lanes.fraction))
+            .w(relative(lanes.fraction))
+            .top(px(top))
             .h(px(height))
-            .px_0p5()
+            .px(px(if compact { 1. } else { 2. }))
+            .overflow_hidden()
             .child(card)
+    }
+
+    fn more_events(&self, date: NaiveDate, group: More, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (top, height) = event_bounds(group.start, group.end, self.hour_height());
+        let hint = format!(
+            "{}–{}   ·   另有 {} 项\n{}\n查看该时段全部并行日程",
+            hhmm(group.start),
+            hhmm(group.end),
+            group.count,
+            group.preview.join("\n")
+        );
+        let mut badge = column()
+            .id(format!("more-{date}-{}", group.start))
+            .absolute()
+            .top(px(top))
+            .right(px(1.))
+            .h(px(height))
+            .w(px(Lanes::MORE - 2.))
+            .rounded(px(4.))
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .bg(rgb(colors().blue_fill))
+            .text_color(rgb(colors().blue))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(colors().select)))
+            .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                app.show_parallel(date, group.start, group.end, w, cx)
+            }));
+        if height >= 14. {
+            badge = badge.child(div().text_size(px(11.)).line_height(px(13.)).child(
+                if group.count < 100 {
+                    format!("+{}", group.count)
+                } else {
+                    "99+".into()
+                },
+            ));
+        }
+        badge
     }
 
     fn month_cell(
@@ -758,13 +1041,10 @@ impl Workbench {
     ) -> Stateful<Div> {
         let date = day.date;
         let selected = self.shown.view.date;
-        let count = day.events.len()
-            + day
-                .deadlines
-                .iter()
-                .filter(|r| !day.events.iter().any(|e| e.row.item.id == r.item.id))
-                .count();
+        let count = day.items().count();
         let mut head = row()
+            .gap_0()
+            .min_w_0()
             .px(px(if narrow { 0. } else { 6. }))
             .h(px(30.))
             .flex_none()
@@ -777,12 +1057,14 @@ impl Workbench {
                 } else {
                     format!("{count} 项")
                 })
-                .text_size(px(12.))
+                .text_size(px(if narrow { 11. } else { 12. }))
                 .pr_1(),
             );
         }
         let mut cell = column()
             .id(format!("month-cell-{date}"))
+            .min_w_0()
+            .overflow_hidden()
             .flex_1()
             .border_l_1()
             .border_color(rgb(colors().rule))
@@ -817,11 +1099,12 @@ impl Workbench {
             .or_else(|| day.events.first().map(|e| e.row))
         {
             if day.deadlines.is_empty() && count > 1 {
+                let stats = overview::totals(&self.shown, date, date);
                 cell = cell.child(
                     caption(if narrow {
-                        minutes(day.minutes)
+                        minutes(stats.covered)
                     } else {
-                        format!("计划 {}", minutes(day.minutes))
+                        format!("已排 {}", minutes(stats.covered))
                     })
                     .px(px(if narrow { 2. } else { 8. }))
                     .truncate()
@@ -829,12 +1112,17 @@ impl Workbench {
                 );
             } else {
                 let (ink, label) = if day.deadlines.is_empty() {
-                    (colors().muted, work.item.title.clone())
+                    (
+                        overview::scope_tone(&self.shown, work.item.home).ink,
+                        work.item.title.clone(),
+                    )
                 } else {
                     (colors().amber, format!("◇ {} 截止", work.item.title))
                 };
+                let tip = self.appointment_note(work);
                 cell = cell.child(
                     self.event_button(work, date, "month-event", cx)
+                        .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
                         .px(px(if narrow { 2. } else { 8. }))
                         .text_size(px(12.))
                         .text_color(rgb(ink))
@@ -867,7 +1155,7 @@ impl Workbench {
             .overflow_y_scroll();
         for i in 0..rows {
             let first = start + TimeDelta::days(i as i64 * 7);
-            let days = days_from::<7>(desk, first);
+            let days = days_from(desk, first);
             let mut cells = row()
                 .relative()
                 .gap_0()
@@ -898,7 +1186,7 @@ impl Workbench {
         let grid = if month {
             self.month_grid(width, height, cx)
         } else {
-            self.week_grid(width, cx)
+            self.week_grid(width, height, cx)
         };
         grid.bg(rgb(colors().bg))
     }
@@ -908,6 +1196,99 @@ impl Workbench {
 mod tests {
     use super::*;
     use mcbtodo_client::model::workspace::{View, WorkItem};
+
+    #[test]
+    fn narrow_titles_leave_space_for_ellipsis_and_keep_hour_targets_readable() {
+        let width = (480. - schedule::axis(480.)) / COLUMNS as f32;
+        let available = width * Lanes::for_column(width, 2).fraction - 8.;
+        let font = card_font(available, 42., true);
+        assert!(font >= 10. && 2. * font < available);
+        assert_eq!(card_font(105., 62., false), 13.);
+        assert_eq!(card_font(64., 15., true), 11.);
+        let title = "核对季度安排与交付内容 · 12/14";
+        assert_eq!(
+            appointment_label(title, "2026-12-14".parse().unwrap()),
+            "核对季度安排与交付内容"
+        );
+        assert_eq!(
+            appointment_label(title, "2026-12-15".parse().unwrap()),
+            title
+        );
+        let (lines, _) = card_text(title, available, 42., font, font + 2.);
+        assert!(lines >= 2 && lines as f32 * (font + 2.) < 42.);
+    }
+
+    #[test]
+    fn tall_or_parallel_cards_wrap_titles_and_keep_their_clock_when_it_fits() {
+        let long = "整理本周多人参与的项目回顾与分工记录";
+        assert_eq!(card_text(long, 56., 35., 12., 14.), (2, false));
+        assert_eq!(card_text(long, 56., 62., 12., 14.), (3, true));
+        assert_eq!(card_text(long, 20., 70., 12., 14.), (1, false));
+        assert_eq!(card_text("读书", 65., 68., 12., 14.), (1, true));
+        assert_eq!(card_text("Coffee", 65., 58., 12., 14.), (1, true));
+    }
+
+    #[test]
+    fn week_scales_with_the_measured_viewport_at_all_zoom_levels() {
+        for height in [420., 589., 720., 1080., 1536., 2160.] {
+            for hours in [6, 7, 8, 10, 12] {
+                let scale = week_unit(height, hours);
+                let visible = height / scale;
+                assert!(visible <= f32::from(hours));
+                assert!(visible >= f32::from(hours) - 0.4);
+            }
+        }
+        assert_eq!(week_unit(176., 12), MIN_HOUR);
+        assert_eq!(week_unit(1600., 8), 200.);
+    }
+
+    #[test]
+    fn parallel_columns_keep_pairs_visible_and_open_dense_groups_by_count() {
+        let pair = Lanes::for_column(62., 2);
+        assert_eq!((pair.visible, pair.fraction), (2, 0.5));
+        let triple = Lanes::for_column(150., 3);
+        assert_eq!(triple.visible, 3);
+        let many = Lanes::for_column(150., 6);
+        assert_eq!(many.visible, 2);
+        assert!((150. * many.fraction * many.visible as f32 + Lanes::MORE - 150.).abs() < 0.01);
+        let desk = calendar_fixture();
+        let mut day = days_from(&desk, desk.view.date).into_iter().next().unwrap();
+        for event in &mut day.events {
+            event.start = 480;
+            event.end = 540;
+        }
+        assign_lanes(&mut day.events);
+        let mut hidden = vec![];
+        for e in &day.events {
+            if e.lane >= many.visible {
+                More::push(&mut hidden, e);
+            }
+        }
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(
+            (hidden[0].start, hidden[0].end, hidden[0].count),
+            (480, 540, 3)
+        );
+        assert_eq!(hidden[0].preview, ["12", "13"]);
+        assert_eq!(day.items().count(), 5);
+    }
+
+    #[test]
+    fn short_adjacent_events_do_not_reserve_artificial_half_hours() {
+        let desk = calendar_fixture();
+        let mut week = days_from(&desk, desk.view.date);
+        let events = &mut week[0].events;
+        for (i, e) in events.iter_mut().enumerate() {
+            e.start = 420 + 5 * i as u32;
+            e.end = e.start + 5;
+        }
+        assign_lanes(events);
+        for event in events {
+            assert_eq!((event.lane, event.width), (0, 1));
+            let (y, height) = event_bounds(event.start, event.visual_end(), 80.);
+            assert!(y + height <= event.end as f32 * 80. / 60.);
+        }
+    }
 
     #[test]
     fn month_shows_complete_weeks_across_years() {
@@ -964,8 +1345,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn week_clips_cross_day_events_skips_inbox_and_reclaims_overlap_lanes() {
+    pub(super) fn calendar_fixture() -> Desk {
         let zone = chrono_tz::Asia::Shanghai;
         let date: NaiveDate = "2026-12-14".parse().unwrap();
         let instant = |minutes| {
@@ -991,6 +1371,7 @@ mod tests {
                     start: instant(start),
                     end: instant(end),
                 }),
+                execution: Default::default(),
             },
             requires: vec![],
             dependents: vec![],
@@ -1020,8 +1401,72 @@ mod tests {
                 row(15, 1410, 1500, false),
             ],
         };
-        let desk = Desk::from_view("socket".into(), "vault".into(), zone, None, view);
-        let days = days_from::<7>(&desk, date);
+        Desk::from_view("socket".into(), "vault".into(), zone, None, view)
+    }
+
+    #[test]
+    fn date_details_match_week_and_month_including_deadlines_and_midnight() {
+        let mut desk = calendar_fixture();
+        let date = desk.view.date;
+        let next = date.succ_opt().unwrap();
+        let view = Arc::make_mut(&mut desk.view);
+        view.rows[0].item.due = Some(date);
+        view.rows[1].item.due = Some(next);
+        view.rows[4].item.due = Some(next); // inbox
+        let ids = |desk: &Desk| {
+            details::details_rows(desk, None)
+                .into_iter()
+                .map(|r| r.item.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&desk), [10, 11, 12, 13, 15].map(Id::from_u128));
+        Arc::make_mut(&mut desk.view).date = next;
+        let first = month_bounds(next).0;
+        let offset = (next - first).num_days() as usize;
+        let week = days_from(&desk, first + TimeDelta::weeks((offset / COLUMNS) as i64));
+        let cell = &week[offset % COLUMNS];
+        assert_eq!(cell.date, next);
+        assert_eq!(ids(&desk), [11, 15].map(Id::from_u128));
+        assert_eq!(cell.items().count(), ids(&desk).len());
+        assert_eq!(
+            details::details_rows(&desk, Some(Id::from_u128(1))).len(),
+            5
+        );
+        Arc::make_mut(&mut desk.view).date = next.succ_opt().unwrap();
+        assert!(ids(&desk).is_empty());
+    }
+
+    #[test]
+    fn pending_strip_excludes_the_inbox_completed_work_and_old_blocks() {
+        let mut desk = calendar_fixture();
+        let view = Arc::make_mut(&mut desk.view);
+        let date = view.date;
+        view.rows[0].unscheduled = true; // stale block may need review, but already has a time
+        view.rows[1].item.status = mcbtodo_client::model::WorkItemStatus::Completed;
+        view.rows[1].item.block = None;
+        view.rows[4].item.block = None; // inbox
+        assert!(schedule::pending(&desk).is_empty());
+        let view = Arc::make_mut(&mut desk.view);
+        view.rows[2].item.block = None;
+        view.rows[3].item.block = None;
+        view.rows[3].item.due = Some(date);
+        let nav = navigation::Navigation::default();
+        assert_eq!(nav.item_section(&view.rows[0]).1, "已过时段");
+        assert_eq!(nav.item_section(&view.rows[1]).1, "已完成");
+        assert_eq!(nav.item_section(&view.rows[2]).1, "待安排");
+        assert_eq!(nav.item_section(&view.rows[4]).1, "收件箱");
+        let ids = schedule::pending(&desk)
+            .iter()
+            .map(|r| r.item.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [13, 12].map(Id::from_u128));
+    }
+
+    #[test]
+    fn week_clips_cross_day_events_skips_inbox_and_reclaims_overlap_lanes() {
+        let desk = calendar_fixture();
+        let date = desk.view.date;
+        let days = days_from(&desk, date);
         let layout: Vec<_> = days[0]
             .events
             .iter()
@@ -1037,8 +1482,9 @@ mod tests {
                 (1410, 1440, 0, 1)
             ]
         );
-        assert_eq!(days[0].minutes, 205);
-        assert_eq!(days[1].minutes, 60);
+        let stats = overview::totals(&desk, date, date.succ_opt().unwrap());
+        assert_eq!((stats.blocks, stats.planned, stats.done), (5, 265, 0));
+        assert_eq!((stats.covered, stats.parallel), (210, 55));
         assert_eq!(days[1].events[0].row.item.id, Id::from_u128(15));
     }
 }

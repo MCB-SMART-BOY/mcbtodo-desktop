@@ -2,7 +2,7 @@
 
 `mcbtodo-desktop` 从桌面发行源码及锁定的 crates.io SDK 构建，`mcbtodo-desktop-bin` 使用预编译归档。两个包提供相同的桌面程序、菜单入口、图标、运行要求、文档和许可文件，二选一。图形库与界面字体随桌面依赖安装。
 
-两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-4`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
+两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-5`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
 
 ## 发行与构建
 

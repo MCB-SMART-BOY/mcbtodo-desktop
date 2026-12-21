@@ -53,6 +53,9 @@ fn compile(root: &Path, release_target: Option<(&Path, u64)>) -> Result<PathBuf>
         let Some(exe) = message["executable"].as_str() else {
             continue;
         };
+        // Check the binary target Cargo actually built, not only its manifest.
+        let features: Vec<String> = serde_json::from_value(message["features"].clone())?;
+        sdk::check_desktop_features(&features)?;
         if let Some((target, _)) = release_target {
             let profile = &message["profile"];
             ensure!(
@@ -367,11 +370,11 @@ mod tests {
         fs::create_dir(&tests)?;
         fs::write(
             tests.join("core-release.json"),
-            r#"{"version":"0.8.0","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
+            r#"{"version":"0.9.0","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
         )?;
         let local = dir.join("input");
         fs::write(&local, "not a release")?;
-        let err = runtime(dir, dir, 4, "aarch64", Some(&local)).unwrap_err();
+        let err = runtime(dir, dir, 5, "aarch64", Some(&local)).unwrap_err();
         assert!(err.to_string().contains("checksum"));
         assert!(!dir.join("usr").exists());
         Ok(())

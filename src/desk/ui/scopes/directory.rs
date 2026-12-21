@@ -1,5 +1,17 @@
 use super::*;
 
+// The work-item search only sees regular work. Keep unfiled captures
+// above the potentially very long list of cross-scope references.
+fn local_work_group(inbox: bool) -> usize {
+    if inbox { 0 } else { 4 }
+}
+
+#[test]
+fn local_captures_have_a_dedicated_section_above_regular_work() {
+    assert_eq!(local_work_group(true), 0);
+    assert_eq!(local_work_group(false), 4);
+}
+
 fn revision_label(media: &str) -> &str {
     if media == "text/markdown" {
         "Markdown 文档"
@@ -47,6 +59,12 @@ impl Workbench {
         let (value, rows) = match op {
             Operation::Rename => (label(env, self.shown.scope), 1),
             Operation::Child => (String::new(), 1),
+            Operation::Entry(entry) => {
+                let Some(text) = self.entry_text(entry) else {
+                    return;
+                };
+                (text.to_owned(), 6)
+            }
             Operation::Write(period, page) => {
                 let Some(text) = self.sheet_text(period, page) else {
                     return;
@@ -123,8 +141,10 @@ impl Workbench {
             return;
         };
         let text = form.field.read(cx).value().to_string();
-        if matches!(form.op, Operation::Write(..) | Operation::Revise(_))
-            && !form.dirty(cx)
+        if matches!(
+            form.op,
+            Operation::Write(..) | Operation::Entry(..) | Operation::Revise(_)
+        ) && !form.dirty(cx)
             && !text.is_empty()
         {
             self.dismiss_room(w, cx);
@@ -145,6 +165,14 @@ impl Workbench {
             return;
         }
         let change = match form.op {
+            Operation::Entry(entry) => match entry.put(env, home, text) {
+                Ok(edit) => edit,
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            },
             Operation::Write(period, page) => match period.put(env, home, page, text) {
                 Ok(edit) => edit,
                 Err(error) => {
@@ -337,6 +365,7 @@ impl Workbench {
         let heading = match edit.op {
             Operation::Markdown => "新建范围说明",
             Operation::Write(_, page) => page.label(),
+            Operation::Entry(_) => "手账记录",
             Operation::Extract(..) => "从原文创建工作",
             Operation::Text => "新建文本资源",
             Operation::Child => "新建子范围",
@@ -720,20 +749,20 @@ impl Workbench {
             .id(format!("dir-{home}"))
             .flex_1()
             .overflow_y_scroll();
-        let mut groups: [Vec<(Id, &str)>; 5] = Default::default();
+        let mut groups: [Vec<(Id, &str)>; 6] = Default::default();
         for s in &env.scopes {
             if s.home == Some(home) {
-                groups[0].push((s.id, "范围"))
+                groups[1].push((s.id, "范围"))
             }
         }
         for r in &env.resources {
             if r.home == home {
-                groups[if r.media == "text/markdown" { 1 } else { 2 }].push((r.id, &r.media))
+                groups[if r.media == "text/markdown" { 2 } else { 3 }].push((r.id, &r.media))
             }
         }
         for i in &env.items {
             if i.home == home {
-                groups[4].push((i.id, "工作"))
+                groups[local_work_group(i.inbox)].push((i.id, "工作"))
             }
         }
         let local = groups
@@ -746,24 +775,31 @@ impl Workbench {
             .iter()
             .filter(|m| m.scope == home && !local.contains(&m.item))
         {
-            groups[3].push((m.item, "收录"))
+            groups[5].push((m.item, "收录"))
         }
         for l in env
             .relations
             .iter()
             .filter(|r| r.source == home && r.kind == RelationKind::Describes)
         {
-            if !local.contains(&l.target) && !groups[3].iter().any(|p| p.0 == l.target) {
-                groups[3].push((l.target, "说明"))
+            if !local.contains(&l.target) && !groups[5].iter().any(|p| p.0 == l.target) {
+                groups[5].push((l.target, "说明"))
             }
         }
         if groups.iter().all(Vec::is_empty) {
             list = list.child(caption("这里还没有内容。可以新建工作、子范围或文档。").py_4());
         }
-        for (idx, (name, items)) in ["子范围", "Markdown 文档", "资源", "跨范围引用", "工作项"]
-            .into_iter()
-            .zip(groups)
-            .enumerate()
+        for (idx, (name, items)) in [
+            "收件箱",
+            "子范围",
+            "Markdown 文档",
+            "资源",
+            "工作项",
+            "跨范围引用",
+        ]
+        .into_iter()
+        .zip(groups)
+        .enumerate()
         {
             if items.is_empty() {
                 continue;
@@ -776,7 +812,7 @@ impl Workbench {
                     .child(caption(items.len().to_string())),
             );
             for (id, kind) in items {
-                list = list.child(self.object_row(env, home, id, kind, idx != 3, cx));
+                list = list.child(self.object_row(env, home, id, kind, idx != 5, cx));
             }
         }
         pane.child(list)

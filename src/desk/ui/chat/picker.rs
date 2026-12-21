@@ -276,6 +276,22 @@ impl Workbench {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if !composer::NATIVE.contains(&self.shown.agent_name())
+            && self.shown.agent_name() != "local"
+        {
+            let name = self
+                .shown
+                .active_model()
+                .map(|(label, _)| label.to_string())
+                .unwrap_or_else(|| "程序配置".to_string());
+            return control("chat-model")
+                .min_w_0()
+                .flex_shrink(1.)
+                .child(icon(Icon::Model, colors().muted))
+                .child(div().min_w_0().truncate().child(name))
+                .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx)));
+        }
         let (label, help) = match self.shown.active_model() {
             Some((label, _)) if composer::NATIVE.contains(&self.shown.agent_name()) => (
                 display_name(label),

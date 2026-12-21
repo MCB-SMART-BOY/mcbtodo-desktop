@@ -1,6 +1,32 @@
 //! Window-local editors. Validate inputs against the observation that opened the form.
 use super::*;
 impl Workbench {
+    pub(super) fn default_time(&self, day: chrono::NaiveDate, count: usize) -> FormValue {
+        let hours = self.preference_layers.hours();
+        let length = (hours.end - hours.start).min(60);
+        let start = if hours.start <= 540
+            && 540 + count as u64 * u64::from(length) <= u64::from(hours.end)
+        {
+            540
+        } else {
+            hours.start
+        };
+        let clock = |m: u32| format!("{:02}:{:02}", m / 60, m % 60);
+        let a = if day == self.shown.view.date {
+            clock(start)
+        } else {
+            format!("{day} {}", clock(start))
+        };
+        let b = if start + length == 1440 {
+            day.succ_opt()
+                .map(|d| format!("{d} 00:00"))
+                .unwrap_or_default()
+        } else {
+            clock(start + length)
+        };
+        FormValue::Time(a, b)
+    }
+
     pub(super) fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sending {
             self.form = None;
@@ -28,6 +54,13 @@ impl Workbench {
         self.notice = None;
         self.nav.finding = false;
         self.panels.fold_form = false;
+        let initial;
+        let value = if kind == FormKind::Slots {
+            initial = self.default_time(self.shown.view.date, self.nav.marked.len());
+            &initial
+        } else {
+            value
+        };
         self.form = Some(Form {
             page: self.page,
             slots: if kind == FormKind::Slots {
@@ -87,6 +120,17 @@ impl Workbench {
     }
 
     pub(super) fn start_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_editor(false, window, cx);
+    }
+
+    /// M explicitly brings a missed slot to the reference day. Opening a
+    /// property or pressing T edits the existing appointment in place.
+    pub(super) fn schedule_editor(
+        &mut self,
+        carry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.selected() else { return };
         if !row.item.status.is_active() {
             return;
@@ -99,12 +143,13 @@ impl Workbench {
             None
         };
         let mut block = row.item.block;
-        if row.unscheduled
-            && journal_day.is_none()
+        if carry
+            && row.unscheduled
+            && self.page == Page::Board
             && let Some(b) = block
         {
-            let local = b.start.with_timezone(&self.shown.zone);
-            let start = self.shown.view.date.and_time(local.time());
+            let time = b.start.with_timezone(&self.shown.zone).time();
+            let start = self.shown.view.date.and_time(time);
             let Some(moved) = ui::place_block(start, block, self.shown.zone) else {
                 self.edit(
                     "指定新时段",
@@ -119,13 +164,10 @@ impl Workbench {
             };
             block = Some(moved);
         }
-        let value = if let Some(day) = journal_day
-            && block.is_none()
-            && day != self.shown.view.date
-        {
-            FormValue::Time(format!("{day} 09:00"), "10:00".into())
-        } else {
+        let value = if block.is_some() {
             FormValue::schedule(&self.shown, block)
+        } else {
+            self.default_time(journal_day.unwrap_or(self.shown.view.date), 1)
         };
         self.edit(
             if row.item.block.is_some() {
@@ -148,7 +190,14 @@ impl Workbench {
             return;
         };
         if form.context != DraftContext::new(&self.shown) {
-            self.error = Some("目标已变化，请取消并重新选择工作或计划。".into());
+            self.error = Some(
+                if form.kind.inbox_target().is_some() {
+                    "工作区已更新，时间输入已保留。请先重新核对收件。"
+                } else {
+                    "目标已变化，请取消并重新选择工作或计划。"
+                }
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -173,6 +222,15 @@ impl FormKind {
 
     pub(super) fn schedule(self) -> bool {
         matches!(self, Self::Schedule | Self::Slots | Self::SetSchedule(_))
+            || self.inbox_target().is_some()
+    }
+
+    pub(super) fn inbox_target(self) -> Option<Id> {
+        #[cfg(feature = "inbox")]
+        if let Self::ScheduleInbox(id) = self {
+            return Some(id);
+        }
+        None
     }
 
     pub(super) fn due(self) -> bool {
@@ -189,6 +247,17 @@ impl Form {
     ) -> Result<Source, String> {
         let field = field.trim();
         let action = match self.kind {
+            #[cfg(feature = "inbox")]
+            FormKind::ScheduleInbox(id) => {
+                let block = schedule_value(field, end.trim(), self.day, zone)?;
+                return Ok(Source::Inbox(
+                    self.context.seen.clone(),
+                    InboxAction::File {
+                        id,
+                        schedule: Some(block),
+                    },
+                ));
+            }
             FormKind::Slots => {
                 let first = schedule_value(field, end.trim(), self.day, zone)?;
                 return Ok(Source::Slots(self.slots.clone(), first));

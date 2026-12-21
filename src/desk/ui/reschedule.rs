@@ -1,8 +1,58 @@
 //! Local date picker. Only the service can decide which reservations collide.
 use super::*;
+use crate::appearance::layers::Hours;
 use chrome::{control, minutes};
-use chrono::{NaiveDate, TimeDelta};
+use chrono::{NaiveDate, TimeDelta, Utc};
 use mcbtodo_client::desk::shift_block;
+
+// Keep the relative dates and local start times of the entire selection.
+// Count each occupied minute once even when existing reservations overlap.
+fn overlap_minutes(block: TimeBlock, sorted: &[TimeBlock]) -> i64 {
+    let mut cursor = block.start;
+    let mut occupied = TimeDelta::zero();
+    for other in sorted {
+        if other.start >= block.end {
+            break;
+        }
+        let a = cursor.max(other.start);
+        let b = block.end.min(other.end);
+        if b > a {
+            occupied += b - a;
+            cursor = b;
+        }
+    }
+    (occupied.num_seconds() + 59) / 60
+}
+
+fn free_shift(
+    old: &[TimeBlock],
+    busy: &[TimeBlock],
+    hours: Hours,
+    zone: chrono_tz::Tz,
+    delta: i64,
+    now: chrono::DateTime<Utc>,
+    allowed: impl Fn(usize, TimeBlock) -> bool,
+) -> Option<i64> {
+    (delta + 1..=delta + editor::DAYS).find(|&offset| {
+        if offset == 0 || old.is_empty() {
+            return false;
+        }
+        // Simultaneous blocks inside the batch intentionally move together.
+        for (index, block) in old.iter().enumerate() {
+            let Some(slot) = shift_block(*block, offset, zone) else {
+                return false;
+            };
+            if slot.start < now
+                || !allowed(index, slot)
+                || !hours.contains(slot, zone)
+                || overlap_minutes(slot, busy) > 0
+            {
+                return false;
+            }
+        }
+        true
+    })
+}
 
 fn day_label(d: NaiveDate) -> String {
     format!(
@@ -153,7 +203,38 @@ impl Workbench {
             dates = dates.child(b);
         }
         let mut list = column().id("shift-lines").overflow_y_scroll().flex_1();
-        let mut valid = true;
+        let hours = self.preference_layers.hours();
+        let zone = self.shown.zone;
+        let calendar = self.calendar_items();
+        let mut busy: Vec<_> = calendar
+            .iter()
+            .filter(|item| {
+                !self.nav.marked.contains(&item.id) && !item.inbox && item.status.is_active()
+            })
+            .filter_map(|item| item.block)
+            .collect();
+        busy.sort_unstable_by_key(|b| b.start);
+        let old_times = self.timed_selection().map(|(_, b)| b).collect::<Vec<_>>();
+        let mut order = self.nav.marked.clone();
+        order.sort_by_key(|id| {
+            self.shown
+                .view
+                .rows
+                .iter()
+                .find(|r| r.item.id == *id)
+                .and_then(|r| r.item.block)
+                .map(|b| b.start)
+        });
+        let limits = self
+            .nav
+            .marked
+            .iter()
+            .map(|&id| self.time_limits(id, &order, false))
+            .collect::<Vec<_>>();
+        let mut risks = Vec::new();
+        let mut valid = old_times.len() == n;
+        let mut outside = 0;
+        let mut short = 0;
         for (i, (name, old)) in self.timed_selection().enumerate() {
             let moved = shift_block(old, delta, self.shown.zone);
             valid &= moved.is_some();
@@ -165,6 +246,15 @@ impl Workbench {
                 .border_color(rgb(colors().border))
                 .child(mono((i + 1).to_string()).text_color(rgb(colors().muted)));
             if let Some(block) = moved {
+                risks.extend(limits[i].notes(Some(block), zone));
+                let conflicts = overlap_minutes(block, &busy);
+                short += conflicts;
+                if !hours.contains(block, zone) {
+                    outside += 1;
+                    line = line.child(caption("偏好时段外"));
+                } else if conflicts > 0 {
+                    line = line.child(caption("并行").text_color(rgb(colors().sky)));
+                }
                 let at = block.start.with_timezone(&self.shown.zone);
                 if !narrow || at.date_naive() != to {
                     line = line
@@ -187,11 +277,63 @@ impl Workbench {
             "目标时间不存在或有歧义。请换一天。"
         } else if delta == 0 {
             "请选择其他日期。"
+        } else if outside > 0 {
+            "有工作在偏好时段之外，可按原时刻一起移动。"
         } else if narrow {
             "先保存草稿，确认后再移动。"
         } else {
             "按第一项的日期整体移动，保留时刻、时长和截止日。确认后生效。"
         };
+        let warning = delta != 0 && (outside > 0 || short > 0 || !risks.is_empty());
+        let mut advice = row().flex_none().flex_wrap();
+        if warning {
+            let mut notes = Vec::new();
+            if let Some(reason) = risks.first() {
+                notes.push(format!("排期风险 · {reason}"));
+            }
+            if outside > 0 {
+                notes.push(format!("{outside} 项在偏好 {} 外", hours.label()));
+            }
+            if short > 0 {
+                notes.push(format!("与其他工作并行，累计 {short} 分钟"));
+            }
+            advice = advice.child(caption(notes.join(" · ")).text_color(rgb(
+                if risks.is_empty() {
+                    colors().subtle
+                } else {
+                    colors().amber
+                },
+            )));
+            if calendar.waiting {
+                advice = advice.child(caption("工作区日程还未同步，暂不推荐日期。"));
+            } else if let Some(day) = free_shift(
+                &old_times,
+                &busy,
+                hours,
+                zone,
+                delta,
+                Utc::now(),
+                |i, slot| limits[i].allows(slot, zone),
+            )
+            .and_then(|d| from.checked_add_signed(TimeDelta::days(d)))
+            {
+                advice = advice.child(
+                    control("shift-to-free")
+                        .text_color(rgb(colors().blue))
+                        .child(format!(
+                            "可选空档 {} 周{}",
+                            day.format("%m/%d"),
+                            WEEK[day.weekday().num_days_from_monday() as usize]
+                        ))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.nav.shift = Some((from, day));
+                            cx.notify();
+                        })),
+                );
+            } else {
+                advice = advice.child(caption("未来 31 天没有整组空档，仍可并行。"));
+            }
+        }
         let mut foot = row().flex_none().justify_end().child(
             control("keep-dates")
                 .child("取消")
@@ -207,13 +349,16 @@ impl Workbench {
             );
         }
         let card = dialog(width)
-            .h(px((height - 24.).min(312. + n as f32 * 46.)))
+            .h(px((height - 24.).min(
+                312. + n as f32 * 46. + if warning { 64. } else { 0. },
+            )))
             .gap_3()
             .p(px(if narrow { 12. } else { 22. }))
             .child(head)
             .child(range)
             .child(dates)
             .child(list)
+            .children(warning.then_some(advice))
             .child(caption(hint).flex_none())
             .child(foot);
         div()
@@ -225,5 +370,58 @@ impl Workbench {
             .items_center()
             .justify_center()
             .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_suggestion_preserves_times_and_checks_every_item() {
+        let day: chrono::DateTime<Utc> = "2026-12-21T00:00:00Z".parse().unwrap();
+        let at = |d, h, length| {
+            let start = day + TimeDelta::days(d) + TimeDelta::hours(h);
+            TimeBlock {
+                start,
+                end: start + TimeDelta::minutes(length),
+            }
+        };
+        let old = [at(0, 8, 60), at(0, 17, 90)];
+        let busy = [at(1, 8, 60), at(1, 8, 60), at(2, 18, 60)];
+        let find = |hours| free_shift(&old, &busy, hours, chrono_tz::UTC, 1, day, |_, _| true);
+        assert_eq!(
+            free_shift(
+                &old,
+                &busy,
+                Hours::default(),
+                chrono_tz::UTC,
+                1,
+                day,
+                |_, b| b.end <= at(3, 17, 0).start
+            ),
+            None
+        );
+        assert_eq!(overlap_minutes(at(1, 8, 60), &busy), 60);
+        assert_eq!(find(Hours::default()), Some(3));
+        assert_eq!(
+            free_shift(
+                &[at(0, 8, 90), at(0, 8, 30)],
+                &[],
+                Hours::default(),
+                chrono_tz::UTC,
+                1,
+                day,
+                |_, _| true
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            find(Hours {
+                start: 420,
+                end: 1080
+            }),
+            None
+        );
     }
 }

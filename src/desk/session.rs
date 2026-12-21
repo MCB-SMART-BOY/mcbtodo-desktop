@@ -1,5 +1,42 @@
 //! Own the window's in-flight read, submit, cancellation and reconnect lifecycle.
 use super::*;
+
+// A model ID may be served by multiple independent endpoints. Keep the
+// attachment decision bound to the recipient the user actually reviewed.
+#[cfg(all(feature = "team", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SkillRecipient<'a> {
+    user: Id,
+    session: Option<Id>,
+    scope: Id,
+    conversation: Id,
+    program: &'a str,
+    model: Option<(&'a str, bool)>,
+    service: Option<Id>,
+    endpoint: Option<&'a str>,
+}
+
+#[cfg(all(feature = "team", target_os = "linux"))]
+impl<'a> SkillRecipient<'a> {
+    fn capture(desk: &'a Desk) -> Self {
+        Self {
+            user: desk.user_id(),
+            session: desk.session_id(),
+            scope: desk.scope,
+            conversation: desk.conversation_id(),
+            program: desk.agent_name(),
+            model: desk.active_model(),
+            service: desk.active_service_id(),
+            endpoint: desk.active_endpoint(),
+        }
+    }
+
+    // Selecting the same profile again can re-read changed local settings.
+    fn keeps_selection(self, next: Self, reselected: bool) -> bool {
+        !reselected && self == next
+    }
+}
+
 impl Workbench {
     pub(super) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.offline.is_some() && !self.sending {
@@ -19,6 +56,10 @@ impl Workbench {
     }
 
     pub(super) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.identities.busy() {
+            return false;
+        }
         if self.room.unsaved(cx) || (self.room.editing() && self.sending) {
             self.error = Some("有未保存的修改。请先按 Ctrl ↵ 保存，或按 Esc 取消编辑。".into());
             cx.notify();
@@ -113,10 +154,14 @@ impl Workbench {
             self.follow_reply(prompt, cx);
         }
         let follow_move = self.page == Page::Board
-            && self.nav.mode == Mode::Day
-            && submission
-                .as_ref()
-                .is_some_and(|s| matches!(s.source, Source::Form(DeskAction::Schedule { .. })));
+            && matches!(self.nav.mode, Mode::Week | Mode::Month)
+            && submission.as_ref().is_some_and(|s| {
+                matches!(
+                    s.source,
+                    Source::Form(DeskAction::Schedule { .. })
+                        | Source::Button(DeskAction::Schedule { .. })
+                )
+            });
         let reconnect = submission.is_none() && std::mem::take(&mut self.reconnect);
         cx.spawn_in(window, async move |this, cx| {
             let (mut desk, submission, result, feedback, move_error) = cx
@@ -186,10 +231,24 @@ impl Workbench {
                 if recovered {
                     app.finish_editor(window, cx);
                 }
+                #[cfg(feature = "inbox")]
+                let mut inbox = None;
+                #[cfg(feature = "inbox")]
+                if recovered
+                    && app.pending_capture.is_some()
+                    && app.pending_capture == app.shown.pending_write()
+                {
+                    app.pending_capture = None;
+                    app.inbox_drafts.remove(&app.shown.scope);
+                }
                 let mut destination = None;
                 let refresh = submission.is_none();
+                let mut readjust = None;
                 let was_offline = app.offline.is_some();
                 let mut travel = None;
+                let selecting_agent = submission.as_ref().is_some_and(|sent| {
+                    matches!(sent.source, Source::Button(DeskAction::Agent(_)))
+                });
                 if let Some(sent) = submission {
                     app.sending = false;
                     app.error = match result {
@@ -199,8 +258,6 @@ impl Workbench {
                         }
                         other => other.err().map(|e| format!("{e:#}")).or(move_error),
                     };
-                    let selecting_agent =
-                        matches!(sent.source, Source::Button(DeskAction::Agent(_)));
                     if selecting_agent {
                         app.finish_model_setup(window, cx);
                     }
@@ -225,7 +282,7 @@ impl Workbench {
                         app.input.update(cx, |s, cx| s.set_value("", window, cx));
                         app.draft = None;
                     }
-                    if matches!(sent.source, Source::Chat(_)) || (changed && selecting_agent) {
+                    if sent.source.chat().is_some() || (changed && selecting_agent) {
                         app.chat_share = None;
                     }
                     if selecting_agent
@@ -257,12 +314,29 @@ impl Workbench {
                     if !changed {
                         app.trail.origin = None;
                     }
-                    if !matches!(sent.source, Source::Chat(_)) && changed {
+                    if sent.source.chat().is_none() && changed {
+                        #[cfg(feature = "inbox")]
+                        if let Source::Inbox(_, action) = &sent.source {
+                            if matches!(
+                                action,
+                                InboxAction::File {
+                                    schedule: Some(_),
+                                    ..
+                                }
+                            ) && !matches!(desk.write_status(), WriteStatus::Pending(_))
+                            {
+                                app.finish_editor(window, cx);
+                            }
+                            inbox = Some(action.clone());
+                        }
                         if matches!(sent.source, Source::Form(DeskAction::Add(_)))
                             && app.page == Page::Board
                         {
                             app.nav.compact_details =
                                 window.viewport_size().width < gpui_kit::px(layout::SPLIT);
+                        }
+                        if let Source::Readjust { plan, proof, row } = &sent.source {
+                            readjust = Some((*plan, proof.clone(), *row));
                         }
                         if let Source::Travel(back, to) = sent.source {
                             travel = Some((back, app.location(), *to));
@@ -274,7 +348,7 @@ impl Workbench {
                                 .clone()
                                 .filter(|_| {
                                     desk.view.cursor != app.shown.view.cursor
-                                        && sent.source.is_edit()
+                                        && sent.source.offers_undo()
                                 })
                                 .map(|text| {
                                     (text, desk.view.cursor.seq, std::time::Instant::now())
@@ -288,9 +362,8 @@ impl Workbench {
                                     sent.source,
                                     Source::Switch(Page::Board, DeskAction::Day(_))
                                 ) {
-                                    app.nav.weekly_load = false;
                                     app.notice =
-                                        app.nav.switch_view(Mode::Day, Arc::make_mut(&mut desk));
+                                        app.nav.switch_view(Mode::Week, Arc::make_mut(&mut desk));
                                 }
                             }
                             let followed = follow_move
@@ -298,7 +371,6 @@ impl Workbench {
                                 && desk.view.date != app.shown.view.date;
                             if followed {
                                 app.nav.retain_selection = true;
-                                app.nav.day_scroll = ScrollHandle::new();
                             }
                             if followed || destination.is_some_and(|p| p != app.page) {
                                 app.trail.origin.get_or_insert(before);
@@ -310,6 +382,15 @@ impl Workbench {
                 } else {
                     let hide = crate::workspace_client::hide_after_read(app.read_denied, &result);
                     if hide && !app.read_denied {
+                        #[cfg(feature = "team")]
+                        {
+                            app.members = Default::default();
+                        }
+                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        {
+                            app.background = Default::default();
+                            app.account = None;
+                        }
                         app.notice = None;
                         app.recent_edit = None;
                         app.checking = None;
@@ -405,6 +486,15 @@ impl Workbench {
                     app.settings = None;
                     app.model_picker = None;
                 }
+                #[cfg(feature = "team")]
+                if app.shown.scope != desk.scope
+                    || app.shown.user_id() != desk.user_id()
+                    || app.shown.view.cursor.root != desk.view.cursor.root
+                    || app.shown.view.cursor.epoch != desk.view.cursor.epoch
+                {
+                    app.nav.week_executor = None;
+                    app.team_panel = Default::default();
+                }
                 if app.shown.scope != desk.scope
                     || app.shown.conversation_id() != desk.conversation_id()
                 {
@@ -429,7 +519,19 @@ impl Workbench {
                 if app.shown.scopes != desk.scopes {
                     app.preference_layers.reload();
                 }
+                #[cfg(feature = "team")]
+                let update_directory = app.members.rows(&desk).is_none() || reconnect;
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                if !SkillRecipient::capture(&app.shown)
+                    .keeps_selection(SkillRecipient::capture(&desk), changed && selecting_agent)
+                {
+                    app.agents.reset_selection();
+                }
                 app.shown = desk;
+                #[cfg(feature = "team")]
+                if update_directory {
+                    app.sync_members(cx);
+                }
                 if was_offline && app.offline.is_none() {
                     app.load_connections_if_needed(window, cx);
                 }
@@ -442,17 +544,78 @@ impl Workbench {
                         app.finish_room_jump(window, cx);
                     }
                 }
-                if (changed || reconnect)
-                    && load == app.room.load
-                    && (app.page == Page::Scopes
-                        || (matches!(app.page, Page::Board | Page::Review)
-                            && app.nav.mode == Mode::Canvas))
-                {
+                if let Some((plan, proof, row)) = readjust {
+                    app.resume_adjustment(plan, &proof, row, window, cx);
+                }
+                if (changed || reconnect) && load == app.room.load && app.needs_inventory() {
                     app.refresh_room(window, cx);
                 }
+                #[cfg(feature = "inbox")]
+                if let Some(action) = inbox {
+                    app.finish_inbox(action, window, cx);
+                }
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                app.finish_job_jump(window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, feature = "team", target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_attachments_do_not_follow_the_same_model_to_another_service() {
+        let a = SkillRecipient {
+            user: Id::from_u128(1),
+            session: None,
+            scope: Id::from_u128(2),
+            conversation: Id::from_u128(3),
+            program: "codex",
+            model: Some(("local-model", false)),
+            service: Some(Id::from_u128(4)),
+            endpoint: Some("http://127.0.0.1:8080/v1"),
+        };
+        assert!(a.keeps_selection(a, false));
+        assert!(!a.keeps_selection(a, true));
+        for next in [
+            SkillRecipient {
+                endpoint: Some("http://127.0.0.1:8888/v1"),
+                ..a
+            },
+            SkillRecipient {
+                service: Some(Id::from_u128(5)),
+                ..a
+            },
+            SkillRecipient {
+                session: Some(Id::from_u128(6)),
+                ..a
+            },
+            SkillRecipient {
+                user: Id::from_u128(7),
+                ..a
+            },
+            SkillRecipient {
+                scope: Id::from_u128(8),
+                ..a
+            },
+            SkillRecipient {
+                conversation: Id::from_u128(9),
+                ..a
+            },
+            SkillRecipient {
+                program: "opencode",
+                ..a
+            },
+            SkillRecipient {
+                model: Some(("other", false)),
+                ..a
+            },
+        ] {
+            assert!(!a.keeps_selection(next, false));
+        }
     }
 }

@@ -43,6 +43,8 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
 
     // No --date for the desktop command. The isolated session uses TZ=UTC.
     let date = text(&added["date"])?;
+    // Keep the inspector docked while exercising the time presets.
+    win.key("F8")?;
     win.click("1152", "192")?;
     // Presets edit locally. Cancel must not consume a workspace version.
     win.click("1238", "406")?;
@@ -111,6 +113,8 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
         Ok(show()?["rows"][0]["item"]["title"] == "准备首次评审")
     })?;
     win.title("工作台")?;
+    // The work list advances by one day. Paging the week would skip seven.
+    win.key("F8")?;
     win.key("Page_Down")?;
     win.key("m")?;
     win.paste("14:00")?;
@@ -129,7 +133,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.title("工作台")?;
     win.xdo(&["key", "g"])?;
     win.key("g")?;
-    for key in ["F6", "F7", "F8", "F9", "F10", "F5", "F4", "F4"] {
+    for key in ["F6", "F7", "F9", "F8", "F4", "F4"] {
         win.key(key)?;
     }
     win.key("x")?;
@@ -183,16 +187,16 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.key("ctrl+f")?;
     win.paste("换行")?;
     win.key("Return")?;
-    win.click("1099", "282")?; // Ctrl Enter at device level
-    win.click("610", "158")?; // Scope
-    win.click("1019", "282")?; // override with Enter
-    win.click("669", "158")?; // Conversation inherits the scope
-    win.click("610", "158")?;
-    win.click("944", "282")?; // remove the scope override
+    win.click("1078", "300")?; // Ctrl Enter at device level
+    win.click("634", "175")?; // Scope
+    win.click("1001", "300")?; // override with Enter
+    win.click("688", "175")?; // Conversation inherits the scope
+    win.click("634", "175")?;
+    win.click("922", "300")?; // remove the scope override
     win.key("ctrl+f")?;
     win.paste("工具审批")?;
     win.key("Return")?;
-    win.click("1125", "343")?; // restrict work attachments for this User + Scope
+    win.click("1107", "358")?; // restrict work attachments for this User + Scope
     let attachments_blocked = || -> Result<bool> {
         for entry in fs::read_dir(ws.paths.state_dir())? {
             let entry = entry?;
@@ -285,13 +289,13 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     // Scope navigation and a round trip through every representation must
     // never publish anything or silently change the target of the next edit.
     let original = ws.cli(&["workspace", "head"])?;
-    for key in ["Down", "F8", "F9", "F10", "ctrl+shift+s", "Down", "Return"] {
+    for key in ["F8", "Down", "F7", "F9", "ctrl+shift+s", "Down", "Return"] {
         win.key(key)?;
     }
     win.title("工作台")?;
     win.key("alt+Left")?;
     win.title("工作台")?;
-    for key in ["F8", "F5"] {
+    for key in ["F6", "F8"] {
         win.key(key)?;
     }
     ensure!(
@@ -343,12 +347,12 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     win.key("Up")?;
     // Choose B first. Order must survive the preview and publish together.
     for key in [
-        "Down", "v", "Up", "space", "F9", "F10", "F8", "F5", "Return", "Return",
+        "Down", "v", "Up", "space", "F9", "F7", "F6", "F8", "Return", "Return",
     ] {
         win.key(key)?;
     }
     win.title("共享计划 · 草案")?;
-    for key in ["F8", "F10", "F5"] {
+    for key in ["F9", "F7", "F6", "F8"] {
         win.key(key)?;
         win.title("共享计划 · 草案")?;
     }
@@ -373,8 +377,7 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     let select = |name: &str| -> Result<()> {
         win.key("ctrl+k")?;
         win.paste(name)?;
-        win.key("Return")?;
-        win.key("F5")
+        win.key("Return")
     };
     select("Alpha")?;
     win.key("t")?;
@@ -386,21 +389,20 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     select("Bravo")?;
     win.key("t")?;
     win.key("Return")?;
-    win.title("共享计划 · 待提交")?;
-    ensure!(
-        item(&b)?["block"].is_null(),
-        "conflicting schedule published before approval"
-    );
-    win.key("ctrl+Return")?;
-    win.title("工作台 · 已提交")?;
-    ensure!(
-        item(&a)?["block"] == item(&b)?["block"],
-        "overlap not honored after approval"
-    );
+    // A single schedule can run alongside the first one without
+    // producing a new shared plan or changing the first item.
+    poll("direct parallel schedule", || {
+        Ok(item(&a)?["block"] == item(&b)?["block"] && !item(&b)?["block"].is_null())
+    })?;
+    win.title("工作台 · 已撤回")?;
     // A local date preview is disposable. Moving and undoing the entire group
     // must never depend on which row happens to be focused the next morning.
     select("Alpha")?;
-    for key in ["v", "j", "m", "Right", "Escape", "m", "Return"] {
+    // Search now stays in the work list. Clear its one-row filter before
+    // extending the selection to the other reservation.
+    for key in [
+        "ctrl+k", "Escape", "v", "j", "m", "Right", "Escape", "m", "Return",
+    ] {
         win.key(key)?;
     }
     win.title("共享计划 · 草案")?;

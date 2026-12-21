@@ -4,6 +4,11 @@ use agenda::{scope_name, state, time_label, waiting};
 use chrome::{control, minutes};
 use mcbtodo_client::model::workspace::RelationKind;
 
+#[cfg(feature = "team")]
+mod execution;
+#[cfg(feature = "team")]
+pub(in crate::desk) use execution::TeamPanel;
+
 fn property(name: &'static str, value: impl Into<String>, color: u32) -> Div {
     row()
         .min_h(px(36.))
@@ -102,7 +107,7 @@ impl Workbench {
             self.panels.journal_work = Some(id);
             return;
         }
-        if !matches!(self.nav.mode, Mode::Graph | Mode::Canvas) {
+        if self.nav.mode != Mode::Graph {
             let indices = self.nav.indices(&self.shown);
             if let Some(n) = indices
                 .iter()
@@ -179,7 +184,12 @@ impl Workbench {
                 .px_5()
                 .pb_5()
                 .gap_3();
-            if form.kind != FormKind::Add
+            #[cfg(feature = "inbox")]
+            if let Some(id) = form.kind.inbox_target() {
+                editor = editor.child(self.inbox_editor_heading(form, id, cx));
+            }
+            if form.kind.inbox_target().is_none()
+                && form.kind != FormKind::Add
                 && form.kind != FormKind::Slots
                 && form.kind != FormKind::Rename
                 && let Some(r) = self
@@ -209,6 +219,20 @@ impl Workbench {
                                 .child(div().flex_1().truncate().child(r.item.title.clone())),
                         );
                     }
+                }
+            }
+            if form.kind == FormKind::Add {
+                editor = editor.child(property(
+                    "归属",
+                    scope_name(&self.shown, self.shown.scope),
+                    colors().text,
+                ));
+                if self.shown.scope != self.shown.view.cursor.root
+                    && self.shown.is_owner()
+                    && self.shown.session_id().is_none()
+                {
+                    editor =
+                        editor.child(caption("创建后可在详情中收录到根范围，共用同一条日程。"));
                 }
             }
             editor = editor.child(self.edit_form(form, width, cx));
@@ -252,12 +276,13 @@ impl Workbench {
                     .p_5()
                     .gap_3()
                     .child(title("未选择工作项").text_size(px(17.)))
-                    .child(caption("在日程或工作项中选择一项，查看时间和前后依赖。")),
+                    .child(caption("在日程中选择工作，查看时间和前后依赖。")),
             );
         };
         let item = &r.item;
         let writable = self.enabled(Task::Rename);
         let home = item.home;
+        let followed = item.id;
         let mut name = row().flex_none().items_start();
         if self.enabled(Task::Done) && !self.shown.confirm {
             let id = item.id;
@@ -315,7 +340,7 @@ impl Workbench {
             );
         }
         let mut content = column()
-            .id("inspector")
+            .id(format!("inspector-{}", item.id))
             .overflow_y_scroll()
             .flex_1()
             .px_5()
@@ -328,19 +353,33 @@ impl Workbench {
                     .min_h(px(36.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(caption("范围").w(px(48.)))
+                    .child(caption("归属").w(px(48.)))
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(overview::scope_tone(&self.shown, home).line)),
+                    )
                     .child(div().flex_1().truncate().child(self.shown.scope_path(home)))
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        app.room.home();
-                        app.choose_scope(home, Page::Scopes, w, cx);
+                        if app.page == Page::Board && app.shown.scope != home {
+                            app.follow_work(home, followed, w, cx);
+                        } else {
+                            app.room.home();
+                            app.choose_scope(home, Page::Scopes, w, cx);
+                        }
                     })),
             );
+        if let Some(info) = self.root_link(item.id, home, cx) {
+            content = content.child(info);
+        }
         if r.yesterday || r.overdue || waiting(r) > 0 {
             let explanation = if waiting(r) > 0 {
                 format!("还需完成 {} 项前置工作。", waiting(r))
             } else if r.yesterday {
-                "昨日未完成，可重新安排到今天。".into()
+                "原计划在参考日之前，可点计划调整。".into()
             } else {
                 format!(
                     "已超过截止日期 {} 天。",
@@ -349,7 +388,15 @@ impl Workbench {
             };
             content = content.child(caption(explanation).mt_2().text_color(rgb(colors().amber)));
         }
-        let mut properties = column().flex_none().mb_3();
+        let mut properties = column()
+            .flex_none()
+            .my_3()
+            .rounded_xl()
+            .px_3()
+            .py_1()
+            .bg(rgb(colors().bg))
+            .border_1()
+            .border_color(rgb(colors().rule));
         if let Some(block) = item.block {
             let start = block.start.with_timezone(&self.shown.zone);
             properties = properties.child(property(
@@ -367,7 +414,16 @@ impl Workbench {
         });
         let due = item.due.map(|date| date.to_string());
         for (task, name, value, empty) in [
-            (Task::Schedule, "时段", slot, "安排时间"),
+            (
+                Task::Schedule,
+                if cfg!(feature = "team") {
+                    "计划"
+                } else {
+                    "时段"
+                },
+                slot,
+                "安排时间",
+            ),
             (Task::Due, "截止", due, "设置截止日期"),
         ] {
             if writable {
@@ -430,6 +486,10 @@ impl Workbench {
             );
         }
         content = content.child(properties);
+        #[cfg(feature = "team")]
+        if !item.inbox {
+            content = content.child(self.execution_panel(r, cx));
+        }
         if let Some(project) = self
             .shown
             .scopes
@@ -488,29 +548,35 @@ impl Workbench {
             }
         }
         if (self.page != Page::Board
-            || self.nav.mode != Mode::Day
+            || self.nav.mode != Mode::Week
             || !navigation::scheduled(r, &self.shown))
             && let Some(b) = item.block
         {
-            let date = b.start.with_timezone(&self.shown.zone).date_naive();
+            let start = b.start.with_timezone(&self.shown.zone);
+            let date = start.date_naive();
             let id = item.id;
             content = content.child(
                 control("locate")
                     .mt_3()
                     .child(icon(Icon::Calendar, colors().blue))
-                    .child("在当日日程中定位")
+                    .child("在周历中定位")
                     .on_click(cx.listener(move |app, _, w, cx| {
                         if app.sending || app.form.is_some() {
                             return;
                         }
                         app.remember();
-                        app.set_mode(Mode::Day, w, cx);
+                        app.set_mode(Mode::Week, w, cx);
                         if app.page != Page::Board {
                             return;
                         }
                         app.nav.retain_selection = true;
                         app.select(id, cx);
+                        let size = w.viewport_size();
+                        if app.panes(size.width.to_f64() as f32).floating {
+                            app.nav.hide_details = true;
+                        }
                         app.nav.compact_details = false;
+                        app.reveal_week_time(start, size.height.to_f64() as f32);
                         app.set_date(date, w, cx);
                     })),
             );

@@ -1,8 +1,42 @@
 use super::*;
 use chrono::{Days, Utc};
-use gpui_kit::{prelude::FluentBuilder as _, relative};
+use gpui_kit::prelude::FluentBuilder as _;
 
 pub(super) use crate::components::{control, outline};
+
+pub(super) fn segments() -> Div {
+    row()
+        .flex_none()
+        .rounded(px(10.))
+        .p(px(3.))
+        .gap_0()
+        .bg(rgb(colors().card))
+}
+pub(super) fn segment(label: &'static str, active: bool, width: f32) -> Stateful<Div> {
+    control(label)
+        .h(px(28.))
+        .w(px(width))
+        .px_0()
+        .rounded(px(7.))
+        .text_size(px(14.))
+        .text_color(rgb(colors().subtle))
+        .when(active, |b| {
+            b.bg(rgb(colors().bg))
+                .shadow_sm()
+                .text_color(rgb(colors().text))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .child(label)
+}
+
+fn item_count(visible: usize, total: usize) -> String {
+    if visible == total {
+        format!("{total} 项")
+    } else {
+        format!("{visible} / {total} 项")
+    }
+}
+
 // Prefer the object being visited over a long hierarchy of ancestors.
 // The complete path is available as the location control's tooltip.
 fn scope_tail(path: &str, leaf: &str, budget: f32) -> String {
@@ -81,7 +115,6 @@ impl Workbench {
     pub(super) fn header(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let compact = width < 950.;
         let tiny = width < 720.;
-        let mini = width < 550.;
         let mut leading = row().flex_1().min_w_0().gap_0p5().child(
             control("home")
                 .px_1()
@@ -145,15 +178,11 @@ impl Workbench {
                             .bg(rgb(colors().bg)),
                     ),
                 )
-                .child(control("exit-search").child("取消").on_click(cx.listener(
-                    |app, _, w, cx| {
-                        app.nav.finding = false;
-                        app.nav.query.clear();
-                        app.nav.reset_focus(Arc::make_mut(&mut app.shown));
-                        w.focus(&app.focus, cx);
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    control("exit-search")
+                        .child("取消")
+                        .on_click(cx.listener(|app, _, w, cx| app.clear_search(w, cx))),
+                )
                 .child(div().flex_1());
         }
         let mut views = row()
@@ -166,27 +195,18 @@ impl Workbench {
         let choices = [
             (Some(calendar), "日程", Icon::Calendar),
             (None, "手账", Icon::Book),
-            (Some(Mode::Items), "工作项", Icon::List),
             (Some(Mode::Graph), "关系图", Icon::Graph),
-            (Some(Mode::Canvas), "画布", Icon::Canvas),
         ];
-        let visible = if mini {
-            2
-        } else if tiny {
-            3
-        } else {
-            5
-        };
-        let mut overflow = false;
-        for (n, (mode, label, kind)) in choices.into_iter().enumerate() {
+        for (mode, label, kind) in choices {
             let active = match mode {
                 None => self.page == Page::Scopes && self.room.is_journal(),
-                Some(m) => matches!(self.page, Page::Board | Page::Review) && self.nav.mode == m,
+                Some(Mode::Graph) => {
+                    matches!(self.page, Page::Board | Page::Review) && self.nav.mode == Mode::Graph
+                }
+                Some(_) => {
+                    matches!(self.page, Page::Board | Page::Review) && self.nav.mode != Mode::Graph
+                }
             };
-            if n >= visible {
-                overflow |= active;
-                continue;
-            }
             let ink = if active {
                 colors().blue
             } else {
@@ -199,23 +219,28 @@ impl Workbench {
                     .px(px(if width >= 1180. {
                         12.
                     } else if tiny {
-                        6.
+                        7.
                     } else {
                         8.
                     }))
                     .text_color(rgb(ink))
                     .when(active, |v| {
-                        v.bg(rgb(colors().bg)).font_weight(FontWeight::SEMIBOLD)
+                        v.bg(rgb(colors().bg))
+                            .shadow_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .when(width >= 1180., |v| v.child(icon(kind, ink)))
-                    .child(label)
+                    .when(width >= 870. || width < 490., |v| v.child(icon(kind, ink)))
+                    .when(width >= 490., |v| v.child(label))
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                    })
                     .on_click(cx.listener(move |app, _, w, cx| match mode {
                         None => app.open_room_tab(scopes::Tab::Journal, w, cx),
                         Some(m) => app.set_mode(m, w, cx),
                     })),
             );
         }
-        views = views.child(self.more_views(visible, overflow, cx));
+
         let mut right = row().flex_1().min_w_0().justify_end().gap_1();
         if !tiny {
             right = right.child(self.tool(Task::Preferences, cx).px_1());
@@ -253,10 +278,56 @@ impl Workbench {
                     .on_click(cx.listener(move |app, _, w, cx| app.perform(task, w, cx))),
             );
         }
+        let right = right.child(self.more_views(tiny, cx));
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let right = right
+            .child(self.center_button(cx))
+            .child(self.account_button(cx));
         line.child(leading).child(views).child(right)
     }
 
-    fn more_views(&self, visible: usize, active: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn week_zoom(&self, cx: &mut Context<Self>) -> Div {
+        use crate::appearance::{Preferences, preferences, save_preferences};
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants as _},
+            menu::{DropdownMenu as _, PopupMenuItem},
+        };
+        let owner = cx.weak_entity();
+        let hours = preferences().week_hours();
+        div().flex_none().child(
+            Button::new("calendar-zoom")
+                .ghost()
+                .tab_stop(false)
+                .child(caption(format!("{hours} 小时")).text_size(px(14.)))
+                .child(icon(Icon::Down, colors().muted))
+                .tooltip("周历一次显示的小时数")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in Preferences::WEEK_HOURS {
+                        let owner = owner.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("{} 小时", choice))
+                                .checked(choice == hours)
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |app, cx| {
+                                        if choice == preferences().week_hours() {
+                                            return;
+                                        }
+                                        if let Err(error) =
+                                            save_preferences(preferences().with_week_hours(choice))
+                                        {
+                                            app.error = Some(error);
+                                        }
+                                        cx.refresh_windows();
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+    }
+    fn more_views(&self, tiny: bool, cx: &mut Context<Self>) -> Div {
         use gpui_kit::component::{
             IconName, Sizable as _,
             button::{Button, ButtonVariants as _},
@@ -265,7 +336,7 @@ impl Workbench {
         let owner = cx.weak_entity();
         let selected = (self.page == Page::Scopes).then(|| self.room.tab());
         let mut more = div().flex_none().rounded_md();
-        if active || selected.is_some_and(|s| s != scopes::Tab::Journal) {
+        if selected.is_some_and(|s| s != scopes::Tab::Journal) {
             more = more.bg(rgb(colors().bg))
         }
         more.child(
@@ -279,34 +350,19 @@ impl Workbench {
                     menu = menu
                         .scrollable(true)
                         .max_h(window.viewport_size().height - px(66.));
-                    for (tab, label) in [
-                        (scopes::Tab::Directory, "目录与资源"),
-                        (scopes::Tab::Boundary, "边界图"),
-                        (scopes::Tab::Matrix, "成员矩阵"),
-                        (scopes::Tab::References, "集合引用"),
-                    ] {
-                        let view = owner.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(selected == Some(tab))
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        view.update(cx, |app, cx| app.open_room_tab(tab, w, cx));
-                                }),
-                        );
-                    }
+                    let view = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("目录与集合")
+                            .checked(selected.is_some_and(|tab| tab != scopes::Tab::Journal))
+                            .on_click(move |_, w, cx| {
+                                let _ = view.update(cx, |app, cx| {
+                                    app.open_room_tab(scopes::Tab::Directory, w, cx)
+                                });
+                            }),
+                    );
                     let mut extra = vec![];
-                    if visible < 3 {
-                        extra.push(Task::Items)
-                    }
-                    if visible < 5 {
-                        extra.extend([
-                            Task::Graph,
-                            Task::Canvas,
-                            Task::Find,
-                            Task::Back,
-                            Task::Forward,
-                        ]);
+                    if tiny {
+                        extra.extend([Task::Find, Task::Back, Task::Forward]);
                     }
                     extra.extend([
                         Task::Preferences,
@@ -342,84 +398,28 @@ impl Workbench {
         )
     }
 
-    pub(super) fn weekly_load_chart(&self, height: f32, cx: &mut Context<Self>) -> Div {
-        let date = self.shown.view.date;
-        let week = date - Days::new(date.weekday().num_days_from_monday().into());
-        let mut load = [0i64; 7];
-        for r in &self.shown.view.rows {
-            if let Some(b) = r.item.block {
-                let a = b.start.with_timezone(&self.shown.zone).date_naive();
-                let z = (b.end - chrono::Duration::nanoseconds(1))
-                    .with_timezone(&self.shown.zone)
-                    .date_naive();
-                for (i, m) in load.iter_mut().enumerate() {
-                    let d = week + Days::new(i as u64);
-                    if a <= d && d <= z {
-                        *m += calendar::day_minutes(b, d, self.shown.zone)
-                    }
-                }
-            }
-        }
-        let mut bars = column().id("load-bars").flex_1().overflow_y_scroll().child(
-            row()
-                .mb_1()
-                .justify_between()
-                .child(caption("已排时长"))
-                .child(mono(minutes(load.iter().sum())).text_color(rgb(colors().sky))),
-        );
-        let peak = *load.iter().max().unwrap();
-        if peak == 0 {
-            bars = bars.child(caption("本周还没有安排。切回时间轴，拖入工作项就能排期。"));
-        } else {
-            for (i, m) in load.into_iter().enumerate() {
-                let day = week + Days::new(i as u64);
-                let ink = if day == date {
-                    colors().blue
-                } else {
-                    colors().muted
-                };
-                let mut track = row()
-                    .flex_1()
-                    .h(px(6.))
-                    .bg(rgb(colors().rule))
-                    .rounded_full();
-                if m > 0 {
-                    track = track.child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(if day == date {
-                                colors().blue
-                            } else {
-                                colors().edge
-                            }))
-                            .w(relative(m as f32 / peak as f32)),
-                    );
-                }
-                bars = bars.child(
-                    row()
-                        .id(ElementId::named_usize("load", i))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(colors().card)))
-                        .h(px(((height - 440.) / 10.).clamp(28., 40.)))
-                        .flex_none()
-                        .text_color(rgb(ink))
-                        .child(div().w(px(35.)).child(format!("周{}", WEEK[i])))
-                        .child(track)
-                        .child(mono(minutes(m)).w(px(60.)).text_right())
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            app.go_day(day, w, cx);
-                            app.nav.weekly_load = false;
-                        })),
-                );
-            }
-        }
-        column().flex_1().px_5().child(bars)
+    pub(super) fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav.finding = false;
+        self.nav.query.clear();
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        self.nav.reset_focus(Arc::make_mut(&mut self.shown));
+        w.focus(&self.focus, cx);
+        cx.notify();
     }
+
     pub(super) fn toolbar(
         &self,
         width: f32,
         camera: Option<canvas::camera::Frame>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.board_toolbar(width, camera, None, cx)
+    }
+    fn board_toolbar(
+        &self,
+        width: f32,
+        camera: Option<canvas::camera::Frame>,
+        visible: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Div {
         let date = self.shown.view.date;
@@ -430,24 +430,18 @@ impl Workbench {
             .h(px(if compact { 62. } else { 76. }))
             .gap_1();
         let label = match self.nav.mode {
-            Mode::Items => "工作项".to_string(),
-            Mode::Graph => "工作依赖".to_string(),
-            Mode::Canvas => "关系画布".to_string(),
+            Mode::Items => "日程".to_string(),
+            Mode::Graph => "关系图".to_string(),
             Mode::Week => {
                 let first = date - Days::new(date.weekday().num_days_from_monday().into());
                 let last = first + Days::new(6);
                 if compact {
                     format!("{}–{}", first.format("%m/%d"), last.format("%m/%d"))
                 } else if first.month() == last.month() {
-                    format!(
-                        "{} 月 {} 日 – {} 日",
-                        first.month(),
-                        first.day(),
-                        last.day()
-                    )
+                    format!("{}月{}日 – {}日", first.month(), first.day(), last.day())
                 } else {
                     format!(
-                        "{} 月 {} 日 – {} 月 {} 日",
+                        "{}月{}日 – {}月{}日",
                         first.month(),
                         first.day(),
                         last.month(),
@@ -456,40 +450,40 @@ impl Workbench {
                 }
             }
             Mode::Month => format!("{} 年 {} 月", date.year(), date.month()),
-            Mode::Day if width < 506. => date.format("%m/%d").to_string(),
-            _ => format!("{} 月 {} 日", date.month(), date.day()),
         };
-        bar = bar.child(title(label).text_size(px(if compact { 20. } else { 25. })));
-        if !compact && self.nav.mode == Mode::Week {
+        if width >= 410. || self.nav.mode != Mode::Items {
+            bar = bar.child(
+                title(label)
+                    .min_w_0()
+                    .text_size(px(if compact { 19. } else { 25. })),
+            );
+        }
+        if width >= 930. && self.nav.mode == Mode::Week {
             bar = bar.child(caption(format!(" {} 年 ", date.year())));
         }
-        if !compact && self.nav.mode == Mode::Day {
-            bar = bar.child(caption(format!(
-                " 周{} ",
-                WEEK[date.weekday().num_days_from_monday() as usize]
-            )));
-        }
-        if !compact && matches!(self.nav.mode, Mode::Graph | Mode::Canvas) {
+        if !compact && self.nav.mode == Mode::Graph {
             bar = bar.child(caption(date.format("%m 月 %d 日").to_string()).ml_2());
         }
         if self.nav.mode == Mode::Items {
             if !self.nav.multi && self.page == Page::Board {
                 bar = bar.child(self.work_filter(cx))
             }
-            if !compact {
-                bar = bar.child(caption(format!("{} 项", self.shown.view.rows.len())));
+            if !compact && let Some(visible) = visible {
+                let (visible, total) = self.item_counts(visible);
+                bar = bar.child(caption(item_count(visible, total)));
             }
-        } else if !matches!(self.nav.mode, Mode::Graph | Mode::Canvas) && self.page == Page::Board {
+            if !self.nav.multi && self.page == Page::Board && width >= 560. {
+                bar = bar.child(caption(format!("排期参考日 {}", date.format("%m/%d"))).ml_2());
+            }
+        } else if self.nav.mode != Mode::Graph && self.page == Page::Board {
             bar = bar
                 .child(day_arrow("prev", -1, false, cx))
                 .child(day_arrow("next", 1, false, cx));
-            if width > 545. {
+            if width > 525. {
                 bar = bar.child(
                     control("go-today")
                         .child(caption("今天"))
-                        .on_click(cx.listener(|app, _, w, cx| {
-                            app.submit(Source::Button(DeskAction::Day(None)), w, cx)
-                        })),
+                        .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
                 );
             }
         }
@@ -497,27 +491,33 @@ impl Workbench {
         if let Some(frame) = camera {
             bar = bar.child(frame.controls(cx));
         }
-        if !matches!(self.nav.mode, Mode::Graph | Mode::Items | Mode::Canvas) {
-            let mut switch = row()
-                .rounded_lg()
-                .p(px(2.))
-                .gap_0()
-                .border_1()
-                .border_color(rgb(colors().border))
-                .bg(rgb(colors().panel));
-            for (mode, label) in [(Mode::Day, "日"), (Mode::Week, "周"), (Mode::Month, "月")] {
-                let mut b = control(label)
-                    .h(px(28.))
-                    .w(px(if compact { 30. } else { 45. }))
-                    .text_color(rgb(colors().muted))
-                    .child(label)
-                    .on_click(cx.listener(move |app, _, w, cx| app.set_mode(mode, w, cx)));
-                if self.nav.mode == mode {
-                    b = b
-                        .bg(rgb(colors().select))
-                        .text_color(rgb(colors().blue))
-                        .font_weight(FontWeight::SEMIBOLD);
-                }
+        if self.nav.mode != Mode::Graph {
+            if self.nav.mode == Mode::Week && width > 720. {
+                bar = bar.child(self.week_zoom(cx));
+            }
+            let mut switch = segments();
+            for (mode, label, hint) in [
+                (Mode::Week, "周", "周历    F6"),
+                (Mode::Month, "月", "月历    F7"),
+                (Mode::Items, "工作项", "全部工作、收件与批量排期    F8"),
+            ] {
+                let wide = mode == Mode::Items;
+                let b = segment(
+                    label,
+                    mode == self.nav.mode,
+                    match (compact, wide) {
+                        (true, true) => 57.,
+                        (true, false) => 32.,
+                        (false, true) => 76.,
+                        (false, false) => 46.,
+                    },
+                )
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.nav.mode != mode {
+                        app.set_mode(mode, w, cx);
+                    }
+                }));
                 switch = switch.child(b);
             }
             bar = bar.child(switch);
@@ -525,7 +525,7 @@ impl Workbench {
         if self.page == Page::Review {
             return bar;
         }
-        if self.nav.multi && !matches!(self.nav.mode, Mode::Items | Mode::Day) {
+        if self.nav.multi && self.nav.mode != Mode::Items {
             return bar.child(
                 control("end-multi")
                     .child(format!("取消多选 · {}", self.nav.marked.len()))
@@ -535,13 +535,8 @@ impl Workbench {
                     })),
             );
         }
-        if self.shown.can_write_work()
-            && !(self.nav.mode == Mode::Day && self.shown.view.rows.is_empty())
-        {
-            if !self.shown.view.rows.is_empty()
-                && matches!(self.nav.mode, Mode::Items | Mode::Day)
-                && width >= 475.
-            {
+        if self.shown.can_write_work() && !self.first_work() {
+            if !self.shown.view.rows.is_empty() && self.nav.mode == Mode::Items && width >= 475. {
                 let mut multi = control("multi")
                     .tooltip(|w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("选择多项工作").build(w, cx)
@@ -571,13 +566,17 @@ impl Workbench {
                         .on_click(cx.listener(|app, _, _, cx| app.mark_all(cx))),
                 );
             }
-            let mut new = control("create")
+            let mut new = clickable("create")
+                .px_2()
+                .gap_1p5()
                 .tooltip(|w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("新建工作    A").build(w, cx)
                 })
                 .ml_2()
-                .text_color(rgb(colors().blue))
-                .child(icon(Icon::Plus, colors().blue))
+                .bg(rgb(colors().blue))
+                .text_color(rgb(colors().bg))
+                .hover(|s| s.bg(rgb(colors().sky)).text_color(rgb(colors().bg)))
+                .child(icon(Icon::Plus, colors().bg))
                 .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Add, w, cx)));
             if !compact {
                 new = new
@@ -592,10 +591,15 @@ impl Workbench {
 
     pub(super) fn board_content(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let body = (height - if width < 766. { 62. } else { 76. }).max(120.);
+        let mut visible = None;
         let content = match self.nav.mode {
-            Mode::Day | Mode::Items => self.agenda(width, body, cx),
+            Mode::Items => {
+                let indices = self.nav.indices(&self.shown);
+                visible = Some(indices.len());
+                self.agenda(indices, width, body, cx)
+            }
             Mode::Graph => return self.graph(width, cx),
-            Mode::Canvas => return self.canvas(width, cx),
+            Mode::Week if self.first_work() => self.start_here(width, cx),
             Mode::Week | Mode::Month => {
                 self.calendar_grid(self.nav.mode == Mode::Month, width, body, cx)
             }
@@ -603,7 +607,7 @@ impl Workbench {
         column()
             .flex_1()
             .overflow_hidden()
-            .child(self.toolbar(width, None, cx))
+            .child(self.board_toolbar(width, None, visible, cx))
             .child(content)
     }
 
@@ -618,7 +622,7 @@ impl Workbench {
     }
     pub(in crate::desk) fn first_work(&self) -> bool {
         self.page == Page::Board
-            && self.nav.mode == Mode::Day
+            && self.nav.mode == Mode::Week
             && self.shown.view.rows.is_empty()
             && self.shown.can_write_work()
             && !self.nav.multi
@@ -702,7 +706,15 @@ pub(super) fn key(text: &str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::scope_tail;
+    use super::{item_count, scope_tail};
+    #[test]
+    fn work_count_distinguishes_no_matches_from_an_empty_workspace() {
+        assert_eq!(item_count(0, 0), "0 项");
+        assert_eq!(item_count(0, 562), "0 / 562 项");
+        assert_eq!(item_count(2, 562), "2 / 562 项");
+        assert_eq!(item_count(562, 562), "562 项");
+    }
+
     #[test]
     fn location_keeps_the_leaf_when_shortening_its_ancestry() {
         assert_eq!(scope_tail("工作室 / 交付", "交付", 16.), "工作室 / 交付");

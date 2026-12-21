@@ -33,9 +33,11 @@ struct BoardPosition {
     multi: bool,
     marked: Vec<Id>,
     list_y: Point<Pixels>,
-    day_y: Point<Pixels>,
     month_y: Point<Pixels>,
-    weekly_load: bool,
+    #[cfg(feature = "team")]
+    week_executor: Option<Option<mcbtodo_client::desk::Performer>>,
+    week_expanded: bool,
+    week_unit: f32,
     week_y: Point<Pixels>,
 }
 
@@ -54,14 +56,20 @@ impl BoardPosition {
             multi: nav.multi,
             marked: nav.marked.clone(),
             list_y: nav.list.0.borrow().base_handle.offset(),
-            day_y: nav.day_scroll.offset(),
             month_y: nav.month_scroll.offset(),
-            weekly_load: nav.weekly_load,
+            #[cfg(feature = "team")]
+            week_executor: nav.week_executor.clone(),
+            week_expanded: nav.week_expanded,
+            week_unit: nav.week_unit,
             week_y: week.offset(),
         }
     }
 
     fn restore(self, nav: &mut Navigation, desk: &mut Desk, week: &ScrollHandle) -> Option<String> {
+        #[cfg(feature = "team")]
+        {
+            nav.week_executor = self.week_executor;
+        }
         nav.mode = self.mode;
         nav.calendar = self.calendar;
         nav.canvas = self.canvas;
@@ -84,9 +92,9 @@ impl BoardPosition {
         let lost_marks = nav.retain_marks(desk);
         nav.list = UniformListScrollHandle::new();
         nav.list.0.borrow().base_handle.set_offset(self.list_y);
-        nav.day_scroll.set_offset(self.day_y);
         nav.month_scroll.set_offset(self.month_y);
-        nav.weekly_load = self.weekly_load;
+        nav.week_expanded = self.week_expanded;
+        nav.week_unit = self.week_unit;
         week.set_offset(self.week_y);
         // A focused dependency can sit outside this day's schedule. Preserve
         // its ID when visible to the Scope, never substitute another row.
@@ -148,6 +156,13 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Back,
+    Forward,
+    Follow,
+}
+
 #[derive(Default)]
 pub(super) struct Trail {
     scopes: HashMap<Id, BoardPosition>,
@@ -168,6 +183,31 @@ impl Trail {
     }
     pub fn available(&self, back: bool) -> bool {
         !(if back { &self.back } else { &self.ahead }).is_empty()
+    }
+}
+
+impl Navigation {
+    fn reset_for_new_day(&mut self, previous: NaiveDate, desk: &mut Desk) -> bool {
+        if previous == desk.view.date {
+            return false;
+        }
+        // The deadline count opens the date inspector before the requested
+        // day arrives. Refresh the day's selection without replacing that
+        // inspector with the first work item chosen by reset_focus.
+        let details = self.calendar_details;
+        self.reset_focus(desk);
+        match details {
+            CalendarDetails::Date if matches!(self.mode, Mode::Week | Mode::Month) => {
+                self.calendar_details = details;
+            }
+            CalendarDetails::Parallel { date, .. }
+                if self.mode == Mode::Week && date == desk.view.date =>
+            {
+                self.calendar_details = details;
+            }
+            _ => {}
+        }
+        true
     }
 }
 
@@ -203,9 +243,9 @@ impl Workbench {
                     // by Desk, but never another Scope's filter or selection.
                     self.nav = Navigation {
                         mode: self.nav.mode,
+                        calendar: self.nav.calendar,
                         hide_details: self.nav.hide_details,
                         detail_width: self.nav.detail_width,
-                        weekly_load: self.nav.weekly_load,
                         ..Default::default()
                     };
                     self.week_scroll = ScrollHandle::new();
@@ -219,9 +259,7 @@ impl Workbench {
         if traveling || self.sending {
             return;
         }
-        if self.shown.view.date != desk.view.date && !retain {
-            self.nav.day_scroll = ScrollHandle::new();
-            self.nav.reset_focus(desk);
+        if !retain && self.nav.reset_for_new_day(self.shown.view.date, desk) {
             return;
         }
         let changed = self.shown.view.cursor != desk.view.cursor;
@@ -244,7 +282,7 @@ impl Workbench {
             }
         }
         if (retain || self.shown.focus != desk.focus || changed)
-            && matches!(self.nav.mode, Mode::Day | Mode::Items)
+            && self.nav.mode == Mode::Items
             && self.page == Page::Board
             && self.form.is_none()
         {
@@ -304,23 +342,76 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.submit(Source::Travel(back, Box::new(target)), w, cx);
+        let direction = if back {
+            Direction::Back
+        } else {
+            Direction::Forward
+        };
+        self.submit(Source::Travel(direction, Box::new(target)), w, cx);
+    }
+
+    /// Follow a collected work across scopes by identity, even where another
+    /// selection, date, or list filter was saved on the previous visit.
+    pub(super) fn follow_work(
+        &mut self,
+        scope: Id,
+        item: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending
+            || self.form.is_some()
+            || self.nav.shift.is_some()
+            || self.offline.is_some()
+            || self.shown.focus != Some(item)
+            || self.page != Page::Board
+            || scope == self.shown.scope
+        {
+            return;
+        }
+        if self.unsent.get(&scope).is_some_and(|s| s.form.is_some()) {
+            self.error = Some("目标范围有未保存的表单，请先从范围页继续编辑。".into());
+            cx.notify();
+            return;
+        }
+        self.finish_jump();
+        let mut target = self.location();
+        target.scope = scope;
+        target.board.filter = Filter::All;
+        #[cfg(feature = "team")]
+        {
+            target.board.week_executor = None;
+        }
+        target.board.query.clear();
+        target.board.multi = false;
+        target.board.marked.clear();
+        target.board.details = CalendarDetails::Work;
+        target.board.hide = false;
+        target.board.compact = w.viewport_size().width < gpui_kit::px(layout::SPLIT);
+        self.submit(Source::Travel(Direction::Follow, Box::new(target)), w, cx);
     }
 
     pub(super) fn arrive(
         &mut self,
-        back: bool,
+        direction: Direction,
         old: Location,
         to: Location,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if back {
-            self.trail.back.pop();
-            Trail::push(&mut self.trail.ahead, old);
-        } else {
-            self.trail.ahead.pop();
-            Trail::push(&mut self.trail.back, old);
+        match direction {
+            Direction::Back => {
+                self.trail.back.pop();
+                Trail::push(&mut self.trail.ahead, old);
+            }
+            Direction::Forward => {
+                self.trail.ahead.pop();
+                Trail::push(&mut self.trail.back, old);
+            }
+            Direction::Follow => {
+                self.trail.ahead.clear();
+                Trail::push(&mut self.trail.back, old);
+            }
         }
         self.trail.origin = None;
         self.notice = to.board.restore(
@@ -328,6 +419,15 @@ impl Workbench {
             Arc::make_mut(&mut self.shown),
             &self.week_scroll,
         );
+        if matches!(direction, Direction::Follow) && self.nav.mode == Mode::Items {
+            let visible = self.nav.indices(&self.shown);
+            if let Some(i) = visible
+                .iter()
+                .position(|&i| Some(self.shown.view.rows[i].item.id) == self.shown.focus)
+            {
+                self.nav.scroll_to(&self.shown, &visible, i);
+            }
+        }
         self.activate(to.page, w, cx);
         if self.page == Page::Chat {
             self.follow_latest = to.chat_y.is_none();
@@ -362,7 +462,7 @@ impl Workbench {
                         &app.week_scroll,
                     );
                     app.nav.clear_marks();
-                    if app.nav.mode == Mode::Canvas && !opening.chat {
+                    if app.nav.mode == Mode::Graph && !opening.chat {
                         app.refresh_room(w, cx);
                     }
                     app
@@ -406,6 +506,7 @@ mod tests {
                 .into_iter()
                 .map(|id| Row {
                     item: WorkItem {
+                        execution: Default::default(),
                         id,
                         home: root,
                         rev: 1,
@@ -440,6 +541,66 @@ mod tests {
     }
 
     #[test]
+    fn parallel_sheet_follows_its_date_and_reopens_from_the_history() {
+        let mut nav = Navigation::default();
+        let mut desk = board();
+        let start = desk.view.date;
+        let date = start.succ_opt().unwrap();
+        let sheet = CalendarDetails::Parallel {
+            date,
+            start: 540,
+            end: 600,
+        };
+        assert!(!nav.week_expanded);
+        nav.week_expanded = true;
+        nav.calendar_details = sheet;
+        Arc::make_mut(&mut desk.view).date = date;
+        assert!(nav.reset_for_new_day(start, &mut desk));
+        assert!(nav.calendar_details == sheet);
+        let week = ScrollHandle::new();
+        let found = BoardPosition::capture(&nav, &desk, &week);
+        nav.week_expanded = false;
+        nav.calendar_details = CalendarDetails::Work;
+        found.restore(&mut nav, &mut desk, &week);
+        assert!(nav.week_expanded && nav.calendar_details == sheet);
+        Arc::make_mut(&mut desk.view).date = start;
+        assert!(nav.reset_for_new_day(date, &mut desk));
+        assert!(nav.calendar_details != sheet);
+    }
+
+    #[test]
+    fn deadline_count_keeps_the_date_inspector_when_another_day_arrives() {
+        for mode in [Mode::Week, Mode::Month] {
+            let mut desk = board();
+            let mut nav = Navigation::default();
+            nav.switch_view(mode, &mut desk);
+            let start = desk.view.date;
+            let next = start.succ_opt().unwrap();
+            let rows = &mut Arc::make_mut(&mut desk.view).rows;
+            rows[0].item.due = Some(next);
+            rows[1].item.due = Some(next);
+            desk.focus = Some(A);
+            nav.calendar_details = CalendarDetails::Date;
+            Arc::make_mut(&mut desk.view).date = next;
+            assert!(nav.reset_for_new_day(start, &mut desk));
+            assert!(nav.calendar_details == CalendarDetails::Date);
+            assert_eq!(desk.focus, Some(C));
+
+            desk.focus = Some(B);
+            assert!(!nav.reset_for_new_day(next, &mut desk));
+            assert_eq!(desk.focus, Some(B));
+            assert!(nav.calendar_details == CalendarDetails::Date);
+
+            // A month selection defaults to the date sheet, a week to the work.
+            nav.calendar_details = CalendarDetails::Work;
+            Arc::make_mut(&mut desk.view).date = start;
+            assert!(nav.reset_for_new_day(next, &mut desk));
+            assert!((nav.calendar_details == CalendarDetails::Date) == (mode == Mode::Month));
+            assert_eq!(desk.focus, Some(A));
+        }
+    }
+
+    #[test]
     fn calendar_tab_recovers_its_scale_through_other_views_and_history() {
         let mut desk = board();
         let mut nav = Navigation::default();
@@ -449,7 +610,7 @@ mod tests {
         let saved = BoardPosition::capture(&nav, &desk, &week);
         nav.switch_view(Mode::Week, &mut desk);
         nav.switch_view(Mode::Items, &mut desk);
-        assert!(nav.calendar.tab().0 == Mode::Week);
+        assert!(nav.calendar.tab().0 == Mode::Items);
         saved.restore(&mut nav, &mut desk, &week);
         assert!(nav.mode == Mode::Graph && nav.calendar.tab().0 == Mode::Month);
     }
@@ -465,25 +626,18 @@ mod tests {
             multi: true,
             ..Default::default()
         };
-        for mode in [
-            Mode::Graph,
-            Mode::Canvas,
-            Mode::Month,
-            Mode::Week,
-            Mode::Day,
-            Mode::Items,
-        ] {
+        for mode in [Mode::Graph, Mode::Month, Mode::Week, Mode::Items] {
             nav.switch_view(mode, &mut desk);
             assert_eq!(desk.focus, Some(C));
             assert_eq!(desk.pinned_date(), Some(desk.view.date));
             assert_eq!(nav.marked, [C, A]);
             assert!(nav.multi && nav.calendar_details == CalendarDetails::Work);
-            if mode == Mode::Day {
+            if mode == Mode::Week {
                 assert_eq!(nav.indices(&desk), [0, 1]);
             }
         }
         assert_eq!(nav.query, "alpha");
-        nav.switch_view(Mode::Canvas, &mut desk);
+        nav.switch_view(Mode::Graph, &mut desk);
         desk.focus = Some(B);
         assert!(nav.switch_view(Mode::Items, &mut desk).is_some());
         assert!(nav.query.is_empty());
@@ -494,21 +648,18 @@ mod tests {
     fn scope_positions_restore_scroll_and_drop_ineligible_work_by_identity() {
         let mut desk = board();
         let mut nav = Navigation {
-            mode: Mode::Canvas,
+            mode: Mode::Graph,
             query: "alpha".into(),
             filter: Filter::Ready,
             marked: vec![C, A, B],
             multi: true,
-            weekly_load: true,
             ..Default::default()
         };
         let week = ScrollHandle::new();
         week.set_offset(point(px(0.), px(-128.)));
-        nav.day_scroll.set_offset(point(px(0.), px(-54.)));
         nav.month_scroll.set_offset(point(px(0.), px(-75.)));
-        nav.canvas.cameras[0].pan = point(px(0.), px(-25.));
-        nav.canvas.cameras[1].pan = point(px(-210.), px(-87.));
-        nav.canvas.cameras[1].scale = 1.5;
+        nav.canvas.camera.pan = point(px(-210.), px(-87.));
+        nav.canvas.camera.scale = 1.5;
         nav.list
             .0
             .borrow()
@@ -522,16 +673,14 @@ mod tests {
         rows[0].item.status = WorkItemStatus::Completed;
         desk.focus = Some(B);
         assert!(saved.restore(&mut nav, &mut desk, &week).is_some());
-        assert!(nav.mode == Mode::Canvas && nav.filter == Filter::Ready);
+        assert!(nav.mode == Mode::Graph && nav.filter == Filter::Ready);
         assert_eq!(nav.query, "alpha");
         assert_eq!(week.offset().y, px(-128.));
         assert_eq!(nav.list.0.borrow().base_handle.offset().y, px(-12.));
-        assert_eq!(nav.day_scroll.offset().y, px(-54.));
         assert_eq!(nav.month_scroll.offset().y, px(-75.));
-        assert_eq!(nav.canvas.cameras[0].pan.y, px(-25.));
-        assert_eq!(nav.canvas.cameras[1].pan, point(px(-210.), px(-87.)));
-        assert_eq!(nav.canvas.cameras[1].scale, 1.5);
-        assert!(nav.weekly_load && nav.multi);
+        assert_eq!(nav.canvas.camera.pan, point(px(-210.), px(-87.)));
+        assert_eq!(nav.canvas.camera.scale, 1.5);
+        assert!(nav.multi);
         assert_eq!(nav.marked, [C]);
         assert_eq!(desk.focus, None);
     }

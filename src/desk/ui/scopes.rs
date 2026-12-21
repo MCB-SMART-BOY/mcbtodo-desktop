@@ -12,6 +12,16 @@ mod journal;
 use mcbtodo_client::desk::journal::{Page as Sheet, Period, Scale};
 pub(super) mod sets;
 
+#[cfg(not(feature = "inbox"))]
+const INBOX_HINT: &str = "请先将收件箱条目整理为工作，再安排时间。";
+
+#[cfg(not(feature = "inbox"))]
+fn dismiss_inbox_hint(notice: &mut Option<String>) {
+    if notice.as_deref() == Some(INBOX_HINT) {
+        *notice = None;
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::desk) enum Tab {
     #[default]
@@ -29,6 +39,7 @@ enum Operation {
     Text,
     Revise(Id),
     Write(Period, Sheet),
+    Entry(journal::Entry),
     Extract(Id, Id),
 }
 struct Editor {
@@ -56,6 +67,11 @@ pub(in crate::desk) struct Room {
     tab: Tab,
     journal: journal::Book,
     pub(super) inventory: Option<Environment>,
+    #[cfg(feature = "inbox")]
+    pub(super) inbox: Vec<usize>,
+    #[cfg(feature = "inbox")]
+    pub(super) moved_inbox: Option<Id>,
+    pub(super) inventory_error: Option<String>,
     observed_scope: Option<Id>,
     pub(in crate::desk) load: u64,
     editor: Option<Editor>,
@@ -68,16 +84,19 @@ pub(in crate::desk) struct Room {
     sets: sets::Lens,
     jump: Option<(Id, Id, bool)>,
 }
+fn wants_inventory(page: Page, mode: Mode, local: bool) -> bool {
+    page == Page::Scopes
+        || (matches!(page, Page::Board | Page::Review)
+            && (local || mode == Mode::Graph || (cfg!(feature = "inbox") && mode == Mode::Items)))
+}
+
 impl Room {
     // A Scope read can finish after Escape has returned to the board.
     // Its reply, including an error, belongs only to the requesting views.
-    fn accepts_load(&self, ticket: u64, scope: Id, page: Page, mode: Mode) -> bool {
-        ticket == self.load
-            && self.observed_scope == Some(scope)
-            && (page == Page::Scopes
-                || (matches!(page, Page::Board | Page::Review) && mode == Mode::Canvas))
+    fn accepts_load(&self, ticket: u64, scope: Id, wanted: bool) -> bool {
+        ticket == self.load && self.observed_scope == Some(scope) && wanted
     }
-    pub(in crate::desk::ui) fn visible_env(&self, desk: &Desk) -> Option<&Environment> {
+    pub(in crate::desk) fn visible_env(&self, desk: &Desk) -> Option<&Environment> {
         self.inventory.as_ref().filter(|env| {
             self.observed_scope == Some(desk.scope)
                 && env.cursor == desk.view.cursor
@@ -145,6 +164,14 @@ fn page_inset(width: f32) -> f32 {
 }
 
 impl Workbench {
+    pub(in crate::desk) fn needs_inventory(&self) -> bool {
+        wants_inventory(
+            self.page,
+            self.nav.mode,
+            self.shown.is_owner() && self.shown.session_id().is_none(),
+        )
+    }
+
     fn room_navigation_ready(&mut self, cx: &mut Context<Self>) -> bool {
         if self.sending || self.nav.shift.is_some() {
             return false;
@@ -183,12 +210,17 @@ impl Workbench {
         }
         self.remember();
         self.room.select(tab);
+        #[cfg(not(feature = "inbox"))]
+        dismiss_inbox_hint(&mut self.notice);
         self.navigate(Page::Scopes, w, cx);
     }
     pub(in crate::desk) fn refresh_room(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.room.visible_env(&self.shown).is_some() {
             return;
         }
+        // Inbox membership belongs to the old inventory, even on a live refresh.
+        #[cfg(not(feature = "inbox"))]
+        dismiss_inbox_hint(&mut self.notice);
         // Keep a document open across unrelated commits. Only follow it
         // across scopes when opening the original from a reference.
         if self.room.observed_scope != Some(self.shown.scope)
@@ -203,6 +235,7 @@ impl Workbench {
         }
         self.room.observed_scope = Some(self.shown.scope);
         self.room.inventory = None;
+        self.room.inventory_error = None;
         self.room.loading = None;
         self.room.picker = None;
         self.room.sets.trial = None;
@@ -216,7 +249,7 @@ impl Workbench {
             let _ = this.update(cx, |app, cx| {
                 if !app
                     .room
-                    .accepts_load(ticket, app.shown.scope, app.page, app.nav.mode)
+                    .accepts_load(ticket, app.shown.scope, app.needs_inventory())
                 {
                     return;
                 }
@@ -226,10 +259,17 @@ impl Workbench {
                             && env.date == app.shown.view.date =>
                     {
                         app.room.sets.bind(&env, app.shown.scope);
+                        #[cfg(feature = "inbox")]
+                        {
+                            app.room.inbox = super::agenda::inbox_indices(&env, app.shown.scope);
+                        }
                         app.room.inventory = Some(env);
                     }
                     Ok(_) => return,
-                    Err(e) => app.error = Some(format!("{e:#}")),
+                    Err(e) if app.page == Page::Scopes || app.nav.mode == Mode::Graph => {
+                        app.error = Some(format!("{e:#}"));
+                    }
+                    Err(e) => app.room.inventory_error = Some(format!("{e:#}")),
                 }
                 cx.notify()
             });
@@ -237,6 +277,14 @@ impl Workbench {
         .detach();
     }
     pub(in crate::desk) fn finish_room_jump(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "inbox")]
+        if self.room.moved_inbox.take() == Some(self.shown.scope) {
+            self.set_mode(Mode::Items, w, cx);
+            self.nav.filter = Filter::Inbox;
+            self.clear_search(w, cx);
+            self.notice = Some("收件已移入当前范围，仍可继续整理。".into());
+            return;
+        }
         if let Some((scope, work, graph)) = self.room.jump.take()
             && scope == self.shown.scope
         {
@@ -247,13 +295,17 @@ impl Workbench {
         }
     }
     fn open_item(&mut self, id: Id, graph: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self
+        let item = self
             .room
-            .inventory
-            .as_ref()
-            .is_some_and(|e| e.items.iter().any(|i| i.id == id && i.inbox))
-        {
-            self.error = Some("这项工作仍在收件箱，尚未进入日程。".into());
+            .visible_env(&self.shown)
+            .and_then(|env| env.items.iter().find(|item| item.id == id));
+        if item.is_some_and(|item| item.inbox) {
+            #[cfg(feature = "inbox")]
+            self.show_inbox(id, w, cx);
+            #[cfg(not(feature = "inbox"))]
+            {
+                self.notice = Some(INBOX_HINT.into());
+            }
             cx.notify();
             return;
         }
@@ -262,12 +314,7 @@ impl Workbench {
             if graph {
                 self.set_mode(Mode::Graph, w, cx);
             }
-        } else if let Some(item) = self
-            .room
-            .inventory
-            .as_ref()
-            .and_then(|e| e.items.iter().find(|i| i.id == id))
-        {
+        } else if let Some(item) = item {
             let home = item.home;
             self.room.jump = Some((home, id, graph));
             self.choose_scope(home, Page::Board, w, cx);
@@ -320,7 +367,7 @@ impl Workbench {
             return;
         }
         if self.room.tab == Tab::Journal {
-            self.edit_sheet(self.room.journal.page(), w, cx);
+            self.edit_journal_page(self.room.journal.page(), w, cx);
         } else if self.room.tab == Tab::Directory {
             if let Some((id, _, _)) = &self.room.opened {
                 self.edit_object(Operation::Revise(*id), w, cx);
@@ -430,14 +477,35 @@ impl Workbench {
                 ),
             );
         };
-        if !self.room.browsing() {
-            return root.child(self.query_page(env, width, height, cx));
-        }
         let Some(scope) = env.scopes.iter().find(|s| s.id == self.shown.scope) else {
             return root.child(caption("当前范围已不可见，请重新选择。").p_4());
         };
         if self.room.tab == Tab::Journal {
             return root.child(self.journal_view(env, width, height, cx));
+        }
+        let mut switch = chrome::segments();
+        for (tab, label) in [
+            (Tab::Directory, "目录"),
+            (Tab::Boundary, "边界"),
+            (Tab::Matrix, "成员"),
+            (Tab::References, "引用"),
+        ] {
+            switch = switch.child(
+                chrome::segment(
+                    label,
+                    self.room.tab == tab,
+                    if width < 540. { 49. } else { 74. },
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.room.tab != tab {
+                        app.open_room_tab(tab, w, cx);
+                    }
+                })),
+            );
+        }
+        let root = root.child(row().h(px(54.)).flex_none().justify_center().child(switch));
+        if !self.room.browsing() {
+            return root.child(self.query_page(env, width, (height - 54.).max(0.), cx));
         }
         root.child(self.contents(scope, env, width, width < 670., cx))
     }
@@ -621,6 +689,17 @@ impl Workbench {
     }
 }
 
+#[cfg(not(feature = "inbox"))]
+#[test]
+fn refreshing_inbox_membership_only_dismisses_the_inbox_hint() {
+    let mut notice = Some(INBOX_HINT.to_string());
+    dismiss_inbox_hint(&mut notice);
+    assert!(notice.is_none());
+    notice = Some("已创建".into());
+    dismiss_inbox_hint(&mut notice);
+    assert_eq!(notice.as_deref(), Some("已创建"));
+}
+
 #[test]
 fn leaving_scope_view_discards_late_replies_before_they_mask_a_draft() {
     let scope = Id::from_u128(1);
@@ -629,11 +708,18 @@ fn leaving_scope_view_discards_late_replies_before_they_mask_a_draft() {
         load: 3,
         ..Room::default()
     };
-    assert!(room.accepts_load(3, scope, Page::Scopes, Mode::Day));
-    assert!(!room.accepts_load(3, scope, Page::Board, Mode::Day));
-    assert!(!room.accepts_load(3, scope, Page::Chat, Mode::Canvas));
-    assert!(!room.accepts_load(3, Id::from_u128(2), Page::Scopes, Mode::Day));
-    assert!(!room.accepts_load(2, scope, Page::Scopes, Mode::Day));
-    assert!(room.accepts_load(3, scope, Page::Board, Mode::Canvas));
-    assert!(room.accepts_load(3, scope, Page::Review, Mode::Canvas));
+    assert!(room.accepts_load(3, scope, true));
+    assert!(!room.accepts_load(3, scope, false));
+    assert!(!room.accepts_load(3, Id::from_u128(2), true));
+    assert!(!room.accepts_load(2, scope, true));
+    assert!(wants_inventory(Page::Scopes, Mode::Week, false));
+    assert!(!wants_inventory(Page::Board, Mode::Week, false));
+    assert!(wants_inventory(Page::Board, Mode::Week, true));
+    assert!(!wants_inventory(Page::Chat, Mode::Graph, true));
+    assert!(wants_inventory(Page::Board, Mode::Graph, false));
+    assert!(wants_inventory(Page::Review, Mode::Graph, false));
+    assert_eq!(
+        wants_inventory(Page::Board, Mode::Items, false),
+        cfg!(feature = "inbox")
+    );
 }

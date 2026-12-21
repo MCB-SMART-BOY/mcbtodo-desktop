@@ -104,11 +104,49 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     let review = "出处已补齐，明天比较译本。";
     save("r", review, 9)?;
     let revised = "# 两本书的分歧\n\n补充版本信息。";
-    save("i", revised, 10)?;
+    save("e", revised, 10)?;
+    // Same date and heading, different resource. A Markdown rule, comment
+    // and fenced heading in the body are ordinary text, never a separator.
+    let second = "# 两本书的分歧\n\n---\n\n<!-- entry -->\n\n```md\n# 原话\n```";
+    save("i", second, 11)?;
+    let after_second = snapshot()?;
+    let second_page = list(&after_second["resources"])?
+        .iter()
+        .find(|r| text(&r["id"]).is_ok_and(|new_id| read(new_id).is_ok_and(|body| body == second)))
+        .context("second entry was not an independent Markdown resource")?;
+    let second_id = text(&second_page["id"])?;
+    ensure!(
+        read(id)? == revised && second_id != id && second_page["home"] == child,
+        "another entry replaced the edited note"
+    );
+    select("bracketright")?;
+    select("bracketleft")?;
     select("Up")?;
     win.window_title(&win.window, "手账", Some("工作室"))?;
     win.quit_with("ctrl+q")?;
 
+    // Rediscover the date from inventory after restart. Editing the latest
+    // entry must preserve the first entry and its source link.
+    let reopened = Window::open(ws, binary, &["--timezone", "UTC"])?;
+    reopened.key("ctrl+s")?;
+    reopened.title("选择范围")?;
+    reopened.key("b")?;
+    reopened.title("手账")?;
+    reopened.key("Down")?;
+    reopened.window_title(&reopened.window, "手账", Some("工作室 / 阅读"))?;
+    thread::sleep(Duration::from_millis(180));
+    reopened.key("e")?;
+    let updated = format!("{second}\n\n第二篇补记。");
+    reopened.paste(&updated)?;
+    reopened.key("ctrl+Return")?;
+    poll("editing the latest entry after restart", || {
+        Ok(snapshot()?["cursor"]["seq"] == 12)
+    })?;
+    reopened.quit_with("ctrl+q")?;
+    ensure!(
+        read(second_id)? == updated && read(id)? == revised,
+        "restart lost the current entry or overwrote another"
+    );
     let state = snapshot()?;
     let mut pages = Vec::new();
     for doc in list(&state["resources"])? {
@@ -128,12 +166,12 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
         pages.push(read(page)?);
     }
     let mut expected: Vec<_> = plans.into_iter().map(|(_, plan)| plan.to_owned()).collect();
-    expected.extend([review.to_owned(), revised.to_owned()]);
+    expected.extend([review.to_owned(), revised.to_owned(), updated]);
     pages.sort();
     expected.sort();
     ensure!(
         pages == expected
-            && state["cursor"]["seq"] == 10
+            && state["cursor"]["seq"] == 12
             && state["relations"] == linked["relations"]
             && read(root_id)? == root_note
             && read(id)? == revised

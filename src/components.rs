@@ -1,5 +1,6 @@
 //! Shared desktop presentation for daily lists and plan differences.
 pub(crate) use crate::appearance::colors;
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::{
     Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Rgba, Stateful,
     Styled as _, div, px, rgb,
@@ -29,7 +30,8 @@ pub(crate) fn brand(word: bool) -> Div {
     let badge = row().gap_1p5().flex_none().child(mark);
     if word {
         badge.child(
-            mono("mcbtodo")
+            div()
+                .child("mcbtodo")
                 .text_size(px(17.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(colors().text)),
@@ -65,8 +67,9 @@ pub(crate) fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
         .h(px(32.))
         .flex_none()
         .justify_center()
-        .rounded_md()
+        .rounded(px(9.))
         .cursor_pointer()
+        .active(|s| s.opacity(0.76))
 }
 
 pub(crate) fn caption(label: impl Into<String>) -> Div {
@@ -79,13 +82,15 @@ pub(crate) fn caption(label: impl Into<String>) -> Div {
 pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<Div> {
     clickable(id)
         .px_3()
-        .bg(rgb(colors().card))
+        .bg(rgb(colors().bg))
         .border_1()
         .border_color(rgb(colors().border))
-        .hover(|s| s.border_color(rgb(colors().sky)))
+        .hover(|s| s.border_color(rgb(colors().edge)))
         .child(label.into())
 }
 
+// Button and control already own their hover style. GPUI only accepts one
+// hover handler per element, even when a neutral action becomes primary.
 pub(crate) fn primary(button: Stateful<Div>) -> Stateful<Div> {
     button
         .bg(rgb(colors().blue))
@@ -99,7 +104,7 @@ pub(crate) fn control(id: impl Into<ElementId>) -> Stateful<Div> {
         .px_2()
         .gap_1p5()
         .text_color(rgb(colors().subtle))
-        .hover(|s| s.bg(rgb(colors().hover)).text_color(rgb(colors().text)))
+        .hover(|s| s.opacity(0.82))
 }
 pub(crate) fn outline(id: impl Into<ElementId>) -> Stateful<Div> {
     control(id).border_1().border_color(rgb(colors().border))
@@ -159,5 +164,17 @@ pub(crate) fn changes(r: &PlanRow, undo: bool) -> (&str, &str) {
         (&r.after, &r.before)
     } else {
         (&r.before, &r.after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promoting_neutral_actions_preserves_their_hover_handler() {
+        let _ = primary(button("save", "保存"));
+        let _ = primary(control("confirm").child("确认"));
+        let _ = primary(outline("apply").child("应用"));
     }
 }

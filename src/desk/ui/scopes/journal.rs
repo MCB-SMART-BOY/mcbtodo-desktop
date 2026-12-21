@@ -1,6 +1,8 @@
 //! A period is a reading lens, never another copy of the work or the calendar.
 use super::*;
 use chrono::{NaiveDate, Utc};
+mod entry;
+pub(super) use entry::Entry;
 mod view;
 use directory::{label, markdown};
 use mcbtodo_client::model::{
@@ -25,7 +27,8 @@ struct Leaf {
 struct Reading {
     pages: Vec<Leaf>,
     activity: Result<Activity, String>,
-    related: Vec<(Period, Sheet)>,
+    related: Vec<(Period, Sheet, Id)>,
+    entries: Vec<(Entry, Result<String, String>)>,
     resources: Vec<Id>,
     scheduled: Vec<Id>,
 }
@@ -66,11 +69,11 @@ impl Book {
             self.scroll.set_offset(scroll);
         }
         if let Some(page) = self.reveal.take() {
-            // Direct children of journal-paper: heading, note, plan, work, resources, review.
+            // The first four children are always heading, entries, plan and review.
             self.scroll.scroll_to_item(match page {
                 Sheet::Note => 1,
                 Sheet::Plan => 2,
-                Sheet::Review => 5,
+                Sheet::Review => 3,
             });
         }
     }
@@ -87,8 +90,15 @@ impl Book {
         self.reveal = None;
     }
     pub(super) fn can_edit_inline(&self, edit: &Editor, today: NaiveDate) -> bool {
-        matches!(edit.op, Operation::Write(period, page)
-            if self.period(today) == Some(period) && self.leaf(page).is_some())
+        match edit.op {
+            Operation::Write(period, page) => {
+                self.period(today) == Some(period) && self.leaf(page).is_some()
+            }
+            Operation::Entry(entry) => {
+                self.period(today) == Some(entry.period) && self.reading.is_some()
+            }
+            _ => false,
+        }
     }
     pub(super) fn page(&self) -> Sheet {
         self.page
@@ -149,8 +159,7 @@ impl Workbench {
             // Don't guess a date for a longer period or retarget a saved form.
             self.navigate(Page::Board, w, cx);
         } else if period.start == self.shown.view.date {
-            self.nav.weekly_load = false;
-            self.set_mode(Mode::Day, w, cx);
+            self.set_mode(Mode::Week, w, cx);
         } else {
             self.submit(
                 Source::Switch(Page::Board, DeskAction::Day(Some(period.start))),
@@ -199,7 +208,9 @@ impl Workbench {
             .iter()
             .map(|i| i.id)
             .collect::<Vec<_>>();
-        let pages = PAGES.map(|p| period.id(scope, p));
+        let entries = Entry::visible(env, scope);
+        let mut pages = BTreeSet::from(PAGES.map(|p| period.id(scope, p)));
+        pages.extend(entries.iter().filter(|e| e.period == period).map(|e| e.id));
         // A newly extracted work item is relevant before it has a time block.
         for link in env
             .relations
@@ -216,11 +227,28 @@ impl Workbench {
                 scheduled.push(link.source);
             }
         }
-        let related = period.related(env, scope);
+        let mut related: Vec<_> = period
+            .related(env, scope)
+            .into_iter()
+            .map(|(when, sheet, _)| (when, sheet, when.id(scope, sheet)))
+            .collect();
+        if period.scale != Scale::Day {
+            // At most one headline per day. The full set opens on that day.
+            let mut dated = BTreeSet::new();
+            for entry in &entries {
+                if period.contains(entry.period.start) && dated.insert(entry.period.start) {
+                    related.push((entry.period, Sheet::Note, entry.id));
+                }
+            }
+            related.sort_by_key(|(when, _, _)| {
+                (std::cmp::Reverse(when.start), when.scale != Scale::Day)
+            });
+        }
         let sheet_ids = related
             .iter()
-            .map(|(p, s, _)| p.id(scope, *s))
+            .map(|(_, _, id)| *id)
             .chain(pages)
+            .chain(entries.iter().map(|e| e.id))
             .collect::<BTreeSet<_>>();
         let mut resources = env
             .resources
@@ -250,6 +278,16 @@ impl Workbench {
                             }
                         })
                         .collect();
+                    let entries = entries
+                        .into_iter()
+                        .filter(|e| e.period == period)
+                        .filter_map(|entry| {
+                            let text = desk
+                                .read_resource(entry.id, entry.revision?)
+                                .map_err(|e| format!("{e:#}"));
+                            Some((entry, text))
+                        })
+                        .collect();
                     let activity = desk.activity(period).map_err(|e| format!("{e:#}"));
                     if let Ok(activity) = &activity {
                         resources.sort_by_key(|id| {
@@ -261,6 +299,7 @@ impl Workbench {
                         });
                     }
                     Reading {
+                        entries,
                         resources,
                         pages,
                         activity,
@@ -280,6 +319,70 @@ impl Workbench {
         .detach();
     }
 
+    pub(super) fn entry_text(&self, entry: Entry) -> Option<&str> {
+        let env = self.room.visible_env(&self.shown)?;
+        let book = &self.room.journal;
+        let key = book.address.as_ref()?;
+        if key.cursor != env.cursor
+            || key.period != entry.period
+            || key.scope != self.shown.scope
+            || book.period(env.date) != Some(entry.period)
+        {
+            return None;
+        }
+        if entry.revision.is_none() {
+            return (!env.resources.iter().any(|r| r.id == entry.id)).then_some("");
+        }
+        book.reading
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|(item, _)| *item == entry)?
+            .1
+            .as_deref()
+            .ok()
+    }
+
+    fn edit_entry(&mut self, entry: Entry, w: &mut Window, cx: &mut Context<Self>) {
+        if self.room.editing() || self.form.is_some() || self.sending || !self.room.is_journal() {
+            return;
+        }
+        if self.entry_text(entry).is_none() {
+            self.error = Some("记录已变化，请重新打开核对。".into());
+            cx.notify();
+            return;
+        }
+        self.edit_object(Operation::Entry(entry), w, cx);
+        if self.room.editing() {
+            self.room.journal.page = Sheet::Note;
+            self.room.journal.reveal = Some(Sheet::Note);
+        }
+    }
+
+    pub(super) fn edit_journal_page(
+        &mut self,
+        page: Sheet,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(period) = self.room.journal.period(self.shown.view.date) else {
+            return;
+        };
+        if page != Sheet::Note || period.scale != Scale::Day {
+            self.edit_sheet(page, w, cx);
+            return;
+        }
+        let Some(env) = self.room.visible_env(&self.shown) else {
+            return;
+        };
+        if let Some(entry) = Entry::new(self.shown.scope, period, env) {
+            self.edit_entry(entry, w, cx);
+        } else {
+            self.error = Some("无法新建记录，请核对日期与工作区。".into());
+            cx.notify();
+        }
+    }
+
     pub(super) fn sheet_text(&self, period: Period, page: Sheet) -> Option<&str> {
         let env = self.room.inventory.as_ref()?;
         let book = &self.room.journal;
@@ -297,9 +400,20 @@ impl Workbench {
             return Some(body);
         }
         let book = &self.room.journal;
+        if let Some((entry, _)) = book
+            .reading
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|(e, _)| e.id == id && e.revision == Some(revision))
+        {
+            return self.entry_text(*entry);
+        }
         let period = book.address.as_ref()?.period;
-        let page = book.page;
-        if period.id(self.shown.scope, page) == id && book.leaf(page)?.revision == Some(revision) {
+        let page = PAGES
+            .into_iter()
+            .find(|page| period.id(self.shown.scope, *page) == id)?;
+        if book.leaf(page)?.revision == Some(revision) {
             self.sheet_text(period, page)
         } else {
             None
@@ -337,11 +451,28 @@ impl Workbench {
             "b" => self.room.select(Tab::Journal),
             "d" => self.room.select(Tab::Directory),
             _ if self.room.tab != Tab::Journal => return false,
-            "i" => self.edit_sheet(Sheet::Note, w, cx),
+            "i" => self.edit_journal_page(Sheet::Note, w, cx),
+            "e" => {
+                if let Some(entry) = book
+                    .reading
+                    .as_ref()
+                    .and_then(|r| r.entries.first().map(|(entry, _)| *entry))
+                {
+                    self.edit_entry(entry, w, cx);
+                } else if book.leaf(Sheet::Note).is_some_and(|l| l.revision.is_some()) {
+                    self.edit_sheet(Sheet::Note, w, cx);
+                }
+            }
             "p" => self.edit_sheet(Sheet::Plan, w, cx),
             "r" => self.edit_sheet(Sheet::Review, w, cx),
             "w" => {
-                if let Some(key) = &book.address
+                if book.page == Sheet::Note
+                    && let Some((entry, _)) = book.reading.as_ref().and_then(|r| r.entries.first())
+                    && let Some(rev) = entry.revision
+                {
+                    let id = entry.id;
+                    self.edit_object(Operation::Extract(id, rev), w, cx);
+                } else if let Some(key) = &book.address
                     && let Some(rev) = book.leaf(book.page).and_then(|l| l.revision)
                 {
                     let id = key.period.id(key.scope, book.page);

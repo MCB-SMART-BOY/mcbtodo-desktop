@@ -5,7 +5,7 @@ on:
       desktop_tag:
         description: Published Desktop release tag
         required: true
-        default: v0.9.0
+        default: v0.10.0
       desktop_run_id:
         description: Optional Desktop tag workflow run ID for testing before release
         type: string
@@ -14,7 +14,7 @@ on:
       core_tag:
         description: Published core release tag with the same workspace IPC
         required: true
-        default: v0.8.0
+        default: v0.9.0
 
 permissions:
   contents: read

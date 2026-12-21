@@ -135,7 +135,9 @@ pub(super) fn completion(
     let before = query(&["workspace", "head"])?;
     let win = Window::launch_with_runtime(viewer, binary, &["--date", DATE], runtime)?;
     win.title("工作台")?;
-    win.viewport("1360", "860")?;
+    // Leave the bottom of the second (1200×780) window exposed even while
+    // the first is raised. Xvfb need not preserve obscured window contents.
+    win.viewport("1360", "740")?;
     ensure!(
         viewer.cli(&["next", "--ids"])?.trim() == a,
         "wrong initial work"
@@ -152,33 +154,36 @@ pub(super) fn completion(
         Ok(false)
     })?;
     win.window_title(&second, "工作台", None)?;
-    win.xdo(&["windowraise", &second, "windowfocus", &second])?;
+    win.xdo(&[
+        "windowmove",
+        &second,
+        "0",
+        "60",
+        "windowraise",
+        &second,
+        "windowfocus",
+        "--sync",
+        &second,
+        "mousemove",
+        "2",
+        "2",
+    ])?;
+    // The 36px unscheduled tray occupies seven rows in a 240×156 capture.
+    // Ignore its boundary and the timeline above it, which can still scroll
+    // to its initial hour after the window title becomes ready.
+    const TRAY: usize = 240 * (156 - 6);
     let mut initial = Vec::new();
     poll("second workbench painted", || {
         let frame = win.frame_for(&second)?;
-        let stable = frame == initial && Window::painted(&frame);
+        let stable = frame == initial && Window::painted(&frame[TRAY..]);
         initial = frame;
         Ok(stable)
     })?;
-    // The tray is anchored to the bottom. A is the first of two rows
-    // for the owner, and the only visible row for the restricted user.
-    win.xdo(&[
-        "windowraise",
-        &win.window,
-        "windowfocus",
-        &win.window,
-        "mousemove",
-        "--window",
-        &win.window,
-        "262",
-        if restricted { "837" } else { "791" },
-        "click",
-        "--repeat",
-        "2",
-        "--delay",
-        "25",
-        "1",
-    ])?;
+    // The tray is now a single strip. Use the work list to make
+    // the completion target explicit in both owner and restricted views.
+    win.xdo(&["windowraise", &win.window, "windowfocus", &win.window])?;
+    win.key("F8")?;
+    win.key("x")?;
     poll("owner CLI saw the newly eligible work", || {
         Ok(ws.cli(&["next", "--ids"])?.trim() == b)
     })?;
@@ -194,23 +199,39 @@ pub(super) fn completion(
     );
     let mut win = win;
     win.window = second;
-    win.xdo(&["windowfocus", &win.window])?;
+    win.xdo(&["windowfocus", "--sync", &win.window])?;
     // CLI visibility doesn't mean this window has refreshed yet. Wait for
     // its tray to change before starting a draft bound to its current cursor.
-    // Moving the pointer off the timeline redraws the middle of the window.
-    win.transition_from(
-        &initial,
-        initial.len() * 7 / 8,
-        "second window tray updated",
-    )?;
+    win.transition_from(&initial, TRAY, "second window tray updated")?;
     win.title("工作台")?;
     win.key("ctrl+l")?;
     win.title("会话")?;
-    win.paste("/next")?;
+    // A changed frame cannot prove the X11 paste reached the composer.
+    // Type the ASCII command and copy it back on this fresh private display.
+    // Only the application can put /next on the clipboard here.
+    win.xdo(&[
+        "key", "--delay", "40", "slash", "n", "e", "x", "t", "ctrl+a", "ctrl+c",
+    ])?;
+    poll("second window composer contains /next", || {
+        let out = win
+            .tool("/usr/bin/xclip")
+            .args(["-out", "-selection", "clipboard"])
+            .output()?;
+        Ok(out.status.success() && out.stdout == b"/next")
+    })?;
+    win.xdo(&["key", "Right"])?;
     win.key("Return")?;
+    let mut count = 0;
     poll("second window answered /next", || {
         let chat = connect::chat(viewer)?;
+        count = chat["messages"].as_array().map_or(0, Vec::len);
         Ok(chat["messages"][1]["user"] == false)
+    })
+    .with_context(|| {
+        format!(
+            "window {:?}, {count} archived messages",
+            win.window_name(&win.window)
+        )
     })?;
     win.title("会话")?;
     let chat = connect::chat(viewer)?;

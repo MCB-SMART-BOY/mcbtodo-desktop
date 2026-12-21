@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::{BuildInfo, build_info, output};
 
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const FEATURES: [&str; 4] = ["host", "interactive", "markdown", "native-agent"];
+const SDK_FEATURES: [&str; 4] = ["host", "interactive", "markdown", "native-agent"];
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -80,6 +80,16 @@ pub fn expected(root: &Path) -> Result<Expected> {
     validate(serde_json::from_str(&json).context("reading Cargo metadata")?)
 }
 
+pub fn check_desktop_features(features: &[String]) -> Result<()> {
+    ensure!(
+        ["default", "team", "inbox"]
+            .iter()
+            .all(|expected| features.iter().any(|actual| actual == expected)),
+        "Desktop release requires team and inbox in the default features"
+    );
+    Ok(())
+}
+
 fn validate(graph: Metadata) -> Result<Expected> {
     let root = &graph.resolve.root;
     let app = graph
@@ -95,6 +105,13 @@ fn validate(graph: Metadata) -> Result<Expected> {
         app.metadata["mcbtodo"].get("workspace-ipc").is_none(),
         "workspace IPC must come from the linked SDK"
     );
+    let desktop_node = graph
+        .resolve
+        .nodes
+        .iter()
+        .find(|node| node.id == *root)
+        .context("missing resolved Desktop features")?;
+    check_desktop_features(&desktop_node.features)?;
     let external = graph.packages.iter().filter(|p| p.id != *root);
     ensure!(
         external
@@ -131,7 +148,7 @@ fn validate(graph: Metadata) -> Result<Expected> {
         .features;
     features.sort_unstable();
     ensure!(
-        nodes.next().is_none() && features == FEATURES,
+        nodes.next().is_none() && features == SDK_FEATURES,
         "unexpected resolved SDK features"
     );
 
@@ -171,17 +188,19 @@ mod tests {
                 "metadata": null, "dependencies": []
             })
         };
-        let mut app = package("mcbtodo-desktop", "0.8.0");
+        let mut app = package("mcbtodo-desktop", "0.10.0");
         app["source"] = Value::Null;
         app["dependencies"] = json!([{
-            "name": "mcbtodo-client", "req": "=0.8.1", "kind": null, "uses_default_features": false
+            "name": "mcbtodo-client", "req": "=0.10.0", "kind": null, "uses_default_features": false
         }]);
-        let mut packages = vec![app, package("mcbtodo-client", "0.8.1")];
-        packages.extend(LIBRARIES.map(|name| package(name, "0.7.2")));
+        let mut packages = vec![app, package("mcbtodo-client", "0.10.0")];
+        packages.extend(LIBRARIES.map(|name| package(name, "0.9.0")));
         serde_json::from_value(json!({
             "workspace_members": ["mcbtodo-desktop"], "packages": packages,
             "resolve": {"root":"mcbtodo-desktop", "nodes": [{
                 "id":"mcbtodo-client", "features":["native-agent", "interactive", "host", "markdown"]
+            }, {
+                "id":"mcbtodo-desktop", "features":["team", "inbox", "default"]
             }]}
         })).unwrap()
     }
@@ -200,13 +219,13 @@ mod tests {
     fn independent_patches_and_protocol_version() {
         let mut data = graph();
         let current = validate(graph()).unwrap();
-        assert_eq!(current.sdk, "0.8.1");
+        assert_eq!(current.sdk, "0.10.0");
         data.packages[2].version = "1.0.0".into();
         assert_eq!(validate(data).unwrap(), current);
         let mut data = graph();
-        data.packages[0].version = "0.8.2".into();
-        assert_eq!(validate(data).unwrap().version, "0.8.2");
-        for version in ["1.8.0", "0.9.0"] {
+        data.packages[0].version = "0.10.1".into();
+        assert_eq!(validate(data).unwrap().version, "0.10.1");
+        for version in ["1.10.0", "0.9.0"] {
             reject("share major and minor", |g| {
                 g.packages[0].version = version.into()
             });
@@ -242,6 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn default_release_includes_the_collaborative_workbench() {
+        for missing in ["default", "team", "inbox"] {
+            reject("Desktop release requires", |g| {
+                g.resolve.nodes[1].features.retain(|f| f != missing)
+            });
+        }
+        reject("missing resolved Desktop features", |g| {
+            g.resolve.nodes.pop();
+        });
+    }
+
+    #[test]
     fn check_resolved_features_and_transitive_libraries() {
         for feature in ["markdown-local", "terminal"] {
             reject("resolved SDK features", |g| {
@@ -258,7 +289,7 @@ mod tests {
                 g.packages.push(Package {
                     id: name.clone(),
                     name,
-                    version: "0.7.2".into(),
+                    version: "0.9.0".into(),
                     source: Some(REGISTRY.into()),
                     metadata: Value::Null,
                     dependencies: vec![],

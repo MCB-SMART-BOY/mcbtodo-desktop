@@ -1,8 +1,12 @@
 //! One row per work item, including work brought forward from a previous day.
 mod actions;
+#[cfg(feature = "inbox")]
+mod inbox;
 use super::*;
 use actions::RowTarget;
 use chrome::{control, minutes};
+#[cfg(feature = "inbox")]
+pub(super) use inbox::inbox_indices;
 use navigation::scheduled;
 
 pub(super) fn waiting(r: &Row) -> usize {
@@ -50,36 +54,13 @@ pub(super) fn time_label(desk: &Desk, b: TimeBlock) -> String {
     )
 }
 
-// The day list and the timeline partition the same selection. The week
-// projection excludes inbox work, so it remains reachable in the list.
-fn on_axis(r: &Row, desk: &Desk) -> bool {
-    !r.item.inbox && scheduled(r, desk)
-}
-
 impl Navigation {
-    pub(in crate::desk) fn scroll_day_target(&self, desk: &Desk, indices: &[usize], n: usize) {
-        let Some(r) = indices.get(n).and_then(|&i| desk.view.rows.get(i)) else {
-            return;
-        };
-        if on_axis(r, desk) {
-            if let Some(block) = r.item.block {
-                self.reveal_day_block(desk, block);
-            }
-        } else {
-            let position = indices[..n]
-                .iter()
-                .filter(|&&i| !on_axis(&desk.view.rows[i], desk))
-                .count();
-            self.list.scroll_to_item(position, ScrollStrategy::Nearest);
-        }
-    }
-
     pub(in crate::desk) fn item_group(&self, r: &Row) -> u8 {
         if !r.item.status.is_active() {
             3
         } else if r.item.inbox {
             0
-        } else if r.unscheduled {
+        } else if navigation::unscheduled(r) {
             1
         } else {
             2
@@ -87,7 +68,16 @@ impl Navigation {
     }
 
     pub(in crate::desk) fn item_section(&self, r: &Row) -> (Id, &'static str) {
-        let group = ["收件箱", "待安排", "已有时间", "已完成"][self.item_group(r) as usize];
+        // The daily review also flags jobs left over from an earlier date.
+        // The calendar tray and the unscheduled filter only include work
+        // that has no block, so don't label historical times as unassigned.
+        let group = match self.item_group(r) {
+            0 => "收件箱",
+            1 => "待安排",
+            2 if r.unscheduled => "已过时段",
+            2 => "已有时间",
+            _ => "已完成",
+        };
         (r.item.home, group)
     }
 }
@@ -110,9 +100,6 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
             colors().muted,
         );
     }
-    if r.yesterday {
-        return ("昨日未完成".into(), colors().amber);
-    }
     if let Some(due) = r.item.due {
         if r.overdue {
             return (
@@ -134,10 +121,13 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
     let Some(b) = r.item.block else {
         return ("安排时间".into(), colors().blue);
     };
-    if r.unscheduled {
-        return ("重新安排".into(), colors().amber);
-    }
     let local = b.start.with_timezone(&desk.zone);
+    if r.unscheduled {
+        return (
+            format!("{}  {}", short_date(local.date_naive()), local.format("%R")),
+            colors().amber,
+        );
+    }
     if scheduled(r, desk) && local.date_naive() == desk.view.date {
         (time_label(desk, b), colors().muted)
     } else {
@@ -149,21 +139,6 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
 }
 
 impl Workbench {
-    pub(super) fn calendar_check(&self, r: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let check = row()
-            .size(px(28.))
-            .justify_center()
-            .flex_none()
-            .rounded_full()
-            .child(state(r));
-        if self.row_controls() && self.enabled_for(Task::Done, Some(r)) {
-            self.row_shortcut(check, &RowTarget::new(self, r.item.id), Task::Done, cx)
-                .into_any_element()
-        } else {
-            check.into_any_element()
-        }
-    }
-
     pub(super) fn mark_all(&mut self, cx: &mut Context<Self>) {
         if !self.enabled(Task::Multi) {
             return;
@@ -223,7 +198,6 @@ impl Workbench {
         &self,
         r: &Row,
         n: usize,
-        timeline: bool,
         width: f32,
         h: f32,
         cx: &mut Context<Self>,
@@ -236,7 +210,7 @@ impl Workbench {
         let checked = self.nav.marked.iter().position(|&i| i == id);
         let compact = width < 510.;
 
-        let mut line = row()
+        let line = row()
             .id(format!("work-{id}"))
             .h(px(h))
             .w_full()
@@ -300,9 +274,6 @@ impl Workbench {
                     app.perform(Task::Details, w, cx)
                 }
             }));
-        if timeline {
-            line = self.draggable(line, r, cx);
-        }
         let mut inside = row()
             .h(px(h - 2.))
             .flex_1()
@@ -380,16 +351,30 @@ impl Workbench {
         } else if focused {
             label = label.text_color(rgb(colors().blue))
         }
-        inside = inside.child(label);
+        let full_title = r.item.title.clone();
+        inside = inside.child(label.id(ElementId::named_usize("work-title", n)).tooltip(
+            move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full_title.clone()).build(w, cx)
+            },
+        ));
+        #[cfg(feature = "team")]
+        if !compact && let Some(person) = r.item.execution.assignment.executor.as_ref() {
+            let performer = team::actor(person, r.item.execution.assigned_by, self.shown.user_id());
+            let mut hint = self.members.label(&self.shown, &performer);
+            if let Some(last) = r.item.execution.runs.last() {
+                hint.push_str(" · ");
+                hint.push_str(team::status(last.status));
+            }
+            inside = inside.child(
+                caption(hint)
+                    .truncate()
+                    .max_w(px((width * 0.29).min(265.)))
+                    .text_color(rgb(colors().sky)),
+            );
+        }
         if !compact && active && !r.ready && waiting(r) > 0 {
             inside = inside.child(
                 caption(format!("等 {} 项前置", waiting(r))).text_color(rgb(colors().amber)),
-            );
-        } else if !compact && self.nav.mode == Mode::Day && r.item.home != self.shown.scope {
-            inside = inside.child(
-                caption(scope_name(&self.shown, r.item.home))
-                    .max_w(px(104.))
-                    .truncate(),
             );
         }
         let (mut label, ink) = slot_label(r, &self.shown);
@@ -451,6 +436,79 @@ impl Workbench {
                 .sum();
             summary = summary.child(caption(format!("已排 {}", minutes(duration))));
         }
+        #[cfg(feature = "team")]
+        if self.page == Page::Board
+            && self.shown.can_write_work()
+            && self.can_write()
+            && !self.shown.confirm
+            && n > 0
+            && n <= team::LIMIT
+            && outside == 0
+            && self.nav.marked.iter().all(|id| {
+                rows.iter().any(|r| {
+                    r.item.id == *id
+                        && r.item.home == self.shown.scope
+                        && r.item.execution.assigned_by == Some(self.shown.user_id())
+                        && team::can_run(r)
+                })
+            })
+        {
+            let seen = Observation::capture(&self.shown);
+            let targets = self.nav.marked.clone();
+            summary = summary.child(
+                control("parallel-agents")
+                    .bg(rgb(colors().blue))
+                    .text_color(rgb(colors().bg))
+                    .child(if n > 1 {
+                        "并行运行"
+                    } else {
+                        "运行 Agent"
+                    })
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if Observation::capture(&app.shown) == seen && app.nav.marked == targets {
+                            app.submit(Source::Agents(targets.clone()), w, cx);
+                        } else {
+                            app.error = Some("所选工作已变化，请核对后再运行。".into());
+                            cx.notify();
+                        }
+                    })),
+            );
+            if width < 620. {
+                return summary;
+            }
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.page == Page::Board
+            && self.can_write()
+            && self.shown.can_write_work()
+            && !self.shown.confirm
+            && (1..=8).contains(&n)
+            && outside == 0
+            && self.nav.marked.iter().all(|id| {
+                rows.iter()
+                    .any(|r| r.item.id == *id && team::can_background(r, self))
+            })
+        {
+            let targets = self.nav.marked.clone();
+            summary = summary.child(
+                primary(button(
+                    "parallel-background",
+                    if n > 1 {
+                        "后台并行…"
+                    } else {
+                        "后台运行…"
+                    },
+                ))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.nav.marked == targets {
+                        app.request_background(targets.clone(), w, cx);
+                    }
+                })),
+            );
+            if width < 670. {
+                return summary;
+            }
+        }
         if self.page == Page::Board && n > 1 && n == scheduled.len() {
             summary = summary.child(
                 control("tomorrow")
@@ -478,12 +536,21 @@ impl Workbench {
             button::{Button, ButtonVariants as _},
             menu::{DropdownMenu as _, PopupMenuItem},
         };
-        const OPTIONS: [(Filter, &str); 5] = [
+        const OPTIONS: &[(Filter, &str)] = &[
             (Filter::All, "全部"),
+            #[cfg(feature = "inbox")]
+            (Filter::Inbox, "收件箱"),
             (Filter::Review, "待处理"),
+            (Filter::Unscheduled, "待安排"),
             (Filter::Ready, "可执行"),
             (Filter::Waiting, "等待"),
             (Filter::Completed, "已完成"),
+            #[cfg(feature = "team")]
+            (Filter::Agents, "Agent"),
+            #[cfg(feature = "team")]
+            (Filter::Running, "执行中"),
+            #[cfg(feature = "team")]
+            (Filter::PendingReview, "待复核"),
         ];
         let filter = self.nav.filter;
         let selected = OPTIONS.iter().find(|(v, _)| *v == filter).unwrap().1;
@@ -497,7 +564,7 @@ impl Workbench {
                 .tab_stop(false)
                 .tooltip("筛选工作项")
                 .dropdown_menu(move |mut menu, _, _| {
-                    for (value, label) in OPTIONS {
+                    for &(value, label) in OPTIONS {
                         let view = view.clone();
                         menu =
                             menu.item(PopupMenuItem::new(label).checked(value == filter).on_click(
@@ -524,155 +591,28 @@ impl Workbench {
         )
     }
 
-    // Keep the undo target off the draggable list. The header has a fixed
-    // height whether it holds the gesture hint or an acknowledgement.
-    pub(super) fn day_inline_notice(&self) -> bool {
-        self.page == Page::Board
-            && self.nav.mode == Mode::Day
-            && !self.nav.multi
-            && !self.nav.weekly_load
-            && self.notice.is_some()
-            && self
-                .shown
-                .view
-                .rows
-                .iter()
-                .any(|r| !on_axis(r, &self.shown) && navigation::on_day(r, &self.shown))
+    #[cfg(not(feature = "inbox"))]
+    pub(super) fn item_counts(&self, visible: usize) -> (usize, usize) {
+        (visible, self.shown.view.rows.len())
     }
 
-    fn day_agenda(
+    pub(super) fn agenda(
         &self,
-        mut indices: Vec<usize>,
+        indices: Vec<usize>,
         width: f32,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = &self.shown.view.rows;
-        indices.retain(|&i| !on_axis(&rows[i], &self.shown));
-        let pending = indices.len();
-        let mut pane = column().flex_1().overflow_hidden();
-        let mut head = row().px_4().h(px(34.)).flex_none().gap_1();
-        let day = self.shown.view.date;
-        let projects: Vec<_> = calendar::active_projects(&self.shown)
-            .into_iter()
-            .filter(|s| s.project.is_some_and(|p| p.on(day)))
-            .collect();
-        if width >= 325.
-            && let Some(project) = projects.first()
-        {
-            let details = if projects.len() == 1 {
-                navigation::CalendarDetails::Project(project.id)
-            } else {
-                navigation::CalendarDetails::Date
-            };
-            let mut link = control("calendar-projects")
-                .child(caption(format!("当日项目 · {}", projects.len())))
-                .on_click(
-                    cx.listener(move |app, _, w, cx| app.show_calendar_details(details, w, cx)),
-                );
-            if width >= 480. {
-                let label = projects
-                    .iter()
-                    .take(3)
-                    .map(|p| {
-                        if p.project.is_some_and(|p| p.due == Some(day)) {
-                            format!("{}（截止）", p.name)
-                        } else {
-                            p.name.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("、");
-                link = link.child(
-                    caption(label)
-                        .max_w(px((width - 355.).min(355.)))
-                        .truncate()
-                        .text_color(rgb(colors().text)),
-                );
-            }
-            head = head.child(link.child(icon(Icon::Right, colors().muted)));
-        }
-        head = head.child(div().flex_1());
-        if !self.nav.weekly_load {
-            head = head.child(self.hour_stepper(cx));
-        }
-        let (switch, symbol) = if self.nav.weekly_load {
-            ("时间轴", Icon::Clock)
-        } else {
-            ("本周负荷", Icon::Load)
-        };
-        head = head.child(
-            control("week-load")
-                .text_size(px(13.))
-                .child(icon(symbol, colors().muted))
-                .child(switch)
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.nav.weekly_load = !app.nav.weekly_load;
-                    cx.notify()
-                })),
-        );
-        pane = pane.child(head);
-        if self.nav.weekly_load {
-            return pane.child(self.weekly_load_chart(height - 34., cx));
-        }
-        let padding = if width >= 620. { 30. } else { 12. };
-        pane = pane.child(
-            column()
-                .px(px(padding))
-                .flex_1()
-                .overflow_hidden()
-                .child(self.day_schedule(width - 2. * padding, cx)),
-        );
-        if pending == 0 {
-            return pane;
-        }
-        let max_rows = (((height - 190.) / 46.).floor().clamp(1., 4.)) as usize;
-        let visible = pending.min(max_rows);
-        let mut title_bar = row()
-            .h(px(46.))
-            .px_5()
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(colors().rule))
-            .child(title("待处理").text_size(px(15.)).flex_none())
-            .child(caption(format!("{pending} 项")).flex_none())
-            .child(div().flex_1());
-        if self.page == Page::Board
-            && let Some(note) = self.notice_bar((width - 154.).max(92.), cx)
-        {
-            title_bar = title_bar.child(note);
-        } else if self.row_controls() && self.shown.can_write_work() && width >= 398. {
-            title_bar = title_bar.child(caption("拖到时间轴安排"));
-        }
-        pane.child(title_bar).child(
-            uniform_list(
-                "day-unscheduled",
-                pending,
-                cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .filter_map(|n| {
-                            let row = app.shown.view.rows.get(*indices.get(n)?)?;
-                            Some(app.agenda_row(row, n, true, width, 46., cx))
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.nav.list)
-            .flex_none()
-            .h(px(visible as f32 * 46.))
-            .w_full(),
-        )
-    }
-
-    pub(super) fn agenda(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        if self.first_work() {
-            return column().flex_1().child(self.start_here(width, cx));
-        }
-        let indices = self.nav.indices(&self.shown);
-        if self.nav.mode == Mode::Day && !self.nav.multi {
-            return self.day_agenda(indices, width, height, cx);
-        }
+        #[cfg(not(feature = "inbox"))]
+        let _ = height;
         let mut pane = column().flex_1();
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if !self.nav.multi
+            && self.nav.mode == Mode::Items
+            && let Some(status) = self.activity_strip(width, cx)
+        {
+            pane = pane.child(status);
+        }
         if self.nav.multi {
             pane = pane.child(self.selection_summary(&indices, width, cx));
         } else if !self.nav.query.is_empty() && !self.nav.finding {
@@ -681,15 +621,21 @@ impl Workbench {
                     control("clear-filter")
                         .child(caption(self.nav.query.clone()).max_w(px(140.)).truncate())
                         .child(icon(Icon::Close, colors().muted))
-                        .on_click(cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(|app, _, w, cx| {
                             if !app.sending && app.form.is_none() {
-                                app.nav.query.clear();
-                                app.nav.reset_focus(Arc::make_mut(&mut app.shown));
-                                cx.notify();
+                                app.clear_search(w, cx);
                             }
                         })),
                 ),
             );
+        }
+        #[cfg(feature = "inbox")]
+        if self.has_inbox_panel() {
+            let (inbox, matches) = self.inbox_panel(width, height, cx);
+            pane = pane.child(inbox);
+            if indices.is_empty() && matches {
+                return pane;
+            }
         }
         if indices.is_empty() {
             let mut empty = column()
@@ -697,7 +643,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(title(if self.shown.view.rows.is_empty() {
+                .child(title(if self.item_counts(0).1 == 0 {
                     "还没有工作"
                 } else {
                     "没有匹配的工作"
@@ -709,12 +655,10 @@ impl Workbench {
                     control("reset-filter")
                         .text_color(rgb(colors().blue))
                         .child("查看全部工作")
-                        .on_click(cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(|app, _, w, cx| {
                             if !app.sending && app.form.is_none() {
                                 app.nav.filter = Filter::All;
-                                app.nav.query.clear();
-                                app.nav.reset_focus(Arc::make_mut(&mut app.shown));
-                                cx.notify();
+                                app.clear_search(w, cx);
                             }
                         })),
                 );
@@ -745,7 +689,7 @@ impl Workbench {
                             let &(i, n) = entries.get(index)?;
                             let r = app.shown.view.rows.get(i)?;
                             if let Some(n) = n {
-                                return Some(app.agenda_row(r, n, false, width, 50., cx));
+                                return Some(app.agenda_row(r, n, width, 46., cx));
                             }
                             let (home, group) = app.nav.item_section(r);
                             let heading = if home == app.shown.scope {
@@ -756,8 +700,15 @@ impl Workbench {
                             let mut line = row()
                                 .px(px(if width < 510. { 20. } else { 36. }))
                                 .w_full()
-                                .h(px(50.))
+                                .h(px(46.))
                                 .pt_3()
+                                .child(
+                                    div()
+                                        .size(px(10.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(rgb(overview::scope_tone(&app.shown, home).line)),
+                                )
                                 .child(title(heading).text_size(px(16.)));
                             if width >= 600. {
                                 let dates = app.shown.project_dates(home);

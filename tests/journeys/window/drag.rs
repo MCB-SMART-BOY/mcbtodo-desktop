@@ -51,28 +51,32 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     let win = Window::open(ws, gui, &["--timezone", "UTC"])?;
     win.title("工作台")?;
     win.viewport("1360", "840")?;
-    // The day strip starts at 08:00. Rows are the two unscheduled titles.
-    let (first, next) = ((430, 771), (430, 817));
-    let (nine, later) = ((512, 214), (512, 285));
+    // Saturday on the 8-hour grid. The first drop adds the weekly progress
+    // band and refits the timeline. Target the centre of each half hour on
+    // its own grid, and pick up the scheduled block well inside the card.
+    let first_chip = (335, 821);
+    let empty_nine = (1110, 353);
+    let scheduled_card = (1110, 399);
+    let (nine, later) = ((1110, 380), (1110, 490));
     let unchanged = head()?;
-    drag(&win, first, nine, true)?;
+    drag(&win, first_chip, empty_nine, true)?;
     ensure!(head()? == unchanged, "Escape published the drag");
-    drag(&win, first, nine, false)?;
+    drag(&win, first_chip, empty_nine, false)?;
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
-    drag(&win, nine, later, false)?;
+    drag(&win, scheduled_card, later, false)?;
     check_time("10:30", "11:30")?;
     win.title("工作台")?;
     // Use the visible undo control rather than the keyboard.
-    win.click("1307", "771")?;
+    win.click("760", "811")?;
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
-    drag(&win, next, nine, false)?;
-    win.title("共享计划 · 待提交")?;
-    ensure!(
-        item(&b)?["block"].is_null(),
-        "occupied drop bypassed review"
-    );
+    // The remaining unscheduled chip slid into the first position.
+    drag(&win, first_chip, nine, false)?;
+    poll("second parallel drop committed", || {
+        Ok(item(&b)?["block"] == item(&a)?["block"])
+    })?;
+    win.title("工作台")?;
     check_time("09:00", "10:00")?;
     win.quit_with("ctrl+q")
 }

@@ -52,7 +52,7 @@ impl RowTarget {
             cx.notify();
             return;
         }
-        if matches!(action, Task::Graph | Task::Canvas | Task::Details) {
+        if matches!(action, Task::Graph | Task::Details) {
             app.remember();
         }
         app.select(self.id, cx);
@@ -92,7 +92,6 @@ impl RowTarget {
             Task::Done,
             Task::Details,
             Task::Graph,
-            Task::Canvas,
         ] {
             if !app.enabled_for(action, Some(item)) {
                 continue;

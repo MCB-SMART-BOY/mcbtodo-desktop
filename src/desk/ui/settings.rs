@@ -1,6 +1,7 @@
 //! A window-local destination, kept separate from workspace navigation and history.
 use super::chat::{composer::agent_label, rule, section};
 use super::*;
+use crate::appearance::layers::Hours;
 use crate::{
     Appearance,
     appearance::{Colors, DARK, LIGHT, layers::Level, preferences_error},
@@ -14,6 +15,7 @@ mod search;
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Appearance,
+    Schedule,
     Chat,
     Models,
     Privacy,
@@ -21,8 +23,9 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Appearance,
+        Self::Schedule,
         Self::Chat,
         Self::Models,
         Self::Privacy,
@@ -31,6 +34,7 @@ impl Tab {
     fn item(self) -> (&'static str, Icon) {
         match self {
             Self::Appearance => ("外观", Icon::Contrast),
+            Self::Schedule => ("日程", Icon::Calendar),
             Self::Chat => ("会话", Icon::Chat),
             Self::Models => ("模型与连接", Icon::Model),
             Self::Privacy => ("能力与权限", Icon::Lock),
@@ -62,6 +66,129 @@ impl Settings {
 }
 
 impl Workbench {
+    fn change_hours(&mut self, next: Hours, cx: &mut Context<Self>) {
+        let result = self.preference_layers.set_hours(&self.shown, next);
+        self.preference_layers.error = result.err().map(|error| format!("排期偏好未保存。{error}"));
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub(super) fn hours_picker(&self, cx: &mut Context<Self>) -> Div {
+        let hours = self.preference_layers.hours();
+        let mut pickers = row().gap_1().flex_wrap();
+        for (start, label, at) in [(true, "开始", hours.start), (false, "结束", hours.end)] {
+            let step = |later: bool, cx: &mut Context<Self>| {
+                let next = if later {
+                    at + 15
+                } else {
+                    at.saturating_sub(15)
+                };
+                let target = if start {
+                    Hours {
+                        start: next,
+                        ..hours
+                    }
+                } else {
+                    Hours { end: next, ..hours }
+                };
+                let button = control(format!("hours-{start}-{later}"))
+                    .w(px(26.))
+                    .h(px(28.))
+                    .px_0()
+                    .aria_label(format!(
+                        "排期{label}时间{} 15 分钟",
+                        if later { "推迟" } else { "提前" }
+                    ))
+                    .child(if later { "＋" } else { "−" });
+                if !target.valid() || target == hours {
+                    return button.opacity(0.35).cursor_default();
+                }
+                button
+                    .text_color(rgb(colors().blue))
+                    .on_click(cx.listener(move |app, _, _, cx| app.change_hours(target, cx)))
+            };
+            pickers = pickers.child(
+                row()
+                    .gap_0()
+                    .rounded_md()
+                    .bg(rgb(colors().card))
+                    .child(step(false, cx))
+                    .child(mono(format!("{:02}:{:02}", at / 60, at % 60)).text_size(px(13.)))
+                    .child(step(true, cx)),
+            );
+            if start {
+                pickers = pickers.child(caption("–"));
+            }
+        }
+        let mut panel = column().flex_none().gap_1().child(pickers);
+        if let Some(message) = &self.preference_layers.error {
+            panel = panel
+                .child(caption(message).text_color(rgb(colors().red)))
+                .child(
+                    control("reload-hours")
+                        .child("重新载入")
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.preference_layers.reload();
+                            cx.notify();
+                        })),
+                );
+        }
+        panel
+    }
+
+    fn schedule_settings(&self, cx: &mut Context<Self>) -> Div {
+        let h = self.preference_layers.hours();
+        let span = h.end - h.start;
+        let track = div()
+            .w_full()
+            .relative()
+            .h(px(12.))
+            .rounded_full()
+            .bg(rgb(colors().card))
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(colors().blue))
+                    .left(gpui_kit::relative(h.start as f32 / 1440.))
+                    .w(gpui_kit::relative(span as f32 / 1440.)),
+            );
+        let timeline = column()
+            .gap_2()
+            .py_2()
+            .child(
+                row()
+                    .justify_between()
+                    .child(title(h.label()).text_size(px(21.)))
+                    .child(
+                        caption(format!("每天 {}", chrome::minutes(span as i64)))
+                            .text_color(rgb(colors().blue)),
+                    ),
+            )
+            .child(track)
+            .child(
+                row().justify_between().children(
+                    ["0", "6", "12", "18", "24"]
+                        .map(|n| mono(n).text_size(px(11.)).text_color(rgb(colors().muted))),
+                ),
+            );
+        column().gap_3()
+            .child(row().justify_between().child(section("周历一次显示")).child(self.week_zoom(cx)))
+            .child(caption("上下滚动可查看全天。调整显示比例不会改变已有日程。"))
+            .child(rule())
+            .child(section("偏好排期时段"))
+            .child(timeline)
+            .child(caption(format!("{} · 仅用于你在本机此工作区的日程建议。", self.shown.zone)))
+            .child(row().flex_wrap().child(self.hours_picker(cx)).child(div().flex_1())
+                .child(control("reset-hours").text_color(rgb(colors().blue))
+                    .child("恢复 07:00–23:00")
+                    .on_click(cx.listener(|app, _, _, cx| app.change_hours(Hours::default(), cx)))))
+            .child(rule())
+            .child(caption("每次调整 15 分钟，立即保存。已有安排保持原样，偏好时段之外也可排期。").line_height(px(22.)))
+            .child(caption("工作可同时进行。想错开时间时，可选用建议空档。建议会避开可见的未完成事项，并在需要时查看后续 31 天。").line_height(px(22.)))
+    }
     pub(in crate::desk) fn open_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending
             || self.shown.confirm
@@ -77,6 +204,15 @@ impl Workbench {
         Appearance::reload(w, cx);
         self.preference_layers.reload();
         self.select_settings(Tab::Appearance, w, cx);
+    }
+
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    pub(super) fn open_member_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(w, cx);
+        if self.settings.is_some() {
+            self.select_settings(Tab::Privacy, w, cx);
+            self.show_grants(w, cx);
+        }
     }
 
     fn select_settings(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
@@ -175,10 +311,13 @@ impl Workbench {
         for tab in Tab::ALL {
             let selected = tab == settings.tab && settings.query.is_none();
             let (label, kind) = tab.item();
-            let ink = if selected {
-                colors().blue
-            } else {
-                colors().muted
+            let tile = match tab {
+                Tab::Appearance => 0x6865d7,
+                Tab::Schedule => 0xd73a48,
+                Tab::Chat => 0x168250,
+                Tab::Models => 0x0870ce,
+                Tab::Privacy => 0x8650c8,
+                Tab::Keys => 0x656873,
             };
             nav = nav.child(
                 control(label)
@@ -190,7 +329,15 @@ impl Workbench {
                             .text_color(rgb(colors().text))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .child(icon(kind, ink))
+                    .child(
+                        row()
+                            .justify_center()
+                            .flex_none()
+                            .size(px(25.))
+                            .rounded(px(7.))
+                            .bg(rgb(tile))
+                            .child(icon(kind, 0xffffff)),
+                    )
                     .when(!narrow, |c| c.child(label))
                     .aria_label(label)
                     .when(narrow, |c| {
@@ -241,6 +388,7 @@ impl Workbench {
                 .child(title(label).text_size(px(23.)));
             let content = match tab {
                 Tab::Appearance => vec![themes(cx)],
+                Tab::Schedule => vec![self.schedule_settings(cx)],
                 Tab::Chat => vec![self.chat_settings(narrow, settings.level, cx)],
                 Tab::Privacy => self.privacy(narrow, cx),
                 Tab::Keys => vec![shortcuts(narrow, self.chat_options.ctrl_enter)],
@@ -255,7 +403,15 @@ impl Workbench {
                     .py_3()
                     .gap_2()
                     .track_scroll(&settings.scroll)
-                    .children(content.into_iter().map(|section| section.flex_none())),
+                    .children(content.into_iter().map(|section| {
+                        section
+                            .flex_none()
+                            .p(px(if narrow { 12. } else { 18. }))
+                            .rounded_xl()
+                            .bg(rgb(colors().bg))
+                            .border_1()
+                            .border_color(rgb(colors().rule))
+                    })),
             );
         }
         window_content()
@@ -289,6 +445,7 @@ impl Workbench {
             .child(
                 row().gap_0().flex_1().min_h_0().child(nav).child(
                     column()
+                        .bg(rgb(colors().panel))
                         .h_full()
                         .items_center()
                         .flex_1()
@@ -327,11 +484,17 @@ fn sample(c: &Colors) -> Div {
                 .justify_center()
                 .px_2()
                 .gap_2()
-                .child(line(c.select).h(px(12.)).w_2_3().self_end())
                 .child(
-                    line(c.card)
-                        .border_1()
-                        .border_color(rgb(c.border))
+                    line(c.blue_fill)
+                        .h(px(12.))
+                        .w_2_3()
+                        .border_l_2()
+                        .border_color(rgb(c.blue)),
+                )
+                .child(
+                    line(c.purple_fill)
+                        .border_l_2()
+                        .border_color(rgb(c.violet))
                         .h(px(19.))
                         .w_5_6(),
                 )

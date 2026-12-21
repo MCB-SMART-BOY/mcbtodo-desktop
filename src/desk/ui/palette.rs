@@ -31,12 +31,10 @@ pub(super) enum Task {
     Find,
     Today,
     Date,
-    Day,
     Week,
     Month,
     Items,
     Graph,
-    Canvas,
     Scopes,
     Chat,
     Agents,
@@ -64,12 +62,10 @@ const TASKS: &[Task] = &[
     Task::Find,
     Task::Today,
     Task::Date,
-    Task::Day,
     Task::Week,
     Task::Month,
     Task::Items,
     Task::Graph,
-    Task::Canvas,
     Task::Scopes,
     Task::Chat,
     Task::Models,
@@ -104,12 +100,15 @@ impl Task {
             Self::Find => ("搜索全部工作", "Ctrl K", "search find 查找", Icon::Find),
             Self::Today => ("回到今天", "G G", "today", Icon::Calendar),
             Self::Date => ("跳到日期", ":date", "date 日期", Icon::Calendar),
-            Self::Day => ("日程 · 日", "F5", "day agenda 日视图", Icon::Calendar),
             Self::Week => ("日程 · 周", "F6", "week 周视图", Icon::Calendar),
             Self::Month => ("日程 · 月", "F7", "month 月视图", Icon::Calendar),
-            Self::Items => ("工作项", "F8", "outline items 大纲", Icon::List),
-            Self::Graph => ("关系图", "F9", "graph 依赖图", Icon::Graph),
-            Self::Canvas => ("画布", "F10", "canvas 流程 边界", Icon::Canvas),
+            Self::Items => (
+                "日程 · 工作项",
+                "F8",
+                "outline items 大纲 列表 收件箱",
+                Icon::List,
+            ),
+            Self::Graph => ("关系图", "F9", "graph canvas 依赖图 集合 边界", Icon::Graph),
             Self::Scopes => (
                 "工作环境与资源",
                 "Ctrl S",
@@ -236,7 +235,7 @@ impl Workbench {
             Back | Forward => self.trail.available(t == Back),
             Undo => self.shown.can_undo() && !self.shown.confirm,
             Redo => self.shown.can_redo() && !self.shown.confirm,
-            Multi => board && write && matches!(self.nav.mode, Mode::Items | Mode::Day),
+            Multi => board && write && self.nav.mode == Mode::Items,
             Add => write && board && !self.nav.multi,
             Done => {
                 single
@@ -381,6 +380,18 @@ impl Workbench {
             self.warn("此操作当前不可用，请核对选择、范围和权限。", cx);
             return;
         }
+        // A calendar can retain the selection from a different week or
+        // a filtered list. Don't mutate that invisible row on a single key.
+        if matches!(t, Done | Unschedule)
+            && self.page == Page::Board
+            && matches!(self.nav.mode, Mode::Week | Mode::Month)
+            && !self
+                .panes(w.viewport_size().width.to_f64() as f32)
+                .inspector
+        {
+            self.warn("请先点开日程，确认要修改的工作。", cx);
+            return;
+        }
         let q = self
             .palette
             .as_ref()
@@ -443,7 +454,7 @@ impl Workbench {
                     };
                     FormValue::schedule(&self.shown, Some(moved))
                 } else {
-                    FormValue::Time(format!("{to} 09:00"), "10:00".into())
+                    self.default_time(to, 1)
                 };
                 self.dismiss_palette(w, cx);
                 if self.nav.multi
@@ -490,12 +501,10 @@ impl Workbench {
             }
             Find => self.find(w, cx),
             Back | Forward => self.travel(t == Back, w, cx),
-            Day => self.set_mode(Mode::Day, w, cx),
             Week => self.set_mode(Mode::Week, w, cx),
             Month => self.set_mode(Mode::Month, w, cx),
             Items => self.set_mode(Mode::Items, w, cx),
             Graph => self.set_mode(Mode::Graph, w, cx),
-            Canvas => self.set_mode(Mode::Canvas, w, cx),
             Scopes => self.manage_scopes(w, cx),
             Models => self.open_model_picker(w, cx),
             Agents => self.open_agent_settings(w, cx),
@@ -505,7 +514,13 @@ impl Workbench {
             Help => self.open_panel(Panel::Guide, w, cx),
             Today => {
                 if self.page != Page::Board {
-                    self.set_mode(Mode::Day, w, cx);
+                    self.set_mode(Mode::Week, w, cx);
+                }
+                if self.nav.mode == Mode::Week {
+                    self.reveal_week_time(
+                        Utc::now().with_timezone(&self.shown.zone),
+                        f32::from(w.viewport_size().height),
+                    );
                 }
                 self.submit(Source::Button(DeskAction::Day(None)), w, cx);
             }
@@ -530,11 +545,11 @@ pub(super) const GUIDE: &[(&str, &str)] = &[
     ("命令面板", "Space  /  :  /  Ctrl Shift P"),
     ("新建窗口、关闭当前窗口", "Ctrl Shift N  /  Ctrl W"),
     ("切换浅色和深色", "Ctrl Shift T"),
-    ("日、周、月、工作项、关系图、画布", "F5 – F10"),
+    ("日程的周、月、工作项 · 关系图", "F6 – F9"),
     ("跳转日期", "date +2d  /  date 2026-12-18"),
     ("返回与前进", "Ctrl O  /  Ctrl I"),
     ("上一项、下一项", "K  /  J"),
-    ("上一个、下一个日期", "H  /  L  或  ←  /  →"),
+    ("翻周、翻月，或切换工作项排期参考日", "H  /  L  或  ←  /  →"),
     ("前置、后续、回到今天", "G D  /  G R  /  G G"),
     ("搜索工作", "/  或  Space Space"),
     ("新建、改名、完成", "A  /  E  /  X"),

@@ -109,7 +109,9 @@ mod native {
 {launch} --choose
 ```
 
-桌面会按需启动符合协议要求的本机核心进程，同一进程里的窗口共享该工作区。其他进程需要先等这些窗口关闭。Windows 请选择本机 NTFS 卷。常驻服务、原生 Agent 调用、Markdown 服务和桌面升级恢复仍限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
+桌面会按需启动符合协议要求的本机核心进程，同一进程里的窗口共享该工作区。其他进程需要先等这些窗口关闭。Windows 请选择本机 NTFS 卷。
+
+本包默认支持收件整理、工作指派、实际执行记录和复核。同窗切换账号、常驻服务、原生与后台 Agent、Markdown 服务和桌面升级恢复限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
 "#,
             version = info.version,
             ipc = info.workspace_ipc
@@ -250,7 +252,7 @@ mod native {
             .join("target/release")
             .join(format!("{NAME}{EXE_SUFFIX}"));
         check_machine(&binary, OS, ARCH)?;
-        let info = build_info(&binary)?;
+        let info = crate::sdk::check(root, &binary)?;
         let tag = format!("v{}", info.version);
         if let Ok(reference) = env::var("GITHUB_REF")
             && reference.starts_with("refs/tags/")

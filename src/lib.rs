@@ -27,6 +27,7 @@ pub struct Opening {
     pub chat: bool,
     pub review: bool,
     pub agenda: bool,
+    pub week: bool,
 }
 
 /// Opens the workspace window and runs the GPUI event loop until quit.
@@ -45,6 +46,6 @@ pub fn run(
 /// Open a single-root daily workbench with the same session commands as the TUI.
 pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
     launch(desk::bind_keys, move |window, cx| {
-        desk::Workbench::new(desk, opening, window, cx)
+        desk::Workbench::initial(desk, opening, window, cx)
     })
 }

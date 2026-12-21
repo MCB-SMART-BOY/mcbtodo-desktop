@@ -16,6 +16,9 @@ use mcbtodo_client::model::WorkspacePaths;
     about = "Daily workbench, shared plans, dependencies and focus timer for mcbtodo"
 )]
 struct Cli {
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    #[arg(long, exclusive = true, hide = true)]
+    background_worker: bool,
     /// Print the desktop, linked SDK and required workspace IPC versions as JSON and exit.
     #[arg(long, exclusive = true)]
     build_info: bool,
@@ -40,9 +43,12 @@ struct Cli {
     /// Open a specific Scope in the workspace, also usable with --chat.
     #[arg(long, value_name = "UUID")]
     scope: Option<mcbtodo_client::model::Id>,
-    /// Start on the timeline or open the Markdown calendar.
+    /// Start on the weekly schedule or open the Markdown calendar.
     #[arg(long, conflicts_with = "review")]
     agenda: bool,
+    /// Open the seven-day calendar in a SQLite workspace.
+    #[arg(long, conflicts_with_all = ["review", "chat", "agenda", "choose", "setup", "markdown"])]
+    week: bool,
     /// Start with pending work.
     #[arg(long)]
     review: bool,
@@ -78,6 +84,10 @@ fn device_timezone(paths: &WorkspacePaths) -> Option<Tz> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    if cli.background_worker {
+        return Desk::background_worker();
+    }
     if cli.build_info {
         #[derive(serde::Serialize)]
         struct BuildInfo {
@@ -107,6 +117,7 @@ fn run(cli: Cli) -> Result<()> {
         chat: cli.chat,
         review: cli.review,
         agenda: cli.agenda,
+        week: cli.week,
     };
     if cli.setup
         || cli.choose
@@ -116,6 +127,7 @@ fn run(cli: Cli) -> Result<()> {
             && cli.scope.is_none()
             && !cli.review
             && !cli.agenda
+            && !cli.week
             && cli.date.is_none()
             && cli.timezone.is_none())
     {
@@ -136,6 +148,8 @@ fn run(cli: Cli) -> Result<()> {
             None => paths.workspace_timezone()?,
         };
         let desk = Desk::calendar(&paths, root, zone, cli.date, cli.scope)?;
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        desk.verify_member_launch()?;
         return mcbtodo_desktop::run_desk(desk, opening);
     }
     anyhow::ensure!(

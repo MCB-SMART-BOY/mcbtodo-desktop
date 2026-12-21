@@ -186,7 +186,7 @@ impl Setup {
                 app.target = ready;
                 match result {
                     Ok(desk) => {
-                        app.board = Some(cx.new(|cx| Workbench::new(desk, opening, window, cx)))
+                        app.board = Some(cx.new(|cx| Workbench::initial(desk, opening, window, cx)))
                     }
                     Err(e) => app.error = Some(setup_error(&e)),
                 }

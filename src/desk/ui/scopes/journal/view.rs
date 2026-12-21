@@ -1,5 +1,6 @@
 //! Render the period as a single piece of paper. Sheet identity is for saving
 //! and linking the original Markdown, never a second row of navigation.
+mod entries;
 use super::*;
 use chrono::DateTime;
 use gpui_kit::component::{
@@ -18,9 +19,12 @@ fn heading(label: impl Into<String>) -> Div {
 fn section() -> Div {
     column()
         .flex_none()
-        .mt_5()
-        .pt_4()
-        .border_t_1()
+        .mt_3()
+        .px_5()
+        .py_3()
+        .rounded(px(17.))
+        .border_1()
+        .bg(rgb(colors().bg))
         .border_color(rgb(colors().rule))
 }
 
@@ -63,19 +67,16 @@ fn date_label(period: Period, today: NaiveDate) -> String {
 
 // When several pages describe one interval, keep the review as its headline.
 // Opening it shows all three sheets, including any original handwritten plan.
-pub(super) fn rollup(related: &[(Period, Sheet, Id)]) -> Vec<(Period, Sheet)> {
+pub(super) fn rollup(related: &[(Period, Sheet, Id)]) -> Vec<(Period, Sheet, Id)> {
     let mut result = Vec::new();
     for chunk in related.chunk_by(|l, r| l.0 == r.0) {
-        let best = chunk
-            .iter()
-            .map(|(_, sheet, _)| *sheet)
-            .max_by_key(|sheet| match sheet {
-                Sheet::Review => 2,
-                Sheet::Note => 1,
-                Sheet::Plan => 0,
-            });
+        let best = chunk.iter().max_by_key(|(_, sheet, _)| match sheet {
+            Sheet::Review => 2,
+            Sheet::Note => 1,
+            Sheet::Plan => 0,
+        });
         if let Some(page) = best {
-            result.push((chunk[0].0, page))
+            result.push(*page)
         }
     }
     result
@@ -213,6 +214,9 @@ impl Workbench {
                     ),
                 );
         }
+        if !note && leaf.text.as_ref().is_ok_and(|text| text.trim().is_empty()) {
+            return column().flex_none();
+        }
         let can_write = editable && !self.room.editing() && leaf.text.is_ok();
         let text = leaf.text.as_deref();
         if !note {
@@ -285,7 +289,11 @@ impl Workbench {
                                         return;
                                     }
                                     a.room.journal.page = page;
-                                    a.scope_key("w", w, cx);
+                                    a.edit_object(
+                                        Operation::Extract(period.id(scope, page), revision),
+                                        w,
+                                        cx,
+                                    );
                                 });
                             },
                         ),
@@ -495,7 +503,7 @@ impl Workbench {
             if period.scale == Scale::Day {
                 bar = bar.child(
                     control("journal-board")
-                        .child("查看日程")
+                        .child("查看周历")
                         .child(icon(Icon::Right, colors().muted))
                         .on_click(cx.listener(move |a, _, w, cx| a.journal_board(period, w, cx))),
                 );
@@ -506,9 +514,6 @@ impl Workbench {
             if let Some(item) = env.items.iter().find(|i| i.id == *id) {
                 group = group.child(self.journal_work_line(item, Some(period), cx))
             }
-        }
-        if reading.scheduled.is_empty() {
-            group = group.child(caption("还没有安排。").py_2());
         }
         group
     }
@@ -685,8 +690,7 @@ impl Workbench {
             return group;
         }
         group = group.child(heading("回看手账").mt_5());
-        for &(when, sheet) in reading.related.iter().take(limit) {
-            let id = when.id(self.shown.scope, sheet);
+        for &(when, sheet, id) in reading.related.iter().take(limit) {
             group = group.child(
                 control(format!("period-{id}"))
                     .h(px(40.))
@@ -732,64 +736,163 @@ impl Workbench {
         let current = period.contains(today);
         let editable = env.editable && self.offline.is_none() && self.form.is_none();
         let expanded = book.expanded;
-        let limit = if expanded { usize::MAX } else { 5 };
-        let compact = width < 558.;
+        let compact = width < 620.;
         let mut header = self.journal_heading(period, today, compact, cx);
         if editable
             && !self.room.editing()
+            && !self.sending
             && let Some(note) = book.leaf(Sheet::Note)
-            && note.text.is_ok()
+            && (period.scale == Scale::Day || note.text.is_ok())
         {
-            header = header.child(div().flex_1());
-            let label = if note.revision.is_some() {
-                "编辑"
+            let label = if period.scale == Scale::Day {
+                "新建记录"
+            } else if note.revision.is_some() {
+                "编辑记录"
             } else {
                 "写记录"
             };
-            let mut edit = outline("new-entry")
-                .child(icon(Icon::Edit, colors().muted))
-                .aria_label(label)
-                .on_click(cx.listener(|a, _, w, cx| a.edit_sheet(Sheet::Note, w, cx)));
-            if !compact {
-                edit = edit.child(label);
-            }
-            header = header.child(edit);
+            header = header.child(div().flex_1()).child(
+                primary(button("new-entry", label))
+                    .rounded_full()
+                    .child(icon(
+                        if period.scale == Scale::Day {
+                            Icon::Plus
+                        } else {
+                            Icon::Edit
+                        },
+                        colors().bg,
+                    ))
+                    .on_click(cx.listener(|a, event: &gpui_kit::ClickEvent, w, cx| {
+                        if event.click_count() == 1 {
+                            a.edit_journal_page(Sheet::Note, w, cx);
+                        }
+                    })),
+            );
         }
-        let (resources, more_resources) = self.journal_resources(env, reading, limit, current, cx);
+        let mut mast = column().flex_none().gap_2().child(header);
+        if !self.room.editing() && self.form.is_none() {
+            let mut tabs = row().flex_none().flex_wrap();
+            for (page, glyph) in [(Sheet::Plan, Icon::Plan), (Sheet::Review, Icon::History)] {
+                if let Some(leaf) = book.leaf(page)
+                    && leaf.text.is_ok()
+                {
+                    let empty = leaf.text.as_ref().is_ok_and(|s| s.trim().is_empty());
+                    if empty && !editable {
+                        continue;
+                    }
+                    let label = format!("{}{}", if empty { "写" } else { "查看" }, page.label());
+                    tabs = tabs.child(
+                        control(format!("journal-{}", page.label()))
+                            .rounded_full()
+                            .bg(rgb(colors().bg))
+                            .child(icon(glyph, colors().blue))
+                            .child(label)
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                if a.room.editing()
+                                    || a.room.journal.period(a.shown.view.date) != Some(period)
+                                {
+                                    return;
+                                }
+                                if empty {
+                                    a.edit_sheet(page, w, cx);
+                                } else {
+                                    a.room.journal.page = page;
+                                    a.room.journal.reveal = Some(page);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            }
+            mast = mast.child(tabs);
+        }
+        let notes = if period.scale == Scale::Day {
+            self.daily_entries(period, editable, height, cx)
+        } else {
+            self.sheet_section(Sheet::Note, period, editable, height, cx)
+        };
         let mut paper = column()
             .flex_1()
             .id("journal-paper")
+            .bg(rgb(colors().panel))
             .px(px(page_inset(width)))
-            .pt(px(if width < 600. { 22. } else { 36. }))
-            .pb(px(60.))
+            .pt(px(if compact { 18. } else { 30. }))
+            .pb(px(56.))
             .overflow_y_scroll()
             .track_scroll(&book.scroll)
-            .child(header)
-            .child(self.sheet_section(Sheet::Note, period, editable, height, cx))
+            .child(mast)
+            .child(notes)
             .child(self.sheet_section(Sheet::Plan, period, editable, height, cx))
-            .child(self.journal_schedule(env, reading, period, limit, cx))
-            .child(resources)
-            .child(self.sheet_section(Sheet::Review, period, editable, height, cx))
-            .child(self.journal_activity(env, reading, current, limit, cx))
-            .child(self.journal_history(env, reading, today, limit, cx));
-        if expanded
-            || reading.scheduled.len() > limit
-            || reading.related.len() > limit
-            || reading
-                .activity
-                .as_ref()
-                .is_ok_and(|a| a.events.len() > limit)
-            || more_resources
-        {
-            paper = paper.child(
-                control("more-journal")
-                    .mt_3()
-                    .child(if expanded { "收起" } else { "展开更多" })
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.room.journal.expanded = !a.room.journal.expanded;
-                        cx.notify();
-                    })),
-            );
+            .child(self.sheet_section(Sheet::Review, period, editable, height, cx));
+        if !self.room.editing() && self.form.is_none() {
+            let work = reading.scheduled.len();
+            let children = env.scopes.iter().any(|s| s.home == Some(self.shown.scope));
+            let related = !reading.resources.is_empty() || children;
+            let activity = reading.activity.as_ref().ok().is_none_or(|a| {
+                !a.events.is_empty()
+                    || a.omitted > 0
+                    || current
+                        && a.recent.iter().any(|e| {
+                            matches!(e.kind, RecentKind::WorkCreated | RecentKind::WorkUpdated)
+                                && env.items.iter().any(|i| i.id == e.id && !i.inbox)
+                        })
+            });
+            let mut group = row().flex_none().mt_3();
+            if work > 0
+                || related
+                || activity
+                || reading.related.len() > 5
+                || self.shown.can_write_work()
+                || env.editable
+            {
+                let label = if expanded {
+                    "收起工作与资料".to_owned()
+                } else if work > 0 {
+                    format!("展开工作与资料 · {work} 项工作")
+                } else {
+                    "展开工作与资料".to_owned()
+                };
+                group = group.child(
+                    control("more-journal")
+                        .justify_start()
+                        .px_1()
+                        .child(icon(
+                            if expanded { Icon::Down } else { Icon::Right },
+                            colors().muted,
+                        ))
+                        .child(caption(label))
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.room.journal.expanded = !a.room.journal.expanded;
+                            cx.notify();
+                        })),
+                );
+            }
+            if !expanded && period.scale == Scale::Day {
+                group = group.child(div().flex_1()).child(
+                    control("journal-board")
+                        .child("查看周历")
+                        .child(icon(Icon::Right, colors().muted))
+                        .on_click(cx.listener(move |a, _, w, cx| a.journal_board(period, w, cx))),
+                );
+            }
+            paper = paper.child(group);
+            if expanded {
+                paper = paper.child(self.journal_schedule(env, reading, period, usize::MAX, cx));
+                if related {
+                    paper = paper.child(
+                        self.journal_resources(env, reading, usize::MAX, current, cx)
+                            .0,
+                    );
+                }
+                paper = paper.child(self.journal_activity(env, reading, current, usize::MAX, cx));
+            }
+            paper = paper.child(self.journal_history(
+                env,
+                reading,
+                today,
+                if expanded { usize::MAX } else { 5 },
+                cx,
+            ));
         }
         column().flex_1().child(paper)
     }
@@ -824,7 +927,7 @@ mod tests {
         ];
         assert_eq!(
             rollup(&related),
-            vec![(day, Sheet::Review), (week, Sheet::Plan)]
+            vec![(day, Sheet::Review, id), (week, Sheet::Plan, id)]
         );
     }
 }

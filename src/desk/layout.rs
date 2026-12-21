@@ -58,6 +58,7 @@ impl Panels {
 }
 
 pub(super) struct Panes {
+    pub floating: bool,
     pub rail: f32,
     pub drawer: bool,
     pub inspector: bool,
@@ -85,18 +86,33 @@ impl Workbench {
         } else {
             !self.nav.hide_details
         };
-        Panes::fit(
+        let mut panes = Panes::fit(
             width,
             self.panels.sidebar,
             self.panels.drawer,
             self.page == Page::Review,
             details && !self.first_work(),
             self.nav.detail_width,
-        )
+        );
+        if self.page == Page::Board && matches!(self.nav.mode, Mode::Week | Mode::Month) {
+            panes.keep_columns();
+        }
+        panes
     }
 }
 
 impl Panes {
+    // Preserve the calendar's width and hit testing. The temporary sheet
+    // never changes the split size saved for a larger window.
+    fn keep_columns(&mut self) {
+        let min_width = 64. + 7. * 120.;
+        if self.inspector && self.center < min_width && self.center + self.right >= 440. {
+            self.floating = true;
+            self.center += self.right;
+            self.right = (self.center * 0.43).clamp(336., 400.);
+        }
+    }
+
     fn fit(
         width: f32,
         sidebar: bool,
@@ -107,7 +123,7 @@ impl Panes {
     ) -> Self {
         let drawer = temporary && width < SIDEBAR;
         let rail = if drawer || sidebar && width >= SIDEBAR {
-            if width >= 1220. || drawer { 218. } else { 192. }
+            if width >= 1220. || drawer { 224. } else { 198. }
         } else {
             0.
         };
@@ -128,6 +144,7 @@ impl Panes {
                 .clamp(282., (available - 470.).clamp(282., 540.))
         };
         Self {
+            floating: false,
             rail,
             drawer,
             inspector: inspector && !review,
@@ -139,6 +156,21 @@ impl Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn week_sheet_leaves_all_seven_column_hit_targets_in_place() {
+        for width in [456., 600., 780., 850., 1100., 1200., 1350.] {
+            let mut p = Panes::fit(width, true, false, false, true, None);
+            p.keep_columns();
+            assert!(p.floating);
+            assert_eq!(p.rail + p.center, width);
+            assert!(p.right < p.center);
+        }
+        let mut wide = Panes::fit(1700., true, false, false, true, None);
+        wide.keep_columns();
+        assert!(!wide.floating);
+        assert_eq!(wide.center + wide.right + wide.rail, 1700.);
+    }
+
     #[test]
     fn panels_fit_without_moving_content_for_a_temporary_drawer() {
         for width in [

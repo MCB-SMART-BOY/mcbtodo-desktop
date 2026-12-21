@@ -1,30 +1,26 @@
 //! Show the selected component of the visible DAG. Keep all layout and
 //! selection local to the window; never ask for hidden prerequisites.
-use super::canvas::camera::Frame;
 use super::*;
-use agenda::{time_label, waiting};
 use gpui_kit::{PathBuilder, canvas, point};
 use std::collections::{HashSet, VecDeque};
 
 const LIMIT: usize = 32;
+pub(super) const ISOLATED_PAGE: usize = 24;
+pub(super) const INSET: f32 = 30.;
 pub(super) const HEIGHT: f32 = 106.;
 
-pub(super) struct Layers {
-    pub levels: Vec<Vec<usize>>,
-    pub local: bool,
+struct Layers {
+    levels: Vec<Vec<usize>>,
+    local: bool,
 }
 fn order(r: &Row) -> (bool, Option<chrono::DateTime<chrono::Utc>>, Id) {
     let start = r.item.block.map(|b| b.start);
     (start.is_none(), start, r.item.id)
 }
 
-pub(super) fn layers(rows: &[Row], focus: &Row, width: f32, stable: bool) -> Layers {
+fn layers(rows: &[Row], focus: &Row, width: f32) -> Layers {
     let sort = |items: &mut [usize]| {
-        if stable {
-            items.sort_by_key(|&i| rows[i].item.id);
-        } else {
-            items.sort_by_key(|&i| order(&rows[i]));
-        }
+        items.sort_by_key(|&i| order(&rows[i]));
     };
     let index: HashMap<_, _> = rows
         .iter()
@@ -36,7 +32,7 @@ pub(super) fn layers(rows: &[Row], focus: &Row, width: f32, stable: bool) -> Lay
     // bound the drawing, leaving every neighbour in the scrollable inspector.
     let nearby = || {
         let cap = if width < 530. {
-            if width < 355. { 1 } else { 2 }
+            if width < 375. { 1 } else { 2 }
         } else {
             4
         };
@@ -113,46 +109,108 @@ pub(super) struct Layout {
     pub width: f32,
     pub height: f32,
     pub vertical: bool,
+    pub columns: usize,
+    pub cell: [f32; 2],
+    pub local: bool,
+    pub lone: bool,
 }
 impl Layout {
-    fn new(levels: &[Vec<usize>], width: f32) -> Self {
-        let vertical = width < 530.;
-        let count = levels.len() as f32;
-        let breadth = levels.iter().map(Vec::len).max().unwrap_or(1) as f32;
-        let horizontal = if vertical { breadth } else { count };
-        let gap = if vertical {
-            16.
+    pub(super) fn new(rows: &[Row], focus: &Row, width: f32) -> Self {
+        // Leave enough space around every card for three inset boundaries.
+        let lone = |r: &Row| r.requires.is_empty() && r.dependents.is_empty();
+        let isolated = lone(focus);
+        let vertical = !isolated && width < 600.;
+        let (mut levels, mut local) = if isolated {
+            let mut items: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| lone(r).then_some(i))
+                .collect();
+            items.sort_by_key(|&i| (rows[i].item.home, rows[i].item.id));
+            let page = items
+                .iter()
+                .position(|&i| rows[i].item.id == focus.item.id)
+                .unwrap_or(0)
+                / ISOLATED_PAGE;
+            let count = ((width / 218.) as usize).clamp(1, 5);
+            let levels = items[page * ISOLATED_PAGE..]
+                .iter()
+                .take(ISOLATED_PAGE)
+                .copied()
+                .collect::<Vec<_>>()
+                .chunks(count)
+                .map(<[_]>::to_vec)
+                .collect();
+            (levels, items.len() > ISOLATED_PAGE)
         } else {
-            (width / horizontal * 0.245).clamp(28., 55.)
+            let scaled = if vertical {
+                (width - 48.).clamp(0., 529.)
+            } else {
+                // Allow one extra level when the terminal pair can stack.
+                (width * 0.86 + 168.).max(530.)
+            };
+            let graph = layers(rows, focus, scaled);
+            (graph.levels, graph.local)
         };
-        let card = ((width - 22. + gap) / horizontal - gap).clamp(108., 171.);
-        let step = card + gap;
-        let pitch = if vertical {
-            148.
-        } else if breadth <= 2. {
-            246.
+        // Turn a linear tail down beside a fork/join. Only a terminal
+        // one-to-one edge can do this without changing the reading order.
+        if !isolated && !vertical && !local {
+            if levels.len() as f32 * 182. + 10. > width
+                && let [_, _, .., previous, last] = levels.as_slice()
+                && let ([a], [b]) = (previous.as_slice(), last.as_slice())
+                && levels.iter().any(|items| items.len() > 1)
+                && rows[*b].requires.as_slice() == [rows[*a].item.id]
+                && rows[*a].dependents.as_slice() == [rows[*b].item.id]
+            {
+                let tail = *b;
+                levels.pop();
+                levels.last_mut().unwrap().push(tail);
+            }
+            if levels.len() as f32 * 182. + 10. > width {
+                let graph = layers(rows, focus, (width * 0.86).max(530.));
+                levels = graph.levels;
+                local = graph.local;
+            }
+        }
+        let down = vertical || isolated;
+        let breadth = levels.iter().map(Vec::len).max().unwrap_or(1);
+        let (columns, count) = if down {
+            (breadth, levels.len())
         } else {
-            138.
+            (levels.len(), breadth)
         };
+        let cw = ((width - 10.) / columns as f32).clamp(182., 264.);
+        let ch = HEIGHT + INSET * 2. + 24.;
         let mut nodes = vec![];
         for (lane, items) in levels.iter().enumerate() {
-            for (row, &index) in items.iter().enumerate() {
-                let a = lane as f32;
-                let b = row as f32 + (breadth - items.len() as f32) / 2.;
-                let (x, y) = if vertical {
-                    (b * step, a * pitch)
+            let indent = if isolated {
+                0.
+            } else {
+                (breadth - items.len()) as f32 / 2.
+            };
+            for (slot, &index) in items.iter().enumerate() {
+                let (x, y) = if down {
+                    (slot as f32 + indent, lane as f32)
                 } else {
-                    (a * step, b * pitch)
+                    (lane as f32, slot as f32 + indent)
                 };
-                nodes.push(Node { index, x, y });
+                nodes.push(Node {
+                    index,
+                    x: cw * x + INSET,
+                    y: ch * y + (ch - HEIGHT) / 2.,
+                });
             }
         }
         Self {
             nodes,
-            card,
-            width: step * horizontal - gap,
-            height: HEIGHT + pitch * (if vertical { count } else { breadth } - 1.),
+            card: cw - INSET * 2.,
+            width: cw * columns as f32,
+            height: ch * count as f32,
             vertical,
+            columns,
+            cell: [cw, ch],
+            local,
+            lone: isolated,
         }
     }
 }
@@ -161,8 +219,6 @@ pub(super) fn links(
     layout: &Layout,
     rows: &[Row],
     selected: Id,
-    local: bool,
-    regions: bool,
     z: f32,
 ) -> impl IntoElement + use<> {
     let mut edges = vec![];
@@ -177,7 +233,7 @@ pub(super) fn links(
         // omitted levels and would suggest a false direction in this layout.
         for id in &r.requires {
             let active = *id == selected || r.item.id == selected;
-            if (!local || active)
+            if (!layout.local || active)
                 && let Some(&from) = positions.get(id)
             {
                 edges.push((from, to, active));
@@ -216,9 +272,7 @@ pub(super) fn links(
                 let (x, y) = center(from);
                 let (ex, ey) = center(to);
                 let (x, ex) = (x + half, ex - half - 1.);
-                let color = if active && regions {
-                    colors().jade
-                } else if active {
+                let color = if active {
                     colors().blue
                 } else {
                     colors().muted
@@ -226,12 +280,8 @@ pub(super) fn links(
                 let mid = (x + ex) / 2.;
                 let mut line = PathBuilder::stroke(px(if active { 2.2 * z } else { 1.55 * z }));
                 let skip = ex - x > card && !vertical;
-                let (y, ey) = if regions && skip {
-                    (y - 19., ey - 19.)
-                } else {
-                    (y, ey)
-                };
-                let folded = regions && !vertical && from.x == to.x;
+                let (y, ey) = if skip { (y - 19., ey - 19.) } else { (y, ey) };
+                let folded = !vertical && from.x == to.x;
                 let mut arrow = PathBuilder::fill();
                 if folded {
                     let cx = from.x + card / 2.;
@@ -248,11 +298,11 @@ pub(super) fn links(
                     arrow.line_to(at(ex - 7., ey + 5.));
                     if skip {
                         // Route an edge that skips a level above the intermediate cards.
-                        let lane = if regions { -29. } else { -13. };
+                        let lane = 6.;
                         line.cubic_bezier_to(at(x + 15., lane), at(x + 12., y), at(x + 3., lane));
                         line.line_to(at(ex - 15., lane));
                         line.cubic_bezier_to(at(ex - 5., ey), at(ex - 4., lane), at(ex - 16., ey));
-                    } else if regions && (ey - y).abs() > 86. && !vertical {
+                    } else if (ey - y).abs() > 86. && !vertical {
                         // Run through the empty gutter beside one card instead of
                         // tracing a membership border through the row gap.
                         let lane = x + 16.;
@@ -281,88 +331,29 @@ pub(super) fn links(
     .size_full()
 }
 impl Workbench {
-    pub(super) fn graph(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let rows = &self.shown.view.rows;
-        let Some(focus) = self.selected() else {
-            let empty = column()
-                .flex_1()
-                .justify_center()
-                .items_center()
-                .gap_3()
-                .child(icon(Icon::Graph, colors().muted))
-                .child(title("尚未选择工作项"))
-                .child(caption("请在工作项列表中选择一项，查看前置和后续。"));
-            return column()
-                .flex_1()
-                .child(self.toolbar(width, None, cx))
-                .child(empty);
-        };
-        let selected = focus.item.id;
-        let layers = layers(rows, focus, width, false);
-        let layout = Layout::new(&layers.levels, width);
-        let frame = Frame::new(self, &layout, selected, false);
-        let z = frame.scale();
-        let mut timeline: Vec<_> = layout.nodes.iter().map(|n| &rows[n.index]).collect();
-        timeline.sort_by_key(|r| order(r));
-        let blocked = timeline
+    // The collection legend replaces this footer while the layer is shown.
+    pub(super) fn graph_order(
+        &self,
+        layout: &Layout,
+        selected: Id,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut timeline: Vec<_> = layout
+            .nodes
             .iter()
-            .filter(|r| r.item.status.is_active() && !r.ready)
-            .count();
-        let unscheduled = timeline.iter().filter(|r| r.item.block.is_none()).count();
-        let outside = focus.outside_blockers.unwrap_or_default();
-        let total = focus.requires.len() + outside;
-        let done = total.saturating_sub(waiting(focus));
-        let note = if outside > 0 {
-            format!("另有 {outside} 项范围外前置")
-        } else if total > 0 {
-            format!("前置已完成   {done} / {total}")
-        } else if focus.dependents.is_empty() {
-            "暂无关联工作".into()
-        } else {
-            "没有前置工作".into()
-        };
-        let mut info = row()
-            .h(px(34.))
-            .px_6()
-            .gap_3()
-            .flex_none()
-            .child(caption(if layout.vertical {
-                "前置  ↓  后续"
-            } else {
-                "前置   →   后续"
-            }))
-            .child(div().h(px(16.)).w(px(1.)).bg(rgb(colors().border)))
-            .child(caption(note).truncate().flex_1());
-        if layers.local && width >= 590. {
-            let visible = timeline.len() - 1;
-            let count = focus.requires.len() + focus.dependents.len();
-            if visible < count {
-                info = info.child(
-                    caption(format!("直接关联 {visible}/{count}")).text_color(rgb(colors().amber)),
-                );
-            } else {
-                info = info.child(caption("直接关联"));
-            }
-        }
-        if width >= 850. {
-            info = info.child(caption(format!(
-                "{blocked} 项受阻     ·     {unscheduled} 项未排期"
-            )));
-        }
-        let multiple = timeline.len() > 1;
-        let mut cards = div()
-            .relative()
-            .flex_none()
-            .w(px(layout.width * z))
-            .h(px(layout.height * z))
-            .child(links(&layout, rows, selected, layers.local, false, z));
+            .map(|n| &self.shown.view.rows[n.index])
+            .collect();
+        timeline.sort_by_key(|r| order(r));
         let mut strip = row()
             .id("graph-order")
             .overflow_x_scroll()
-            .gap_3()
+            .gap_2()
+            .mx(px(48.))
+            .py_2()
             .min_w_0()
             .flex_none()
-            .h(px(58.));
+            .h(px(72.))
+            .child(caption("排期").flex_none().px_2());
         for r in timeline {
             let id = r.item.id;
             let here = id == selected;
@@ -392,6 +383,7 @@ impl Workbench {
                     .justify_center()
                     .gap_1()
                     .flex_none()
+                    .rounded_lg()
                     .border_l_2()
                     .border_color(rgb(tint))
                     .bg(rgb(if here {
@@ -416,96 +408,7 @@ impl Workbench {
                     .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx))),
             );
         }
-        for node in &layout.nodes {
-            let r = &rows[node.index];
-            let id = r.item.id;
-            let here = id == selected;
-            let (name, ink) = inspect::status(r);
-            let date = r.item.block.map_or_else(
-                || "未排期".into(),
-                |b| {
-                    let day = b.start.with_timezone(&self.shown.zone);
-                    if layout.card >= 154. {
-                        format!("{}  {}", day.format("%m-%d"), time_label(&self.shown, b))
-                    } else {
-                        day.format("%m-%d %R").to_string()
-                    }
-                },
-            );
-            let label = if r.item.status.is_active() && !r.ready {
-                "受阻"
-            } else {
-                name
-            };
-            let mut head = row().gap(px(4. * z)).child(
-                caption(label)
-                    .text_size(px(13. * z))
-                    .text_color(rgb(ink))
-                    .flex_1(),
-            );
-            if let Some(i) = self.nav.marked.iter().position(|v| *v == id) {
-                head = head.child(
-                    mono(format!("{}", i + 1))
-                        .text_size(px(12. * z))
-                        .text_color(rgb(colors().violet)),
-                );
-            }
-            let card = column()
-                .id(format!("graph-node-{id}"))
-                .absolute()
-                .left(px(node.x * z))
-                .top(px(node.y * z))
-                .w(px(layout.card * z))
-                .h(px(HEIGHT * z))
-                .line_height(px(18. * z))
-                .overflow_hidden()
-                .justify_between()
-                .p(px(12. * z))
-                .rounded(px(11. * z))
-                .border(px(if here { 2. * z } else { z }))
-                .border_color(rgb(if here { colors().blue } else { colors().border }))
-                .bg(rgb(if here { colors().select } else { colors().card }))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(colors().sky)))
-                .child(head)
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15. * z))
-                        .child(r.item.title.clone()),
-                )
-                .child(mono(date).text_size(px(12. * z)).text_color(rgb(
-                    if r.item.block.is_some() {
-                        colors().muted
-                    } else {
-                        colors().amber
-                    },
-                )))
-                .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx)));
-            cards = cards.child(card);
-        }
-        let plane = frame.viewport(self, cards, cx);
-        let surface = column()
-            .flex_1()
-            .overflow_hidden()
-            .child(self.toolbar(width, Some(frame), cx))
-            .child(info)
-            .child(plane);
-        if !multiple {
-            return surface;
-        }
-        surface.child(
-            column()
-                .flex_none()
-                .px(px(50.))
-                .py_2()
-                .gap_1()
-                .border_t_1()
-                .border_color(rgb(colors().rule))
-                .child(caption("计划顺序"))
-                .child(strip),
-        )
+        strip
     }
 }
 
@@ -519,6 +422,7 @@ pub(super) mod tests {
         let mut rows: Vec<_> = (0..size)
             .map(|i| Row {
                 item: WorkItem {
+                    execution: Default::default(),
                     id: id(i),
                     home: Id::nil(),
                     rev: 1,
@@ -551,13 +455,13 @@ pub(super) mod tests {
     fn fork_join_stays_in_place_when_selected_from_either_end() {
         let rows = fixture(7, &[(0, 2), (0, 1), (1, 3), (2, 3), (3, 4), (4, 5)]);
         for index in 0..6 {
-            let view = layers(&rows, &rows[index], 1148., false);
+            let view = layers(&rows, &rows[index], 1148.);
             assert!(!view.local);
             assert_eq!(
                 view.levels,
                 vec![vec![0], vec![1, 2], vec![3], vec![4], vec![5]]
             );
-            let layout = Layout::new(&view.levels, 1148.);
+            let layout = Layout::new(&rows, &rows[index], 1148.);
             assert!(layout.width <= 1148.);
             assert!(
                 layout
@@ -566,9 +470,9 @@ pub(super) mod tests {
                     .all(|n| n.x + layout.card <= layout.width && n.y + HEIGHT <= layout.height)
             );
         }
-        let compact = layers(&rows, &rows[3], 440., false);
+        let compact = layers(&rows, &rows[3], 440.);
         assert_eq!(compact.levels, vec![vec![1, 2], vec![3], vec![4]]);
-        let layout = Layout::new(&compact.levels, 440.);
+        let layout = Layout::new(&rows, &rows[3], 440.);
         assert!(layout.vertical && layout.width <= 440.);
         assert!(layout.nodes[2].y > layout.nodes[0].y + HEIGHT);
     }
@@ -576,7 +480,7 @@ pub(super) mod tests {
     #[test]
     fn high_fan_in_is_bounded_without_dropping_focus() {
         let rows = fixture(101, &(0..100).map(|i| (i, 100)).collect::<Vec<_>>());
-        let view = layers(&rows, &rows[100], 1148., false);
+        let view = layers(&rows, &rows[100], 1148.);
         assert!(view.local);
         assert_eq!(view.levels[0].len(), 4);
         assert_eq!(view.levels[1], vec![100]);

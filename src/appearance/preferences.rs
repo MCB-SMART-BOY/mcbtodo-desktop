@@ -15,17 +15,34 @@ pub(crate) struct Preferences {
     pub ctrl_enter: bool,
     pub expand_tools: bool,
     pub show_context: bool,
+    pub(super) visible_hours: Option<u8>,
 }
 
 impl Preferences {
+    pub(crate) const WEEK_HOURS: [u8; 5] = [6, 7, 8, 10, 12];
+
+    pub(crate) fn week_hours(self) -> u8 {
+        self.visible_hours.unwrap_or(8)
+    }
+
+    pub(crate) fn with_week_hours(mut self, hours: u8) -> Self {
+        debug_assert!(Self::WEEK_HOURS.contains(&hours));
+        self.visible_hours = (hours != 8).then_some(hours);
+        self
+    }
+
     fn encode(self) -> String {
-        format!(
+        let mut output = format!(
             "appearance={}\nctrl_enter={}\nexpand_tools={}\nshow_context={}\n",
             self.appearance.to_possible_value().unwrap().get_name(),
             self.ctrl_enter,
             self.expand_tools,
             self.show_context,
-        )
+        );
+        if let Some(hours) = self.visible_hours {
+            output.push_str(&format!("week_hours={hours}\n"));
+        }
+        output
     }
 
     fn decode(text: &str) -> Option<Self> {
@@ -36,6 +53,16 @@ impl Preferences {
             ctrl_enter: next("ctrl_enter=")?.parse().ok()?,
             expand_tools: next("expand_tools=")?.parse().ok()?,
             show_context: next("show_context=")?.parse().ok()?,
+            visible_hours: match lines.next() {
+                None => None,
+                Some(line) => {
+                    let hours = line.strip_prefix("week_hours=")?.parse().ok()?;
+                    if !Self::WEEK_HOURS.contains(&hours) {
+                        return None;
+                    }
+                    Some(hours)
+                }
+            },
         };
         lines.next().is_none().then_some(value)
     }
@@ -129,6 +156,23 @@ mod tests {
         let home = std::env::temp_dir().join(format!("desktop-{}", Id::new_v4()));
         std::fs::create_dir(&home).unwrap();
         WorkspacePaths::from_home(home)
+    }
+
+    #[test]
+    fn old_preferences_default_to_eight_hours_and_zoom_round_trips() {
+        let old = "appearance=dark\nctrl_enter=true\nexpand_tools=true\nshow_context=false\n";
+        let settings = Preferences::decode(old).unwrap();
+        assert_eq!(settings.week_hours(), 8);
+        assert_eq!(settings.encode(), old);
+        for h in Preferences::WEEK_HOURS {
+            let zoomed = settings.with_week_hours(h);
+            let saved = Preferences::decode(&zoomed.encode()).unwrap();
+            assert_eq!(saved.week_hours(), h);
+            assert_eq!(saved.with_week_hours(8), settings);
+        }
+        for invalid in ["week_hours=0", "week_hours=25", "week_hours=7\nunknown=0"] {
+            assert!(Preferences::decode(&format!("{old}{invalid}")).is_none());
+        }
     }
 
     #[test]

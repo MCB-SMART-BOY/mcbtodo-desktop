@@ -3,13 +3,67 @@ use crate::appearance::{Colors, DARK, colors};
 use gpui_kit::{
     ElementId, FontWeight, ImageCacheError, ImageSource, Overflow, SharedUri, StyleRefinement,
     Styled as _,
-    base::text::{MarkdownExtensions, TextView, TextViewStyle},
+    base::text::{
+        MarkdownExtensions, MarkdownNode, TextView, TextViewStyle,
+        editor_host::{BlockNode, parse_markdown},
+        markdown_ast::Node,
+    },
     px, rems, rgb,
 };
 use std::sync::Arc;
 
 fn markdown() -> MarkdownExtensions {
     MarkdownExtensions::default().raw_html(false)
+}
+
+// GPUI reflows a Markdown soft break between CJK characters to zero
+// width. Locate literal prose breaks with the same parser, before that
+// normalization. Never append spaces to code, table rows or list syntax.
+fn display_source(source: &str) -> String {
+    if !source.contains(['\n', '\r']) {
+        return source.to_owned();
+    }
+    let probe = markdown().block_parser(|node, cx| {
+        let mut breaks = Vec::new();
+        if let Node::Paragraph(p) = node {
+            for child in &p.children {
+                if let Node::Text(text) = child
+                    && let Some(pos) = &text.position
+                    && let Some(raw) = cx.node_source(child)
+                {
+                    for (i, newline) in raw.match_indices(['\r', '\n']) {
+                        if newline != "\n" || !raw[..i].ends_with('\r') {
+                            breaks.push(pos.start.offset + i);
+                        }
+                    }
+                }
+            }
+        }
+        // Consume the whole top-level block in this probe. Nested paragraphs
+        // (for example multi-line list entries) keep normal Markdown behavior.
+        Some(MarkdownNode::new("reply-breaks", breaks))
+    });
+    let Ok(blocks) = parse_markdown(source, Arc::new(probe)) else {
+        return source.to_owned();
+    };
+    let mut display = String::with_capacity(source.len());
+    let mut start = 0;
+    for block in blocks {
+        if let BlockNode::Custom { node, .. } = block
+            && let Some(breaks) = node.data::<Vec<usize>>()
+        {
+            for &at in breaks {
+                let Some(prefix) = source.get(start..at) else {
+                    return source.to_owned();
+                };
+                display.push_str(prefix);
+                display.push_str("  ");
+                start = at;
+            }
+        }
+    }
+    display.push_str(&source[start..]);
+    display
 }
 
 // Agent text does not grant permission to fetch a URL or read a local file.
@@ -61,7 +115,7 @@ fn style(palette: &Colors) -> TextViewStyle {
 
 pub(super) fn render(id: impl Into<ElementId>, text: &str) -> TextView {
     // A stable message ID lets TextView parse appended chunks incrementally.
-    TextView::markdown(id, text.to_owned())
+    TextView::markdown(id, display_source(text))
         .markdown_extensions(markdown())
         .image_source(image_placeholder)
         .link(|_, _| None)
@@ -77,10 +131,42 @@ pub(super) fn render(id: impl Into<ElementId>, text: &str) -> TextView {
 mod tests {
     use super::*;
     use crate::appearance::LIGHT;
-    use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
 
     fn parse(text: &str) -> Vec<BlockNode> {
-        parse_markdown(text, Arc::new(markdown())).unwrap()
+        parse_markdown(&display_source(text), Arc::new(markdown())).unwrap()
+    }
+
+    #[test]
+    fn pi_dependency_reply_preserves_all_four_lines() {
+        let reply = "工作标题：把解释放回图例\n直接前置：画出书、作者与引文\n尚未满足：画出书、作者与引文\n实际解锁：给引用关系标方向";
+        for source in [reply.to_owned(), reply.replace('\n', "\r\n")] {
+            let blocks = parse(&source);
+            let [BlockNode::Paragraph(p)] = blocks.as_slice() else {
+                panic!("expected a single multiline paragraph")
+            };
+            let body: String = p.children().iter().map(|run| run.text()).collect();
+            assert_eq!(body, reply);
+        }
+    }
+
+    #[test]
+    fn only_prose_soft_breaks_change_in_a_mixed_response() {
+        let structures = "- 事项\n  说明\n- 第二项\n\n| 工作 | 时间 |\n| --- | --- |\n| 画图 | 09:00 |\n\n```sh\necho one\necho two\n```";
+        let source = format!("**计划**\n下一行  \n已有换行\\\n`跨行\n代码`\n\n{structures}");
+        assert_eq!(
+            display_source(&source),
+            source.replacen("**计划**\n", "**计划**  \n", 1)
+        );
+        let blocks = parse(&source);
+        assert!(matches!(
+            blocks.as_slice(),
+            [
+                BlockNode::Paragraph(_),
+                BlockNode::List { .. },
+                BlockNode::Table(_),
+                BlockNode::CodeBlock(_)
+            ]
+        ));
     }
 
     #[test]

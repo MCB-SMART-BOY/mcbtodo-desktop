@@ -26,7 +26,7 @@ pub(crate) fn hide_after_read(hidden: bool, result: &anyhow::Result<bool>) -> bo
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Observation {
     user: Id,
     session: Option<Id>,
