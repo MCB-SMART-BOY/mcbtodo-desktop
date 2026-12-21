@@ -1,6 +1,6 @@
 # Windows 安装
 
-**通常只需下载一份 Desktop MSI。** 从 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases) 选择对应系统架构的文件，核对随附的 SHA-256，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
+**通常只需下载一份 Desktop MSI。** 从 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases) 选择对应系统架构的文件，在发行说明中展开「Windows 安装包 SHA-256」核对校验值，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
 
 | 系统 | Desktop 安装程序 | 可选的独立核心 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ $env:MCB_RUNTIME_DIR = "$env:ProgramFiles\mcbtodo"
 
 ## 通过 WinGet 选择独立核心
 
-这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)下载对应架构的 `*.winget.yaml` 和 `.sha256`，核对摘要后在下载目录执行一条对应命令。WinGet 会从该版本核心的 GitHub Release 下载并校验独立 MSI。
+这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)下载对应架构的 `*.winget.yaml`，按发行说明列出的 SHA-256 核对清单后在下载目录执行一条对应命令。WinGet 会从该版本核心的 GitHub Release 下载并校验独立 MSI。
 
 ```powershell
 # Windows x64

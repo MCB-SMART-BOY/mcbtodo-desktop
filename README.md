@@ -6,7 +6,7 @@
 
 ## 下载与安装
 
-**Windows 推荐使用 [Desktop MSI](distro/windows/README.md)。** 选择处理器架构，保留默认的 Private core 选项，安装后从开始菜单启动。已有独立核心时可取消该组件。下表列出便携包。
+**Windows 推荐使用 [Desktop MSI](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/latest)。** 在发行说明中选择 x64 或 ARM64，保留默认的 Private core 选项，安装后从开始菜单启动。已有独立核心时可取消该组件，详见[安装选项与 WinGet 清单](distro/windows/README.md)。下表列出便携包。
 
 [Desktop 0.9.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.9.0) 使用 [SDK 0.9.0](https://crates.io/crates/mcbtodo-client/0.9.0)，要求工作区 IPC 4。[核心 0.8.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.8.0) 首次提供该契约。核心可以独立升级，桌面无需重新构建。两份程序选择同一系统和架构，下载后分别核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口、日程、手账、工作项、关系图、画布和 SQLite 工作区。
 
@@ -18,7 +18,7 @@
 | macOS | `mcbtodo-desktop-macos-aarch64.tar.gz` | `mcbtodo-desktop-macos-x86_64.tar.gz` |
 | Windows | `mcbtodo-desktop-windows-aarch64.zip` | `mcbtodo-desktop-windows-x86_64.zip` |
 
-### macOS 和 Windows
+### macOS 和 Windows 便携版
 
 1. 下载桌面包和配套的 `mcbtodo-cli-<系统>-<架构>` 核心包并分别解压。
 2. macOS 将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁边，Windows 将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁边。也可将 `MCB_RUNTIME_DIR` 设为核心所在目录的绝对路径。
