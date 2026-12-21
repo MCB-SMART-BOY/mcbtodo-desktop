@@ -310,8 +310,10 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     poll("scoped edit preserved", || {
         Ok(item(&b)?["title"] == "Bravo updated" && item(&a)?["title"] == "Alpha")
     })?;
+    win.title("工作台")?;
     win.key("u")?;
     poll("undo scoped edit", || Ok(item(&b)?["title"] == "Bravo"))?;
+    win.title("工作台")?;
     // Restoring a location or closing an overlay never writes to the Vault.
     let unchanged = ws.cli(&["workspace", "head"])?;
     for k in [
@@ -334,8 +336,10 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     poll("redo scoped edit", || {
         Ok(item(&b)?["title"] == "Bravo updated")
     })?;
+    win.title("工作台")?;
     win.key("ctrl+z")?;
     poll("undo after redo", || Ok(item(&b)?["title"] == "Bravo"))?;
+    win.title("工作台")?;
     win.key("Up")?;
     // Choose B first. Order must survive the preview and publish together.
     for key in [
@@ -376,6 +380,9 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     win.key("t")?;
     win.key("Return")?;
     poll("first reservation", || Ok(!item(&a)?["block"].is_null()))?;
+    // The first reservation leaves the previous plan visible. Do not open
+    // search while the reservation receipt is still in flight.
+    win.title("工作台 · 已撤回")?;
     select("Bravo")?;
     win.key("t")?;
     win.key("Return")?;
