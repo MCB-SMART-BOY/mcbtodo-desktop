@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?if $(var.Product) = Desktop ?>
+    <?define Name="mcbtodo Desktop" ?>
+    <?define Upgrade="EA61526C-CA1F-495C-9BC1-A80A30322878" ?>
+  <?else?>
+    <?define Name="mcbtodo" ?>
+    <?define Upgrade="57099B76-6021-4B44-A35F-36E993361943" ?>
+  <?endif?>
+  <Package Name="$(var.Name)" Manufacturer="MCB-SMART-BOY" Version="$(var.Version)"
+           UpgradeCode="$(var.Upgrade)" Language="1033" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of [ProductName] is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="$(var.Name)">
+        <?if $(var.Product) = Desktop ?>
+          <Component Id="Workbench">
+            <File Id="GuiExe" Source="desktop/mcbtodo-desktop.exe" KeyPath="yes">
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="mcbtodo Desktop"
+                        WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+            </File>
+          </Component>
+          <Component Id="Requirements"><File Source="desktop/requires.json" /></Component>
+          <Component Id="Guide"><File Source="desktop/README.md" /></Component>
+          <Component Id="License"><File Source="desktop/LICENSE" /></Component>
+          <Component Id="Notices"><File Source="desktop/third-party-notices.md" /></Component>
+        <?endif?>
+        <Component Id="Engine"><File Source="core/mcbtodo.exe" /></Component>
+        <Component Id="EngineLicense"><File Source="core/LICENSE" Name="core-LICENSE" /></Component>
+        <Component Id="EngineNotices"><File Source="core/third-party-notices.md" Name="core-third-party-notices.md" /></Component>
+      </Directory>
+    </StandardDirectory>
+    <?if $(var.Product) = Desktop ?>
+      <StandardDirectory Id="ProgramMenuFolder" />
+      <Feature Id="Desktop" Title="Desktop" Description="Desktop workbench and Start menu shortcut." AllowAbsent="no">
+        <ComponentRef Id="Workbench" />
+        <ComponentRef Id="Requirements" />
+        <ComponentRef Id="Guide" />
+        <ComponentRef Id="License" />
+        <ComponentRef Id="Notices" />
+      </Feature>
+      <?define Title="Private core" ?>
+      <?define Optional="yes" ?>
+      <?define Text="Recommended. Omit only if MCB_RUNTIME_DIR points to a compatible external mcbtodo.exe directory." ?>
+    <?else?>
+      <?define Title="Command line and workspace core" ?>
+      <?define Optional="no" ?>
+      <?define Text="Standalone mcbtodo.exe for terminal commands and Desktop." ?>
+    <?endif?>
+    <Feature Id="Core" Title="$(var.Title)" Description="$(var.Text)" Level="1" AllowAbsent="$(var.Optional)">
+      <ComponentRef Id="Engine" />
+      <ComponentRef Id="EngineLicense" />
+      <ComponentRef Id="EngineNotices" />
+    </Feature>
+  </Package>
+</Wix>

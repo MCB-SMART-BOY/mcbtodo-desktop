@@ -1,0 +1,81 @@
+name: Windows installers
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_tag:
+        description: Published Desktop release tag
+        required: true
+        default: v0.9.0
+      desktop_run_id:
+        description: Optional Desktop tag workflow run ID for testing before release
+        type: string
+        required: false
+        default: ''
+      core_tag:
+        description: Published core release tag with the same workspace IPC
+        required: true
+        default: v0.8.0
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  msi:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+      DESKTOP_TAG: ${{ inputs.desktop_tag }}
+      CORE_TAG: ${{ inputs.core_tag }}
+      DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build both installers from verified release archives
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./distro/windows/build.ps1 -Arch $env:ARCH -DesktopTag $env:DESKTOP_TAG -CoreTag $env:CORE_TAG -DesktopRunId "$env:DESKTOP_RUN_ID"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.desktop_tag }}
+          path: target/installed-test
+          persist-credentials: false
+      - name: Exercise install, repair, feature selection, upgrade and uninstall
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: stable-${{ matrix.arch }}-pc-windows-msvc
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          ./distro/windows/test.ps1 -Arch $env:ARCH
+      - name: Generate a local WinGet manifest for the standalone core
+        shell: pwsh
+        run: |
+          ./distro/windows/winget.ps1 -Dist target/msi/dist
+          if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+            winget validate --manifest "target/msi/dist/mcbtodo-cli-windows-$env:ARCH.winget.yaml"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: installer-logs-${{ matrix.arch }}
+          path: target/msi/*.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-${{ matrix.arch }}
+          path: target/msi/dist/
+          if-no-files-found: error
+          compression-level: 0

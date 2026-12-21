@@ -6,6 +6,8 @@
 
 ## 下载与安装
 
+**Windows 推荐使用 [Desktop MSI](distro/windows/README.md)。** 选择处理器架构，保留默认的 Private core 选项，安装后从开始菜单启动。已有独立核心时可取消该组件。下表列出便携包。
+
 [Desktop 0.9.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.9.0) 使用 [SDK 0.9.0](https://crates.io/crates/mcbtodo-client/0.9.0)，要求工作区 IPC 4。[核心 0.8.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.8.0) 首次提供该契约。核心可以独立升级，桌面无需重新构建。两份程序选择同一系统和架构，下载后分别核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口、日程、手账、工作项、关系图、画布和 SQLite 工作区。
 
 **首次切换到 IPC 4** 请先核对未决请求，备份并关闭同时使用该工作区的程序和服务。更新两端后重启。用 `mcbtodo --build-info` 和 `mcbtodo-desktop --build-info` 核对两边的 `workspace_ipc`。若协议不符，换用实现同一契约的程序。已有 0.7.x SQLite 工作区无需为本次切换转换格式。

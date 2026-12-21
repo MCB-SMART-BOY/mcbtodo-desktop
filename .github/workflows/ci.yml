@@ -33,7 +33,8 @@ jobs:
         run: |
           test "$(uname -m)" = "$ARCH"
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          sudo apt-get update
+          # All native dependencies are Ubuntu packages. Skip unrelated runner feeds.
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
           sudo apt-get install --yes libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libvulkan-dev libx11-dev desktop-file-utils xvfb xdotool fonts-noto-core \
             fonts-noto-cjk libgl1-mesa-dri mesa-vulkan-drivers x11-xserver-utils x11-xkb-utils \
