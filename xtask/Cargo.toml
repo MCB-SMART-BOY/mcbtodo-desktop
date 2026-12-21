@@ -23,7 +23,7 @@ flate2 = "1"
 rustix = { version = "1", features = ["fs", "process"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", default-features = false }
-walkdir = "2"
+walkdir = "3"
 
 [lints.rust]
 unsafe_code = "forbid"
