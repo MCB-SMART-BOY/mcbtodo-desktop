@@ -103,10 +103,14 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     poll("renamed", || {
         Ok(show()?["rows"][0]["item"]["title"] == "后续评审")
     })?;
+    // A CLI read can see the commit before the window has consumed its
+    // receipt. Wait for the UI to accept input before the next command.
+    win.title("工作台")?;
     win.key("u")?;
     poll("undid rename", || {
         Ok(show()?["rows"][0]["item"]["title"] == "准备首次评审")
     })?;
+    win.title("工作台")?;
     win.key("Page_Down")?;
     win.key("m")?;
     win.paste("14:00")?;
@@ -117,10 +121,12 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     poll("carry forward to tomorrow", || {
         Ok(show()?["rows"][0]["item"]["block"]["start"] == format!("{tomorrow}T14:00:00Z"))
     })?;
+    win.title("工作台")?;
     win.key("u")?;
     poll("restore yesterday's schedule", || {
         Ok(show()?["rows"][0]["item"]["block"] == item["block"])
     })?;
+    win.title("工作台")?;
     win.xdo(&["key", "g"])?;
     win.key("g")?;
     for key in ["F6", "F7", "F8", "F9", "F10", "F5", "F4", "F4"] {
