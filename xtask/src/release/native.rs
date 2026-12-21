@@ -123,7 +123,7 @@ pub(super) fn collect(
                     && meta.platform == platform
                     && meta.tag == format!("v{}", info.version)
                     && meta.profile == "release"
-                    && meta.core == info.core
+                    && meta.version == info.version
                     && meta.sdk == info.sdk
                     && meta.workspace_ipc == info.workspace_ipc
                     && meta.asset_sha256 == Hashes::from([(archive, hash)])

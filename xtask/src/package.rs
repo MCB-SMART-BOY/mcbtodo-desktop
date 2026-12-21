@@ -1,5 +1,5 @@
 //! Build only the exact tagged Desktop sources. The runtime is a GUI test input.
-use crate::{BuildInfo, FILES, arch, install, output, release, run, sdk, sha256, system};
+use crate::{BuildInfo, FILES, arch, install, output, release, run, sdk, system};
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::Value;
@@ -203,23 +203,10 @@ pub fn build(root: &Path, out: &Path) -> Result<()> {
     })
 }
 
-fn runtime(root: &Path, dir: &Path, core: &str, cpu: &str, local: Option<&Path>) -> Result<()> {
+fn runtime(root: &Path, dir: &Path, ipc: u16, cpu: &str, local: Option<&Path>) -> Result<()> {
     let name = format!("mcbtodo-linux-{cpu}.tar.gz");
-    let file = dir.join(&name);
-    let expected = fs::read_to_string(root.join(format!("tests/core-{cpu}.sha256")))?;
-    if let Some(input) = local {
-        fs::copy(input, &file)?;
-    } else {
-        let url =
-            format!("https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{core}/{name}");
-        run(Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "--proto", "=https", &url, "-o"])
-            .arg(&file))?;
-    }
-    ensure!(
-        expected.trim_end() == format!("{}  {name}", sha256(&file)?),
-        "unexpected core checksum"
-    );
+    let fixture = crate::CoreFixture::read(root)?;
+    let file = fixture.fetch(dir, &name, local)?;
     let bin = dir.join("usr/bin/mcbtodo");
     fs::create_dir_all(bin.parent().unwrap())?;
     let mut archive = release::open_tar(&file)?;
@@ -234,17 +221,17 @@ fn runtime(root: &Path, dir: &Path, core: &str, cpu: &str, local: Option<&Path>)
         }
     }
     release::finish_tar(archive)?;
-    ensure!(
-        crate::probe(&bin, "--version")? == format!("mcbtodo {core}"),
-        "unexpected runtime version"
-    );
-    Ok(())
+    crate::check_core(&bin, ipc, Some(&fixture.version))
 }
 
-pub fn gui(root: &Path, archive: Option<&Path>, core_archive: Option<&Path>) -> Result<()> {
+pub fn gui(
+    root: &Path,
+    archive: Option<&Path>,
+    core_archive: Option<&Path>,
+    runtime_dir: Option<&Path>,
+) -> Result<()> {
     let cpu = arch()?;
     let work = tempfile::tempdir()?;
-    let expected = sdk::expected(root)?;
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root).args([
         "test",
@@ -260,22 +247,32 @@ pub fn gui(root: &Path, archive: Option<&Path>, core_archive: Option<&Path>) -> 
         "--skip",
         "measure_frames",
     ]);
-    cmd.env_remove("MCB_TEST_DESKTOP_BINARY");
-    if let Some(bundle) = archive {
+    let desktop = if let Some(bundle) = archive {
         let extracted = work.path().join("desktop");
         release::unpack_desktop(bundle, &extracted, cpu)?;
-        let desktop = extracted.join(system::BIN);
-        sdk::check(root, &desktop)?;
-        cmd.env("MCB_TEST_DESKTOP_BINARY", desktop);
-    }
-    runtime(root, work.path(), &expected.core, cpu, core_archive)
-        .context("fetching the paired release")?;
-    run(cmd.env("MCB_RUNTIME_DIR", work.path().join("usr/bin")))
+        extracted.join(system::BIN)
+    } else {
+        build_debug(root)?
+    };
+    let info = sdk::check(root, &desktop)?;
+    let dir = if let Some(dir) = runtime_dir {
+        let dir = dir.canonicalize()?;
+        crate::check_core(&dir.join("mcbtodo"), info.workspace_ipc, None)?;
+        dir
+    } else {
+        runtime(root, work.path(), info.workspace_ipc, cpu, core_archive)
+            .context("fetching the test core")?;
+        work.path().join("usr/bin")
+    };
+    run(cmd
+        .env("MCB_RUNTIME_DIR", dir)
+        .env("MCB_TEST_DESKTOP_BINARY", desktop))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sha256;
 
     fn fixture(dir: &Path) -> Result<PathBuf> {
         let stage = dir.join("stage");
@@ -368,10 +365,13 @@ mod tests {
         let dir = work.path();
         let tests = dir.join("tests");
         fs::create_dir(&tests)?;
-        fs::write(tests.join("core-aarch64.sha256"), "wrong checksum")?;
+        fs::write(
+            tests.join("core-release.json"),
+            r#"{"version":"0.8.0","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
+        )?;
         let local = dir.join("input");
         fs::write(&local, "not a release")?;
-        let err = runtime(dir, dir, "0.7.2", "aarch64", Some(&local)).unwrap_err();
+        let err = runtime(dir, dir, 4, "aarch64", Some(&local)).unwrap_err();
         assert!(err.to_string().contains("checksum"));
         assert!(!dir.join("usr").exists());
         Ok(())

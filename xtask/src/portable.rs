@@ -100,7 +100,7 @@ mod native {
         format!(
             r#"# mcbtodo Desktop {version} · {OS} {ARCH}
 
-本包提供原版 SQLite 桌面工作台，核心需要另行安装。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{core_version})下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。
+本包提供原版 SQLite 桌面工作台，核心需要另行安装。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)选择支持工作区 IPC {ipc} 的版本，下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。
 
 把解压出的 `{core}` 放在 `{app}` 旁边，或将环境变量 `MCB_RUNTIME_DIR` 设为包含核心程序的目录。双击 `{app}`，在首次启动页创建工作区或选择现有的 SQLite 工作区。也可在解压目录中打开终端，替换示例路径后执行以下命令。
 
@@ -109,10 +109,10 @@ mod native {
 {launch} --choose
 ```
 
-桌面会按需启动同版本要求的本机核心进程，同一进程里的窗口共享该工作区。其他进程需要先等这些窗口关闭。Windows 请选择本机 NTFS 卷。常驻服务、原生 Agent 调用、Markdown 服务和桌面升级恢复仍限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
+桌面会按需启动符合协议要求的本机核心进程，同一进程里的窗口共享该工作区。其他进程需要先等这些窗口关闭。Windows 请选择本机 NTFS 卷。常驻服务、原生 Agent 调用、Markdown 服务和桌面升级恢复仍限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
 "#,
             version = info.version,
-            core_version = info.core
+            ipc = info.workspace_ipc
         )
     }
 
@@ -166,35 +166,17 @@ mod native {
     }
 
     // Use the exact published CLI, never a checkout or a runtime from the host.
-    fn paired_cli(root: &Path, stage: &Path, core: &str) -> Result<PathBuf> {
+    fn test_cli(root: &Path, stage: &Path, ipc: u16) -> Result<PathBuf> {
         let stem = format!("mcbtodo-cli-{OS}-{ARCH}");
         let suffix = if cfg!(windows) { "zip" } else { "tar.gz" };
         let name = format!("{stem}.{suffix}");
-        let pin = fs::read_to_string(root.join(format!("tests/core-{OS}-{ARCH}.sha256")))?;
-        let url =
-            format!("https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{core}/{name}");
-        let curl = if cfg!(windows) {
-            "curl.exe"
-        } else {
-            "/usr/bin/curl"
-        };
-        run(Command::new(curl).current_dir(stage).args([
-            "-q", "-fsSL", "--retry", "3", "--proto", "=https", "-o", &name, &url,
-        ]))?;
-        let hash = sha256(&stage.join(&name))?;
-        ensure!(
-            pin.trim_end() == format!("{hash}  {name}"),
-            "unexpected CLI checksum for {name}"
-        );
+        let fixture = crate::CoreFixture::read(root)?;
+        fixture.fetch(stage, &name, None)?;
         run(tar()?.current_dir(stage).args(["-xf", &name]))?;
         let runtime = stage.join(stem);
         let cli = runtime.join(format!("mcbtodo{EXE_SUFFIX}"));
         check_machine(&cli, OS, ARCH)?;
-        ensure!(
-            output(Command::new(cli).current_dir(&runtime).arg("--version"))?
-                == format!("mcbtodo {core}"),
-            "wrong CLI version"
-        );
+        crate::check_core(&cli, ipc, Some(&fixture.version))?;
         Ok(runtime)
     }
 
@@ -343,14 +325,14 @@ mod native {
             );
         }
         let unpacked = extracted.join(&stem);
-        let runtime = paired_cli(root, stage, &info.core)?;
+        let runtime = test_cli(root, stage, info.workspace_ipc)?;
         verify(&unpacked, &info, &runtime)?;
         let hash = save_digest(&dist, &archive)?;
         let record = format!("provenance-desktop-{platform}.json");
         let provenance = serde_json::json!({
             "repository":"MCB-SMART-BOY/mcbtodo-desktop", "commit":commit,
             "tag":tag, "platform":platform, "profile":"release",
-            "sdk":info.sdk, "core":info.core, "workspace_ipc":info.workspace_ipc,
+            "version":info.version, "sdk":info.sdk, "workspace_ipc":info.workspace_ipc,
             "binary_sha256":{(NAME):sha256(&unpacked.join(EXE))?},
             "asset_sha256":{(archive.as_str()):hash}
         });

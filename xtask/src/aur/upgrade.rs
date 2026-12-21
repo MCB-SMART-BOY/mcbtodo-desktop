@@ -11,8 +11,8 @@ use tempfile::TempDir;
 use walkdir::WalkDir;
 
 use crate::{
-    build_info, output, run, sha256,
-    system::{BIN, ENTRY, ICON, NAME, REQUIRES},
+    build_info, check_core, output, run, sha256,
+    system::{BIN, ENTRY, ICON, NAME, REQUIRES, desktop_hashes},
 };
 
 const CORE: &str = "usr/bin/mcbtodo";
@@ -122,7 +122,10 @@ impl Sandbox {
         let mut cmd = Command::new(exe);
         cmd.current_dir(&self.root)
             .env("LC_ALL", "C")
-            .env("HOME", self.work.path().join("home"));
+            .env("HOME", self.work.path().join("home"))
+            .env_remove("MCB_SESSION")
+            .env_remove("MCB_VAULT")
+            .env_remove("MCB_RUNTIME_DIR");
         cmd
     }
 
@@ -149,7 +152,7 @@ impl Sandbox {
             String::from_utf8_lossy(&result.stderr)
         );
         ensure!(
-            !result.status.success() && log.contains("mcbtodo="),
+            !result.status.success() && log.contains("mcbtodo-workspace-ipc-"),
             "expected rejection of an incompatible core dependency: {log}"
         );
         Ok(())
@@ -181,17 +184,20 @@ impl Sandbox {
         );
         let info = build_info(&self.root.join(BIN))?;
         let req: serde_json::Value = serde_json::from_slice(&fs::read(self.root.join(REQUIRES))?)?;
+        check_core(
+            &self.root.join(CORE),
+            info.workspace_ipc,
+            Some(core.upstream()?),
+        )?;
         ensure!(
-            info.core == core.upstream()?
-                && info.version == app.upstream()?
-                && req == info.requirements(),
+            info.version == app.upstream()? && req == info.requirements(),
             "installed desktop disagrees with package requirements"
         );
         Ok(())
     }
 }
 
-pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path) -> Result<()> {
+pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path, next_core: &Path) -> Result<()> {
     ensure!(
         !rustix::process::geteuid().is_root(),
         "run aur-upgrade as an ordinary user"
@@ -200,7 +206,9 @@ pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path) -> Result<()>
     let core = Package::read(core)?;
     let first = Package::read(first)?;
     let next = Package::read(next)?;
+    let updated = Package::read(next_core)?;
     core.check_upgrade(&old, "mcbtodo")?;
+    updated.check_upgrade(&core, "mcbtodo")?;
     next.check_upgrade(&first, NAME)?;
 
     let sandbox = Sandbox::new()?;
@@ -209,24 +217,51 @@ pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path) -> Result<()>
     sandbox.reject("-U", &first.path)?;
     run(&mut sandbox.transaction("-U", &core.path))?;
     sandbox.absent(&[BIN, ENTRY, ICON])?;
-    let hashes = sandbox.core_hashes()?;
-    for app in [&first, &next] {
+    let vault = sandbox.work.path().join("home/vault");
+    let workspace = |args: &[&str]| {
+        output(
+            sandbox
+                .command(CORE)
+                .arg("--vault")
+                .arg(&vault)
+                .arg("workspace")
+                .args(args),
+        )
+    };
+    workspace(&["init", "Regression"])?;
+    let head = workspace(&["head"])?;
+    let install_desktop = |app: &Package, runtime: &Package| -> Result<()> {
+        let hashes = sandbox.core_hashes()?;
         run(&mut sandbox.transaction("-U", &app.path))?;
         ensure!(
-            sandbox.core_hashes()? == hashes,
-            "desktop installation changed core files"
+            sandbox.core_hashes()? == hashes && workspace(&["head"])? == head,
+            "desktop installation changed core files or workspace"
         );
-        sandbox.check_desktop(app, &core)?;
-        sandbox.reject("-R", &core.name)?;
+        sandbox.check_desktop(app, runtime)?;
+        sandbox.reject("-R", &runtime.name)?;
         sandbox.reject("-U", &old.path)?;
-    }
+        Ok(())
+    };
+    install_desktop(&first, &core)?;
+    let desktop = desktop_hashes(&sandbox.root)?;
+    let before = sandbox.core_hashes()?;
+    run(&mut sandbox.transaction("-U", &updated.path))?;
+    sandbox.check_desktop(&first, &updated)?;
+    let hashes = sandbox.core_hashes()?;
+    ensure!(hashes[0] != before[0], "core executable was not upgraded");
+    ensure!(
+        desktop == desktop_hashes(&sandbox.root)? && workspace(&["head"])? == head,
+        "core upgrade changed the desktop payload or workspace"
+    );
+    install_desktop(&next, &updated)?;
     run(&mut sandbox.transaction("-R", &next.name))?;
     sandbox.absent(&[BIN, ENTRY, ICON, "usr/share/doc/mcbtodo-desktop"])?;
     ensure!(
-        sandbox.core_hashes()? == hashes,
-        "desktop removal changed core files"
+        sandbox.core_hashes()? == hashes && workspace(&["head"])? == head,
+        "desktop removal changed core files or workspace"
     );
     output(sandbox.command(CORE).args(["serve", "--help"]))?;
-    run(&mut sandbox.transaction("-R", &core.name))?;
+    run(&mut sandbox.transaction("-R", &updated.name))?;
+    ensure!(vault.is_dir(), "uninstall lost workspace");
     sandbox.absent(&[CORE, UNIT, VERSION])
 }

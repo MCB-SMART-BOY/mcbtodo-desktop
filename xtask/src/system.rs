@@ -112,6 +112,10 @@ fn check_launcher(contents: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn desktop_hashes(root: &Path) -> Result<Vec<String>> {
+    FILES.iter().map(|path| sha256(&root.join(path))).collect()
+}
+
 pub(crate) fn verify_desktop(root: &Path, cpu: &str) -> Result<BuildInfo> {
     let binary = root.join(BIN);
     verify_elf(&binary, cpu)?;
@@ -190,8 +194,8 @@ fn build_deb(
         "invalid Debian libc dependency"
     );
     let deps = format!(
-        "mcbtodo (= {}-1), {libs}, libfontconfig1, libwayland-client0, libx11-6, libvulkan1, fonts-noto-core, fonts-noto-cjk",
-        info.core
+        "{}, {libs}, libfontconfig1, libwayland-client0, libx11-6, libvulkan1, fonts-noto-core, fonts-noto-cjk",
+        info.core_dependency()
     );
     // Installed-Size uses KiB. Count allocated 512-byte blocks as du -sk does.
     let mut blocks = 0_u64;
@@ -200,7 +204,7 @@ fn build_deb(
         if entry.file_type().is_dir() {
             fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755))?;
         }
-        blocks += entry.metadata()?.blocks();
+        blocks += fs::symlink_metadata(entry.path())?.blocks();
     }
     let size = blocks.div_ceil(2);
     let version = format!("{}-1", info.version);
@@ -275,7 +279,7 @@ fn build_rpm(
     epoch: Option<u64>,
 ) -> Result<()> {
     let version = &info.version;
-    let core = &info.core;
+    let core = info.core_dependency();
     // Use the same verified ELF and leave automatic runtime dependency extraction enabled.
     let spec = format!("%global debug_package %{{nil}}
 %global _build_id_links none
@@ -287,7 +291,7 @@ Release: 1
 Summary: {SUMMARY}
 License: Apache-2.0
 URL: {URL}
-Requires: mcbtodo = {core}-1
+Requires: {core}
 Requires: libfontconfig.so.1()(64bit), libwayland-client.so.0()(64bit), libX11.so.6()(64bit), libvulkan.so.1()(64bit)
 Requires: font(notosans), font(notosanscjksc)
 
@@ -321,7 +325,8 @@ rm \"%{{buildroot}}/{COPYRIGHT}\"
     let deps = output(rpm(work).arg("-qpR").arg(file))?;
     ensure!(
         deps.lines()
-            .any(|line| line == format!("mcbtodo = {core}-1")),
+            .filter(|line| line.starts_with("mcbtodo"))
+            .eq([core.as_str()]),
         "wrong RPM core dependency"
     );
     ensure!(

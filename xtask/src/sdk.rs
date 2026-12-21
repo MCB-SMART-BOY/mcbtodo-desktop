@@ -4,7 +4,6 @@
 use std::{path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
-use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,7 +23,6 @@ const LIBRARIES: [&str; 5] = [
 pub struct Expected {
     pub version: String,
     pub sdk: String,
-    pub core: String,
 }
 
 // Deserialize just the fields needed from Cargo's format-version 1.
@@ -116,12 +114,7 @@ fn validate(graph: Metadata) -> Result<Expected> {
         clients.next().is_none() && direct.next().is_none() && dep.name == sdk.name,
         "{message}"
     );
-    let desktop = Version::parse(&app.version)?;
-    let client = Version::parse(&sdk.version)?;
-    ensure!(
-        (desktop.major, desktop.minor) == (client.major, client.minor),
-        "Desktop and SDK must share major and minor versions"
-    );
+    crate::check_versions(&app.version, &sdk.version)?;
     ensure!(
         dep.req == format!("={}", sdk.version) && dep.kind.is_none() && !dep.uses_default_features,
         "pin the SDK exactly without defaults"
@@ -150,18 +143,9 @@ fn validate(graph: Metadata) -> Result<Expected> {
         libs.iter().map(|p| p.name.as_str()).eq(LIBRARIES),
         "unexpected first-party dependencies in desktop"
     );
-    let protocol = libs
-        .iter()
-        .find(|p| p.name == "mcbtodo-protocol")
-        .context("missing protocol")?;
-    ensure!(
-        libs.iter().all(|p| p.version == protocol.version),
-        "mixed workspace library versions"
-    );
     Ok(Expected {
         version: app.version.clone(),
         sdk: sdk.version.clone(),
-        core: protocol.version.clone(),
     })
 }
 
@@ -169,8 +153,8 @@ pub fn check(root: &Path, binary: &Path) -> Result<BuildInfo> {
     let expected = expected(root)?;
     let info = build_info(binary)?;
     ensure!(
-        info.version == expected.version && info.sdk == expected.sdk && info.core == expected.core,
-        "linked desktop, SDK or runtime contract does not match Cargo: expected {expected:?}, got {info:?}"
+        info.version == expected.version && info.sdk == expected.sdk,
+        "linked Desktop or SDK version does not match Cargo: expected {expected:?}, got {info:?}"
     );
     Ok(info)
 }
@@ -217,7 +201,9 @@ mod tests {
         let mut data = graph();
         let current = validate(graph()).unwrap();
         assert_eq!(current.sdk, "0.8.1");
-        assert_eq!(current.core, "0.7.2");
+        data.packages[2].version = "1.0.0".into();
+        assert_eq!(validate(data).unwrap(), current);
+        let mut data = graph();
         data.packages[0].version = "0.8.2".into();
         assert_eq!(validate(data).unwrap().version, "0.8.2");
         for version in ["1.8.0", "0.9.0"] {
@@ -265,9 +251,7 @@ mod tests {
         reject("resolved SDK features", |g| {
             g.resolve.nodes[0].features.retain(|f| f != "markdown")
         });
-        reject("mixed workspace library versions", |g| {
-            g.packages[2].version = "0.0.0".into()
-        });
+
         for suffix in ["application", "storage-sqlite", "vault", "local"] {
             reject("unexpected first-party", |g| {
                 let name = format!("mcbtodo-{suffix}");

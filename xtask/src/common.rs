@@ -54,26 +54,118 @@ pub fn output(cmd: &mut Command) -> Result<String> {
 pub struct BuildInfo {
     pub version: String,
     pub sdk: String,
-    pub core: String,
     pub workspace_ipc: u16,
 }
 
 impl BuildInfo {
     pub fn requirements(&self) -> serde_json::Value {
-        serde_json::json!({"mcbtodo":format!("={}", self.core), "workspace_ipc":self.workspace_ipc})
+        serde_json::json!({"workspace_ipc":self.workspace_ipc})
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn core_dependency(&self) -> String {
+        format!("mcbtodo-workspace-ipc-{}", self.workspace_ipc)
     }
 
     pub fn validate(&self) -> Result<()> {
-        for raw in [&self.version, &self.sdk, &self.core] {
-            let v = Version::parse(raw)?;
-            ensure!(
-                v.pre.is_empty() && v.build.is_empty(),
-                "expected a stable release, got {v}"
-            );
-        }
+        check_versions(&self.version, &self.sdk)?;
         ensure!(self.workspace_ipc != 0, "invalid workspace IPC version");
         Ok(())
     }
+}
+
+pub fn check_versions(desktop: &str, sdk: &str) -> Result<()> {
+    let desktop = Version::parse(desktop)?;
+    let sdk = Version::parse(sdk)?;
+    for v in [&desktop, &sdk] {
+        ensure!(
+            v.pre.is_empty() && v.build.is_empty(),
+            "expected a stable release, got {v}"
+        );
+    }
+    ensure!(
+        (desktop.major, desktop.minor) == (sdk.major, sdk.minor),
+        "Desktop and SDK must share major and minor versions"
+    );
+    Ok(())
+}
+
+// This pin is only the reproducible CI input. It never enters the Desktop
+// manifest, package dependencies or the linked SDK.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreFixture {
+    pub version: String,
+    sha256: std::collections::BTreeMap<String, String>,
+}
+
+impl CoreFixture {
+    pub fn read(root: &Path) -> Result<Self> {
+        let fixture: Self =
+            serde_json::from_reader(File::open(root.join("tests/core-release.json"))?)?;
+        Version::parse(&fixture.version)?;
+        Ok(fixture)
+    }
+
+    pub fn fetch(&self, dir: &Path, name: &str, local: Option<&Path>) -> Result<PathBuf> {
+        let path = dir.join(name);
+        let digest = self
+            .sha256
+            .get(name)
+            .context("missing core fixture checksum")?;
+        if let Some(input) = local {
+            std::fs::copy(input, &path)?;
+        } else {
+            let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+            let url = format!(
+                "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{}/{name}",
+                self.version
+            );
+            run(Command::new(curl)
+                .args([
+                    "-q", "-fsSL", "--retry", "3", "--proto", "=https", &url, "-o",
+                ])
+                .arg(&path))?;
+        }
+        ensure!(
+            &sha256(&path)? == digest,
+            "unexpected core checksum for {name}"
+        );
+        Ok(path)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoreBuild {
+    program: String,
+    version: String,
+    workspace_ipc: u16,
+}
+
+impl CoreBuild {
+    fn check(&self, ipc: u16, fixture: Option<&str>) -> Result<()> {
+        ensure!(self.program == "mcbtodo", "wrong core program");
+        ensure!(
+            !self.version.trim().is_empty(),
+            "missing core build version"
+        );
+        ensure!(
+            ipc != 0 && self.workspace_ipc == ipc,
+            "expected workspace IPC {ipc}, found {}",
+            self.workspace_ipc
+        );
+        ensure!(
+            fixture.is_none_or(|v| v == self.version),
+            "core version does not match fixture"
+        );
+        Ok(())
+    }
+}
+
+pub fn check_core(binary: &Path, ipc: u16, fixture: Option<&str>) -> Result<()> {
+    let info: CoreBuild = serde_json::from_str(&probe(binary, "--build-info")?)?;
+    info.check(ipc, fixture)
 }
 
 // Probes run before the package tests have an installed root. Give them a private
@@ -199,4 +291,52 @@ pub fn new_output<T>(out: &Path, fill: impl FnOnce(&Path) -> Result<T>) -> Resul
     renameat_with(CWD, stage, CWD, &out, RenameFlags::NOREPLACE)
         .with_context(|| format!("cannot publish output directory {}", out.display()))?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_contract_and_fixture_identity_are_separate() -> Result<()> {
+        let info = BuildInfo {
+            version: "0.9.0".into(),
+            sdk: "0.9.1".into(),
+            workspace_ipc: 4,
+        };
+        info.validate()?;
+        assert_eq!(info.requirements(), serde_json::json!({"workspace_ipc":4}));
+        let mut core = CoreBuild {
+            program: "mcbtodo".into(),
+            version: "0.8.0".into(),
+            workspace_ipc: 4,
+        };
+        core.check(info.workspace_ipc, Some("0.8.0"))?;
+        core.version = "1.2.3".into();
+        core.check(info.workspace_ipc, None)?;
+        assert!(core.check(info.workspace_ipc, Some("0.8.0")).is_err());
+        for ipc in [0, 3, 5] {
+            assert!(core.check(ipc, None).is_err());
+        }
+        core.program = "other".into();
+        assert!(core.check(info.workspace_ipc, None).is_err());
+        core.program = "mcbtodo".into();
+        core.version.clear();
+        assert!(core.check(info.workspace_ipc, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn no_release_version_fallback() {
+        assert!(
+            serde_json::from_str::<CoreBuild>(r#"{"program":"mcbtodo","version":"0.8.0"}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<BuildInfo>(
+                r#"{"version":"0.9.0","sdk":"0.9.0","core":"0.8.0","workspace_ipc":4}"#
+            )
+            .is_err()
+        );
+    }
 }

@@ -28,8 +28,8 @@ struct Provenance {
     tag: String,
     platform: String,
     profile: String,
+    version: String,
     sdk: String,
-    core: String,
     workspace_ipc: u16,
     binary_sha256: Hashes,
     asset_sha256: Hashes,
@@ -96,8 +96,8 @@ pub fn write_record(
         tag: format!("v{}", info.version),
         platform: format!("linux-{cpu}"),
         profile: "release".into(),
+        version: info.version.clone(),
         sdk: info.sdk.clone(),
-        core: info.core.clone(),
         workspace_ipc: info.workspace_ipc,
         binary_sha256: Hashes::from([(NAME.into(), sha256(binary)?)]),
         asset_sha256: hashes,
@@ -240,7 +240,6 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
         let info = BuildInfo {
             version: version.clone(),
             sdk: expected.sdk.clone(),
-            core: expected.core.clone(),
             workspace_ipc: provenance.workspace_ipc,
         };
         info.validate()?;
@@ -251,8 +250,8 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
                 && provenance.tag == tag
                 && provenance.profile == "release"
                 && provenance.platform == format!("linux-{cpu}")
+                && provenance.version == info.version
                 && provenance.sdk == info.sdk
-                && provenance.core == info.core
                 && req == info.requirements()
                 && provenance.asset_sha256.get(&archive) == Some(&hash)
                 && provenance.asset_sha256.get(&source) == Some(&src_hash)
@@ -361,13 +360,31 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         Ok((files, info))
     })?;
     eprintln!(
-        "Verified Desktop {version}, SDK {}, required core {}, IPC {}",
-        info.sdk, info.core, info.workspace_ipc
+        "Verified Desktop {version}, SDK {}, workspace IPC {}",
+        info.sdk, info.workspace_ipc
     );
     if publish {
+        let download = format!("https://github.com/{REPO}/releases/download/{tag}");
         let notes = format!(
-            "Linux、macOS、Windows · ARM64 / x86_64\n\n三个系统使用相同的 GPUI 桌面和 SQLite 工作区。Linux 另有 DEB 和 RPM。macOS 和 Windows 使用配套核心的私有子进程，同一进程的窗口共享工作区。常驻服务、原生 Agent、Markdown 服务和桌面升级恢复仍限 Linux。\n\n请另行下载同平台同架构的 [mcbtodo {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1})。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。\n\n[mcbtodo-client {0}](https://crates.io/crates/mcbtodo-client/{0}) · [配套核心 {1}](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v{1}) · [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md)",
-            info.sdk, info.core
+            r#"## 选择桌面下载
+
+按系统和处理器选一个文件即可。已经有支持工作区 IPC {ipc} 的核心时，可以直接使用。首次安装还需要[同架构核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases)。
+
+| 系统 | x64 · Intel / AMD | ARM64 |
+| --- | --- | --- |
+| Windows | [ZIP]({download}/{NAME}-windows-x86_64.zip) | [ZIP]({download}/{NAME}-windows-aarch64.zip) |
+| macOS | [Intel]({download}/{NAME}-macos-x86_64.tar.gz) | [Apple Silicon]({download}/{NAME}-macos-aarch64.tar.gz) |
+| Ubuntu / Debian | [DEB]({download}/{NAME}_{version}-1_amd64.deb) | [DEB]({download}/{NAME}_{version}-1_arm64.deb) |
+| Fedora | [RPM]({download}/{NAME}-{version}-1.x86_64.rpm) | [RPM]({download}/{NAME}-{version}-1.aarch64.rpm) |
+| 其他 Linux | [tar.gz]({download}/{NAME}-linux-x86_64.tar.gz) | [tar.gz]({download}/{NAME}-linux-aarch64.tar.gz) |
+
+[安装和启动](https://github.com/{REPO}/blob/{tag}/README.md) · [校验和]({download}/SHA256SUMS) · [SDK {sdk}](https://crates.io/crates/mcbtodo-client/{sdk})
+
+Windows 将 `mcbtodo.exe` 放在桌面程序旁，macOS 将 `mcbtodo` 放在 .app 旁。也可以将 `MCB_RUNTIME_DIR` 设为核心所在目录。用 `mcbtodo --build-info` 查看核心契约。外部接口和协议不变时，核心可独立升级。
+
+三个系统共用 GPUI 桌面和 SQLite 工作区。macOS 和 Windows 使用私有子进程。常驻服务、原生 Agent、Markdown 服务和桌面升级恢复仍限 Linux。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。"#,
+            ipc = info.workspace_ipc,
+            sdk = info.sdk
         );
         run(Command::new("gh")
             .args([
@@ -399,8 +416,7 @@ mod tests {
         let info = BuildInfo {
             version: "0.8.0".into(),
             sdk: "0.8.1".into(),
-            core: "0.7.2".into(),
-            workspace_ipc: 3,
+            workspace_ipc: 4,
         };
         for cpu in ARCHES {
             let dir = work.path().join(format!("desktop-{cpu}"));
@@ -421,6 +437,14 @@ mod tests {
         new_output(&out, |dst| {
             let files = collect(input, dst, "0.8.0")?;
             assert_eq!(files.len(), 18);
+            for cpu in ARCHES {
+                let record: serde_json::Value =
+                    serde_json::from_reader(File::open(dst.join(record(cpu)))?)?;
+                assert_eq!(record["version"], "0.8.0");
+                assert_eq!(record["sdk"], "0.8.1");
+                assert_eq!(record["workspace_ipc"], 4);
+                assert!(record.get("core").is_none());
+            }
             Ok(())
         })?;
         assert!(new_output::<()>(&out, |_| panic!("overwriting output")).is_err());

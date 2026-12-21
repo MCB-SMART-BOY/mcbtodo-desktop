@@ -19,7 +19,7 @@ fn recipe(template: &str, info: &BuildInfo) -> Result<String> {
     info.validate()?;
     Ok(template
         .replace("@VERSION@", &info.version)
-        .replace("@CORE@", &info.core)
+        .replace("@CORE_DEPENDENCY@", &info.core_dependency())
         .replace("@CONTRACT@", &serde_json::to_string(info)?)
         .replace(
             "@REQUIREMENTS@",
@@ -33,7 +33,7 @@ fn validate_srcinfo(
     info: &BuildInfo,
     pins: &[(&str, &str, String)],
 ) -> Result<()> {
-    let core = format!("depends = mcbtodo={}", info.core);
+    let core = format!("depends = {}", info.core_dependency());
     let package_name = format!("pkgname = {package}");
     let version = format!("pkgver = {}", info.version);
     let lines = srcinfo.lines().map(str::trim);
@@ -156,7 +156,7 @@ fn metadata(path: &Path, package: &str, info: &BuildInfo) -> Result<String> {
     );
     ensure!(field("arch")? == ARCHES.join("\n"), "wrong architectures");
     let deps = field("depends")?;
-    let core = format!("mcbtodo={}", info.core);
+    let core = info.core_dependency();
     ensure!(
         deps.lines()
             .filter(|dep| dep.starts_with("mcbtodo"))
@@ -261,22 +261,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requires_exact_core_and_per_architecture_hashes() {
+    fn requires_ipc_provider_and_per_architecture_hashes() {
         let info = BuildInfo {
             version: "0.8.0".into(),
             sdk: "0.8.1".into(),
-            core: "0.7.2".into(),
-            workspace_ipc: 3,
+            workspace_ipc: 4,
         };
         let hashes = [
             ("@X86_64_SHA256@", "sha256sums_x86_64", "x86".into()),
             ("@AARCH64_SHA256@", "sha256sums_aarch64", "arm".into()),
         ];
-        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.8.0\n\tdepends = mcbtodo=0.7.2\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
+        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.8.0\n\tdepends = mcbtodo-workspace-ipc-4\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
         let check = |data: &str| validate_srcinfo(data, PREBUILT, &info, &hashes);
         check(valid).unwrap();
-        assert!(check(&valid.replace("mcbtodo=", "mcbtodo>=")).is_err());
-        assert!(check(&valid.replace("0.7.2", "0.8.1")).is_err());
+        assert!(check(&valid.replace("mcbtodo-workspace-ipc-4", "mcbtodo=0.7.2")).is_err());
+        assert!(check(&valid.replace("ipc-4", "ipc-5")).is_err());
         assert!(check(&valid.replace("= arm", "= x86")).is_err());
         assert!(check(&format!("{valid}\ndepends = mcbtodo")).is_err());
     }

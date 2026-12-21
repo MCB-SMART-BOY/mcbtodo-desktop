@@ -6,7 +6,7 @@ pkgdesc='Desktop client for mcbtodo workspaces (prebuilt)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/MCB-SMART-BOY/mcbtodo-desktop'
 license=('Apache-2.0')
-depends=('mcbtodo=@CORE@' 'glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11'
+depends=('@CORE_DEPENDENCY@' 'glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11'
          'fontconfig' 'freetype2' 'noto-fonts' 'noto-fonts-cjk' 'wayland' 'libxcb'
          'libx11' 'vulkan-icd-loader' 'vulkan-driver')
 provides=("mcbtodo-desktop=$pkgver")

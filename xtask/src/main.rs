@@ -39,7 +39,7 @@ enum Task {
         #[arg(long)]
         binary: Option<PathBuf>,
     },
-    /// Run the isolated GUI suite with the checksum-pinned core release.
+    /// Run the isolated GUI suite with the pinned fixture or a local IPC-compatible core.
     #[cfg(target_os = "linux")]
     Gui {
         #[arg(long)]
@@ -47,6 +47,9 @@ enum Task {
         /// Use a local copy of the pinned release instead of downloading it.
         #[arg(long)]
         core_archive: Option<PathBuf>,
+        /// Test a local core with the same workspace IPC instead of the CI fixture.
+        #[arg(long, conflicts_with = "core_archive")]
+        runtime_dir: Option<PathBuf>,
     },
     /// Build a native distribution from the clean, exact desktop tag.
     #[cfg(target_os = "linux")]
@@ -60,6 +63,7 @@ enum Task {
         core_dir: PathBuf,
         desktop_dir: PathBuf,
         next_binary: PathBuf,
+        next_core_dir: PathBuf,
     },
     /// Generate both Arch recipes from validated x86_64 and aarch64 assets.
     #[cfg(target_os = "linux")]
@@ -74,6 +78,7 @@ enum Task {
         core: PathBuf,
         first: PathBuf,
         next: PathBuf,
+        next_core: PathBuf,
     },
     /// Verify and combine all six native builds. Upload only with --publish.
     #[cfg(target_os = "linux")]
@@ -110,7 +115,13 @@ fn main() -> Result<()> {
         Task::Gui {
             archive,
             core_archive,
-        } => package::gui(&root, archive.as_deref(), core_archive.as_deref()),
+            runtime_dir,
+        } => package::gui(
+            &root,
+            archive.as_deref(),
+            core_archive.as_deref(),
+            runtime_dir.as_deref(),
+        ),
         #[cfg(target_os = "linux")]
         Task::Package { out } => package::build(&root, &out),
         #[cfg(target_os = "linux")]
@@ -120,7 +131,8 @@ fn main() -> Result<()> {
             core_dir,
             desktop_dir,
             next_binary,
-        } => upgrade::test(&core_dir, &desktop_dir, &next_binary),
+            next_core_dir,
+        } => upgrade::test(&core_dir, &desktop_dir, &next_binary, &next_core_dir),
         #[cfg(target_os = "linux")]
         Task::Aur { dist, out } => aur::render(&dist, &out),
         #[cfg(target_os = "linux")]
@@ -131,7 +143,8 @@ fn main() -> Result<()> {
             core,
             first,
             next,
-        } => aur::upgrade(&old_core, &core, &first, &next),
+            next_core,
+        } => aur::upgrade(&old_core, &core, &first, &next, &next_core),
         #[cfg(target_os = "linux")]
         Task::Release {
             builds,

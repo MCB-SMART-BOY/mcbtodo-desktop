@@ -89,7 +89,7 @@ fn rpm_provides(requires: &str) -> impl Iterator<Item = String> + '_ {
         .map(|line| format!("Provides: {line}"))
 }
 
-fn fixtures(work: &Path, packages: [&Packages; 3]) -> Result<()> {
+fn fixtures(work: &Path, packages: [&Packages; 4]) -> Result<()> {
     let deb_cpu = deb_arch(arch()?)?;
     let mut deb = BTreeSet::new();
     let mut rpm = BTreeSet::new();
@@ -109,7 +109,7 @@ Version: 1
 Architecture: {deb_cpu}
 Maintainer: CI <ci@example.com>
 Description: External runtime fixture
-Provides: mcbtodo (= 0.0.0-1), {deps}
+Provides: mcbtodo-workspace-ipc-0, {deps}
 "
     );
     fs::write(host.join("DEBIAN/control"), control)?;
@@ -125,7 +125,7 @@ Version: 1
 Release: 1
 Summary: External runtime fixture
 License: Apache-2.0
-Provides: mcbtodo = 0.0.0-1
+Provides: mcbtodo-workspace-ipc-0
 {provides}
 %description
 External runtime fixture
@@ -218,7 +218,7 @@ impl Sandbox {
         cmd
     }
 
-    fn reject(&self, command: &mut Command, core: &str) -> Result<()> {
+    fn reject(&self, command: &mut Command, required: &str) -> Result<()> {
         let result = command
             .output()
             .with_context(|| format!("running {command:?}"))?;
@@ -229,8 +229,7 @@ impl Sandbox {
         );
         ensure!(!result.status.success(), "unexpected success: {command:?}");
         ensure!(
-            message.contains(&format!("mcbtodo (= {core})"))
-                || message.contains(&format!("mcbtodo = {core}")),
+            message.contains(required),
             "failure was not a rejection of the required core dependency: {message}"
         );
         Ok(())
@@ -267,10 +266,11 @@ impl Sandbox {
     fn exercise(
         &self,
         work: &Path,
-        runtime: &Packages,
-        first: &Packages,
-        last: &Packages,
+        [runtime, updated]: [&Packages; 2],
+        [first, last]: [&Packages; 2],
+        contract: &crate::BuildInfo,
     ) -> Result<()> {
+        let required = contract.core_dependency();
         let root = self.root.path();
         let fixture = match self.format {
             Format::Deb => work.join("host.deb"),
@@ -282,53 +282,64 @@ impl Sandbox {
             }
             self.reject(
                 self.transaction(true).arg(first.file(self.format)),
-                &runtime.version,
+                &required,
             )?;
             // dpkg unpacks the files before checking dependencies during configuration.
             if matches!(self.format, Format::Deb) {
                 run(self.transaction(false).arg(NAME))?;
             }
         }
-        run(self.transaction(true).arg(runtime.file(self.format)))?;
+        let install_core = |package: &Packages| -> Result<()> {
+            run(self.transaction(true).arg(package.file(self.format)))?;
+            let version = package
+                .version
+                .strip_suffix("-1")
+                .context("invalid core revision")?;
+            crate::check_core(&root.join(CORE_BIN), contract.workspace_ipc, Some(version))?;
+            ensure!(
+                fs::read_to_string(root.join(SERVICE))?
+                    .lines()
+                    .any(|line| line == "ExecStart=/usr/bin/mcbtodo serve"),
+                "unexpected service executable"
+            );
+            Ok(())
+        };
+        install_core(runtime)?;
         self.absent(&[BIN, ENTRY, ICON])?;
-        let core = runtime
-            .version
-            .strip_suffix("-1")
-            .context("invalid core revision")?;
-        let mut version = Command::new(root.join(CORE_BIN));
-        self.isolated(&mut version);
-        ensure!(
-            output(version.arg("--version"))? == format!("{CORE} {core}"),
-            "incorrect core"
-        );
-        ensure!(
-            fs::read_to_string(root.join(SERVICE))?
-                .lines()
-                .any(|line| line == "ExecStart=/usr/bin/mcbtodo serve"),
-            "unexpected service executable"
-        );
         self.core(&["workspace", "init", "Regression"])?;
-        let initial = self.snapshot()?;
         let add_desktop = |package: &Packages| -> Result<()> {
+            let before = self.snapshot()?;
             run(self.transaction(true).arg(package.file(self.format)))?;
             let info = system::verify_desktop(root, arch()?)?;
             ensure!(
-                format!("{}-1", info.version) == package.version && info.core == core,
+                format!("{}-1", info.version) == package.version
+                    && info.workspace_ipc == contract.workspace_ipc,
                 "installed Desktop and core do not match"
             );
             ensure!(
-                initial == self.snapshot()?,
+                before == self.snapshot()?,
                 "Desktop transaction changed the core or vault"
             );
             Ok(())
         };
         add_desktop(first)?;
-        self.reject(self.transaction(false).arg(CORE), &runtime.version)?;
+        self.reject(self.transaction(false).arg(CORE), &required)?;
+
+        let desktop = system::desktop_hashes(root)?;
+        let before = self.snapshot()?;
+        install_core(updated)?;
+        let upgraded = self.snapshot()?;
+        ensure!(before[0] != upgraded[0], "core executable was not upgraded");
+        ensure!(
+            before[2] == upgraded[2] && desktop == system::desktop_hashes(root)?,
+            "core upgrade changed the vault or Desktop payload"
+        );
+        self.reject(self.transaction(false).arg(CORE), &required)?;
         add_desktop(last)?;
         run(self.transaction(false).arg(NAME))?;
         self.absent(&[BIN, ENTRY, ICON, REQUIRES, LICENSE])?;
         ensure!(
-            initial == self.snapshot()?,
+            upgraded == self.snapshot()?,
             "uninstall changed the core or vault"
         );
         add_desktop(last)?;
@@ -337,26 +348,27 @@ impl Sandbox {
         self.absent(&[CORE_BIN, SERVICE])?;
         ensure!(root.join("home/vault").is_dir(), "uninstall lost workspace");
         println!(
-            "{:?} Desktop upgrade {} -> {} passed with core {core}",
-            self.format, first.version, last.version
+            "{:?} independent upgrades passed for core {} -> {} and Desktop {} -> {} ({required})",
+            self.format, runtime.version, updated.version, first.version, last.version
         );
         Ok(())
     }
 }
 
-pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path) -> Result<()> {
+pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path, next_core_dir: &Path) -> Result<()> {
     // Restart just the test as namespace root, leaving Cargo and its cache unprivileged.
     if !rustix::process::geteuid().is_root() {
         return Err(Command::new("unshare")
             .args(["--user", "--map-root-user"])
             .arg(std::env::current_exe()?)
             .args(["test-upgrade", "--"])
-            .args([core_dir, desktop_dir, next])
+            .args([core_dir, desktop_dir, next, next_core_dir])
             .exec())
         .context("test-upgrade needs util-linux and unprivileged user namespaces");
     }
     let core_dir = core_dir.canonicalize()?;
     let desktop_dir = desktop_dir.canonicalize()?;
+    let next_core_dir = next_core_dir.canonicalize()?;
     let next = next.canonicalize()?;
     let temp = tempfile::tempdir()?;
     let work = temp.path().canonicalize()?;
@@ -366,12 +378,19 @@ pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path) -> Result<()> {
         "expected native dpkg"
     );
     let runtime = Packages::new(&core_dir, CORE, deb_version(&core_dir, CORE, cpu)?)?;
+    let updated = Packages::new(
+        &next_core_dir,
+        CORE,
+        deb_version(&next_core_dir, CORE, cpu)?,
+    )?;
+    run(Command::new("dpkg").args([
+        "--compare-versions",
+        &updated.version,
+        "gt",
+        &runtime.version,
+    ]))?;
     let first = Packages::new(&desktop_dir, NAME, deb_version(&desktop_dir, NAME, cpu)?)?;
     let newer = build_info(&next)?;
-    ensure!(
-        format!("{}-1", newer.core) == runtime.version,
-        "upgrade requires a different core"
-    );
     let last = format!("{}-1", newer.version);
     run(Command::new("dpkg").args(["--compare-versions", &last, "gt", &first.version]))?;
 
@@ -387,9 +406,14 @@ pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path) -> Result<()> {
     install(&next, &stage.join(BIN), 0o755)?;
     system::package(&stage, &out, None)?;
     let last = Packages::new(&out, NAME, last)?;
-    fixtures(&work, [&runtime, &first, &last])?;
+    fixtures(&work, [&runtime, &updated, &first, &last])?;
     for format in [Format::Deb, Format::Rpm] {
-        Sandbox::new(&work, format)?.exercise(&work, &runtime, &first, &last)?;
+        Sandbox::new(&work, format)?.exercise(
+            &work,
+            [&runtime, &updated],
+            [&first, &last],
+            &newer,
+        )?;
     }
     Ok(())
 }
@@ -401,12 +425,12 @@ mod tests {
     #[test]
     fn fixtures_only_satisfy_external_libraries_and_fonts() {
         assert_eq!(
-            deb_provides("mcbtodo (= 0.7.2-1), libc6 (>= 2.43), fonts-noto-cjk, other")
+            deb_provides("mcbtodo-workspace-ipc-4, libc6 (>= 2.43), fonts-noto-cjk, other")
                 .collect::<Vec<_>>(),
             ["libc6 (= 100.0)", "fonts-noto-cjk (= 100.0)"]
         );
         assert_eq!(
-            rpm_provides("mcbtodo = 0.7.2-1\nrtld(GNU_HASH)\nfont(notosans)\nother")
+            rpm_provides("mcbtodo-workspace-ipc-4\nrtld(GNU_HASH)\nfont(notosans)\nother")
                 .collect::<Vec<_>>(),
             ["Provides: rtld(GNU_HASH)", "Provides: font(notosans)"]
         );
