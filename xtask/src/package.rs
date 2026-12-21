@@ -370,7 +370,7 @@ mod tests {
         fs::create_dir(&tests)?;
         fs::write(
             tests.join("core-release.json"),
-            r#"{"version":"0.9.0","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
+            r#"{"version":"0.9.1","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
         )?;
         let local = dir.join("input");
         fs::write(&local, "not a release")?;

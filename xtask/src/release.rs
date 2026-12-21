@@ -416,8 +416,8 @@ mod tests {
         let binary = work.path().join(NAME);
         fs::write(&binary, "test")?;
         let info = BuildInfo {
-            version: "0.10.0".into(),
-            sdk: "0.10.0".into(),
+            version: "0.10.1".into(),
+            sdk: "0.10.1".into(),
             workspace_ipc: 5,
         };
         for cpu in ARCHES {
@@ -437,13 +437,13 @@ mod tests {
         let input = fixture.path();
         let out = input.join("out");
         new_output(&out, |dst| {
-            let files = collect(input, dst, "0.10.0")?;
+            let files = collect(input, dst, "0.10.1")?;
             assert_eq!(files.len(), 18);
             for cpu in ARCHES {
                 let record: serde_json::Value =
                     serde_json::from_reader(File::open(dst.join(record(cpu)))?)?;
-                assert_eq!(record["version"], "0.10.0");
-                assert_eq!(record["sdk"], "0.10.0");
+                assert_eq!(record["version"], "0.10.1");
+                assert_eq!(record["sdk"], "0.10.1");
                 assert_eq!(record["workspace_ipc"], 5);
                 assert!(record.get("core").is_none());
             }
@@ -473,7 +473,7 @@ mod tests {
         let fixture = builds()?;
         let input = fixture.path();
         let out = input.join("out");
-        let check = || new_output(&out, |dst| collect(input, dst, "0.10.0").map(drop));
+        let check = || new_output(&out, |dst| collect(input, dst, "0.10.1").map(drop));
         let dir = input.join("desktop-aarch64");
         let extra = dir.join("mcbtodo");
         fs::write(&extra, "core must ship separately")?;
@@ -493,11 +493,11 @@ mod tests {
         let fixture = builds()?;
         let input = fixture.path();
         let dir = input.join("desktop-aarch64");
-        let source = source_name("0.10.0");
+        let source = source_name("0.10.1");
         fs::write(dir.join(&source), "different source")?;
         save_digest(&dir, &source)?;
         let out = tempfile::tempdir()?;
-        let error = collect(input, out.path(), "0.10.0").unwrap_err();
+        let error = collect(input, out.path(), "0.10.1").unwrap_err();
         assert!(error.to_string().contains("disagree"));
         Ok(())
     }

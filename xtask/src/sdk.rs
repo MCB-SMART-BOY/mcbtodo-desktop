@@ -188,13 +188,13 @@ mod tests {
                 "metadata": null, "dependencies": []
             })
         };
-        let mut app = package("mcbtodo-desktop", "0.10.0");
+        let mut app = package("mcbtodo-desktop", "0.10.1");
         app["source"] = Value::Null;
         app["dependencies"] = json!([{
-            "name": "mcbtodo-client", "req": "=0.10.0", "kind": null, "uses_default_features": false
+            "name": "mcbtodo-client", "req": "=0.10.1", "kind": null, "uses_default_features": false
         }]);
-        let mut packages = vec![app, package("mcbtodo-client", "0.10.0")];
-        packages.extend(LIBRARIES.map(|name| package(name, "0.9.0")));
+        let mut packages = vec![app, package("mcbtodo-client", "0.10.1")];
+        packages.extend(LIBRARIES.map(|name| package(name, "0.9.1")));
         serde_json::from_value(json!({
             "workspace_members": ["mcbtodo-desktop"], "packages": packages,
             "resolve": {"root":"mcbtodo-desktop", "nodes": [{
@@ -219,13 +219,20 @@ mod tests {
     fn independent_patches_and_protocol_version() {
         let mut data = graph();
         let current = validate(graph()).unwrap();
-        assert_eq!(current.sdk, "0.10.0");
+        assert_eq!(current.sdk, "0.10.1");
         data.packages[2].version = "1.0.0".into();
         assert_eq!(validate(data).unwrap(), current);
         let mut data = graph();
-        data.packages[0].version = "0.10.1".into();
-        assert_eq!(validate(data).unwrap().version, "0.10.1");
-        for version in ["1.10.0", "0.9.0"] {
+        data.packages[0].version = "0.10.2".into();
+        assert_eq!(validate(data).unwrap().version, "0.10.2");
+        let mut data = graph();
+        data.packages[0].dependencies[0].req = "=0.10.2".into();
+        data.packages[1].version = "0.10.2".into();
+        let updated = validate(data).unwrap();
+        assert_eq!(updated.version, current.version);
+        assert_eq!(updated.sdk, "0.10.2");
+        reject("pin the SDK", |g| g.packages[1].version = "0.10.2".into());
+        for version in ["1.10.0", "0.9.1"] {
             reject("share major and minor", |g| {
                 g.packages[0].version = version.into()
             });
@@ -289,7 +296,7 @@ mod tests {
                 g.packages.push(Package {
                     id: name.clone(),
                     name,
-                    version: "0.9.0".into(),
+                    version: "0.9.1".into(),
                     source: Some(REGISTRY.into()),
                     metadata: Value::Null,
                     dependencies: vec![],

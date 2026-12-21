@@ -6,7 +6,7 @@
 
 ## 协作工作台
 
-0.10.0 默认启用协作和收件箱。请同时更新到工作区协议 5 的核心，首次写入执行记录前保留备份。旧版本无法读取新记录。
+Desktop 0.10.1 默认启用协作和收件箱。首次切换到工作区 IPC 5 时，请同时更新核心和桌面，并在写入执行记录前保留备份。旧版本无法读取新记录。
 
 周历的执行者明细默认收起。点「展开」对照一周的计划与实际，或点「执行者」搜索姓名、账号或 Agent。进工作详情的「执行与复核」可指派、计时、核对产出。参阅[协作流程](docs/gui-daily.md#按执行者查看一周)。
 
@@ -20,7 +20,7 @@
 
 **Windows 推荐使用 [Desktop MSI](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/latest)。** 在发行说明中选择 x64 或 ARM64，保留默认的 Private core 选项，安装后从开始菜单启动。已有独立核心时可取消该组件，详见[安装选项与 WinGet 清单](distro/windows/README.md)。下表列出便携包。
 
-[Desktop 0.10.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.10.0) 使用 [SDK 0.10.0](https://crates.io/crates/mcbtodo-client/0.10.0)，要求工作区 IPC 5。[核心 0.9.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.9.0) 首次提供该契约。核心可以独立升级，桌面无需重新构建。两份程序选择同一系统和架构，下载后分别核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口和 SQLite 工作区。
+[Desktop 0.10.1](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.10.1) 使用 [SDK 0.10.1](https://crates.io/crates/mcbtodo-client/0.10.1)，要求工作区 IPC 5。[核心 0.9.1](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.9.1) 与本次桌面补丁配套。核心 0.9.0 已支持 IPC 5，可单独升级。两份程序选择同一系统和架构，下载后分别核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口和 SQLite 工作区。
 
 **首次切换到 IPC 5** 请先核对未决请求，备份并关闭同时使用该工作区的程序和服务。更新两端后重启。用 `mcbtodo --build-info` 和 `mcbtodo-desktop --build-info` 核对两边的 `workspace_ipc`。若协议不符，换用实现同一契约的程序。旧库缺少的执行记录默认为空。添加执行记录后，旧版无法读取新数据。请保留升级前的备份。
 
@@ -48,8 +48,8 @@
 
 | 操作 | Debian / Ubuntu | Fedora |
 | --- | --- | --- |
-| 只安装核心 | `sudo apt install ./mcbtodo_0.9.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.9.0-1.x86_64.rpm` |
-| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.10.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.10.0-1.x86_64.rpm` |
+| 只安装核心 | `sudo apt install ./mcbtodo_0.9.1-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.9.1-1.x86_64.rpm` |
+| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.10.1-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.10.1-1.x86_64.rpm` |
 | 只卸载桌面 | `sudo apt remove mcbtodo-desktop` | `sudo dnf remove mcbtodo-desktop` |
 
 AArch64 的包名分别用 `arm64` 和 `aarch64`。保持 IPC 5 时可单独升级核心或桌面。若需切换工作区契约，把匹配的一对包交给包管理器同时升级。请核对事务清单。卸载核心前先退出桌面，移除桌面包并停止正在使用的用户服务。卸载不会删除用户目录下的工作区。Arch 源码与预编译配方分别在 [aur](distro/aur/PKGBUILD.in) 和 [aur-bin](distro/aur-bin/PKGBUILD.in)，只要求核心提供相同协议。

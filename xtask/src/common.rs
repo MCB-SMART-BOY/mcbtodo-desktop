@@ -300,21 +300,21 @@ mod tests {
     #[test]
     fn runtime_contract_and_fixture_identity_are_separate() -> Result<()> {
         let info = BuildInfo {
-            version: "0.10.0".into(),
-            sdk: "0.10.0".into(),
+            version: "0.10.1".into(),
+            sdk: "0.10.1".into(),
             workspace_ipc: 5,
         };
         info.validate()?;
         assert_eq!(info.requirements(), serde_json::json!({"workspace_ipc":5}));
         let mut core = CoreBuild {
             program: "mcbtodo".into(),
-            version: "0.9.0".into(),
+            version: "0.9.1".into(),
             workspace_ipc: 5,
         };
-        core.check(info.workspace_ipc, Some("0.9.0"))?;
+        core.check(info.workspace_ipc, Some("0.9.1"))?;
         core.version = "1.2.3".into();
         core.check(info.workspace_ipc, None)?;
-        assert!(core.check(info.workspace_ipc, Some("0.9.0")).is_err());
+        assert!(core.check(info.workspace_ipc, Some("0.9.1")).is_err());
         for ipc in [0, 4, 6] {
             assert!(core.check(ipc, None).is_err());
         }
@@ -329,12 +329,12 @@ mod tests {
     #[test]
     fn no_release_version_fallback() {
         assert!(
-            serde_json::from_str::<CoreBuild>(r#"{"program":"mcbtodo","version":"0.9.0"}"#)
+            serde_json::from_str::<CoreBuild>(r#"{"program":"mcbtodo","version":"0.9.1"}"#)
                 .is_err()
         );
         assert!(
             serde_json::from_str::<BuildInfo>(
-                r#"{"version":"0.10.0","sdk":"0.10.0","core":"0.9.0","workspace_ipc":5}"#
+                r#"{"version":"0.10.1","sdk":"0.10.1","core":"0.9.1","workspace_ipc":5}"#
             )
             .is_err()
         );
