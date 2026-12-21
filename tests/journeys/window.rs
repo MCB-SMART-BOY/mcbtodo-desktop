@@ -343,6 +343,36 @@ impl<'a> Window<'a> {
     }
 }
 
+fn window_disappeared(stderr: &[u8]) -> bool {
+    let error = String::from_utf8_lossy(stderr);
+    let mut lines = error.lines().map(str::trim).peekable();
+    if lines.peek().is_none() {
+        return false;
+    }
+    while lines.next_if_eq(&"XGetWindowProperty failed!").is_some() {}
+    let Some(first) = lines.next() else {
+        return true;
+    };
+    first.starts_with("X Error of failed request:")
+        && first.contains("BadWindow")
+        && lines.next().is_some_and(|opcode| {
+            opcode.starts_with("Major opcode of failed request:")
+                && opcode.ends_with("(X_QueryTree)")
+        })
+}
+
+#[test]
+fn retries_only_stale_windows() {
+    let stale = b"X Error of failed request:  BadWindow (invalid Window parameter)\n  Major opcode of failed request:  15 (X_QueryTree)";
+    assert!(window_disappeared(stale));
+    assert!(window_disappeared(b"XGetWindowProperty failed!\n"));
+    assert!(!window_disappeared(b""));
+    assert!(!window_disappeared(
+        b"XGetWindowProperty failed!\nCan't open display"
+    ));
+    assert!(!window_disappeared(b"X Error of failed request:  BadWindow\n  Major opcode of failed request:  4 (X_DestroyWindow)"));
+}
+
 fn visible_windows(ws: &Workspace, display: &str, pid: u32) -> Result<Vec<String>> {
     // When a window closes between enumeration and PID lookup, xdotool can
     // abort with a partial list. Only retry that specific failure. An empty
@@ -355,12 +385,7 @@ fn visible_windows(ws: &Workspace, display: &str, pid: u32) -> Result<Vec<String
     };
     let mut out = search()?;
     for _ in 0..3 {
-        if out.status.success()
-            || out.stderr.is_empty()
-            || !String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .all(|l| l.trim() == "XGetWindowProperty failed!")
-        {
+        if out.status.code() != Some(1) || !window_disappeared(&out.stderr) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
