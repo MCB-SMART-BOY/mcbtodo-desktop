@@ -1,6 +1,6 @@
 # 桌面测试与发行
 
-从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试使用已发布的核心归档。
+从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试默认使用 [CI 固定样本](../tests/core-release.json)，可用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
 ## 脚本审计与命令对照
 
@@ -8,16 +8,16 @@
 
 | 原入口 | 当前入口 | 检查范围 |
 | --- | --- | --- |
-| `check-sdk.sh`、`sdk-graph.jq` | `cargo xtask check-sdk [--binary PATH]` | crates.io 来源、精确锁定、解析后的特性、链接的 SDK 和核心版本、IPC |
+| `check-sdk.sh`、`sdk-graph.jq` | `cargo xtask check-sdk [--binary PATH]` | crates.io 来源、精确锁定、解析后的特性、链接的 SDK 版本、工作区契约 |
 | `test-sdk.sh` | `cargo test --locked --manifest-path xtask/Cargo.toml` | 版本、来源、特性和依赖边界的正反例，以及发行工具回归 |
 | `package.sh` | `cargo xtask package NEW_OUT` | 校验标签，从 Git 归档全新构建，生成桌面归档、系统包、来源记录和摘要 |
 | `system-packages.sh` | `cargo xtask system-packages STAGE OUT` | 用已准备的桌面文件生成并解包检查 DEB、RPM，两个目录都须存在 |
-| `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY` | 在用户命名空间内验证 DEB、RPM 安装和升级 |
+| `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR` | 在用户命名空间内验证 DEB、RPM 安装和升级 |
 | `aur.sh` | `cargo xtask aur ASSETS NEW_OUT` | 验证标签源码和两架构归档，生成两份 PKGBUILD 和 .SRCINFO |
 | `aur-test.sh` | `cargo xtask aur-test target/debug/mcbtodo-desktop` | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
-| `aur-upgrade.sh` | `cargo xtask aur-upgrade OLD_CORE CORE DESKTOP NEXT_DESKTOP` | 用四个本地包验证临时 pacman 根目录内的真实事务 |
-| CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` | 校验核心摘要和版本，在独立显示器运行 14 个确定性场景 |
-| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、核心和协议，合并六套产物 |
+| `aur-upgrade.sh` | `cargo xtask aur-upgrade OLD_CORE CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用五个本地包验证临时 pacman 根目录内的真实事务 |
+| CI 图形测试 | `cargo xtask gui [--core-archive PATH | --runtime-dir DIR] [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行 14 个确定性场景 |
+| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
 
 ## 原生发行
 
@@ -29,10 +29,10 @@ macOS 和 Windows 各用 ARM64 与 x86_64 原生机器。先运行 `cargo build 
 2. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。默认只在本地合并验证。只有原仓库推送对应标签的 CI 显式传入 `--publish` 才调用 GitHub CLI 发布。
 3. [生成 Arch 配方](../distro/aur/README.md)只需源码、桌面归档、来源记录及对应摘要。生成器读取 ELF 头检查外来架构，不执行另一架构的程序。
 
-DEB 和 RPM 升级回归需要允许用户命名空间的 Linux 和 util-linux。用普通账户运行以下命令，工具会用 `unshare` 单独为升级测试映射用户身份。前两个目录各放一对当前架构的 DEB 和 RPM，最后一项是核心要求不变的更高版本桌面可执行文件。只使用可信的本地包。测试在临时根目录和私有包数据库中检查依赖拒绝、文件归属、升级、卸载、重装和示例工作区数据。
+DEB 和 RPM 升级回归需要允许用户命名空间的 Linux 和 util-linux。用普通账户运行以下命令，工具会用 `unshare` 单独为升级测试映射用户身份。前两个目录各放一对当前架构的 DEB 和 RPM，第三项是契约不变的更高版本桌面可执行文件，第四项是同契约的更新核心包目录。只使用可信的本地包。测试在临时根目录和私有包数据库中检查依赖拒绝、文件归属、核心与桌面的分别升级、卸载、重装和示例工作区数据。
 
 ```sh
-cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY
+cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR
 ```
 
 ## 保留的原生接口

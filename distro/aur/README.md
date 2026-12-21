@@ -2,7 +2,7 @@
 
 `mcbtodo-desktop` 从桌面发行源码及锁定的 crates.io SDK 构建，`mcbtodo-desktop-bin` 使用预编译归档。两个包提供相同的桌面程序、菜单入口、图标、运行要求、文档和许可文件，二选一。图形库与界面字体随桌面依赖安装。
 
-安装前先准备 [核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)。桌面配方声明 `mcbtodo=<核心版本>`，可由 `mcbtodo` 或带版本声明的 `mcbtodo-bin` 满足。核心版本从已发布的 SDK 依赖图读取，独立于桌面版本和 SDK 自身版本。只有桌面使用的核心版本变化时，才需要连同核心一起升级。
+两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-4`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
 
 ## 发行与构建
 
@@ -27,7 +27,7 @@ cargo xtask aur /path/to/desktop-assets /tmp/desktop-recipes
 ```sh
 cargo build --locked --bin mcbtodo-desktop
 cargo xtask aur-test target/debug/mcbtodo-desktop
-cargo xtask aur-upgrade "$OLD_CORE" "$CORE" "$DESKTOP" "$NEXT_DESKTOP"
+cargo xtask aur-upgrade "$OLD_CORE" "$CORE" "$DESKTOP" "$NEXT_DESKTOP" "$NEXT_CORE"
 ```
 
-前两条可在有 desktop-file-utils 和 Bash 的 Linux 环境运行，检查两种配方的依赖、下载名、文件归属和错误运行要求。最后一条在 Arch Linux 上需要 fakeroot、pacman 和本机运行库，四个参数均为本地包路径。前两个是同名核心包的旧版和目标版，后两个是同名桌面包的两个递增版本，均依赖目标核心。升级测试在临时根目录和独立数据库中检验缺失或不匹配的核心、安装、升级、禁止破坏依赖的事务以及分别卸载。它不会修改宿主机的软件包或服务。
+前两条可在有 desktop-file-utils 和 Bash 的 Linux 环境运行，检查两种配方的依赖、下载名、文件归属和错误运行要求。最后一条在 Arch Linux 上需要 fakeroot、pacman 和本机运行库。五个参数依次指向不兼容核心、当前核心、当前桌面、更新桌面和同协议的更新核心。用临时根目录和独立数据库测试缺失和错误协议拒绝、仅升级核心、仅升级桌面、反向依赖和分别卸载。不会修改宿主机的软件包或服务。

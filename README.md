@@ -6,7 +6,9 @@
 
 ## 下载与安装
 
-[Desktop 0.8.1](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.8.1) 与 [mcbtodo 0.7.5](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.5) 分开发行。两者要选择同一系统和架构。下载后核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口、日程、手账、工作项、关系图、画布和 SQLite 工作区。
+[Desktop 0.9.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.9.0) 使用 [SDK 0.9.0](https://crates.io/crates/mcbtodo-client/0.9.0)，要求工作区 IPC 4。[核心 0.8.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.8.0) 首次提供该契约。核心可以独立升级，桌面无需重新构建。两份程序选择同一系统和架构，下载后分别核对同名 `.sha256`。三个系统使用同一套 GPUI 窗口、日程、手账、工作项、关系图、画布和 SQLite 工作区。
+
+**首次切换到 IPC 4** 请先核对未决请求，备份并关闭同时使用该工作区的程序和服务。更新两端后重启。用 `mcbtodo --build-info` 和 `mcbtodo-desktop --build-info` 核对两边的 `workspace_ipc`。若协议不符，换用实现同一契约的程序。已有 0.7.x SQLite 工作区无需为本次切换转换格式。
 
 | 平台 | ARM64 | x86_64 |
 | --- | --- | --- |
@@ -24,19 +26,19 @@
 
 ### Linux
 
-在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录核心版本和 IPC 协议。当前源码使用 [mcbtodo-client 0.8.4](https://crates.io/crates/mcbtodo-client/0.8.4)，对接[核心 0.7.5](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.7.5) 和 IPC v3。
+在[桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases)选择 `mcbtodo-desktop-linux-<arch>.tar.gz` 和同名 `.sha256`，支持 `x86_64` 和 `aarch64`。归档内的 `usr/share/doc/mcbtodo-desktop/requires.json` 记录所需的工作区协议。SDK 在编译桌面时链接，无需单独安装。
 
 ### 通过包管理器安装
 
-桌面版本 0.8.1 对应核心 0.7.5。桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。两者分别计版本。DEB、RPM 精确依赖 `mcbtodo = 0.7.5-1`。选取同一架构的[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面发行页的对应包，先核对各自的 SHA-256。核心 0.7.5 的独立系统包由核心仓库的打包工作流从正式发行归档生成。
+桌面包拥有程序、菜单入口、图标和自己的文档。核心包拥有命令行、后台服务和服务单元，可以单独安装。DEB、RPM 和 Arch 依赖核心提供的 `mcbtodo-workspace-ipc-4`。以下是[核心系统包](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/README.md)和桌面包的安装示例。
 
 | 操作 | Debian / Ubuntu | Fedora |
 | --- | --- | --- |
-| 只安装核心 | `sudo apt install ./mcbtodo_0.7.5-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.7.5-1.x86_64.rpm` |
-| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.8.1-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.8.1-1.x86_64.rpm` |
+| 只安装核心 | `sudo apt install ./mcbtodo_0.8.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-0.8.0-1.x86_64.rpm` |
+| 添加桌面 | `sudo apt install ./mcbtodo-desktop_0.9.0-1_amd64.deb` | `sudo dnf install ./mcbtodo-desktop-0.9.0-1.x86_64.rpm` |
 | 只卸载桌面 | `sudo apt remove mcbtodo-desktop` | `sudo dnf remove mcbtodo-desktop` |
 
-AArch64 的包名分别用 `arm64` 和 `aarch64`。仅升级桌面时，用新文件名执行安装命令即可。若新版要求更换核心，把匹配的一对包交给包管理器同时升级。请核对事务清单。卸载核心前先退出桌面，移除桌面包并停止正在使用的用户服务。卸载不会删除用户目录下的工作区。Arch 源码与预编译配方分别在 [aur](distro/aur/PKGBUILD.in) 和 [aur-bin](distro/aur-bin/PKGBUILD.in)，只依赖要求版本的核心。
+AArch64 的包名分别用 `arm64` 和 `aarch64`。保持 IPC 4 时可单独升级核心或桌面。若需切换工作区契约，把匹配的一对包交给包管理器同时升级。请核对事务清单。卸载核心前先退出桌面，移除桌面包并停止正在使用的用户服务。卸载不会删除用户目录下的工作区。Arch 源码与预编译配方分别在 [aur](distro/aur/PKGBUILD.in) 和 [aur-bin](distro/aur-bin/PKGBUILD.in)，只要求核心提供相同协议。
 
 ### 直接解压试用
 
@@ -75,7 +77,7 @@ cargo tree --locked -e normal --depth 1
 MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 ```
 
-选择位置并确认后才会建库。创建、升级、从备份恢复或按需启动服务前，桌面会运行所选核心的 `--version`。版本不符时会在写入目标前停止。请核对提示中的程序路径和版本后重试。设置 `MCB_RUNTIME_DIR` 后只检查该目录，桌面不会改用旁边或 PATH 中的另一份程序。无需安装独立的 Daemon 或 Worker 程序。
+选择位置并确认后才会建库。创建、升级、从备份恢复或按需启动服务前，桌面会运行所选核心的 `--build-info`。身份或协议不符时会在写入目标前停止。请核对提示中的程序路径和版本后重试。设置 `MCB_RUNTIME_DIR` 后只检查该目录，桌面不会改用旁边或 PATH 中的另一份程序。无需安装独立的 Daemon 或 Worker 程序。
 
 **日程与审阅快捷入口。** 新设备上使用 `--agenda`、`--review`、`--date` 或 `--timezone` 也会先进入首次启动页。确认后会保留指定的视图、日期与时区。在 macOS 和 Windows 上，未指定时区时优先使用配置文件和 `TZ`，再读取设备时区。在 Linux 上，已有初始化完成的默认 Markdown 工作区时，这些快捷入口可以继续打开它。使用 `--markdown` 可明确选择默认 Markdown 工作区并初始化缺失配置。
 
@@ -83,7 +85,7 @@ MCB_RUNTIME_DIR=/opt/mcbtodo/bin ./target/debug/mcbtodo-desktop --setup
 
 显示「已保存，视图待更新」时只需恢复连接，程序会重新读取。显示「正在核对」时保留原请求 ID，窗口会查找该请求的回执。关闭后用原身份、原会话和原范围重新打开可以继续核对。查不到回执时，先检查工作区中的实际结果，再决定是否手动停止核对。停止核对不会取消原请求。
 
-SDK 0.8.4 的待核对记录包含操作来源。切换版本前请用原客户端核对所有未决请求。新版会拒绝旧格式的非空记录并阻止后续提交，不会删除或重放记录。计划与授权变更要重新读取对应的计划详情或权限列表。
+SDK 0.9.0 的待核对记录包含操作来源。切换版本前请用原客户端核对所有未决请求。新版会拒绝旧格式的非空记录并阻止后续提交，不会删除或重放记录。计划与授权变更要重新读取对应的计划详情或权限列表。
 
 ## 集成测试与发行
 
@@ -96,11 +98,11 @@ cargo xtask aur-test target/debug/mcbtodo-desktop
 cargo xtask gui
 ```
 
-`check-sdk` 构建调试版，校验锁定的依赖、实际启用的特性和链接版本，再输出 JSON。配方测试需要 Bash 和 desktop-file-utils。图形测试需要 curl、Xvfb、xdotool、xclip、ImageMagick、X11 工具、中文字体和 Vulkan 驱动。它在临时目录校验并解出与 SDK 配套的核心，使用隔离的用户目录和显示器。已有对应发行归档时可用 `cargo xtask gui --core-archive 文件路径` 跳过下载。测试已打包的桌面可加 `--archive 桌面归档路径`。
+`check-sdk` 构建调试版，校验锁定的依赖、实际启用的特性和链接版本，再输出 JSON。配方测试需要 Bash 和 desktop-file-utils。图形测试需要 curl、Xvfb、xdotool、xclip、ImageMagick、X11 工具、中文字体和 Vulkan 驱动。它在临时目录校验并解出固定的测试核心，使用隔离的用户目录和显示器。已有对应发行归档时可用 `cargo xtask gui --core-archive 文件路径` 跳过下载。测试另一份本地核心可指定 `--runtime-dir 核心所在目录`。测试已打包的桌面可加 `--archive 桌面归档路径`。
 
 [图形回归](tests/gui.rs)包括首次使用、分开安装、跨窗口同步、拖放、手账、表单、会话、审批、断线恢复、撤销和 Markdown 工作台。Linux CI 在每个 PR 和主分支执行全部 14 个确定性场景，标签构建再对解包后的桌面重复执行。直接运行 `cargo test --locked --test gui` 的忽略用例时，可用 `MCB_RUNTIME_DIR` 指向已安装核心的目录，设置 `MCB_TEST_DESKTOP_BINARY` 指向桌面程序的绝对路径。另有两项按需检查。用 `cargo test --locked --test gui -- --ignored --exact native_models --nocapture` 在安装了 Codex 和 OpenCode 的机器上测试真实程序与本地模型应答。把 `native_models` 换成 `measure_frames` 可测量窗口响应。用 `MCB_FRAME_SAMPLES` 指定采样次数，设置 `MCB_COMPARE_DIR` 指向包含另一对核心和桌面程序的目录，可交替采样。
 
-桌面和 `mcbtodo-client` 使用同一主版本与中版本，补丁版本独立。例如桌面 0.8.1 可以锁定 SDK 0.8.4。核心版本由 SDK 的运行要求决定。桌面按自己的 `Cargo.toml` 版本打标签。升级 SDK 时更新精确版本和锁文件。运行 `mcbtodo-desktop --build-info` 可离线检查桌面、链接的 SDK、所需核心和 IPC 版本。协议来自编译时链接的 SDK。仅当所需核心发生变化时更新 CI 测试归档校验值。推送 `v<桌面版本>` 标签后，GitHub Actions 在 Linux、macOS 和 Windows 的 ARM64 与 x86_64 原生机器上分别构建并测试。发布前统一核对六份桌面归档的架构、配套核心、来源记录和 SHA-256，并核对两台 Linux 构建机生成的源码归档完全一致。Linux 另提供 DEB 和 RPM。
+桌面和 `mcbtodo-client` 共享主版本和中版本，补丁独立。升级 SDK 时更新精确版本和锁文件。`mcbtodo-desktop --build-info` 报告桌面、链接的 SDK 和所需 IPC，契约取自 SDK。CI 在 [tests/core-release.json](tests/core-release.json) 记录测试核心及六份归档的 SHA-256，确保构建机使用可复现的样本。固定的测试输入不进入运行要求或系统包依赖。推送 `v<桌面版本>` 标签后，GitHub Actions 在 Linux、macOS 和 Windows 的 ARM64 与 x86_64 原生机器上分别构建并测试。发布前统一核对六份桌面归档的架构、工作区契约、来源记录和 SHA-256，并核对两台 Linux 构建机生成的源码归档完全一致。Linux 另提供 DEB 和 RPM。
 
 在干净的对应标签检出中，Linux 可执行 `cargo xtask package /tmp/desktop-dist` 复现本机架构打包。macOS 和 Windows 在完成 release 构建后执行 `cargo xtask portable target/dist`。输出目录须尚不存在。[发行指南](docs/xtask.md)列出系统打包工具、六种构建的合并校验和隔离升级步骤。[Arch 配方说明](distro/aur/README.md)介绍如何生成源码包与预编译包。
 
