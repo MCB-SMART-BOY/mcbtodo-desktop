@@ -7,17 +7,19 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requir
 $work = (Resolve-Path "$PSScriptRoot/../../target/msi").Path
 $app = Join-Path $env:ProgramFiles 'mcbtodo Desktop'
 $runtime = Join-Path $env:ProgramFiles 'mcbtodo'
-$desktop = "$app/mcbtodo-desktop.exe"
-$privateCore = "$app/mcbtodo.exe"
-$external = "$runtime/mcbtodo.exe"
+$desktop = "$app\mcbtodo-desktop.exe"
+$privateCore = "$app\mcbtodo.exe"
+$external = "$runtime\mcbtodo.exe"
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'mcbtodo Desktop.lnk'
-$guiMsi = "$work/dist/mcbtodo-desktop-windows-$Arch.msi"
-$coreMsi = "$work/dist/mcbtodo-cli-windows-$Arch.msi"
+$guiMsi = "$work\dist\mcbtodo-desktop-windows-$Arch.msi"
+$coreMsi = "$work\dist\mcbtodo-cli-windows-$Arch.msi"
 $logIndex = 0
 
 function Msi($action, $file, $features = '') {
     $script:logIndex++
-    $log = "$work/install-$script:logIndex.log"
+    # Windows Installer rejects even a single forward slash in the package path.
+    $file = (Get-Item -LiteralPath $file -ErrorAction Stop).FullName
+    $log = Join-Path $work "install-$script:logIndex.log"
     Write-Host "msiexec $action $file $features"
     $result = Start-Process msiexec.exe -ArgumentList "$action `"$file`" /qn /norestart $features /L*v `"$log`"" -PassThru -Wait
     if ($result.ExitCode -ne 0) {
@@ -55,7 +57,7 @@ Absent $shortcut
 Msi /i "$work/old-Desktop.msi"
 Check-Desktop
 Same $privateCore 'core/mcbtodo.exe'
-$vault = "$work/日程 Demo"
+$vault = "$work\日程 Demo"
 $before = & $privateCore --vault $vault workspace init MSI | ConvertFrom-Json
 if (!$before.root) { throw 'No workspace created' }
 Msi /i $guiMsi
