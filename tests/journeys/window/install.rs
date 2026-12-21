@@ -100,10 +100,10 @@ pub(super) fn run(scratch: &Path, bin_dir: &Path, gui: &Path) -> Result<()> {
         let win = Window::launch_with_runtime(&ws, &sibling, args, Some(&obsolete))?;
         win.title(title)?;
         win.key("Return")?;
-        poll("local core version check", || {
+        poll("local core contract check", || {
             ensure!(
                 !obsolete.join("unexpected").try_exists()?,
-                "GUI invoked the incompatible core before checking its version"
+                "GUI invoked the incompatible core before checking its contract"
             );
             Ok(obsolete.join("probed").try_exists()?)
         })?;

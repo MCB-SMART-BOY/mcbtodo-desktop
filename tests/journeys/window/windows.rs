@@ -152,6 +152,14 @@ pub(super) fn completion(
         Ok(false)
     })?;
     win.window_title(&second, "工作台", None)?;
+    win.xdo(&["windowraise", &second, "windowfocus", &second])?;
+    let mut initial = Vec::new();
+    poll("second workbench painted", || {
+        let frame = win.frame_for(&second)?;
+        let stable = frame == initial && Window::painted(&frame);
+        initial = frame;
+        Ok(stable)
+    })?;
     // The tray is anchored to the bottom. A is the first of two rows
     // for the owner, and the only visible row for the restricted user.
     win.xdo(&[
@@ -187,6 +195,14 @@ pub(super) fn completion(
     let mut win = win;
     win.window = second;
     win.xdo(&["windowfocus", &win.window])?;
+    // CLI visibility doesn't mean this window has refreshed yet. Wait for
+    // its tray to change before starting a draft bound to its current cursor.
+    // Moving the pointer off the timeline redraws the middle of the window.
+    win.transition_from(
+        &initial,
+        initial.len() * 7 / 8,
+        "second window tray updated",
+    )?;
     win.title("工作台")?;
     win.key("ctrl+l")?;
     win.title("会话")?;

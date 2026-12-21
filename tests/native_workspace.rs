@@ -14,7 +14,7 @@ use mcbtodo_client::{
 use mcbtodo_desktop::{Appearance, Opening};
 
 #[test]
-#[ignore = "set MCB_RUNTIME_DIR to the matching core's absolute binary directory"]
+#[ignore = "set MCB_RUNTIME_DIR to the absolute binary directory of an IPC-compatible core"]
 fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     let runtime = PathBuf::from(env::var_os("MCB_RUNTIME_DIR").context("missing MCB_RUNTIME_DIR")?);
     ensure!(runtime.is_absolute(), "MCB_RUNTIME_DIR must be absolute");
@@ -41,7 +41,6 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "sdk": mcbtodo_client::SDK_VERSION,
-            "core": mcbtodo_client::CORE_VERSION,
             "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
         })
     );

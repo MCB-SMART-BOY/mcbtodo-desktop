@@ -16,7 +16,7 @@ use mcbtodo_client::model::WorkspacePaths;
     about = "Daily workbench, shared plans, dependencies and focus timer for mcbtodo"
 )]
 struct Cli {
-    /// Print linked SDK, required core and IPC versions as JSON and exit.
+    /// Print the desktop, linked SDK and required workspace IPC versions as JSON and exit.
     #[arg(long, exclusive = true)]
     build_info: bool,
     /// Override the saved appearance for this session.
@@ -79,15 +79,18 @@ fn device_timezone(paths: &WorkspacePaths) -> Option<Tz> {
 
 fn run(cli: Cli) -> Result<()> {
     if cli.build_info {
-        println!(
-            "{}",
-            serde_json::json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "sdk": mcbtodo_client::SDK_VERSION,
-                "core": mcbtodo_client::CORE_VERSION,
-                "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
-            })
-        );
+        #[derive(serde::Serialize)]
+        struct BuildInfo {
+            version: &'static str,
+            sdk: &'static str,
+            workspace_ipc: u16,
+        }
+        let info = BuildInfo {
+            version: env!("CARGO_PKG_VERSION"),
+            sdk: mcbtodo_client::SDK_VERSION,
+            workspace_ipc: mcbtodo_client::WORKSPACE_IPC,
+        };
+        println!("{}", serde_json::to_string(&info)?);
         return Ok(());
     }
     anyhow::ensure!(

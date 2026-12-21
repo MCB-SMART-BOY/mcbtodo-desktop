@@ -186,19 +186,17 @@ impl<'a> Window<'a> {
     }
 
     fn frame(&self) -> Result<Vec<u8>> {
+        self.frame_for(&self.window)
+    }
+
+    fn frame_for(&self, window: &str) -> Result<Vec<u8>> {
         // ImageMagick may wait for a pointer pick when a crashed window
         // disappears. Keep captures bounded, even during error reporting.
         let mut data = tempfile::tempfile()?;
         let mut capture = Process(
             self.tool("/usr/bin/import")
                 .args([
-                    "-window",
-                    &self.window,
-                    "-resize",
-                    "240x156!",
-                    "-depth",
-                    "8",
-                    "gray:-",
+                    "-window", window, "-resize", "240x156!", "-depth", "8", "gray:-",
                 ])
                 .stdout(data.try_clone()?)
                 .spawn()?,
@@ -259,6 +257,10 @@ impl<'a> Window<'a> {
     }
 
     fn transition(&self, before: &[u8], cause: &str) -> Result<()> {
+        self.transition_from(before, 0, cause)
+    }
+
+    fn transition_from(&self, before: &[u8], offset: usize, cause: &str) -> Result<()> {
         // Demand a visible transition, then wait for any async UI redraw.
         // Ignore a blinking text caret. No reference bitmap is persisted.
         let mut last = None;
@@ -278,8 +280,8 @@ impl<'a> Window<'a> {
                     .count()
                     >= 10
             };
-            let done =
-                changed(before, &frame) && last.as_deref().is_some_and(|old| !changed(old, &frame));
+            let done = changed(&before[offset..], &frame[offset..])
+                && last.as_deref().is_some_and(|old| !changed(old, &frame));
             last = Some(frame);
             Ok(done)
         })
