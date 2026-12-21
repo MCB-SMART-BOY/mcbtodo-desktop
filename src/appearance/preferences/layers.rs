@@ -123,6 +123,16 @@ struct Layer {
     raw: Option<String>,
     patch: Overrides,
 }
+
+// Scope and conversation filenames include up to five UUIDs. On Windows,
+// tempfile publishes via MoveFileExW, which needs a verbatim path past
+// MAX_PATH. Resolve only the existing home, leaving all checks of the
+// private state directory and individual files to the SDK.
+#[cfg(windows)]
+fn preference_paths(paths: &WorkspacePaths) -> Result<WorkspacePaths> {
+    Ok(WorkspacePaths::from_home(paths.home_dir().canonicalize()?))
+}
+
 impl Layer {
     fn read(
         paths: &WorkspacePaths,
@@ -130,6 +140,8 @@ impl Layer {
         preference: Preference,
         label: String,
     ) -> Result<Self> {
+        #[cfg(windows)]
+        let paths = &preference_paths(paths)?;
         let raw = preference.read(paths)?;
         let patch = raw
             .as_deref()
@@ -152,6 +164,8 @@ impl Layer {
             return Ok(());
         }
         let raw = serde_json::to_string(&patch)?;
+        #[cfg(windows)]
+        let paths = &preference_paths(paths)?;
         self.preference.save(paths, self.raw.as_deref(), &raw)?;
         self.raw = Some(raw);
         self.patch = patch;
@@ -343,6 +357,23 @@ mod tests {
             layers: ChatPreferences::load(desk, id, paths).unwrap(),
             ..Default::default()
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_windows_profile_can_replace_and_reload_conversation_preferences() {
+        let (home, desk, id) = fixture();
+        let nested = home.home_dir().join("profile".repeat(12));
+        std::fs::create_dir(&nested).unwrap();
+        let paths = WorkspacePaths::from_home(nested);
+        let mut prefs = snapshot(&paths, &desk, id);
+        let chat = prefs.layers.last_mut().unwrap();
+        for value in [true, false] {
+            chat.write(&paths, OptionKey::Tools, Some(value)).unwrap();
+            let saved = snapshot(&paths, &desk, id);
+            assert_eq!(saved.resolve(Level::Conversation).0.expand_tools, value);
+        }
+        std::fs::remove_dir_all(home.home_dir()).unwrap();
     }
 
     #[test]
