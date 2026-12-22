@@ -1,6 +1,16 @@
 # mcbtodo-desktop
 
-桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和 CI。桌面只直接依赖一个业务包 `mcbtodo-client`，通过它访问工作区、刷新视图、管理会话和提交操作。SQLite 工作台围绕日程、手账和关系图组织工作，支持计划审阅、权限管理和 Agent 会话。Markdown 工作台可单独打开。
+在 mcbtodo-desktop 的 SQLite 工作台里，你可以安排日程、写手账、查看工作之间的依赖关系，也可以审阅计划、管理权限和使用 Agent 会话。Markdown 工作台可单独打开。
+
+[下载与安装](#下载与安装) · [协作工作台](#协作工作台) · [关系图](#关系图) · [手账](#从手账开始) · [桌面使用指南](docs/gui-daily.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/01-week.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/01-week.png">
+  <img alt="「微光 · 校园影展」周历按工作范围分色，展示从周一选片到周日剪辑花絮的 18 项工作" src="docs/images/film-festival/light/01-week.png">
+</picture>
+
+桌面程序 `mcbtodo-desktop` 有独立的 Cargo 工作区、锁文件和 CI。桌面只直接依赖一个业务包 `mcbtodo-client`，通过它访问工作区、刷新视图、管理会话和提交操作。
 
 按钮、快捷键、拖放排期和计划审阅通过 SDK 的类型化操作执行。输入框仍接受原有斜杠命令。界面状态由各窗口独立维护，设备偏好按读取时的内容保存，遇到其他窗口先行修改时请重新读取再决定。助手在等待工具确认时仍可取消，结束本轮后可以切换对话或范围。
 
@@ -9,6 +19,12 @@
 Desktop 0.10.1 默认启用协作和收件箱。首次切换到工作区 IPC 5 时，请同时更新核心和桌面，并在写入执行记录前保留备份。旧版本无法读取新记录。
 
 周历的执行者明细默认收起。点「展开」对照一周的计划与实际，或点「执行者」搜索姓名、账号或 Agent。进工作详情的「执行与复核」可指派、计时、核对产出。参阅[协作流程](docs/gui-daily.md#按执行者查看一周)。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/05-team.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/05-team.png">
+  <img alt="周历展开执行者明细，按天列出四位影展成员的工作量和完成进度" src="docs/images/film-festival/light/05-team.png">
+</picture>
 
 以下功能适用于 **Linux 桌面的 SQLite 工作台**。
 
@@ -134,11 +150,35 @@ cargo xtask gui
 4. 选中工作按 `F9` 打开「关系图」，沿箭头从前置追到后续。点「显示集合」在原图上对照收录和当日待办。「试排当日」只预览集合变化。要写入时间，回到日程排期。
 5. 点「审阅」或按 `Ctrl+P` 核对共享计划。点「会话」或按 `Ctrl+L` 打开当前范围的会话，`Ctrl+N` 新建会话。在输入区选择「本机记录」或可用的 Agent。支持切换模型的连接可按 `Ctrl+Shift+M` 选择模型，在「原始记录」复查命令和回执。
 
+### 关系图
+
+在校园影展示例中，选中「微光短片放映会」，就能看到放映前还要完成的四项工作，以及放映后可以开始的「整理观众留言」和「剪辑影展花絮」。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/04-graph.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/04-graph.png">
+  <img alt="蓝色箭头从四项前置工作汇入放映会，再指向两项后续工作。节点标明已完成、可开始或受阻" src="docs/images/film-festival/light/04-graph.png">
+</picture>
+
 ## 从手账开始
 
 点「手账」阅读当前范围。按 `4`、`5`、`6`、`7` 切换日、周、月、年。日手账中点「新建记录」或按 `i` 另写一篇，按 `e` 编辑最新一篇。旧版单篇日记录保留为「原有记录」，可单独编辑。周、月、年仍各有一篇记录。按 `p` 写计划、`r` 写回顾，`Ctrl+Enter` 保存。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/02-day.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/02-day.png">
+  <img alt="日手账展示海报设计和入场路线的两篇记录、当天计划、回顾及三项工作" src="docs/images/film-festival/light/02-day.png">
+</picture>
+
 从当天某篇记录创建工作时，点那篇记录的「提取工作」。也可以点「从手账提取」选择已保存的计划或回顾。核对来源和标题后确认。新工作关联整篇原文，这个操作尚不支持整笔撤销。工作行可以直接安排时间或勾选完成。点「全部文档与资源」打开当前范围的目录。
+
+切换到周手账，可以对照本周计划和回顾，从「回看手账」打开某一天的记录。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/03-journal.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/03-journal.png">
+  <img alt="周手账展示影展计划、海报修改回顾和按日期排列的每日记录入口" src="docs/images/film-festival/light/03-journal.png">
+</picture>
 
 手账是工作区的 Markdown 资源。手写计划不会直接变成待提交的变更，手账也不会自动作为范围说明分享给会话。
 
