@@ -75,4 +75,8 @@ cargo xtask fixtures
 
 `cargo xtask test-upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。用 `MCB_PREVIEW_SAMPLES` 指定两版预览程序生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar` 所在目录，样本应含一次选择切换及可核对回执。未设置时会跳过这两例。主机测试需要 GNU timeout 和已缓存的 Cargo 依赖。测试只观察 GPUI 启动 Intent，不会创建真实 Surface。
 
-`tests/Load.java` 用于核对 ART 加载与 JNI 方法。`cargo xtask fixtures` 输出独立的 `ime-fixture-unsigned.apk` 和 `notification-fixture-unsigned.apk`，仅供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。两者都需要在构建流程之外单独测试签名，绝不使用正式发行证书。测试程序均不进入发行包。
+`tests/Load.java` 用于核对 ART 加载与 JNI 方法。`cargo xtask fixtures` 输出独立的 `ime-fixture-unsigned.apk` 和 `notification-fixture-unsigned.apk`，仅供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。测试程序位于 `tests/ime-fixture/` 和 `tests/notification-fixture/`，均不进入发行包。
+
+需要临时安装时执行 `cargo xtask fixtures --test-sign`。命令仅为刚生成的两个测试包分别创建一次性测试签名，校验后清理工作目录，在系统临时目录下保留两个测试 APK 并打印路径。它不接收外部 APK、密码或密钥，不能用于签署工作台或迁出更新。不要把测试键盘装到日常设备。
+
+在隔离的空白虚拟机中启用 `io.github.mcbsmartboy.mcbtodo.imefixture/.TestIme`，在工作台的新增工作输入框依次点「预编辑+」和「确认+」。应只得到一份「安卓排程验证🙂」。切换横竖屏、暂停并恢复，保存后杀进程，冷启动后再核对。键盘仅向 `io.github.mcbsmartboy.mcbtodo` 的非密码文本框提交固定文字，不接收任意输入。测试完毕后销毁这台一次性虚拟机。

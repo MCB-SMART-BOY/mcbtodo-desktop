@@ -232,13 +232,13 @@ fn add_stored(dir: &Path, paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn save(dir: &Path, dest: &Path) -> Result<()> {
+fn save(source: &Path, dest: &Path) -> Result<()> {
     // Keep a previous artifact intact if a tool fails or the disk is full.
     let parent = dest.parent().context("Missing output directory")?;
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
     let mut digest = Sha256::new();
-    let mut file = File::open(dir.join("aligned.apk"))?;
+    let mut file = File::open(source)?;
     use std::io::{Read, Write};
     let mut buf = [0; 64 * 1024];
     loop {
@@ -319,7 +319,7 @@ pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()>
         "badging",
         "aligned.apk",
     ]))?)?;
-    save(dir, dest)
+    save(&dir.join("aligned.apk"), dest)
 }
 
 fn sdk(tools: &Tools, dir: &Path, name: &str) -> Command {
@@ -330,11 +330,12 @@ fn sdk(tools: &Tools, dir: &Path, name: &str) -> Command {
     cmd
 }
 
-fn finish(tools: &Tools, dir: &Path, sources: Vec<PathBuf>, stored: &[String]) -> Result<()> {
-    let android = |name: &str| sdk(tools, dir, name);
-    let java = |name: &Path| {
-        let mut cmd = Command::new(name);
-        cmd.current_dir(dir).env("TMPDIR", dir).env(
+fn java_in(dir: &Path, name: &Path) -> Command {
+    let mut cmd = Command::new(name);
+    cmd.current_dir(dir)
+        .env("TMPDIR", dir)
+        .env("HOME", dir)
+        .env(
             "JAVA_TOOL_OPTIONS",
             format!(
                 "-Djava.io.tmpdir=\"{}\" -Duser.home=\"{}\" -XX:-UsePerfData",
@@ -342,8 +343,12 @@ fn finish(tools: &Tools, dir: &Path, sources: Vec<PathBuf>, stored: &[String]) -
                 dir.display()
             ),
         );
-        cmd
-    };
+    cmd
+}
+
+fn finish(tools: &Tools, dir: &Path, sources: Vec<PathBuf>, stored: &[String]) -> Result<()> {
+    let android = |name: &str| sdk(tools, dir, name);
+    let java = |name: &Path| java_in(dir, name);
     checked(
         java(Path::new("javac"))
             .args(["-encoding", "UTF-8", "--release", "17", "-classpath"])
@@ -371,16 +376,75 @@ fn finish(tools: &Tools, dir: &Path, sources: Vec<PathBuf>, stored: &[String]) -
     Ok(())
 }
 
-// Test identities remain unsigned. They must only be installed in a
-// disposable virtual device after signing outside the build workspace.
-pub fn fixtures(root: &Path, tools: &Tools) -> Result<()> {
-    fs::create_dir_all(&tools.target)?;
+// Only callable on a newly compiled test fixture. Never accept an APK,
+// keystore, password, package or output directory from the command line.
+fn sign_fixture(dir: &Path, tools: &Tools) -> Result<()> {
+    use std::io::Read;
+    let mut random = [0; 32];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    fs::write(dir.join("password"), hex::encode(random))?;
+    let command = |name: &Path| java_in(dir, name);
+    checked(command(Path::new("keytool")).args([
+        "-genkeypair",
+        "-keystore",
+        "fixture.p12",
+        "-storetype",
+        "PKCS12",
+        "-storepass:file",
+        "password",
+        "-alias",
+        "fixture",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-validity",
+        "7",
+        "-dname",
+        "CN=Disposable Android UI Fixture",
+    ]))?;
+    let signer = tools.bt.join("apksigner");
+    checked(command(&signer).args([
+        "sign",
+        "--ks",
+        "fixture.p12",
+        "--ks-key-alias",
+        "fixture",
+        "--ks-pass",
+        "file:password",
+        "--v4-signing-enabled",
+        "false",
+        "--out",
+        "test.apk",
+        "aligned.apk",
+    ]))?;
+    checked(command(&signer).args(["verify", "--verbose", "test.apk"]))?;
+    checked(sdk(tools, dir, "zipalign").args(["-c", "4", "test.apk"]))?;
+    Ok(())
+}
+
+pub fn fixtures(root: &Path, tools: &Tools, test_sign: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let outputs = if test_sign {
+        let outputs = tempfile::Builder::new()
+            .prefix("mcbtodo-ui-test-")
+            .tempdir()?;
+        fs::set_permissions(outputs.path(), fs::Permissions::from_mode(0o700))?;
+        Some(outputs)
+    } else {
+        None
+    };
+    let out = outputs
+        .as_ref()
+        .map_or(tools.target.as_path(), |d| d.path());
+    fs::create_dir_all(out)?;
     for kind in ["ime", "notification"] {
-        let src = root.join(format!("{kind}-fixture"));
+        let src = root.join("tests").join(format!("{kind}-fixture"));
         let work = tempfile::Builder::new()
             .prefix("fixture-")
-            .tempdir_in(&tools.target)?;
+            .tempdir_in(out)?;
         let dir = work.path();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         fs::create_dir(dir.join("classes"))?;
         let android = |name: &str| sdk(tools, dir, name);
 
@@ -432,10 +496,32 @@ pub fn fixtures(root: &Path, tools: &Tools) -> Result<()> {
                 "Unexpected notification probe manifest"
             );
         }
-        save(
-            dir,
-            &tools.target.join(format!("{kind}-fixture-unsigned.apk")),
-        )?;
+        let expected = if kind == "ime" {
+            "io.github.mcbsmartboy.mcbtodo.imefixture"
+        } else {
+            "io.github.mcbsmartboy.mcbtodo.desktop.notifications.fixture"
+        };
+        let badging = output(android("aapt2").args(["dump", "badging", "aligned.apk"]))?;
+        ensure!(
+            badging.starts_with(&format!("package: name='{expected}' ")),
+            "Unexpected test package"
+        );
+        if test_sign {
+            sign_fixture(dir, tools)?;
+            save(
+                &dir.join("test.apk"),
+                &out.join(format!("{kind}-fixture-test.apk")),
+            )?;
+        } else {
+            save(
+                &dir.join("aligned.apk"),
+                &out.join(format!("{kind}-fixture-unsigned.apk")),
+            )?;
+        }
+        work.close()?;
+    }
+    if let Some(outputs) = outputs {
+        println!("Disposable UI fixtures in {}", outputs.keep().display());
     }
     Ok(())
 }

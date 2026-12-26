@@ -35,7 +35,7 @@ fn native(root: &Path, tools: &Tools) -> Result<()> {
 const USAGE: &str = "Android GPUI — run in mcbtodo-desktop/android
   cargo xtask build [--lab-export] [--check | <output.apk>]
   cargo xtask registry-release [--check] <new staging directory>
-  cargo xtask fixtures
+  cargo xtask fixtures [--test-sign]
   cargo xtask device-tests
   cargo xtask test-upgrade [26|28|33|35]
   cargo xtask native";
@@ -93,7 +93,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("registry-release") => registry::run(root, &args),
-        Some("fixtures") if args.is_empty() => apk::fixtures(root, &Tools::discover(root)?),
+        Some("fixtures") if args.is_empty() || args == ["--test-sign"] => {
+            apk::fixtures(root, &Tools::discover(root)?, !args.is_empty())
+        }
         Some("test-upgrade") => upgrade::run(root, &args),
         Some(action @ ("build" | "device-tests" | "native")) => {
             let tools = Tools::discover(root)?;
