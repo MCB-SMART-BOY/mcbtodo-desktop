@@ -20,6 +20,8 @@
 
 <sub>微光 · 校园影展的一周　[浅色原图](docs/images/film-festival/light/01-week.png) · [深色原图](docs/images/film-festival/dark/01-week.png)</sub>
 
+> 本分支另有 [Linux 资料来源与跨库引用预览](docs/vault-sources.md)。用 `cargo xtask sources` 配套构建 IPC 11。常规构建和下文的发行包仍使用已发布的 SDK。
+
 ## 下载与安装
 
 [桌面 0.11.4][desktop] 配套[核心 0.10.1][core]。**Windows 用户通常只需安装 MSI**，保留默认勾选的 **Private core**。表中其他安装方式请同时下载对应架构的桌面和核心。两端必须使用工作区 IPC 9。已有核心 0.10.0 的用户需升级到 0.10.1 才能在桌面确认团队换人。

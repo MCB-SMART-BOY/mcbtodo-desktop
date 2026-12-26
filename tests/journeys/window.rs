@@ -11,6 +11,8 @@ mod install;
 mod journal;
 #[cfg(feature = "team")]
 mod rail;
+#[cfg(feature = "vault-sources")]
+mod sources;
 mod windows;
 
 use super::*;

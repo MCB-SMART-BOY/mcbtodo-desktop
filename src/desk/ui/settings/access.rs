@@ -17,6 +17,8 @@ fn name(right: ScopeRight) -> &'static str {
     match right {
         ScopeRight::Read => "查看工作",
         ScopeRight::Notes => "读取范围说明",
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        ScopeRight::Citations => "查看范围共享的跨库引用",
         ScopeRight::Draft => "草拟共享计划",
         ScopeRight::Decide => "调整、采纳与撤回计划",
         ScopeRight::Write => "直接编辑工作",

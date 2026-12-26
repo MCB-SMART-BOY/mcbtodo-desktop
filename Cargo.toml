@@ -46,6 +46,8 @@ x11rb = "0.13"
 
 [lints.rust]
 unsafe_code = "forbid"
+# The paired preview manifest alone enables this SDK capability.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("vault-sources"))'] }
 
 [profile.dev]
 debug = 0

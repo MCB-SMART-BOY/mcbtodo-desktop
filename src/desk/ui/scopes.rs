@@ -12,6 +12,8 @@ mod documents;
 mod journal;
 use mcbtodo_client::desk::journal::{Page as Sheet, Period, Scale};
 pub(super) mod sets;
+#[cfg(all(target_os = "linux", feature = "vault-sources"))]
+mod sources;
 
 #[cfg(not(feature = "inbox"))]
 const INBOX_HINT: &str = "请先将收件箱条目整理为工作，再安排时间。";
@@ -31,6 +33,8 @@ pub(in crate::desk) enum Tab {
     Boundary,
     Matrix,
     References,
+    #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+    Sources,
 }
 #[derive(Clone, Copy)]
 enum Operation {
@@ -75,6 +79,8 @@ pub(in crate::desk) struct Position {
 pub(in crate::desk) struct Room {
     tab: Tab,
     journal: journal::Book,
+    #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+    sources: sources::Sources,
     pub(super) inventory: Option<Environment>,
     #[cfg(feature = "inbox")]
     pub(super) inbox: Vec<usize>,
@@ -175,6 +181,13 @@ impl Room {
     pub(in crate::desk) fn is_journal(&self) -> bool {
         self.tab == Tab::Journal
     }
+    pub(in crate::desk) fn source_loading(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.tab == Tab::Sources {
+            return self.sources.loading();
+        }
+        false
+    }
     pub(in crate::desk) fn finish_edit(&mut self) {
         // This hook only fires for an acknowledged write. The destination
         // remains an identity until the new inventory validates the revision.
@@ -209,15 +222,27 @@ impl Room {
             .collect()
     }
     pub(in crate::desk) fn editing(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.sources.composing() {
+            return true;
+        }
         self.editor.is_some()
     }
     pub(super) fn home(&mut self) {
         self.select(Tab::Directory);
     }
     fn browsing(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.tab == Tab::Sources {
+            return true;
+        }
         matches!(self.tab, Tab::Directory | Tab::Journal)
     }
     fn select(&mut self, tab: Tab) {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        {
+            self.sources = Default::default();
+        }
         self.library.leave(self.document);
         self.decision = None;
         self.tab = tab;
@@ -227,7 +252,7 @@ impl Room {
         self.opened = None;
         self.sets.detail = false;
         self.sets.options = false;
-        if matches!(tab, Tab::References | Tab::Directory | Tab::Journal) {
+        if self.browsing() || tab == Tab::References {
             self.sets.trial = None;
         }
         if tab == Tab::Boundary && self.sets.pair.1 == 3 {
@@ -343,6 +368,10 @@ impl Workbench {
         // A new scope never inherits the previous scope's preview or document body.
         // An explicit “原归属” jump is replayed only after the destination is accepted.
         self.room.bind_library(&self.shown);
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        {
+            self.room.sources = Default::default();
+        }
         self.room.observed_scope = Some(self.shown.scope);
         self.room.decision = None;
         self.room.inventory = None;
@@ -450,6 +479,10 @@ impl Workbench {
         if self.sending {
             return true;
         }
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.room.tab == Tab::Sources && self.dismiss_source(w, cx) {
+            return true;
+        }
         if self.room.decision.take().is_some() {
             cx.notify();
             return true;
@@ -536,6 +569,11 @@ impl Workbench {
         {
             return;
         }
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.room.tab == Tab::Sources {
+            self.source_step(by, cx);
+            return;
+        }
         if !self.room.browsing()
             && self.panes(f32::from(w.viewport_size().width)).paper_width() < 930.
         {
@@ -575,6 +613,12 @@ impl Workbench {
         if self.room.document.is_some() && self.document_key(key, w, cx) {
             return;
         }
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.room.tab == Tab::Sources && !matches!(key, "0" | "1" | "2" | "3" | "4" | "d" | "b")
+        {
+            self.source_key(key, w, cx);
+            return;
+        }
         if self.room.browsing() && self.journal_key(key, w, cx) {
             return;
         }
@@ -587,6 +631,8 @@ impl Workbench {
             "1" => self.open_room_tab(Tab::Boundary, w, cx),
             "2" => self.open_room_tab(Tab::Matrix, w, cx),
             "3" => self.open_room_tab(Tab::References, w, cx),
+            #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+            "4" => self.open_room_tab(Tab::Sources, w, cx),
             "o" if !self.room.browsing()
                 && self.panes(f32::from(w.viewport_size().width)).paper_width() < 930. =>
             {
@@ -624,6 +670,10 @@ impl Workbench {
         }
     }
     pub(super) fn scopes(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.room.tab == Tab::Sources {
+            self.prepare_sources(cx);
+        }
         self.room.library.narrow = width < 780.;
         self.load_journal(cx);
         self.load_document(cx);
@@ -678,6 +728,8 @@ impl Workbench {
             (Tab::Boundary, "边界"),
             (Tab::Matrix, "成员"),
             (Tab::References, "引用"),
+            #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+            (Tab::Sources, "来源"),
         ] {
             switch = switch.child(
                 chrome::segment(
@@ -717,6 +769,10 @@ impl Workbench {
             );
         } else if width >= 690. {
             tabs = tabs.child(caption(scope_caption(&self.shown, scope.id)).truncate());
+        }
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        if self.room.tab == Tab::Sources {
+            return root.child(tabs).child(self.source_view(env, width, cx));
         }
         if !self.room.browsing() {
             return root.child(tabs).child(self.query_page(

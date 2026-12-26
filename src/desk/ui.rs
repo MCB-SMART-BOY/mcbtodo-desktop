@@ -317,6 +317,8 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+        self.guard_sources();
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.identities.starting() {
             return self.startup_account(window, cx);
@@ -330,13 +332,15 @@ impl Render for Workbench {
         let page = match self.page {
             Page::Chat => "会话",
             Page::Scopes if self.room.is_journal() => "手账",
+            #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+            Page::Scopes if self.room.tab() == scopes::Tab::Sources => self.room.source_title(),
             Page::Scopes => "目录与集合",
             Page::Board => "工作台",
             Page::Review => "共享计划",
         };
         let state = if self.close_focus.is_some() {
             Some("未保存输入")
-        } else if self.sending {
+        } else if self.sending || self.room.source_loading() {
             Some("处理中")
         } else if self.lost_access() {
             Some("无访问权限")
@@ -903,6 +907,10 @@ impl Render for Workbench {
             }))
             .capture_action(cx.listener(|app, _: &ScopeSave, w, cx| {
                 cx.stop_propagation();
+                #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+                if app.preview_source_question(w, cx) {
+                    return;
+                }
                 app.save_room(w, cx);
             }))
             .capture_action(cx.listener(|app, _: &ChooseModel, w, cx| {

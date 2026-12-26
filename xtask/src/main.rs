@@ -9,6 +9,8 @@ mod portable;
 mod release;
 mod sdk;
 #[cfg(target_os = "linux")]
+mod sources;
+#[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]
 mod upgrade;
@@ -30,6 +32,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Build or test the Linux preview against an explicit IPC 11 core checkout.
+    #[cfg(target_os = "linux")]
+    Sources {
+        core: PathBuf,
+        #[arg(long)]
+        test: bool,
+    },
     #[cfg(any(target_os = "macos", windows))]
     /// Build and exercise the desktop distribution from the native release binary.
     Portable { out: PathBuf },
@@ -103,6 +112,8 @@ fn main() -> Result<()> {
     }
     let root = root();
     match cli.task {
+        #[cfg(target_os = "linux")]
+        Task::Sources { core, test } => sources::paired(&root, &core, test),
         #[cfg(any(target_os = "macos", windows))]
         Task::Portable { out } => portable::build(&root, &out),
         #[cfg(target_os = "linux")]
