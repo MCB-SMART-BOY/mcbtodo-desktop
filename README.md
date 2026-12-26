@@ -6,9 +6,9 @@
   </picture>
 </h1>
 
-> **本地预览版**　核心 `0.11.0-rc.1` 配套 SDK 和桌面 `0.12.0-rc.1`，工作区 IPC 10。下方公开下载链接对应已发行版本。试用请用独立启动器或新建测试库。旧版无法读取写入新格式的库，回退请恢复升级前的完整备份。
+> **本地预览版**　核心 `0.11.0-rc.2` 配套 SDK 和桌面 `0.12.0-rc.2`，工作区 IPC 10。下方公开下载链接对应已发行版本。试用请用独立启动器或新建测试库。旧版无法读取写入新格式的库，回退请恢复升级前的完整备份。
 
-[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。工作区保存在本机。
+[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。本地候选版还可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
 
 从手账里提取一项工作，拖进周历安排时间，再到关系图里看它会影响哪些后续工作。三个视图共用同一份数据。
 
@@ -168,20 +168,20 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 ## 独立构建与启动
 
-桌面基于 Rust 和 GPUI。这个分支使用未公开的 `mcbtodo-client 0.12.0-rc.1`。将配套 SDK 源码包解压到本机，或使用配套核心源码树里的 `crates/client`。下面的补丁只影响本次 Cargo 命令。
+桌面基于 Rust 和 GPUI。这个分支使用未公开的 `mcbtodo-client 0.12.0-rc.2`。将配套 SDK 源码包解压到本机，或使用配套核心源码树里的 `crates/client`。下面的补丁只影响本次 Cargo 命令。
 
 使用 Rust 1.100 或更新的稳定版和系统编译工具链。Linux 所需开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。在桌面仓库根目录运行，替换示例里的两个绝对路径。
 
 ```sh
 sdk=/absolute/path/to/sdk/crates/client
-core=/absolute/path/to/usr/lib/mcbtodo-p1/mcbtodo
+core=/absolute/path/to/usr/lib/mcbtodo-p2/mcbtodo
 patch="patch.crates-io.mcbtodo-client.path=\"$sdk\""
 cargo --config "$patch" build --locked
 desktop="${CARGO_TARGET_DIR:-target}/debug/mcbtodo-desktop"
 cargo xtask check-pair "$sdk" "$desktop" "$core"
 ```
 
-使用配套预览包时，运行 `mcbtodo-desktop-p1` 打开独立的测试工作室。直接运行自行编译的桌面时，请指定新的测试目录，并把 `MCB_RUNTIME_DIR` 设为配套核心所在的绝对目录。显式指定后只检查该目录。两端 `workspace_ipc` 应当都是 10。现有系统服务可能绑定到旧版核心，请保留原服务，使用隔离的测试环境。
+使用配套预览包时，运行 `mcbtodo-desktop-p2` 打开独立的测试工作室。直接运行自行编译的桌面时，请指定新的测试目录，并把 `MCB_RUNTIME_DIR` 设为配套核心所在的绝对目录。显式指定后只检查该目录。两端 `workspace_ipc` 应当都是 10。现有系统服务可能绑定到旧版核心，请保留原服务，使用隔离的测试环境。
 
 已有 SQLite 测试工作区时，`--week` 打开周历，`--review` 打开待处理工作，`--date` 和 `--timezone` 指定日期和显示时区。可用 `--appearance light` 或 `--appearance dark` 临时切换外观。
 

@@ -47,8 +47,12 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.key("F8")?;
     win.click("1180", if cfg!(feature = "team") { "288" } else { "256" })?;
     // Presets edit locally. Cancel must not consume a workspace version.
-    win.click("1217", "396")?; // 14:00
+    // Elapsed presets disappear during the day. Use a future date so
+    // both the order of the four hours and the action row are stable.
+    win.click("1295", "249")?; // one week from today
+    win.click("1247", "396")?; // 14:00
     win.click("1296", "459")?; // 90 分
+    ensure!(head()?["seq"] == 1, "a preset wrote the local draft");
     // The bottom controls only change the layout. Reopening the editor
     // restores its local time and duration until the user cancels.
     for (x, y) in [

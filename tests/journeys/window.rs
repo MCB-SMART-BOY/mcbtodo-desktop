@@ -11,6 +11,7 @@ mod install;
 mod journal;
 #[cfg(feature = "team")]
 mod rail;
+mod remote;
 mod windows;
 
 use super::*;

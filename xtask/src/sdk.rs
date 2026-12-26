@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::{BuildInfo, build_info, output};
 
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const SDK_FEATURES: [&str; 4] = ["host", "interactive", "markdown", "native-agent"];
+const SDK_FEATURES: [&str; 5] = ["host", "interactive", "markdown", "msgvault", "native-agent"];
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -263,7 +263,7 @@ mod tests {
         serde_json::from_value(json!({
             "workspace_members": ["mcbtodo-desktop"], "packages": packages,
             "resolve": {"root":"mcbtodo-desktop", "nodes": [{
-                "id":"mcbtodo-client", "features":["native-agent", "interactive", "host", "markdown"]
+                "id":"mcbtodo-client", "features":["native-agent", "interactive", "host", "markdown", "msgvault"]
             }, {
                 "id":"mcbtodo-desktop", "features":["team", "inbox", "default"]
             }]}

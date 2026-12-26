@@ -26,18 +26,18 @@ fn launch() -> Result<i32> {
     let program = env::current_exe()?;
     let gui = program
         .file_name()
-        .is_some_and(|s| s == "mcbtodo-desktop-p1");
+        .is_some_and(|s| s == "mcbtodo-desktop-p2");
     let bin = program
         .parent()
         .and_then(Path::parent)
         .ok_or("缺少程序目录")?
-        .join("lib/mcbtodo-p1")
+        .join("lib/mcbtodo-p2")
         .canonicalize()?;
     let original = PathBuf::from(env::var_os("HOME").ok_or("缺少 HOME")?);
     if !original.is_absolute() {
         return Err("HOME 需为绝对路径".into());
     }
-    let home = original.join(".local/share/mcbtodo-p1");
+    let home = original.join(".local/share/mcbtodo-p2");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -48,7 +48,7 @@ fn launch() -> Result<i32> {
         return Err("测试数据目录必须是当前用户所有的独立私有目录，权限 0700".into());
     }
     let vault = home.join("workspace");
-    let mut args = env::args_os().skip(1).peekable();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let exec = |name: &str| {
         let mut cmd = Command::new(bin.join(name));
         for (key, _) in env::vars_os() {
@@ -68,13 +68,21 @@ fn launch() -> Result<i32> {
         cmd
     };
     let name = if gui { "mcbtodo-desktop" } else { "mcbtodo" };
-    if args.peek().is_some_and(|a| {
-        matches!(
-            a.to_str(),
-            Some("--help" | "-h" | "--version" | "-V" | "--build-info")
-        )
-    }) {
+    if (gui
+        && args
+            .iter()
+            .any(|a| a == "--remote" || a.as_encoded_bytes().starts_with(b"--remote=")))
+        || args.first().is_some_and(|a| {
+            matches!(
+                a.to_str(),
+                Some("--help" | "-h" | "--version" | "-V" | "--build-info")
+            )
+        })
+    {
         return Err(exec(name).args(args).exec().into());
+    }
+    if env::var_os("MCB_SESSION").is_some() {
+        return Err("测试启动器已阻止隐式切换工作区。远程请显式使用 mcbtodo-desktop-p2 --remote 文件，本地请先取消 MCB_SESSION。".into());
     }
     let core = || {
         let mut cmd = exec("mcbtodo");
@@ -137,7 +145,7 @@ fn launch() -> Result<i32> {
 }
 fn main() {
     let code = launch().unwrap_or_else(|e| {
-        eprintln!("mcbtodo P1 — {e}");
+        eprintln!("mcbtodo P2 — {e}");
         1
     });
     std::process::exit(code)

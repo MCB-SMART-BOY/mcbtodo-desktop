@@ -54,6 +54,12 @@ impl Workbench {
     // projections and previews to be rebuilt after a successful new read.
     fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_denied = true;
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if let Some(mail) = self.mail.take()
+            && mail.busy.is_some()
+        {
+            self.shown.cancel_agent();
+        }
         self.room.invalidate_access();
         self.panels.journal_work = None;
         self.panels.drawer = false;
@@ -125,6 +131,10 @@ impl Workbench {
         for scope in self.room.draft_scopes(cx) {
             add(Some(scope), "手账与资料", 1);
         }
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if let Some(mail) = &self.mail {
+            add(current, "私人摘录", usize::from(mail.dirty(cx)));
+        }
         add(current, "工作与计划表单", usize::from(self.form.is_some()));
         for (&scope, draft) in &self.unsent {
             add(
@@ -184,7 +194,9 @@ impl Workbench {
             .map(|((scope, label), count)| {
                 let path = match scope {
                     None => "本窗口".to_owned(),
-                    Some(id) if self.shown.scopes.iter().any(|s| s.id == id) => {
+                    Some(id)
+                        if !self.read_denied && self.shown.scopes.iter().any(|s| s.id == id) =>
+                    {
                         ui::scope_caption(&self.shown, id)
                     }
                     _ => "范围暂不可见".to_owned(),
@@ -640,12 +652,21 @@ impl Workbench {
                         app.follow_latest = true;
                     }
                 } else {
-                    let hide = crate::workspace_client::hide_after_read(app.read_denied, &result);
+                    let denied = crate::workspace_client::hide_after_read(
+                        app.read_denied && !app.remote_unreachable,
+                        &result,
+                    );
+                    // Remote data must stay covered while this device cannot
+                    // revalidate access, even during a transient interruption.
+                    let interrupted = desk.remote_address().is_some() && result.is_err() && !denied;
+                    let hide = denied || interrupted;
                     #[cfg(feature = "team")]
                     if result.is_ok() {
                         app.background.observed(&desk);
                     }
-                    let access_changed = hide != app.read_denied;
+                    let access_changed =
+                        hide != app.read_denied || interrupted != app.remote_unreachable;
+                    app.remote_unreachable = interrupted;
                     if hide && access_changed {
                         if live_read {
                             app.stop_reply(cx);

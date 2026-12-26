@@ -12,6 +12,44 @@ impl Workbench {
     }
 
     pub(super) fn connection_banner(&self, cx: &mut Context<Self>) -> Div {
+        if self.lost_access() && self.shown.remote_address().is_some() {
+            let (heading, hint, action) = if self.remote_unreachable {
+                (
+                    "远程连接中断",
+                    "工作内容已隐藏，未发送的会话输入仍保留在此窗口。恢复连接后将核对原会话和回执。",
+                    "重新连接  F5",
+                )
+            } else {
+                (
+                    "远程会话无访问权限",
+                    "工作内容已隐藏。请联系管理者核对授权，或在新窗口中使用新的远程会话文件。",
+                    "重新核对  F5",
+                )
+            };
+            return column()
+                .w_full()
+                .max_w(px(480.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(rgb(colors().rule))
+                .bg(rgb(colors().panel))
+                .gap_3()
+                .p_6()
+                .child(crate::components::brand(true))
+                .child(title(heading).text_size(px(21.)))
+                .child(caption(hint).whitespace_normal().line_height(px(21.)))
+                .child(
+                    primary_button("reconnect", action)
+                        .h(px(36.))
+                        .on_click(cx.listener(|app, _, w, cx| app.reconnect(w, cx))),
+                )
+                .child(
+                    control("remote-login")
+                        .child("在新窗口连接远程工作区…")
+                        .text_color(rgb(colors().accent))
+                        .on_click(cx.listener(|_, _, _, cx| Self::open_remote(cx))),
+                );
+        }
         let (hint, action) = if self.lost_access() {
             (
                 "此会话已无权读取当前范围。请联系管理者核对授权或重新取得会话。",

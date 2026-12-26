@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 mod migration;
+pub(crate) mod remote;
 
 actions!(onboarding, [Continue, Browse, Quit]);
 
@@ -760,6 +761,22 @@ impl Render for Setup {
                         .text_color(rgb(c.accent))
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(|app, _, _, cx| app.browse(cx))),
+                );
+            }
+            if owner && !migrating {
+                actions = actions.child(
+                    control("open-remote")
+                        .child("在新窗口连接远程工作区…")
+                        .text_color(rgb(c.accent))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let view = cx.weak_entity();
+                            remote::choose(cx, move |err, cx| {
+                                let _ = view.update(cx, |app, cx| {
+                                    app.error = Some(format!("无法打开远程窗口 · {err}"));
+                                    cx.notify();
+                                });
+                            });
+                        })),
                 );
             }
             if migrating {

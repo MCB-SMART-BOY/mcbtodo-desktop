@@ -123,3 +123,67 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn private_excerpt_is_local_until_confirmed_and_reopens_with_one_receipt() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "收件演练"])?;
+        let _daemon = ws.start()?;
+        let open = || -> Result<Window<'_>> {
+            let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+            win.viewport("1360", "860")?;
+            win.key("ctrl+shift+i")?;
+            win.title("私人摘录")?;
+            Ok(win)
+        };
+        let files = |prefix: &str| -> Result<Vec<PathBuf>> {
+            Ok(fs::read_dir(ws.paths.state_dir())?
+                .filter_map(Result::ok)
+                .filter(|file| {
+                    file.file_name()
+                        .as_encoded_bytes()
+                        .starts_with(prefix.as_bytes())
+                })
+                .map(|file| file.path())
+                .collect())
+        };
+        let win = open()?;
+        let head = ws.cli(&["workspace", "head"])?;
+        ensure!(files("private-excerpts-")?.is_empty());
+        win.click("135", "78")?;
+        win.paste("Private entrance details")?;
+        win.click("417", "287")?;
+        win.paste("Private heading")?;
+        win.click("338", "328")?;
+        let local = files("private-excerpts-")?;
+        ensure!(local.len() == 1);
+        let private = &local[0];
+        ensure!(fs::metadata(private)?.permissions().mode() & 0o777 == 0o600);
+        ensure!(fs::read_to_string(private)?.contains("Private entrance details"));
+        // The sidebar must dispose of any active source and return to this record.
+        win.click("300", "77")?;
+        win.click("77", "157")?;
+        win.click("416", "549")?;
+        win.paste("Confirm venue")?;
+        win.click("1274", "551")?;
+        ensure!(ws.cli(&["workspace", "head"])? == head);
+        win.click("410", "363")?;
+        poll("only the reviewed title entered work", || {
+            let inbox = ws.json(&["inbox"])?;
+            ensure!(!inbox.to_string().contains("Private"));
+            Ok(inbox["rows"][0]["item"]["title"] == "Confirm venue"
+                && inbox["cursor"]["seq"] == 1
+                && fs::read_to_string(private)?.contains("\"shared\""))
+        })?;
+        win.key("Escape")?;
+        win.quit_with("ctrl+q")?;
+        let win = open()?;
+        win.click("77", "156")?;
+        win.click("1290", "78")?;
+        let exported = files("private-export-")?;
+        ensure!(exported.len() == 1 && fs::read(&exported[0])? == fs::read(private)?);
+        ensure!(ws.json(&["inbox"])?["cursor"]["seq"] == 1);
+        win.quit_with("ctrl+q")
+    })
+}

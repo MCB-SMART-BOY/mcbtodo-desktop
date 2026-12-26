@@ -117,6 +117,11 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(e) = self.shown.verify_background_login() {
+            self.error = Some(e.to_string());
+            cx.notify();
+            return;
+        }
         if self.team_panel.editing() {
             self.error = Some("请先保存或取消当前执行编辑。".into());
             cx.notify();

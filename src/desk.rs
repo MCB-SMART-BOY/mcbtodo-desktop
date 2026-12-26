@@ -82,12 +82,16 @@ actions!(
     ]
 );
 
+#[cfg(all(target_os = "linux", feature = "inbox"))]
+actions!(daily_mail, [PrivateMail]);
 pub fn bind_keys(cx: &mut App) {
     #[cfg(feature = "team")]
     cx.bind_keys(
         ["ctrl-q", "ctrl-w", "cmd-q", "cmd-w"]
             .map(|key| KeyBinding::new(key, Exit, Some("DailyBackground"))),
     );
+    #[cfg(all(target_os = "linux", feature = "inbox"))]
+    cx.bind_keys([KeyBinding::new("ctrl-shift-i", PrivateMail, Some(CONTEXT))]);
     cx.bind_keys([
         KeyBinding::new("escape", Back, Some("DailyDrawer")),
         KeyBinding::new("tab", DrawerNext, Some("DailyDrawer")),
@@ -491,6 +495,8 @@ pub struct Workbench {
     palette: Option<ui::Palette>,
     command_input: Entity<InputState>,
     weekly: ui::weekly::Planner,
+    #[cfg(all(target_os = "linux", feature = "inbox"))]
+    mail: Option<ui::mail::Mail>,
     lookup: Option<ui::Lookup>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
@@ -557,6 +563,7 @@ pub struct Workbench {
     sending: bool,
     checking: Option<Pending>,
     read_denied: bool,
+    remote_unreachable: bool,
     queued: Option<Submission>,
     error: Option<String>,
     offline: Option<String>,
@@ -737,6 +744,8 @@ impl Workbench {
                         {
                             cx.notify();
                         }
+                        #[cfg(all(target_os = "linux", feature = "inbox"))]
+                        app.check_mail(window, cx);
                         app.request(None, window, cx)
                     })
                     .is_err()
@@ -822,12 +831,15 @@ impl Workbench {
             palette: None,
             command_input,
             weekly: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "inbox"))]
+            mail: None,
             lookup: None,
             activity_focus: None,
             queued: None,
             sending: false,
             checking: None,
             read_denied: false,
+            remote_unreachable: false,
             error: None,
             offline: None,
             reconnect: false,
