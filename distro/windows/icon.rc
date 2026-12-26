@@ -1,0 +1,2 @@
+// GPUI loads icon group 1 from the running executable.
+1 ICON "mcbtodo-desktop.ico"

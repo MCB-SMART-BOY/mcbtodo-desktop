@@ -12,6 +12,10 @@
     <MediaTemplate EmbedCab="yes" />
     <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
     <ui:WixUI Id="WixUI_FeatureTree" />
+    <?if $(var.Product) = Desktop ?>
+      <Icon Id="DesktopIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)mcbtodo-desktop.ico" />
+      <Property Id="ARPPRODUCTICON" Value="DesktopIcon.ico" />
+    <?endif?>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="$(var.Name)">
         <?if $(var.Product) = Desktop ?>

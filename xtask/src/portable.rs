@@ -9,6 +9,8 @@ use std::{
 #[cfg(any(target_os = "macos", windows))]
 pub use native::build;
 
+pub(crate) const MAC_ICON: &str = "mcbtodo-desktop.app/Contents/Resources/mcbtodo-desktop.icns";
+
 // Rosetta and Windows on Arm can start an x86_64 binary. Check the actual CPU
 // and executable type independently, both on the builder and when aggregating.
 pub fn check_machine(exe: &Path, os: &str, arch: &str) -> Result<()> {
@@ -63,7 +65,7 @@ pub fn check_machine(exe: &Path, os: &str, arch: &str) -> Result<()> {
 
 #[cfg(any(target_os = "macos", windows))]
 mod native {
-    use super::check_machine;
+    use super::{MAC_ICON, check_machine};
     use crate::{BuildInfo, build_info, output, run, sha256};
     use anyhow::{Context, Result, ensure};
     use std::{
@@ -125,6 +127,7 @@ mod native {
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>{NAME}</string>
+  <key>CFBundleIconFile</key><string>{NAME}.icns</string>
   <key>CFBundleIdentifier</key><string>io.github.mcb-smart-boy.mcbtodo-desktop</string>
   <key>CFBundleName</key><string>mcbtodo Desktop</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -299,8 +302,13 @@ mod native {
             EXE,
         ];
         if cfg!(target_os = "macos") {
+            fs::create_dir(bundle.join(APP).join("Contents/Resources"))?;
+            fs::copy(
+                root.join("distro/mcbtodo-desktop.icns"),
+                bundle.join(MAC_ICON),
+            )?;
             sign_app(&bundle, &info.version)?;
-            files.extend([PLIST, SIGNATURE]);
+            files.extend([PLIST, MAC_ICON, SIGNATURE]);
         }
 
         // Archive only named regular files, including the final macOS signature.

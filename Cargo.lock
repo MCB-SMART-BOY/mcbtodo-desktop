@@ -4192,6 +4192,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "embed-resource",
  "gpui-kit",
  "iana-time-zone",
  "image",

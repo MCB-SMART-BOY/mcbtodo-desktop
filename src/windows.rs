@@ -4,7 +4,17 @@ use gpui_kit::{
     App, AppContext as _, Context, Render, Window, WindowBounds, WindowOptions, open_window, px,
     size,
 };
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, LazyLock};
 use std::{cell::Cell, rc::Rc};
+
+#[cfg(target_os = "linux")]
+static WINDOW_ICON: LazyLock<Arc<image::RgbaImage>> = LazyLock::new(|| {
+    let icon =
+        image::load_from_memory_with_format(crate::components::APP_ICON, image::ImageFormat::Png)
+            .expect("embedded mcbtodo window icon");
+    Arc::new(icon.into_rgba8())
+});
 
 // GPUI may close the source window before a newly requested one is ready.
 // Keep this count on the event loop only. SDK service handles stay on Desk.
@@ -35,6 +45,11 @@ pub(crate) fn open<V: Render>(
         WindowOptions {
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(480.), px(380.))),
+            // Match distro/mcbtodo.desktop on Wayland and provide pixels for X11.
+            #[cfg(target_os = "linux")]
+            app_id: Some("mcbtodo".into()),
+            #[cfg(target_os = "linux")]
+            icon: Some(Arc::clone(&WINDOW_ICON)),
             ..Default::default()
         },
         cx,

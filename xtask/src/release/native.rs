@@ -1,6 +1,9 @@
 //! Recheck each foreign payload on the publishing host without executing it.
 use super::{ARCHES, BuildInfo, Hashes, NAME, Provenance, REPO, finish_tar, open_tar, verified};
-use crate::{portable::check_machine, sha256};
+use crate::{
+    portable::{MAC_ICON, check_machine},
+    sha256,
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
@@ -25,6 +28,7 @@ fn inspect(file: &Path, os: &str, cpu: &str, info: &BuildInfo) -> Result<String>
     if os == "macos" {
         members.extend([
             "mcbtodo-desktop.app/Contents/Info.plist",
+            MAC_ICON,
             "mcbtodo-desktop.app/Contents/_CodeSignature/CodeResources",
         ]);
     }

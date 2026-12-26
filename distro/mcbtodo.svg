@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#183849"/>
-  <path d="M17 20h20m-20 9h12m-12 9h6" stroke="#f5f5ef" stroke-width="4" stroke-linecap="round"/>
-  <path d="m29 40 7 7 14-20" fill="none" stroke="#75e2b4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<title>mcbtodo Desktop · App icon</title>
+<g transform="translate(8 8) scale(1.1667)">
+<rect x="0" y="0" width="96" height="96" rx="22" fill="#FFFFFF"/>
+<path fill="#4957BC" d="M0 24V22C0 9.8497 9.8497 0 22 0H26V9a4.5 4.5 0 0 0 9 0V0H61V9a4.5 4.5 0 0 0 9 0V0H74C83.04 0 90.8 5.45 94.2 13.25L84.4 24Z"/>
+<path fill="#4957BC" d="M0 57H18L42.05 81.05C44.27 83.27 47.89 83.18 50 80.86L96 30.25V74A22 22 0 0 1 74 96H22A22 22 0 0 1 0 74Z"/>
+<path fill="#93A8FF" d="M0 29H29V52H0Z"/>
+<path fill="#4957BC" d="M34 29L79.85 29L46.6334 65.549C46.2124 66.0123 45.4895 66.0295 45.0468 65.5868L34 54.54Z"/>
+</g>
 </svg>

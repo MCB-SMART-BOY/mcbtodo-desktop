@@ -8,26 +8,19 @@ use gpui_kit::{
 use mcbtodo_client::model::{Edit, planning::PlanRow};
 pub(crate) const HEADER_HEIGHT: f32 = 46.;
 
-/// The mark is the same path at every window width. Only the word may collapse.
+pub(crate) const APP_ICON: &[u8] = include_bytes!("../distro/mcbtodo.png");
+
+/// Keep the full-color launcher mark when the navigation collapses.
 pub(crate) fn brand(word: bool) -> Div {
-    use gpui_kit::{PathBuilder, canvas, point};
-    let mark = canvas(
-        |_, _, _| {},
-        |bounds, _, window, _| {
-            let pt = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-            let mut path = PathBuilder::stroke(px(3.));
-            path.move_to(pt(2., 7.));
-            path.line_to(pt(8., 13.));
-            path.line_to(pt(18., 3.));
-            path.move_to(pt(11., 19.));
-            path.line_to(pt(22., 19.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(colors().blue));
-            }
-        },
-    )
-    .size(px(24.));
-    let badge = row().gap_1p5().flex_none().child(mark);
+    use gpui_kit::{Image, ImageFormat, img};
+    use std::sync::{Arc, LazyLock};
+
+    static MARK: LazyLock<Arc<Image>> =
+        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())));
+    let badge = row()
+        .gap(px(6.))
+        .flex_none()
+        .child(img(Arc::clone(&MARK)).size(px(26.)).flex_none());
     if word {
         badge.child(
             div()
