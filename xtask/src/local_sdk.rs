@@ -84,6 +84,7 @@ impl Stage {
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| root.join("target/local-sdk"), |path| root.join(path));
         let (expected, client_id) = sdk::resolve_local(project.path(), &client)?;
+        crate::notices::check_dag(root, project.path())?;
         Ok(Self {
             project,
             target,

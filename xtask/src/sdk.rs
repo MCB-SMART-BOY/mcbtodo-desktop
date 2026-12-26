@@ -135,6 +135,7 @@ pub fn check_shared(root: &Path, sdk: Option<&Path>) -> Result<Expected> {
     };
     for name in ["shell", "gpui-test"] {
         let dir = root.join("android").join(name);
+        crate::notices::check_dag(root, &dir)?;
         for target in ["aarch64-linux-android", "x86_64-linux-android"] {
             let json = output(Command::new("cargo").current_dir(&dir).args([
                 "metadata",

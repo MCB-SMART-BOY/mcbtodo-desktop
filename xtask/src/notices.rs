@@ -41,10 +41,50 @@ struct Lockfile {
     package: Vec<Package>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Package {
     name: String,
     version: String,
+    source: Option<String>,
+    checksum: Option<String>,
+}
+
+// The SDK may switch between a checkout and crates.io. The DAG library is
+// published independently and must stay pinned across both host workspaces.
+fn dag_pin(root: &Path) -> Result<Package> {
+    let path = root.join("Cargo.lock");
+    let lock: Lockfile = toml::from_str(&fs::read_to_string(&path)?)
+        .with_context(|| format!("parsing {}", path.display()))?;
+    let mut entries = lock.package.into_iter().filter(|p| p.name == "meros-dag");
+    let pin = entries
+        .next()
+        .with_context(|| format!("missing meros-dag in {}", path.display()))?;
+    ensure!(
+        entries.next().is_none()
+            && pin.source.as_deref()
+                == Some("registry+https://github.com/rust-lang/crates.io-index")
+            && pin
+                .checksum
+                .as_ref()
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())),
+        "expected one checksummed crates.io meros-dag in {}",
+        path.display()
+    );
+    Ok(pin)
+}
+
+pub(super) fn check_dag(root: &Path, other: &Path) -> Result<()> {
+    let desktop = dag_pin(root)?;
+    let resolved = dag_pin(other)?;
+    ensure!(
+        desktop == resolved,
+        "meros-dag lock mismatch between {} ({}) and {} ({}), review the version, checksum and THIRD-PARTY-NOTICES.md",
+        root.display(),
+        desktop.version,
+        other.display(),
+        resolved.version
+    );
+    Ok(())
 }
 
 pub fn check(root: &Path) -> Result<()> {
@@ -78,6 +118,32 @@ fn validate(lock: &str, notices: &str, crates: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_hosts_cannot_change_the_dag_pin_during_resolution() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = tempfile::tempdir()?;
+        let lock = format!(
+            "{LOCK}source = 'registry+https://github.com/rust-lang/crates.io-index'\nchecksum = '{}'\n",
+            "a".repeat(64)
+        );
+        fs::write(root.path().join("Cargo.lock"), &lock)?;
+        let other = host.path().join("Cargo.lock");
+        fs::write(&other, &lock)?;
+        check_dag(root.path(), host.path())?;
+        for bad in [
+            lock.replace("0.1.1", "0.1.2"),
+            lock.replace(&"a".repeat(64), &"b".repeat(64)),
+            lock.replace("github.com", "example.org"),
+            lock.replace("meros-dag", "unrelated"),
+            format!("{lock}{lock}"),
+            LOCK.to_owned(),
+        ] {
+            fs::write(&other, bad)?;
+            assert!(check_dag(root.path(), host.path()).is_err());
+        }
+        Ok(())
+    }
 
     const LOCK: &str = "[[package]]\nname = 'meros-dag'\nversion = '0.1.1'\n";
     const LINK: &str = "[meros-dag 0.1.1](https://crates.io/crates/meros-dag/0.1.1)";
