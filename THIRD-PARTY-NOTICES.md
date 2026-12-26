@@ -73,7 +73,7 @@ DEALINGS IN THE SOFTWARE.
 ## WorkUnit graph
 
 The SDK depends on `mcbtodo-domain`, which uses
-[meros-dag 0.1.1](https://crates.io/crates/meros-dag/0.1.1)
+[meros-dag 0.1.2](https://crates.io/crates/meros-dag/0.1.2)
 under the Apache-2.0 option.
 
 ## Icon notices from gpui-kit-assets
