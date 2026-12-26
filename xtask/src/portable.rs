@@ -257,8 +257,9 @@ mod native {
                 .current_dir(root)
                 .args(["rev-parse", "HEAD"]),
         )?;
-        let binary = root
-            .join("target/release")
+        let binary = env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| root.join("target"), |dir| root.join(dir))
+            .join("release")
             .join(format!("{NAME}{EXE_SUFFIX}"));
         check_machine(&binary, OS, ARCH)?;
         let info = crate::sdk::check(root, &binary)?;

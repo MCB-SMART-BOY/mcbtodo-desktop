@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: MCB-SMART-BOY.mcbtodo
+PackageVersion: "@VERSION@"
+PackageLocale: en-US
+Publisher: MCB-SMART-BOY
+PackageName: mcbtodo
+License: Apache-2.0
+ShortDescription: Standalone mcbtodo CLI and SQLite workspace core.
+InstallerType: msi
+Scope: machine
+UpgradeBehavior: install
+Installers:
+  - Architecture: @CPU@
+    InstallerUrl: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v@VERSION@/@ASSET@
+    InstallerSha256: @SHA256@
+    AppsAndFeaturesEntries:
+      - DisplayName: mcbtodo
+        Publisher: MCB-SMART-BOY
+        UpgradeCode: '{57099B76-6021-4B44-A35F-36E993361943}'
+ManifestType: singleton
+ManifestVersion: 1.6.0

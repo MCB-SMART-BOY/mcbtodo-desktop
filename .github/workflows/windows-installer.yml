@@ -38,15 +38,21 @@ jobs:
       CORE_TAG: ${{ inputs.core_tag }}
       DESKTOP_RUN_ID: ${{ inputs.desktop_run_id }}
       DOTNET_ROLL_FORWARD: Major
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.arch }}-pc-windows-msvc
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the native stable toolchain
+        shell: pwsh
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - name: Build both installers from verified release archives
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./distro/windows/build.ps1 -Arch $env:ARCH -DesktopTag $env:DESKTOP_TAG -CoreTag $env:CORE_TAG -DesktopRunId "$env:DESKTOP_RUN_ID"
+        run: |
+          cargo xtask windows-build --arch $env:ARCH --desktop-tag $env:DESKTOP_TAG --core-tag $env:CORE_TAG "--desktop-run-id=$env:DESKTOP_RUN_ID"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.desktop_tag }}
@@ -54,16 +60,11 @@ jobs:
           persist-credentials: false
       - name: Exercise install, repair, feature selection, upgrade and uninstall
         shell: pwsh
-        env:
-          RUSTUP_TOOLCHAIN: stable-${{ matrix.arch }}-pc-windows-msvc
-          CARGO_INCREMENTAL: '0'
-        run: |
-          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
-          ./distro/windows/test.ps1 -Arch $env:ARCH
+        run: cargo xtask windows-test --arch $env:ARCH
       - name: Generate a local WinGet manifest for the standalone core
         shell: pwsh
         run: |
-          ./distro/windows/winget.ps1 -Dist target/msi/dist
+          cargo xtask winget target/msi/dist
           if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
             winget validate --manifest "target/msi/dist/mcbtodo-cli-windows-$env:ARCH.winget.yaml"
           }

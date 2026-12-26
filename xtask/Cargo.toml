@@ -1,28 +1,29 @@
 # Keep release tooling outside the Desktop SDK dependency graph.
 [workspace]
+resolver = "3"
 
 [package]
 name = "mcbtodo-desktop-xtask"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
 publish = false
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+# Select a pure Rust backend for zip on every installer host.
+flate2 = "1"
 hex = "0.4"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tempfile = "3"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-flate2 = "1"
 rustix = { version = "1", features = ["fs", "process"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", default-features = false }
 walkdir = "3"
 

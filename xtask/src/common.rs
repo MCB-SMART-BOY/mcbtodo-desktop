@@ -4,16 +4,13 @@ use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "linux")]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
     process::Command,
-};
-#[cfg(target_os = "linux")]
-use std::{
-    fs::{self, Permissions},
-    os::unix::fs::PermissionsExt,
 };
 
 #[cfg(target_os = "linux")]
@@ -111,7 +108,7 @@ pub fn check_versions(desktop: &str, sdk: &str) -> Result<()> {
 
 // This pin is only the reproducible CI input. It never enters the Desktop
 // manifest, package dependencies or the linked SDK.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoreFixture {
     pub version: String,
@@ -281,6 +278,30 @@ pub fn verify_elf(path: &Path, arch: &str) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+pub fn verified(dir: &Path, name: &str) -> Result<String> {
+    let file = dir.join(name);
+    let sum = dir.join(format!("{name}.sha256"));
+    ensure!(
+        file.symlink_metadata()?.is_file() && sum.symlink_metadata()?.is_file(),
+        "unexpected link for {name}"
+    );
+    let digest = sha256(&file)?;
+    ensure!(
+        fs::read_to_string(sum)?.trim_end() == format!("{digest}  {name}"),
+        "checksum mismatch for {name}"
+    );
+    Ok(digest)
+}
+
+pub fn save_digest(dir: &Path, name: &str) -> Result<String> {
+    let hash = sha256(&dir.join(name))?;
+    fs::write(
+        dir.join(format!("{name}.sha256")),
+        format!("{hash}  {name}\n"),
+    )?;
+    Ok(hash)
 }
 
 pub fn sha256(path: &Path) -> Result<String> {

@@ -35,6 +35,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 fn stage(root: &Path, stage: &Path, client: &Path) -> Result<()> {
     for name in [
         "build.rs",
+        "rust-toolchain.toml",
         "README.md",
         "THIRD-PARTY-NOTICES.md",
         "src",
@@ -168,6 +169,10 @@ mod tests {
         let manifest = fs::read(root.join("Cargo.toml"))?;
         let lock = fs::read(root.join("Cargo.lock"))?;
         stage(root, temp.path(), &client)?;
+        assert_eq!(
+            fs::read(temp.path().join("rust-toolchain.toml"))?,
+            fs::read(root.join("rust-toolchain.toml"))?
+        );
         let contents = fs::read_to_string(temp.path().join("Cargo.toml"))?;
         let data: Value = toml::from_str(&contents)?;
         let patches = &data["patch"]["crates-io"];

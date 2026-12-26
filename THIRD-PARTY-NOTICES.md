@@ -22,6 +22,15 @@ The Linux build includes a modified [gpui_renderer_wgpu 0.3.0](https://crates.io
 under [Apache-2.0](vendor/gpui_renderer_wgpu/LICENSE-APACHE). It adds a two-pass
 blur behind modal controls in the desktop window.
 
+## Android workbench
+
+The Android host adapts gpui-mobile at commit
+`a6d4262a4d2b5cb75faf609b9e325e4df08f78c4` under its
+[Apache-2.0 option](android/gpui-mobile/LICENSE-APACHE). The
+[Android notices](android/android/NOTICE.txt) describe the Activity changes
+and the original Noto Color Emoji 2.042 font distributed under the
+[SIL Open Font License 1.1](android/android/NotoColorEmoji-OFL.txt).
+
 ## Local model discovery
 
 The client uses the Apache-2.0 option for

@@ -1,7 +1,9 @@
 #[cfg(target_os = "linux")]
 mod aur;
 mod common;
+mod core_fixture;
 mod local_sdk;
+mod msi_test;
 mod notices;
 #[cfg(target_os = "linux")]
 mod package;
@@ -15,6 +17,8 @@ mod sources;
 mod system;
 #[cfg(target_os = "linux")]
 mod upgrade;
+mod windows;
+mod winget;
 pub(crate) use common::*;
 
 use anyhow::Result;
@@ -33,6 +37,41 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Run an Android host task in the isolated Android tool workspace.
+    #[cfg(target_os = "linux")]
+    #[command(disable_help_flag = true)]
+    Android {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Verify all six core archives against a trusted commit and print the CI fixture JSON.
+    CoreFixture {
+        dist: PathBuf,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        binary: PathBuf,
+    },
+    /// Create Windows MSI packages from verified Desktop and core release assets.
+    WindowsBuild {
+        #[arg(long, value_parser = ["x86_64", "aarch64"])]
+        arch: String,
+        #[arg(long)]
+        desktop_tag: String,
+        #[arg(long)]
+        core_tag: String,
+        #[arg(long)]
+        desktop_run_id: Option<String>,
+    },
+    /// Exercise MSI install, repair, SDK use and removal on a clean hosted Windows CI runner.
+    WindowsTest {
+        #[arg(long, value_parser = ["x86_64", "aarch64"])]
+        arch: String,
+    },
+    /// Generate local WinGet manifests from verified standalone core installers.
+    Winget { dist: PathBuf },
     /// Build Desktop with a local core checkout and optionally test the Vault source windows.
     #[cfg(target_os = "linux")]
     Sources {
@@ -140,11 +179,44 @@ fn main() -> Result<()> {
             | Task::CheckSharedDesktop { .. }
             | Task::LocalSdk { .. }
             | Task::Sources { .. }
+            | Task::Android { .. }
     ) {
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     }
     let root = root();
     match cli.task {
+        #[cfg(target_os = "linux")]
+        Task::Android { args } => {
+            let dir = root.join("android");
+            // Without the local alias, Cargo would resolve this checkout's xtask.
+            anyhow::ensure!(
+                dir.join(".cargo/config.toml").is_file(),
+                "missing Android tool configuration"
+            );
+            run(std::process::Command::new("cargo")
+                .current_dir(dir)
+                .arg("xtask")
+                .args(args))
+        }
+        Task::CoreFixture {
+            dist,
+            version,
+            commit,
+            binary,
+        } => {
+            let info = build_info(&binary)?;
+            let pin = core_fixture::generate(&dist, &version, &commit, &info)?;
+            println!("{}", serde_json::to_string_pretty(&pin)?);
+            Ok(())
+        }
+        Task::WindowsBuild {
+            arch,
+            desktop_tag,
+            core_tag,
+            desktop_run_id,
+        } => windows::build(&arch, &desktop_tag, &core_tag, desktop_run_id.as_deref()),
+        Task::WindowsTest { arch } => msi_test::verify(&arch),
+        Task::Winget { dist } => winget::emit(&dist),
         #[cfg(target_os = "linux")]
         Task::Sources { core, test } => sources::paired(&root, &core, test),
         Task::LocalSdk {

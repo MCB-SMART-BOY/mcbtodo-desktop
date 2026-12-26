@@ -1,6 +1,6 @@
 # 桌面测试与发行
 
-从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试默认使用 [CI 固定样本](../tests/core-release.json)，可用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
+应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试默认使用 [CI 固定样本](../tests/core-release.json)，可用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
 ## 本地 SDK 联调
 
@@ -28,7 +28,24 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 核对 Android 共用的工作台
 
+从仓库根目录用 `cargo xtask android --help` 查看 Android 工程命令。例如 `cargo xtask android build --check` 检查工具和源码。该入口在 `android/` 工作区运行对应的 `cargo xtask`，命令中的相对路径以该目录为基准。
+
 在 Linux 上运行 `cargo xtask check-shared-desktop`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发期可用 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，这还要求两份 Android 依赖图使用指定的本地 SDK。此命令只检查依赖关系。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
+
+### 更新 CI 核心样本
+
+收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，从已核对的核心发行标签取得完整提交号。先用注册表 SDK 构建桌面，再运行以下命令。工具只读取本机归档并输出 JSON。请在成功后核对差异，保留 `tests/previous-core.json` 用于旧库升级。
+
+```sh
+cargo xtask core-fixture "$CORE_DIST" --version 0.11.0 --commit "$CORE_COMMIT" --binary target/debug/mcbtodo-desktop > target/core-release.json &&
+  cp target/core-release.json tests/core-release.json
+```
+
+### Windows 安装包
+
+在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.12.0 --core-tag v0.11.0`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
+
+[安装器工作流](../.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
 
 ## 脚本审计与命令对照
 

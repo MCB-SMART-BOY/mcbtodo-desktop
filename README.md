@@ -172,11 +172,11 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 Android 0.12.0 与桌面端共用 GPUI 工作台。包名为 `io.github.mcbsmartboy.mcbtodo`，支持 ARM64 和 x86_64。首次启动先核对旧库和未决请求。跨包迁移时，在新建工作区前导入原应用导出的数据。请保留原应用和备份，按[Android 构建与迁移说明](android/BUILD.md)核对签名和升级方式。
 
-手机在同一个系统窗口内切换独立视图，使用应用私有工作区。当前不支持 Linux 外部程序执行、任意外部工作区和多系统窗口。开发时用 `cargo xtask check-shared-desktop` 核对工作台源码、默认功能和 SDK 依赖。
+手机在同一个系统窗口内切换独立视图，使用应用私有工作区。当前不支持 Linux 外部程序执行、任意外部工作区和多系统窗口。开发时用 `cargo xtask check-shared-desktop` 核对工作台源码、默认功能和 SDK 依赖，用 `cargo xtask android --help` 查看 Android 构建与验收命令。
 
 ## 独立构建与启动
 
-桌面使用 Rust 和 GPUI。使用 Rust 1.100 或更新的稳定版及系统编译工具链。Linux 开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。正式构建使用 crates.io 的精确版本 SDK，在桌面仓库根目录运行以下命令。
+桌面使用 Rust 和 GPUI。使用最新的 Rust stable 和系统编译工具链。先运行 `rustup update stable` 更新本机工具链。Linux 开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。正式构建使用 crates.io 的精确版本 SDK，在桌面仓库根目录运行以下命令。
 
 ```sh
 cargo build --locked

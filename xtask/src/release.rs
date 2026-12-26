@@ -1,7 +1,8 @@
 //! One release contract for native builds, Arch recipes and the tag workflow.
 use crate::system::{BIN, NAME, REQUIRES};
 use crate::{
-    BuildInfo, FILES, deb_arch, new_output, package, run, sdk, sha256, system, verify_elf,
+    BuildInfo, FILES, deb_arch, new_output, package, run, save_digest, sdk, sha256, system,
+    verified, verify_elf,
 };
 use anyhow::{Context, Result, ensure};
 use flate2::read::MultiGzDecoder;
@@ -53,30 +54,6 @@ fn assets(version: &str, cpu: &str) -> Result<[String; 4]> {
         format!("{NAME}_{version}-1_{deb}.deb"),
         format!("{NAME}-{version}-1.{cpu}.rpm"),
     ])
-}
-
-fn verified(dir: &Path, name: &str) -> Result<String> {
-    let file = dir.join(name);
-    let sum = dir.join(format!("{name}.sha256"));
-    ensure!(
-        file.symlink_metadata()?.is_file() && sum.symlink_metadata()?.is_file(),
-        "unexpected link for {name}"
-    );
-    let digest = sha256(&file)?;
-    ensure!(
-        fs::read_to_string(sum)?.trim_end() == format!("{digest}  {name}"),
-        "checksum mismatch for {name}"
-    );
-    Ok(digest)
-}
-
-fn save_digest(dir: &Path, name: &str) -> Result<String> {
-    let hash = sha256(&dir.join(name))?;
-    fs::write(
-        dir.join(format!("{name}.sha256")),
-        format!("{hash}  {name}\n"),
-    )?;
-    Ok(hash)
 }
 
 pub fn write_record(
