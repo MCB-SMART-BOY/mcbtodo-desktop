@@ -77,17 +77,17 @@ impl Workbench {
                 }
                 cx.notify();
             })));
-        if !self.sending {
+        if !self.sending || self.live.is_some() {
             bar = bar.child(
                 control("center-refresh")
                     .px_1()
-                    .child(if self.offline.is_some() {
+                    .child(if self.offline.is_some() && self.live.is_none() {
                         "重连"
                     } else {
                         "刷新"
                     })
                     .on_click(cx.listener(|app, _, w, cx| {
-                        if app.sending {
+                        if app.sending && app.live.is_none() {
                             return;
                         }
                         #[cfg(target_os = "linux")]
@@ -95,7 +95,7 @@ impl Workbench {
                             p.history = History::default();
                             app.background.recovery = None;
                         }
-                        if app.offline.is_some() {
+                        if app.offline.is_some() && app.live.is_none() {
                             app.reconnect(w, cx);
                         } else {
                             app.request(None, w, cx);
@@ -260,7 +260,9 @@ impl Workbench {
         p: &'a Center,
         cx: &App,
     ) -> Result<Vec<Entry<'a>>, &'static str> {
-        if p.source == SourceView::Agents && (self.offline.is_some() || self.sending) {
+        if p.source == SourceView::Agents
+            && (self.offline.is_some() || self.sending && self.live.is_none())
+        {
             return Err("此时不能核对独立历史，请稍后刷新。");
         }
         let mut entries = self.center_entries(p.rows(&self.shown)?, p.source);
@@ -477,7 +479,10 @@ impl Workbench {
         if entries.is_empty() {
             rows = rows.child(
                 caption(
-                    if self.offline.is_some() || self.sending || self.shown.write_needs_refresh() {
+                    if self.offline.is_some()
+                        || (self.sending && self.live.is_none())
+                        || self.shown.write_needs_refresh()
+                    {
                         "上次观察没有符合条件的执行。"
                     } else if !p.query.read(cx).value().trim().is_empty() {
                         "此列表没有匹配的工作，请换个关键词。"

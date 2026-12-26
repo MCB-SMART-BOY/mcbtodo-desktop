@@ -69,6 +69,41 @@ pub(super) fn inspector_panel(label: &'static str, width: f32, cx: &mut Context<
         )
 }
 impl Workbench {
+    pub(super) fn edit_segment(
+        &mut self,
+        previous: Option<TimeBlock>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.enabled(Task::Schedule)
+            || !self.shown.can_write_work()
+            || self.shown.drafting()
+            || self.shown.confirm
+            || self.nav.multi
+            || self.selected().is_none_or(|r| r.item.inbox)
+        {
+            return;
+        }
+        self.nav.hide_details = false;
+        self.nav.compact_details = self.needs_detail_sheet(w);
+        let value = if let Some(old) = previous {
+            FormValue::schedule(&self.shown, Some(old))
+        } else {
+            self.default_time(self.shown.view.date, 1)
+        };
+        self.edit(
+            if previous.is_some() {
+                "调整此时段"
+            } else {
+                "添加时段"
+            },
+            FormKind::Segment(previous),
+            &value,
+            w,
+            cx,
+        );
+    }
+
     fn status_field(&self, r: &Row, cx: &mut Context<Self>) -> Div {
         use gpui_kit::component::{
             Sizable as _,
@@ -288,8 +323,33 @@ impl Workbench {
                 }
             }
             editor = editor.child(self.edit_form(form, width, cx));
+            if let FormKind::Segment(Some(previous)) = form.kind
+                && let Some(id) = form.context.focus
+            {
+                let seen = form.context.seen.clone();
+                editor = editor.child(
+                    control("remove-segment")
+                        .text_color(rgb(colors().red))
+                        .child("移除此时段")
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if app.sending {
+                                return;
+                            }
+                            app.submit(
+                                Source::Segment(segments::Edit {
+                                    seen: seen.clone(),
+                                    item: id,
+                                    from: Some(previous),
+                                    to: None,
+                                }),
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+            }
             let remove = self.selected().and_then(|r| match form.kind {
-                FormKind::Schedule if r.item.block.is_some() => {
+                FormKind::Schedule if r.item.block.is_some() && r.item.extra_blocks.is_empty() => {
                     Some(("取消排期", DeskAction::Unschedule))
                 }
                 FormKind::Due if r.item.due.is_some() => {
@@ -498,7 +558,12 @@ impl Workbench {
                             property(name, value.unwrap_or_else(|| empty.into()), color).flex_1(),
                         )
                         .child(icon(Icon::Right, colors().muted))
-                        .on_click(cx.listener(move |app, _, w, cx| app.perform(task, w, cx))),
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if task == Task::Schedule {
+                                app.panels.segment_focus = None;
+                            }
+                            app.perform(task, w, cx)
+                        })),
                 );
             } else {
                 properties = properties.child(property(
@@ -507,6 +572,51 @@ impl Workbench {
                     colors().muted,
                 ));
             }
+        }
+        if !item.extra_blocks.is_empty() {
+            for (i, block) in item.extra_blocks.iter().copied().enumerate() {
+                let date = block.start.with_timezone(&self.shown.zone);
+                let label = format!("{}   {}", date.format("%F"), time_label(&self.shown, block));
+                let field = property("时段", label, colors().text);
+                if writable && self.shown.can_write_work() {
+                    let seen = Observation::capture(&self.shown);
+                    properties = properties.child(
+                        row()
+                            .id(("edit-segment", i))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(colors().hover)))
+                            .child(field.flex_1())
+                            .child(icon(Icon::Right, colors().muted))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if app.shown.focus == Some(followed)
+                                    && Observation::capture(&app.shown) == seen
+                                {
+                                    app.edit_segment(Some(block), w, cx);
+                                }
+                            })),
+                    );
+                } else {
+                    properties = properties.child(field);
+                }
+            }
+        }
+        if writable
+            && !item.inbox
+            && item.block.is_some()
+            && self.shown.can_write_work()
+            && !self.shown.drafting()
+        {
+            properties = properties.child(
+                control("add-segment")
+                    .text_color(rgb(colors().accent))
+                    .child("＋ 添加时段   Shift T")
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.shown.focus == Some(followed) {
+                            app.edit_segment(None, w, cx);
+                        }
+                    })),
+            );
         }
         content = content
             .child(properties)

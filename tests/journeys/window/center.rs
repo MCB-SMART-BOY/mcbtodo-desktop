@@ -610,11 +610,31 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
             "manual second draft was sent"
         );
         // Closing with the second draft must prompt. Continue editing, then
-        // explicitly remove this test-only draft before closing the window.
+        // explicitly remove this test-only draft before publishing an excerpt.
         win.key("ctrl+q")?;
         win.title("会话 · 未保存输入")?;
         win.key("Escape")?;
         win.xdo(&["key", "--delay", "40", "ctrl+a", "BackSpace"])?;
+        ensure!(recorded[0]["agent_delivery"] == "receipt_only");
+        win.click("845", "626")?;
+        win.paste("已逐项核对交接清单")?;
+        ensure!(runs()? == recorded, "typing a draft published it");
+        win.click("1285", "590")?;
+        poll("one checked summary on the original run", || {
+            let current = runs()?;
+            let shared = &current[0];
+            Ok(list(&current)?.len() == 1
+                && shared["id"] == recorded[0]["id"]
+                && shared["ended"] == recorded[0]["ended"]
+                && shared["agent_delivery"] == "shared"
+                && shared["status"] == "pending_review"
+                && shared["result"] == "已逐项核对交接清单")
+        })?;
+        ensure!(serde_json::from_slice::<Value>(&fs::read(&inputs)?)? == payload);
+        ensure!(
+            connect::chat(ws)? == chat,
+            "delivery changed private messages"
+        );
         win.quit_with("ctrl+q")
     })
 }
@@ -792,6 +812,124 @@ fn recovery_requires_fresh_confirmation_when_device_evidence_changes() -> Result
                 && !saved.try_exists()?)
         })?;
         win.title("工作台")?;
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb; no model or account"]
+fn timed_question_stops_a_confirmed_run_if_launch_cannot_send() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "未发送演练"])?;
+        let _daemon = ws.start()?;
+        let id = ws.cli(&["add", "核对启动", "--ids"])?;
+        let id = id.trim();
+        let dir = delayed_reply_fixture(ws)?;
+        // Permission checks pass, but a missing interpreter prevents spawn.
+        fs::write(dir.join("fixture"), b"#!/missing/interpreter\nexit 1\n")?;
+        let mut desk = Desk::open(
+            &ws.paths,
+            ws.paths.vault_root(),
+            chrono_tz::UTC,
+            Some(DATE.parse()?),
+        )?;
+        desk.assign_work(
+            id.parse()?,
+            Assignment {
+                executor: Some(Performer::Agent("fixture".into())),
+                ..Default::default()
+            },
+        )?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.viewport("1360", "860")?;
+        win.paste("/agent fixture")?;
+        win.key("Return")?;
+        win.title("会话")?;
+        win.paste("/ask --focus 私人问题")?;
+        win.click("320", "591")?;
+        win.click("390", "591")?;
+        poll("definitely unsent run stopped without disclosure", || {
+            let runs = ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take();
+            Ok(list(&runs)?.len() == 1
+                && runs[0]["status"] == "stopped"
+                && !runs[0].to_string().contains("私人问题"))
+        })?;
+        ensure!(!dir.join("inputs").exists());
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb; uses only a local reply fixture"]
+fn long_question_updates_the_task_center_before_the_reply_arrives() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "只读刷新演练"])?;
+        let _daemon = ws.start()?;
+        let id = ws.cli(&["add", "其他窗口登记的执行", "--ids"])?;
+        let item = id.trim().parse()?;
+        let mut desk = Desk::open(
+            &ws.paths,
+            ws.paths.vault_root(),
+            chrono_tz::UTC,
+            Some(DATE.parse()?),
+        )?;
+        desk.assign_work(
+            item,
+            Assignment {
+                executor: Some(Performer::Me),
+                ..Default::default()
+            },
+        )?;
+        let dir = delayed_reply_fixture(ws)?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.viewport("1360", "860")?;
+        win.paste("/agent fixture")?;
+        win.key("Return")?;
+        win.title("会话")?;
+        win.paste("/ask 继续生成")?;
+        win.key("Return")?;
+        poll("delayed question", || Ok(dir.join("inputs").exists()))?;
+        win.click("68", "774")?;
+        let before = win.frame()?;
+        let run = Id::new_v4();
+        desk.update_runs(vec![RunUpdate::Start {
+            item,
+            run,
+            executor: Performer::Me,
+            at: Utc::now(),
+        }])?;
+        desk.update_runs(vec![RunUpdate::Finish {
+            item,
+            run,
+            success: true,
+            at: Utc::now(),
+            result: "另一窗口已交付".into(),
+        }])?;
+        poll(
+            "center repainted from the peer's run while still generating",
+            || {
+                let current = win.frame()?;
+                // A changed row in the overlay, excluding chat input and sidebar.
+                Ok((22..34)
+                    .flat_map(|y| (41..234).map(move |x| y * 240 + x))
+                    .filter(|&n| before[n].abs_diff(current[n]) > 5)
+                    .count()
+                    > 80)
+            },
+        )?;
+        win.title("会话 · 处理中")?;
+        win.key("Escape")?;
+        fs::write(dir.join("release"), b"")?;
+        win.title("会话")?;
+        let chat = connect::chat(ws)?;
+        ensure!(
+            list(&chat["messages"])?
+                .iter()
+                .any(|m| m["text"] == "fixture · 合成回复")
+        );
+        ensure!(fs::read_to_string(dir.join("inputs"))?.lines().count() == 1);
         win.quit_with("ctrl+q")
     })
 }

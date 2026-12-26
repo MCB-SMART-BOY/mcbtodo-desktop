@@ -1082,6 +1082,49 @@ impl Workbench {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.review_scroll);
+        if let Some(basis) = &p.basis {
+            let omitted = basis.omitted_count();
+            let included = basis.notes.iter().filter(|n| n.included).count();
+            let mut material = column().flex_none().px_4().py_2().gap_1().child(
+                caption(format!(
+                    "起草依据 · 范围说明 {included} 份正文 · 省略 {omitted} 份"
+                ))
+                .text_color(rgb(if omitted == 0 {
+                    colors().muted
+                } else {
+                    colors().amber
+                })),
+            );
+            for note in &basis.notes {
+                material = material.child(
+                    caption(format!(
+                        "#{} · 修订 {} · {}",
+                        &note.resource.to_string()[..8],
+                        &note.revision.to_string()[..8],
+                        if note.included {
+                            "已读"
+                        } else {
+                            "正文超限，未读"
+                        }
+                    ))
+                    .text_size(px(11.))
+                    .whitespace_normal(),
+                );
+            }
+            if basis.omitted > 0 {
+                material = material.child(
+                    caption(format!("另有 {} 份未列入本次阅读", basis.omitted))
+                        .text_color(rgb(colors().amber)),
+                );
+            }
+            if p.status == PlanStatus::Draft && !p.issues.is_empty() && !desk.confirm {
+                material = material.child(
+                    caption("资料变化后，请在会话中用 /notes 重读，再用 /new 重新起草。")
+                        .whitespace_normal(),
+                );
+            }
+            rows = rows.child(material);
+        }
         let heading = self.plan_head(p, split, cx);
         if height >= 470. {
             panel = panel.child(heading);
@@ -1167,6 +1210,7 @@ mod tests {
             selected,
         };
         let mut plan = DayPlan {
+            basis: None,
             id: Id::from_u128(1),
             source: "CLI".into(),
             status: PlanStatus::Draft,

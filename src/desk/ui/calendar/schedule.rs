@@ -12,8 +12,8 @@ pub(super) fn axis(_width: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum EventKind {
-    Week,
-    Month,
+    Week(TimeBlock),
+    Month(TimeBlock),
     Due,
     Pending,
 }
@@ -25,6 +25,7 @@ pub(super) struct DragBlock {
     mode: Mode,
     id: Id,
     title: String,
+    previous: Option<TimeBlock>,
     // Only a block drawn on a specific day has a grab position. A list
     // entry or an unscheduled chip still places its start under the cursor.
     day: Option<NaiveDate>,
@@ -227,12 +228,7 @@ impl Render for Preview {
             } else if let Some(slot) = app.slot_at(pointer) {
                 self.scroll_edge(&app.week_scroll, app.hour_height(), w);
                 let desk = &app.shown;
-                let previous = desk
-                    .view
-                    .rows
-                    .iter()
-                    .find(|r| r.item.id == self.source.id)
-                    .and_then(|r| r.item.block);
+                let previous = self.source.previous;
                 if let Some(at) = app.drop_start(
                     &self.source,
                     slot.date,
@@ -336,9 +332,9 @@ impl Workbench {
     ) {
         if selected
             && let Some(r) = self.placement_selection()
-            && let Some(block) = selected_block(local, r.item.block)
+            && let Some(block) = selected_block(local, self.selected_segment(r))
         {
-            self.offer_placement(r.item.id, block, r.item.block.is_some(), false, w, cx);
+            self.offer_placement(r.item.id, block, self.selected_segment(r), false, w, cx);
         } else if self.can_add_slot()
             && !selected
             && let Some(at) = selected_block(local, None)
@@ -439,7 +435,12 @@ impl Workbench {
             cx.notify();
             return;
         };
-        let previous = r.item.block;
+        let previous = dragged.previous;
+        if previous.is_some_and(|b| !r.item.blocks().any(|current| current == b)) {
+            self.error = Some("原时段已变化，请重新选择。".into());
+            cx.notify();
+            return;
+        }
         let Some(at) = self.drop_start(dragged, date, minute, previous) else {
             self.error = Some("没有找到原来的时间位置，请重新拖动。".into());
             cx.notify();
@@ -454,7 +455,7 @@ impl Workbench {
             self.nav.compact_details = self.needs_detail_sheet(window);
             self.edit(
                 "指定新时段",
-                FormKind::Schedule,
+                FormKind::Segment(previous),
                 &FormValue::Time(at.format("%F %T").to_string(), String::new()),
                 window,
                 cx,
@@ -463,35 +464,60 @@ impl Workbench {
             cx.notify();
             return;
         };
-        self.offer_placement(id, block, previous.is_some(), true, window, cx);
+        self.offer_placement(id, block, previous, true, window, cx);
     }
 
     fn offer_placement(
         &mut self,
         id: Id,
         block: TimeBlock,
-        moving: bool,
+        previous: Option<TimeBlock>,
         dragged: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let multi = self
+            .shown
+            .view
+            .rows
+            .iter()
+            .any(|r| r.item.id == id && !r.item.extra_blocks.is_empty());
         if self.placement_hint(id, block).needs_editor(dragged) {
             self.select(id, cx);
             self.nav.hide_details = false;
             self.nav.compact_details = self.needs_detail_sheet(window);
             self.edit(
-                if moving {
+                if previous.is_some() {
                     "移动时段"
                 } else {
                     "安排时间"
                 },
-                FormKind::Schedule,
+                if multi {
+                    FormKind::Segment(previous)
+                } else {
+                    FormKind::Schedule
+                },
                 &FormValue::schedule(&self.shown, Some(block)),
                 window,
                 cx,
             );
         } else {
-            self.place_event(id, block, window, cx);
+            if multi {
+                self.nav.calendar_details = CalendarDetails::Work;
+                self.select(id, cx);
+                self.submit(
+                    Source::Segment(segments::Edit {
+                        item: id,
+                        seen: Observation::capture(&self.shown),
+                        from: previous,
+                        to: Some(block),
+                    }),
+                    window,
+                    cx,
+                );
+            } else {
+                self.place_event(id, block, window, cx);
+            }
         }
     }
 
@@ -499,6 +525,7 @@ impl Workbench {
         &self,
         card: Stateful<Div>,
         row: &Row,
+        previous: Option<TimeBlock>,
         day: Option<NaiveDate>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -511,6 +538,7 @@ impl Workbench {
             mode: self.nav.mode,
             id: row.item.id,
             title: row.item.title.clone(),
+            previous,
             day,
         };
         let id = source.id;
@@ -549,24 +577,35 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let key = match kind {
-            EventKind::Week => "week-event",
-            EventKind::Month => "month-event",
+            EventKind::Week(_) => "week-event",
+            EventKind::Month(_) => "month-event",
             EventKind::Due => "deadline",
             EventKind::Pending => "pending",
         };
         let id = row.item.id;
         let card = column()
-            .id(format!("{key}-{date}-{id}"))
+            .id(match kind {
+                EventKind::Week(b) | EventKind::Month(b) => {
+                    format!("{key}-{date}-{id}-{}", b.start)
+                }
+                _ => format!("{key}-{date}-{id}"),
+            })
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
-                app.open_appointment(id, date, w, cx);
+                let source = match kind {
+                    EventKind::Week(b) | EventKind::Month(b) => Some(b),
+                    _ => None,
+                };
+                app.open_appointment(id, date, source, w, cx);
             }));
         match kind {
             EventKind::Due => card,
-            EventKind::Pending => self.draggable(card, row, None, cx),
-            EventKind::Week | EventKind::Month => self.draggable(card, row, Some(date), cx),
+            EventKind::Pending => self.draggable(card, row, None, None, cx),
+            EventKind::Week(b) | EventKind::Month(b) => {
+                self.draggable(card, row, Some(b), Some(date), cx)
+            }
         }
     }
 

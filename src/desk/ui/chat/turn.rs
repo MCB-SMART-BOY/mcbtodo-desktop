@@ -4,7 +4,14 @@ use super::*;
 
 impl TurnReceipt {
     pub(in crate::desk) fn needs_check(&self) -> bool {
-        self.only_here || self.plan_unknown
+        let uncertain = self.state.invoked && !self.state.received;
+        #[cfg(feature = "team")]
+        let uncertain =
+            uncertain
+                || self.state.timing.as_ref().is_some_and(|t| {
+                    !matches!(t.stage, team::Stage::Review | team::Stage::NotSent)
+                });
+        self.only_here || self.plan_unknown || uncertain
     }
 
     pub(in crate::desk) fn copy_for(prompt: &str, messages: &[Message]) -> Option<String> {
@@ -30,9 +37,9 @@ impl TurnReceipt {
         ) {
             (_, true, true) => "已请求停止，仍收到程序返回",
             (_, true, false) => "已收到程序返回",
-            (false, _, _) => "本窗口未发起提问",
+            (false, _, _) => "未发送提问",
             (true, false, true) => "已请求停止 · 程序终态待核对",
-            _ => "程序派发或返回未确认",
+            _ => "已发送部分或全部提问 · 返回未知，请勿重发",
         }
     }
 }
@@ -49,8 +56,26 @@ impl Workbench {
             status.push("本机留存未确认，请先复制可见内容");
         }
         #[cfg(feature = "team")]
+        let observed = receipt.state.timing.as_ref().and_then(|timing| {
+            self.shown
+                .view
+                .rows
+                .iter()
+                .find(|r| r.item.id == timing.item && r.item.home == timing.scope)?
+                .item
+                .execution
+                .runs
+                .iter()
+                .find(|r| r.id == timing.run && r.started_by == self.shown.user_id())
+        });
+        #[cfg(feature = "team")]
         if let Some(timing) = &receipt.state.timing {
-            status.push(timing.label());
+            use mcbtodo_client::desk::AgentDelivery;
+            status.push(match observed.and_then(|r| r.agent_delivery) {
+                Some(AgentDelivery::Shared) => "已共享核对后的摘要 · 对话未附上",
+                Some(AgentDelivery::ReceiptOnly) => "仅共享收件与起止时间 · 未共享成果",
+                None => timing.label(),
+            });
         }
         let mut card = row()
             .flex_none()
@@ -75,11 +100,64 @@ impl Workbench {
             && !self.sending
         {
             let (scope, item, run) = (timing.scope, timing.item, timing.run);
-            let known = self.shown.view.rows.iter().any(|r| {
-                r.item.id == item
-                    && r.item.home == scope
-                    && r.item.execution.runs.iter().any(|r| r.id == run)
-            });
+            let known = observed.is_some();
+            if self.shown.scope == scope
+                && self.can_write()
+                && self.shown.can_write_work()
+                && self.offline.is_none()
+                && !self.read_denied
+                && !self.shown.confirm
+                && !self.team_panel.editing()
+                && let Some(update) =
+                    observed.and_then(|r| timing.repair_receipt(r, self.shown.user_id()))
+            {
+                let seen = Observation::capture(&self.shown);
+                card = card.child(
+                    control("timed-receive")
+                        .child("仅补记收件")
+                        .text_color(rgb(colors().accent))
+                        .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
+                            if ev.click_count() == 1
+                                && app.can_write()
+                                && app.shown.can_write_work()
+                                && app.offline.is_none()
+                                && !app.read_denied
+                                && !app.shown.confirm
+                                && !app.team_panel.editing()
+                                && app.last_turn.as_ref().is_some_and(|last| last.id == key)
+                                && Observation::capture(&app.shown) == seen
+                            {
+                                app.submit(Source::Runs(vec![update.clone()]), w, cx);
+                            }
+                        })),
+                );
+            }
+            if self.shown.scope == scope
+                && self.can_write()
+                && self.shown.can_write_work()
+                && self.offline.is_none()
+                && !self.read_denied
+                && !self.shown.confirm
+                && observed.is_some_and(|r| r.can_deliver(self.shown.user_id()))
+            {
+                let seen = Observation::capture(&self.shown);
+                card = card.child(
+                    control("timed-deliver")
+                        .child("核对并交付")
+                        .text_color(rgb(colors().accent))
+                        .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
+                            if ev.click_count() == 1
+                                && !app.sending
+                                && !app.read_denied
+                                && app.last_turn.as_ref().is_some_and(|last| last.id == key)
+                                && Observation::capture(&app.shown) == seen
+                            {
+                                app.open_run(scope, item, run, w, cx);
+                                app.open_delivery(item, run, w, cx);
+                            }
+                        })),
+                );
+            }
             card = card.child(
                 control("timed-result")
                     .child(if known {
@@ -213,7 +291,7 @@ impl Workbench {
             .map(|p| p.protocol.as_str());
         #[cfg(not(all(feature = "team", target_os = "linux")))]
         let protocol: Option<&str> = None;
-        let text_only = matches!(protocol, Some("pi" | "text"));
+        let text_only = !desk.accepts_focus_edits();
         let protocol_status = match protocol {
             Some("pi") => "已发现 Pi · 本轮仅文字",
             Some("text") => "已发现文字程序 · 本轮仅文字",
@@ -274,7 +352,7 @@ impl Workbench {
         let draft = if !attached || text_only || !access.draft {
             "本轮不提供附件转共享草案。"
         } else {
-            "程序支持时，返回的修改建议可写入共享草案。"
+            "仅能为所附工作建议标题、截止日和时段等修改，最多 3 项。建议进入当前范围的计划，具备该计划查看权限的成员可读。"
         };
         card.child(caption(history).line_height(px(20.)))
             .child(rule())
@@ -290,9 +368,12 @@ impl Workbench {
             .child(section("记录去向"))
             .child(caption(draft).line_height(px(20.)))
             .child(
-                caption("会话在本机留存，可能只含差异摘要。计时会另写共享运行、状态和简短说明。")
+                caption("会话留在本机，可能只含差异摘要。计时会把起止与收件写给工作读者。成果摘要由发起人单独核对、提交。")
                     .line_height(px(20.)),
             )
+            .child(rule())
+            .child(section("其他入口"))
+            .child(caption("后台仅接收文字，结果写入共享工作，工作读者可见。独立 MCP 按其授权可起草最多 24 行计划，包括新工作和依赖。").line_height(px(20.)))
     }
 }
 
@@ -398,9 +479,9 @@ mod timing {
                 )
                 .child(
                     caption(if active {
-                        "先写共享开始，再尝试提问。档案占用或程序未响应时，可能需要人工核对结束。"
+                        "核验通过后写共享开始。能读此工作的人可看计时与收件。成果由你核对后另行共享。"
                     } else {
-                        "计时会写入共享起止与短说明。普通发送不计时。"
+                        "工作读者可见计时与收件，成果另行共享。普通发送不计时。"
                     })
                     .line_height(px(18.))
                     .flex_1()

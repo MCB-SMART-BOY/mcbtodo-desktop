@@ -289,6 +289,19 @@ fn event_limits(event: &Event, previous: u32, next: u32, day_length: u32, unit: 
     (lower, upper)
 }
 
+#[derive(Clone, Copy)]
+struct Occurrence<'a> {
+    row: &'a Row,
+    source: Option<TimeBlock>,
+}
+
+impl std::ops::Deref for Occurrence<'_> {
+    type Target = Row;
+    fn deref(&self) -> &Self::Target {
+        self.row
+    }
+}
+
 struct Day<'a> {
     date: NaiveDate,
     axis: Option<DayAxis>,
@@ -346,7 +359,7 @@ impl<'a> Day<'a> {
 
     // The focused item remains discoverable when the last row is folded
     // into "+N". The full-date inspector retains the chronological order.
-    fn month_items(&self, slots: usize, focus: Option<Id>) -> Vec<&'a Row> {
+    fn month_items(&self, slots: usize, focus: Option<Id>) -> Vec<Occurrence<'a>> {
         let mut rows: Vec<_> = self.items().collect();
         if slots > 0
             && slots < rows.len()
@@ -360,14 +373,18 @@ impl<'a> Day<'a> {
 
     // The month cell and the selected date must count the same rows. A
     // scheduled deadline appears once, at its time, after due-only work.
-    fn items(&self) -> impl Iterator<Item = &'a Row> + '_ {
+    fn items(&self) -> impl Iterator<Item = Occurrence<'a>> + '_ {
         let scheduled: std::collections::HashSet<_> =
             self.events.iter().map(|e| e.row.item.id).collect();
         self.deadlines
             .iter()
             .copied()
             .filter(move |r| !scheduled.contains(&r.item.id))
-            .chain(self.events.iter().map(|e| e.row))
+            .map(|row| Occurrence { row, source: None })
+            .chain(self.events.iter().map(|e| Occurrence {
+                row: e.row,
+                source: Some(e.source),
+            }))
     }
 }
 
@@ -388,20 +405,19 @@ fn days_from(desk: &Desk, start: NaiveDate) -> [Day<'_>; COLUMNS] {
         {
             day.deadlines.push(row);
         }
-        let Some(block) = row.item.block else {
-            continue;
-        };
-        let first = (block.start.with_timezone(&zone).date_naive() - start)
-            .num_days()
-            .max(0);
-        let last = (block.end.with_timezone(&zone).date_naive() - start)
-            .num_days()
-            .min(COLUMNS as i64 - 1);
-        for n in first..=last {
-            let day = &mut days[n as usize];
-            let Some(axis) = day.axis else { continue };
-            if let Some(event) = Event::clipped(row, block, axis) {
-                day.events.push(event);
+        for block in row.item.blocks() {
+            let first = (block.start.with_timezone(&zone).date_naive() - start)
+                .num_days()
+                .max(0);
+            let last = (block.end.with_timezone(&zone).date_naive() - start)
+                .num_days()
+                .min(COLUMNS as i64 - 1);
+            for n in first..=last {
+                let day = &mut days[n as usize];
+                let Some(axis) = day.axis else { continue };
+                if let Some(event) = Event::clipped(row, block, axis) {
+                    day.events.push(event);
+                }
             }
         }
     }
@@ -853,6 +869,7 @@ impl Workbench {
         &mut self,
         id: Id,
         date: NaiveDate,
+        source: Option<TimeBlock>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -860,6 +877,7 @@ impl Workbench {
             return;
         }
         self.pick_event(id, date, w, cx);
+        self.panels.segment_focus = source.map(|b| (id, b));
         #[cfg(feature = "team")]
         if self
             .selected()
@@ -879,7 +897,7 @@ impl Workbench {
             agenda::scope_name(desk, row.item.home),
             inspect::status(row).0
         );
-        if let Some(block) = row.item.block {
+        for block in row.item.blocks() {
             tip.push_str(&format!(
                 "\n计划 {}  {}",
                 block.start.with_timezone(&desk.zone).format("%m/%d"),
@@ -963,7 +981,7 @@ impl Workbench {
             rgb(colors().soft)
         };
         let target = self
-            .event_button(row, date, EventKind::Week, cx)
+            .event_button(row, date, EventKind::Week(event.source), cx)
             .size_full()
             .aria_label(tip.clone())
             .tooltip(move |w, cx| hover_note(&tip).build(w, cx));
@@ -1193,7 +1211,7 @@ impl Workbench {
         let count = work.len() + due.len();
         let hidden = count.saturating_sub(layout.slots) + hidden_projects;
         let summary = format!(
-            "{date}  ·  {} 项工作 · {} 个项目截止，另有 {hidden} 项未展开",
+            "{date}  ·  {} 条日程 · {} 个项目截止，另有 {hidden} 项未展开",
             work.len(),
             due.len()
         );
@@ -1274,12 +1292,18 @@ impl Workbench {
                     .px(px(inset)),
             );
         }
-        for work in work
+        for Occurrence { row: work, source } in work
             .into_iter()
             .take(layout.slots.saturating_sub(due.len()))
         {
             let deadline = work.item.due == Some(date);
             let label = appointment_label(&work.item.title, date);
+            let label = match source {
+                Some(block) if !work.item.extra_blocks.is_empty() => {
+                    format!("{} {label}", compact_start(block.start, self.shown.zone))
+                }
+                _ => label.to_owned(),
+            };
             let label = if deadline {
                 format!("◇ {label} 截止")
             } else {
@@ -1338,11 +1362,7 @@ impl Workbench {
                 self.event_button(
                     work,
                     date,
-                    if deadline {
-                        EventKind::Due
-                    } else {
-                        EventKind::Month
-                    },
+                    source.map_or(EventKind::Due, EventKind::Month),
                     cx,
                 )
                 .aria_label(tip.clone())
@@ -1892,6 +1912,7 @@ mod tests {
                     start: instant(start),
                     end: instant(end),
                 }),
+                extra_blocks: vec![],
                 execution: Default::default(),
             },
             requires: vec![],
@@ -1923,6 +1944,44 @@ mod tests {
             ],
         };
         Desk::from_view("socket".into(), "vault".into(), zone, None, view)
+    }
+
+    #[test]
+    fn segments_preserve_the_source_across_midnight_and_repeat_within_one_day() {
+        let mut desk = calendar_fixture();
+        let row = &mut Arc::make_mut(&mut desk.view).rows[0];
+        let id = row.item.id;
+        let first = row.item.block.unwrap();
+        let added = TimeBlock {
+            start: first.start + TimeDelta::days(1),
+            end: first.end + TimeDelta::days(1),
+        };
+        row.item.extra_blocks.push(added);
+        let week = days_from(&desk, desk.view.date);
+        let same_day: Vec<_> = week[0]
+            .events
+            .iter()
+            .filter(|e| e.row.item.id == id)
+            .collect();
+        assert_eq!(same_day.len(), 2);
+        assert_eq!((same_day[0].source, same_day[1].source), (first, added));
+        assert_eq!(
+            week[1].items().find(|e| e.item.id == id).unwrap().source,
+            Some(added)
+        );
+        assert_eq!(
+            overview::totals(&desk, desk.view.date, desk.view.date).blocks,
+            6
+        );
+        assert_eq!(
+            week[1]
+                .events
+                .iter()
+                .filter(|e| e.row.item.id == id)
+                .count(),
+            1
+        );
+        assert_eq!(week[0].items().filter(|r| r.item.id == id).count(), 2);
     }
 
     #[test]

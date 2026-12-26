@@ -1341,3 +1341,87 @@ fn lookup_preserves_chat_drafts_and_opens_the_exact_namesake() -> Result<()> {
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "工作室"])?;
+        let _resident = ws.start()?;
+        let make = |name: &str| -> Result<String> {
+            let created: Value = serde_json::from_str(&ws.cli(&["workspace", "scope", name])?)?;
+            Ok(text(&created["created"][0])?.to_owned())
+        };
+        let course = make("课程")?;
+        let project = make("校园影展")?;
+        let report = ws.cli(&["--scope", &course, "add", "撰写课堂报告", "--ids"])?;
+        let poster = ws.cli(&["--scope", &project, "add", "确认海报设计", "--ids"])?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let week: Value = serde_json::from_str(&ws.cli(&["week", "--date", DATE])?)?;
+        let rows = week["rows"].as_array().context("week")?;
+        ensure!(rows.len() == 2 && rows.iter().all(|r| r["due"].is_null()));
+        ensure!(
+            rows.iter().any(|r| r["id"] == report.trim())
+                && rows.iter().any(|r| r["id"] == poster.trim())
+        );
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.viewport("1360", "860")?;
+        win.key("ctrl+shift+w")?;
+        let capture = |name: &str| -> Result<()> {
+            if let Some(dir) = std::env::var_os("MCB_WEEK_CAPTURE") {
+                std::thread::sleep(Duration::from_millis(380));
+                ensure!(
+                    win.tool("/usr/bin/import")
+                        .args(["-window", &win.window])
+                        .arg(Path::new(&dir).join(name))
+                        .status()?
+                        .success()
+                );
+            }
+            Ok(())
+        };
+        capture("week.png")?;
+        win.click("455", "490")?;
+        capture("week-a.png")?;
+        win.click("566", "651")?;
+        capture("week-b.png")?;
+        win.click("371", "253")?;
+        capture("groups.png")?;
+        ensure!(ws.cli(&["workspace", "head"])? == head);
+        win.click("678", "480")?;
+        win.title("共享计划 · 草案")?;
+        capture("week-drafted.png")?;
+        let (first, second) = if course < project {
+            (&course, &project)
+        } else {
+            (&project, &course)
+        };
+        let plans = |scope: &str| ws.json(&["--scope", scope, "plan", "list"]);
+        let saved = plans(first)?;
+        ensure!(
+            list(&saved["plans"])?.len() == 1 && list(&plans(second)?["plans"])?.is_empty(),
+            "unexpected target"
+        );
+        let preview = ws.json(&[
+            "--scope",
+            first,
+            "plan",
+            "show",
+            text(&saved["plans"][0]["id"])?,
+        ])?;
+        ensure!(
+            preview["rows"][0]["id"]
+                == if first == &course {
+                    report.trim()
+                } else {
+                    poster.trim()
+                }
+        );
+        let after = ws.json(&["week", "--date", DATE])?;
+        ensure!(after["rows"] == week["rows"], "draft should not apply");
+        win.key("ctrl+shift+w")?;
+        capture("week-remaining.png")?;
+        win.key("Escape")?;
+        win.quit_with("ctrl+q")
+    })
+}

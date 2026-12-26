@@ -145,8 +145,8 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
     };
     if !r.item.status.is_active() {
         return (
-            r.item
-                .block
+            navigation::day_block(r, desk)
+                .or(r.item.block)
                 .map(|b| short_date(b.start.with_timezone(&desk.zone).date_naive()))
                 .unwrap_or_default(),
             colors().muted,
@@ -170,7 +170,7 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
             );
         }
     }
-    let Some(b) = r.item.block else {
+    let Some(b) = navigation::day_block(r, desk).or(r.item.block) else {
         return ("未排期".into(), colors().muted);
     };
     let local = b.start.with_timezone(&desk.zone);
@@ -503,15 +503,17 @@ impl Workbench {
             ink = colors().muted;
         }
         let zone = self.shown.zone;
-        let transition = r.item.block.filter(|block| {
-            use chrono::Offset as _;
-            active
-                && self.nav.item_sort != ItemSort::Deadline
-                && !r.overdue
-                && (ambiguous(*block, zone)
-                    || block.start.with_timezone(&zone).offset().fix()
-                        != block.end.with_timezone(&zone).offset().fix())
-        });
+        let transition = navigation::day_block(r, &self.shown)
+            .or(r.item.block)
+            .filter(|block| {
+                use chrono::Offset as _;
+                active
+                    && self.nav.item_sort != ItemSort::Deadline
+                    && !r.overdue
+                    && (ambiguous(*block, zone)
+                        || block.start.with_timezone(&zone).offset().fix()
+                            != block.end.with_timezone(&zone).offset().fix())
+            });
         let clock = row()
             .h(px(if transition.is_some() { 38. } else { 28. }))
             .w(px(if compact { 94. } else { 114. }))
@@ -605,7 +607,7 @@ impl Workbench {
         let scheduled: Vec<_> = rows
             .iter()
             .filter(|r| self.nav.marked.contains(&r.item.id))
-            .filter_map(|r| r.item.block)
+            .flat_map(|r| r.item.blocks())
             .collect();
         if self.nav.repeat > 0 {
             summary = summary

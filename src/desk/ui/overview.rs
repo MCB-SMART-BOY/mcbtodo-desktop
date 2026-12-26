@@ -136,13 +136,13 @@ pub(super) fn totals_matching(
         return total;
     };
     let mut edges = Vec::new();
-    for r in &desk.view.rows {
-        if on_calendar(r)
-            && let Some(b) = r.item.block
-            && b.start < end
-            && b.end > start
-            && matches(r)
-        {
+    for r in desk
+        .view
+        .rows
+        .iter()
+        .filter(|r| on_calendar(r) && matches(r))
+    {
+        for b in r.item.blocks().filter(|b| b.start < end && b.end > start) {
             let left = b.start.max(start);
             let right = b.end.min(end);
             edges.extend([(left, 1), (right, -1)]);

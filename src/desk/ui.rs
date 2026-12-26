@@ -37,6 +37,7 @@ mod overview;
 mod reschedule;
 pub(super) mod scopes;
 mod shell;
+pub(super) mod weekly;
 use super::*;
 use crate::components::*;
 use chrono::Datelike;
@@ -527,6 +528,9 @@ impl Render for Workbench {
         if self.activity_focus.is_some() {
             return self.activity_view(body, width, cx);
         }
+        if self.weekly.is_open() {
+            return self.week_layer(body, width, cx);
+        }
         if let Some(lookup) = &self.lookup {
             return self.lookup_view(lookup, body, width, height, cx);
         }
@@ -575,6 +579,10 @@ impl Render for Workbench {
                 cx.stop_propagation();
                 app.open_preferences(w, cx);
             }))
+            .capture_action(cx.listener(|app, _: &AppendSegment, w, cx| {
+                cx.stop_propagation();
+                app.edit_segment(None, w, cx);
+            }))
             .capture_action(cx.listener(|app, _: &DayParallel, w, cx| {
                 cx.stop_propagation();
                 if matches!(app.nav.mode, Mode::Week | Mode::Month)
@@ -607,6 +615,10 @@ impl Render for Workbench {
             .capture_action(cx.listener(|app, _: &Guide, w, cx| {
                 cx.stop_propagation();
                 app.open_panel(Panel::Guide, w, cx)
+            }))
+            .capture_action(cx.listener(|app, _: &MyWeek, w, cx| {
+                cx.stop_propagation();
+                app.open_week(w, cx)
             }))
             .capture_action(cx.listener(|app, _: &EditLog, w, cx| {
                 cx.stop_propagation();

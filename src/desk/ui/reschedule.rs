@@ -218,7 +218,7 @@ impl Workbench {
             .filter(|item| {
                 !self.nav.marked.contains(&item.id) && !item.inbox && item.status.is_active()
             })
-            .filter_map(|item| item.block)
+            .flat_map(|item| item.blocks())
             .collect();
         busy.sort_unstable_by_key(|b| b.start);
         let old_times = self.timed_selection().map(|(_, b)| b).collect::<Vec<_>>();

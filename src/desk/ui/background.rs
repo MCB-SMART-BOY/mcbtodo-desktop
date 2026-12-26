@@ -166,11 +166,13 @@ impl Workbench {
         }
         let mut strip = row().flex_none().h(px(38.)).px_3().gap_1();
         if width > 535. {
-            strip = strip.child(caption(if self.sending || self.offline.is_some() {
-                "范围快照"
-            } else {
-                "当前范围"
-            }));
+            strip = strip.child(caption(
+                if (self.sending && self.live.is_none()) || self.offline.is_some() {
+                    "范围快照"
+                } else {
+                    "当前范围"
+                },
+            ));
         }
         for (label, filter, n, color) in [
             (

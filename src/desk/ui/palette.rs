@@ -261,7 +261,20 @@ impl Workbench {
             Schedule if self.nav.multi => board && write && !self.nav.marked.is_empty(),
             Schedule => self.enabled_for(Rename, target),
             Unschedule => {
-                self.enabled_for(Rename, target) && target.is_some_and(|r| r.item.block.is_some())
+                self.enabled_for(Rename, target)
+                    && target.is_some_and(|r| {
+                        r.item.block.is_some()
+                            && (r.item.extra_blocks.is_empty()
+                                || (board
+                                    && !self.shown.drafting()
+                                    && matches!(self.nav.mode, Mode::Month | Mode::Week)
+                                    && self.panels.segment_focus.is_some_and(|(id, slot)| {
+                                        id == r.item.id
+                                            && r.item
+                                                .blocks_on(self.shown.view.date, self.shown.zone)
+                                                .any(|b| b == slot)
+                                    })))
+                    })
             }
             Details => board && !self.nav.multi,
             Find => true,
@@ -552,6 +565,24 @@ impl Workbench {
                 self.submit(Source::Button(DeskAction::Day(None)), w, cx);
             }
             Done => self.complete_selection(w, cx),
+            Unschedule
+                if self
+                    .selected()
+                    .is_some_and(|r| !r.item.extra_blocks.is_empty()) =>
+            {
+                if let Some((item, from)) = self.panels.segment_focus {
+                    self.submit(
+                        Source::Segment(segments::Edit {
+                            item,
+                            seen: Observation::capture(&self.shown),
+                            from: Some(from),
+                            to: None,
+                        }),
+                        w,
+                        cx,
+                    );
+                }
+            }
             Unschedule => self.submit(Source::Button(DeskAction::Unschedule), w, cx),
             Undo | Redo => self.submit(
                 Source::Button(if t == Undo {
@@ -595,7 +626,8 @@ pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
             ("筛选工作列表", "/  或  Space Space"),
             ("新建、改名、完成", "A  /  E  /  X"),
             ("查看详情、收起侧栏", "Enter  /  F4"),
-            ("排期、截止、取消排期", "T  /  D  /  N"),
+            ("排期、截止、移除所选时段", "T  /  D  /  N"),
+            ("为同一工作添加时段", "Shift T"),
             ("选中可见的未完成工作", "%"),
             ("安排或移动时段", "Space A P"),
             ("多选、扩选、单独增减", "V  /  2 J  /  Ctrl 点击"),

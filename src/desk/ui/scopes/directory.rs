@@ -37,6 +37,67 @@ pub(super) fn label(env: &Environment, id: Id) -> String {
     }
     format!("对象  {}", short(id))
 }
+/// Snapshot the exact document (including its absence). All unrelated
+/// operations continue to require the complete original cursor.
+pub(super) enum EditSource {
+    Exact,
+    Document {
+        id: Id,
+        revision: Option<Id>,
+        media: String,
+    },
+    Unavailable,
+}
+impl EditSource {
+    fn capture(env: &Environment, scope: Id, op: Operation) -> Self {
+        let markdown = |id, revision| Self::Document {
+            id,
+            revision,
+            media: "text/markdown".into(),
+        };
+        match op {
+            Operation::Write(period, page) => match period.revision(env, scope, page) {
+                Ok(rev) => markdown(period.id(scope, page), rev),
+                Err(_) => Self::Unavailable,
+            },
+            Operation::Entry(entry) => markdown(entry.id, entry.revision),
+            Operation::Note(id) => markdown(id, None),
+            Operation::Revise(id) => env
+                .resources
+                .iter()
+                .find(|r| r.id == id && r.home == scope)
+                .map_or(Self::Unavailable, |r| Self::Document {
+                    id,
+                    revision: Some(r.revision),
+                    media: r.media.clone(),
+                }),
+            _ => Self::Exact,
+        }
+    }
+    pub(super) fn accepts(&self, base: &Cursor, env: &Environment, scope: Id) -> bool {
+        if !env.editable
+            || base.root != env.cursor.root
+            || base.epoch != env.cursor.epoch
+            || (base != &env.cursor && base.seq >= env.cursor.seq)
+            || !env.scopes.iter().any(|s| s.id == scope)
+        {
+            return false;
+        }
+        match self {
+            Self::Exact => base == &env.cursor,
+            Self::Unavailable => false,
+            Self::Document {
+                id,
+                revision,
+                media,
+            } => match env.resources.iter().find(|r| r.id == *id) {
+                None => revision.is_none(),
+                Some(r) => r.home == scope && r.media == *media && Some(r.revision) == *revision,
+            },
+        }
+    }
+}
+
 impl Workbench {
     pub(super) fn room_add(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.room.is_journal() {
@@ -138,11 +199,13 @@ impl Workbench {
             }
         })
         .detach();
+        let source = EditSource::capture(env, self.shown.scope, op);
         let base = env.cursor.clone();
         if let Some(id) = self.room.document {
             self.room.library.shelf.fix(id);
         }
         self.room.editor = Some(Editor {
+            source,
             base,
             scope: self.shown.scope,
             op,
@@ -164,7 +227,10 @@ impl Workbench {
         let Some(env) = &self.room.inventory else {
             return;
         };
-        if !env.editable || env.cursor != form.base || env.date != self.shown.view.date {
+        if !form.source.accepts(&form.base, env, form.scope)
+            || env.cursor != self.shown.view.cursor
+            || env.date != self.shown.view.date
+        {
             self.error = Some("原版本已变化，请保留草稿并重新核对。".into());
             cx.notify();
             return;
@@ -180,7 +246,9 @@ impl Workbench {
             return;
         }
         let home = form.scope;
-        let base = form.base.clone();
+        // Save against the reverified snapshot. A concurrent edit between
+        // this check and submission still fails the resident's cursor CAS.
+        let base = env.cursor.clone();
         if text.trim().is_empty()
             && !(matches!(form.op, Operation::Write(..)) && !form.initial.is_empty())
         {
@@ -252,6 +320,7 @@ impl Workbench {
                     return;
                 }
                 ResourceEdit::Revise {
+                    expected_revision: None,
                     id,
                     home,
                     media: "text/markdown".into(),
@@ -265,6 +334,7 @@ impl Workbench {
                     return;
                 };
                 ResourceEdit::Revise {
+                    expected_revision: Some(r.revision),
                     id,
                     home,
                     media: r.media.clone(),
@@ -450,7 +520,11 @@ impl Workbench {
                 .map_or_else(|| heading.to_owned(), |env| label(env, id)),
             _ => heading.to_owned(),
         };
-        let stale = edit.base != self.shown.view.cursor || edit.scope != self.shown.scope;
+        let stale = edit.scope != self.shown.scope
+            || self
+                .room
+                .visible_env(&self.shown)
+                .is_none_or(|env| !edit.source.accepts(&edit.base, env, edit.scope));
         let field = Textarea::new(&edit.field)
             .disabled(!self.can_write())
             .aria_label(heading);
@@ -576,7 +650,13 @@ impl Workbench {
                                         | Operation::Note(_)
                                 )
                             {
-                                editor.op = Operation::Note(Id::new_v4());
+                                let id = Id::new_v4();
+                                editor.op = Operation::Note(id);
+                                editor.source = EditSource::Document {
+                                    id,
+                                    revision: None,
+                                    media: "text/markdown".into(),
+                                };
                                 editor.base = base;
                                 editor.initial.clear();
                                 editor.discard = false;
@@ -1127,7 +1207,7 @@ impl Workbench {
                 caption(if env.editable {
                     "移动会改变归属。收录保留同一份内容，访问权限另行核对。"
                 } else {
-                    "仅显示当前身份可读的内容。未载入的资料不计入结果。"
+                    "仅显示当前身份可读的内容。按 Ctrl+K 查找正文并查看覆盖范围。"
                 })
                 .text_size(px(11.))
                 .px(px(17.))
@@ -1326,4 +1406,50 @@ fn collecting_removing_and_sharing_a_description_have_distinct_effects() {
         .contains("可能读到")
     );
     assert!(change_summary(&env, &ResourceEdit::Unlink { id }).is_none());
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    #[test]
+    fn pages_accept_newer_unrelated_cursors_and_reject_a_changed_origin() {
+        let scope = Id::new_v4();
+        let day = Period::new(Scale::Day, "2026-12-21".parse().unwrap()).unwrap();
+        let page = Operation::Write(day, Sheet::Plan);
+        let id = day.id(scope, Sheet::Plan);
+        let mut env: Environment = serde_json::from_value(serde_json::json!({
+            "cursor":{"root":scope,"epoch":Id::new_v4(),"seq":1,"digest":"original"},
+            "date":day.start,
+            "scopes":[{"id":scope,"home":null,"rev":1,"name":"笔记","project":null}],
+            "resources":[{"home":scope,"id":id,"media":"text/markdown","rev":1,
+                "revision":Id::new_v4(),"hash":"content","len":10}],
+            "labels":{}, "items":[], "members":[], "relations":[], "today":[], "editable":true
+        }))
+        .unwrap();
+        let original = env.cursor.clone();
+        for op in [page, Operation::Revise(id)] {
+            let binding = EditSource::capture(&env, scope, op);
+            let mut next = env.clone();
+            next.cursor.seq += 1;
+            next.cursor.digest = "another".into();
+            assert!(binding.accepts(&original, &next, scope));
+            next.editable = false;
+            assert!(!binding.accepts(&original, &next, scope));
+            next.editable = true;
+            let mut restored = next.clone();
+            restored.cursor.epoch = Id::new_v4();
+            assert!(!binding.accepts(&original, &restored, scope));
+            next.resources[0].revision = Id::new_v4();
+            assert!(!binding.accepts(&original, &next, scope));
+            next.resources.clear();
+            assert!(!binding.accepts(&original, &next, scope));
+            let empty = EditSource::capture(&next, scope, page);
+            next.resources.clone_from(&env.resources);
+            next.cursor.seq += 1;
+            assert!(!empty.accepts(&original, &next, scope));
+        }
+        let existing = EditSource::capture(&env, scope, page);
+        env.resources[0].home = Id::new_v4();
+        assert!(!existing.accepts(&original, &env, scope));
+    }
 }

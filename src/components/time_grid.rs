@@ -92,6 +92,8 @@ pub(crate) fn hhmm(minutes: u32) -> String {
 
 pub(crate) struct Event<'a, T> {
     pub(crate) row: &'a T,
+    /// Unclipped appointment used for moving a continuation across midnight.
+    pub(crate) source: TimeBlock,
     pub(crate) interval: TimeBlock,
     pub(crate) start: u32,
     pub(crate) end: u32,
@@ -106,6 +108,7 @@ impl<'a, T> Event<'a, T> {
         let interval = axis.clip(block)?;
         Some(Self {
             row,
+            source: block,
             interval,
             start: axis.minute(interval.start),
             end: axis.minute(interval.end),

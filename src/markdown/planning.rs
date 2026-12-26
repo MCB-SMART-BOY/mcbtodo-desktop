@@ -764,6 +764,7 @@ mod tests {
             },
         };
         let mut plan = DayPlan {
+            basis: None,
             id: Id::from_u128(1),
             source: "MCP".into(),
             status: PlanStatus::Draft,

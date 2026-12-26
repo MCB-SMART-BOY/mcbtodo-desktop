@@ -660,6 +660,7 @@ mod tests {
                 .into_iter()
                 .map(|id| Row {
                     item: WorkItem {
+                        extra_blocks: vec![],
                         execution: Default::default(),
                         id,
                         home: root,

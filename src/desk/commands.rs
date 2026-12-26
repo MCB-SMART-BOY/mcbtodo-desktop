@@ -48,21 +48,10 @@ impl TurnState {
         Ok(())
     }
 
-    pub(super) fn dispatch(
-        &mut self,
-        desk: &mut Desk,
-        send: impl FnOnce(&mut Desk) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
-        self.check_cancel()?;
-        self.invoked = true;
-        let result = send(desk);
-        // For an ask, a typed uncertain draft receipt is emitted only
-        // after the adapter returned edits. It does not confirm storage.
-        self.received = result.is_ok()
-            || result
-                .as_ref()
-                .is_err_and(|error| error.is::<mcbtodo_client::desk::UnconfirmedPlan>());
-        result
+    pub(super) fn observe_question(&mut self, progress: mcbtodo_client::desk::QuestionProgress) {
+        use mcbtodo_client::desk::QuestionProgress;
+        self.invoked = progress != QuestionProgress::NotSent;
+        self.received = progress == QuestionProgress::Received;
     }
 }
 
@@ -110,21 +99,37 @@ impl ComposerInput {
         Ok(reservation)
     }
 
-    fn send(&self, desk: &mut Desk) -> anyhow::Result<()> {
-        #[cfg(all(feature = "team", target_os = "linux"))]
-        if let Self::Question {
-            entered,
-            focus,
-            skills,
-        } = self
-            && !skills.is_empty()
-        {
-            return desk.ask_with_skills(entered.trim(), *focus, skills);
-        }
-        match self.question() {
-            Some(action) => desk.execute_recorded(action),
-            None => desk.send(self.entered()),
-        }
+    fn ask_action(&self) -> DeskAction {
+        self.question().unwrap_or_else(|| {
+            fn split(text: &str) -> Option<(&str, &str)> {
+                text.split_once(char::is_whitespace)
+            }
+            let focus = self.shares_focus();
+            let command = self.entered().trim();
+            let question = split(command).map_or("", |(_, args)| args.trim());
+            let prompt = if focus {
+                split(question).map_or("", |(_, prompt)| prompt.trim())
+            } else {
+                question
+            };
+            DeskAction::Ask {
+                prompt: prompt.to_owned(),
+                focus,
+            }
+        })
+    }
+
+    pub(super) fn send_checked(
+        &self,
+        desk: &mut Desk,
+        before: impl FnOnce(&mut Desk) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let skills: &[mcbtodo_client::desk::VaultSkill] = match self {
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            Self::Question { skills, .. } => skills,
+            _ => &[],
+        };
+        desk.ask_checked(self.ask_action(), skills, before)
     }
 
     pub(super) fn entered(&self) -> &str {
@@ -170,10 +175,7 @@ impl ComposerInput {
         if !self.asks() {
             return None;
         }
-        Some(
-            self.question()
-                .map_or_else(|| self.entered().to_owned(), |q| q.label()),
-        )
+        Some(self.ask_action().label())
     }
 }
 
@@ -185,6 +187,7 @@ impl Source {
                     && desk.session_id().is_none()
                     && desk.scope != desk.view.cursor.root
             }
+            Self::Weekly(_, id, _) => *id != desk.scope,
             Self::Travel(_, target) => target.changes_scope(desk),
             Self::Switch(_, DeskAction::Scope(_))
             | Self::Form(DeskAction::Scope(_))
@@ -266,7 +269,9 @@ impl Source {
             Self::Inbox(..) => true,
             #[cfg(feature = "team")]
             Self::Assign(..) | Self::Runs(_) | Self::Agents(_) | Self::TimedChat(..) => true,
-            Self::Complete(_)
+            Self::Weekly(..)
+            | Self::Complete(_)
+            | Self::Segment(_)
             | Self::Resource(..)
             | Self::Form(_)
             | Self::Slots(..)
@@ -361,7 +366,15 @@ impl Submission {
                 }
             }
             Source::Resource(base, edit) => desk.edit_resource(base.clone(), edit.clone())?,
+            Source::Weekly(seen, target, edits) => {
+                anyhow::ensure!(
+                    seen == &Observation::capture(desk),
+                    "工作区已变化，请重新核对一周"
+                );
+                desk.draft_week_deadlines(&desk.view.cursor.clone(), *target, edits)?;
+            }
             Source::Complete(action) => action.apply(desk)?,
+            Source::Segment(edit) => edit.apply(desk)?,
             #[cfg(feature = "team")]
             Source::Assign(id, assignment) => desk.assign_work(*id, assignment.clone())?,
             #[cfg(feature = "team")]
@@ -409,9 +422,11 @@ impl Submission {
             Source::Chat(input) if input.asks() => {
                 turn.check_cancel()?;
                 let _reservation = input.reserve(desk)?;
-                turn.dispatch(desk, |desk| input.send(desk))?;
+                let result = input.send_checked(desk, |_| turn.check_cancel());
+                turn.observe_question(desk.question_progress());
+                result?;
             }
-            Source::Chat(input) => input.send(desk)?,
+            Source::Chat(input) => desk.send(input.entered())?,
             #[cfg(feature = "team")]
             Source::TimedChat(input, id, agent) => {
                 anyhow::ensure!(
@@ -424,7 +439,7 @@ impl Submission {
                     "本机会话档案暂不可用，未开始计时。请先核对并保存需要的内容。"
                 );
                 let _reservation = input.reserve(desk)?;
-                team::timed_turn(desk, *id, agent, turn, |desk| input.send(desk))?;
+                team::timed_turn(desk, *id, agent, turn, input)?;
             }
             Source::Button(action) if self.transcript => desk.execute_recorded(action.clone())?,
             Source::Button(action) | Source::Switch(_, action) | Source::Form(action) => {
@@ -465,6 +480,9 @@ impl Workbench {
         }
         if self.form.is_some() || self.shown.confirm || self.offline.is_some() || !self.can_write()
         {
+            return;
+        }
+        if self.confirm_before_completion(window, cx) {
             return;
         }
         if let Some(intent) = Submission::completion(&self.shown) {
@@ -659,12 +677,28 @@ impl Workbench {
             self.show_vault_feedback(command, feedback);
             return None;
         }
+        if let Source::Weekly(_, target, edits) = &sent.source {
+            self.weekly.submitted(*target, edits);
+            self.notice = Some(
+                "已保存这个范围的草稿。采纳后截止日才会变化。其余范围可回到「我的一周」继续核对。"
+                    .into(),
+            );
+            return Some(Page::Review);
+        }
         if let Source::Resource(_, edit) = &sent.source {
             self.notice = if matches!(edit, ResourceEdit::Extract { .. }) {
                 Some("已创建工作并关联原文，可以打开工作安排时间。".into())
             } else {
                 desk.write_notice().map(str::to_owned)
             };
+            return None;
+        }
+        if let Source::Segment(edit) = &sent.source {
+            self.notice = desk.write_notice().map(str::to_owned);
+            self.panels.segment_focus = edit.to.map(|b| (edit.item, b));
+            if let Some(block) = edit.to {
+                self.reveal_saved_slot(block, desk.view.date, desk.zone);
+            }
             return None;
         }
         if matches!(sent.source, Source::DismissReceipt(_) | Source::Complete(_)) {
@@ -695,6 +729,22 @@ impl Workbench {
                         format!("已记录 {} 项实际执行，请在工作详情核对结果。", ids.len())
                     }
                     Source::Assign(..) => "已更新分工，工作归属和时间不变。".into(),
+                    Source::Runs(updates)
+                        if matches!(
+                            updates.as_slice(),
+                            [mcbtodo_client::desk::RunUpdate::Deliver { .. }]
+                        ) =>
+                    {
+                        "已共享核对后的摘要。计时保持不变，等待复核。".into()
+                    }
+                    Source::Runs(updates)
+                        if matches!(
+                            updates.as_slice(),
+                            [mcbtodo_client::desk::RunUpdate::Receive { .. }]
+                        ) =>
+                    {
+                        "已补记收件。未重新派发，未共享原文。".into()
+                    }
                     _ => "执行记录已更新。".into(),
                 });
                 return None;
@@ -960,30 +1010,31 @@ mod tests {
 
     #[test]
     fn cancellation_before_dispatch_and_a_lost_draft_receipt_are_distinct() {
-        let mut desk = crate::desk::tests::desk();
+        use mcbtodo_client::desk::QuestionProgress;
         let mut turn = TurnState::default();
         turn.cancel.store(true, Ordering::Release);
-        assert!(
-            turn.dispatch(&mut desk, |_| panic!("cancelled turn was sent"))
-                .is_err()
-        );
+        assert!(turn.check_cancel().is_err());
+        turn.observe_question(QuestionProgress::NotSent);
         assert!(!turn.invoked && !turn.received);
-        let mut turn = TurnState::default();
-        let result = turn.dispatch(&mut desk, |_| {
-            Err(mcbtodo_client::desk::UnconfirmedPlan { id: None }.into())
-        });
-        assert!(
-            result
-                .unwrap_err()
-                .is::<mcbtodo_client::desk::UnconfirmedPlan>()
-        );
-        assert!(turn.invoked && turn.received);
-        let mut turn = TurnState::default();
-        assert!(
-            turn.dispatch(&mut desk, |_| anyhow::bail!("no proof"))
-                .is_err()
-        );
+        turn.observe_question(QuestionProgress::Unknown);
         assert!(turn.invoked && !turn.received);
+        turn.observe_question(QuestionProgress::Received);
+        assert!(turn.invoked && turn.received);
+    }
+
+    #[test]
+    fn slash_questions_and_controls_keep_the_exact_sharing_decision() {
+        for (line, expected, attach) in [
+            ("/ask --focus 核对 主旨", "核对 主旨", true),
+            ("/ask  只问 --focus", "只问 --focus", false),
+            ("/ask\t--focus\t标题", "标题", true),
+        ] {
+            let input = ComposerInput::Text(line.into());
+            assert!(
+                matches!(input.ask_action(), DeskAction::Ask { prompt, focus }
+                if prompt == expected && focus == attach)
+            );
+        }
     }
 
     #[test]

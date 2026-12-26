@@ -77,7 +77,7 @@ impl Workbench {
     pub(in crate::desk) fn review_count(&self) -> Option<usize> {
         if self.read_denied
             || self.offline.is_some()
-            || self.sending
+            || (self.sending && self.live.is_none())
             || self.shown.write_needs_refresh()
         {
             return None;
@@ -93,8 +93,10 @@ impl Workbench {
     fn navigation_blocker(&self) -> Option<&'static str> {
         if self.read_denied || self.offline.is_some() {
             Some("当前仅有上次观察，恢复连接后再操作。")
+        } else if self.live.is_some() {
+            Some("会话回复中，列表仍可刷新。请等本轮结束再提交。")
         } else if self.sending {
-            Some("窗口正忙，当前只读。请回原会话处理本轮请求。")
+            Some("窗口正在处理操作，当前只读。")
         } else if self.form.is_some()
             || self.room.editing()
             || self.team_panel.editing()
@@ -327,7 +329,7 @@ impl Workbench {
                 return;
             }
             let seen = Observation::capture(&self.shown);
-            if self.sending
+            if (self.sending && self.live.is_none())
                 || history.ticket.is_some()
                 || history.requested_from.as_ref() == Some(&seen)
             {

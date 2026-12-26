@@ -1264,6 +1264,7 @@ mod tests {
                 title: "工作".into(),
                 due: None,
                 block: None,
+                extra_blocks: vec![],
                 execution: Default::default(),
                 inbox: item == inbox,
                 status: if item == completed {

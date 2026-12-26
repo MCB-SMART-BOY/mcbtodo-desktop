@@ -405,13 +405,17 @@ impl Workbench {
             line = line.child(name.flex_1())
         }
         let date = item
-            .block
+            .blocks()
             .filter(|b| {
                 period.is_none_or(|p| {
-                    p.contains(b.start.with_timezone(&self.shown.zone).date_naive())
-                        || !item.due.is_some_and(|d| p.contains(d))
+                    b.start.with_timezone(&self.shown.zone).date_naive() <= p.through
+                        && (b.end - chrono::Duration::nanoseconds(1))
+                            .with_timezone(&self.shown.zone)
+                            .date_naive()
+                            >= p.start
                 })
             })
+            .min_by_key(|b| b.start)
             .map(|b| {
                 let start = b.start.with_timezone(&self.shown.zone);
                 if period.is_some_and(|p| p.scale == Scale::Day && p.contains(start.date_naive())) {

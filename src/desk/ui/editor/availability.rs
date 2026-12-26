@@ -196,11 +196,12 @@ impl Limits {
                     block = proposed_time(&line.edit, false, zone);
                 }
             }
-            let Some(block) = block else { continue };
-            if prior {
-                self.after = Some(self.after.map_or(block.end, |t| t.max(block.end)));
-            } else {
-                self.before = Some(self.before.map_or(block.start, |t| t.min(block.start)));
+            for block in block.into_iter().chain(item.extra_blocks.iter().copied()) {
+                if prior {
+                    self.after = Some(self.after.map_or(block.end, |t| t.max(block.end)));
+                } else {
+                    self.before = Some(self.before.map_or(block.start, |t| t.min(block.start)));
+                }
             }
         }
     }
@@ -366,6 +367,7 @@ mod tests {
         let prior = Id::from_u128(1);
         let work = Id::from_u128(2);
         let items = [(prior, at(840, 900)), (work, at(960, 1020))].map(|(id, block)| WorkItem {
+            extra_blocks: vec![],
             execution: Default::default(),
             id,
             home: Id::from_u128(3),

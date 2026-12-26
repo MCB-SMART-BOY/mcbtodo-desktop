@@ -99,8 +99,9 @@ impl<'a> CalendarItems<'a> {
     }
 
     pub(super) fn occupied(self, work: Id, block: TimeBlock) -> bool {
-        self.iter()
-            .any(|item| reservation(item, work).is_some_and(|b| overlaps(b, block)))
+        self.iter().any(|item| {
+            reservation(item, work).is_some() && item.blocks().any(|b| overlaps(b, block))
+        })
     }
 }
 
@@ -131,7 +132,7 @@ fn submit_label(kind: FormKind) -> &'static str {
         FormKind::AddAt(_) => "创建后排期",
         FormKind::SetTitle(_) | FormKind::SetDue(_) | FormKind::SetSchedule(_) => "保存草案",
         FormKind::Slots => "创建共享草案",
-        FormKind::Rename | FormKind::Due | FormKind::Schedule => "保存",
+        FormKind::Rename | FormKind::Due | FormKind::Schedule | FormKind::Segment(_) => "保存",
     }
 }
 
@@ -189,7 +190,7 @@ impl Workbench {
         let work = match form.kind {
             #[cfg(feature = "inbox")]
             FormKind::ScheduleInbox(id) => id,
-            FormKind::Schedule => form.context.focus?,
+            FormKind::Schedule | FormKind::Segment(_) => form.context.focus?,
             FormKind::Slots => *form.slots.first()?,
             FormKind::SetSchedule(index) => {
                 let plan = self.shown.plan.as_ref()?;
@@ -210,11 +211,14 @@ impl Workbench {
         let mut originals = Vec::new();
         for item in calendar.iter() {
             if item.id == work || form.slots.contains(&item.id) {
-                originals.extend(item.block);
-            } else if !moved.contains(&item.id)
-                && let Some(block) = reservation(item, work)
-            {
-                busy.push(block);
+                let previous = match form.kind {
+                    FormKind::Segment(original) => original,
+                    _ => item.block,
+                };
+                originals.extend(previous);
+                busy.extend(item.blocks().filter(|b| Some(*b) != previous));
+            } else if reservation(item, work).is_some() {
+                busy.extend(item.blocks().skip(usize::from(moved.contains(&item.id))));
             }
         }
         let overlap = busy.iter().any(|&b| overlaps(run, b));
@@ -440,7 +444,7 @@ impl Workbench {
         let target = form.kind.inbox_target().or(form
             .context
             .focus
-            .filter(|_| form.kind == FormKind::Schedule));
+            .filter(|_| matches!(form.kind, FormKind::Schedule | FormKind::Segment(_))));
         let limits = target.map(|id| self.time_limits(id, &[], false));
         for hour in [9, 10, 14, 16] {
             let Some(work) = target else {
@@ -457,9 +461,9 @@ impl Workbench {
             };
             if limits.is_some_and(|limits| !limits.allows(block, zone))
                 || block.start < Utc::now()
-                || self
-                    .selected()
-                    .is_some_and(|row| row.item.id == work && row.item.block == Some(block))
+                || self.selected().is_some_and(|row| {
+                    row.item.id == work && row.item.blocks().any(|b| overlaps(b, block))
+                })
             {
                 continue;
             }
@@ -667,6 +671,7 @@ mod tests {
             end: "2026-12-21T02:00:00Z".parse().unwrap(),
         };
         let mut item = WorkItem {
+            extra_blocks: vec![],
             execution: Default::default(),
             id: Id::from_u128(1),
             home: Id::from_u128(3),

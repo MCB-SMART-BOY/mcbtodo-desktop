@@ -45,6 +45,7 @@ enum Operation {
     Extract(Id, Id),
 }
 struct Editor {
+    source: directory::EditSource,
     base: Cursor,
     scope: Id,
     op: Operation,
@@ -96,7 +97,7 @@ pub(in crate::desk) struct Room {
     sets: sets::Lens,
     matrix_scroll: ScrollHandle,
     reference_scroll: ScrollHandle,
-    jump: Option<(Id, Id, bool)>,
+    pub(super) jump: Option<(Id, Id, bool)>,
 }
 fn wants_inventory(page: Page, mode: Mode, local: bool) -> bool {
     page == Page::Scopes
@@ -122,6 +123,22 @@ impl Room {
     // Its reply, including an error, belongs only to the requesting views.
     fn accepts_load(&self, ticket: u64, scope: Id, wanted: bool) -> bool {
         ticket == self.load && self.observed_scope == Some(scope) && wanted
+    }
+    /// A lookup may open a document before the directory has ever been opened.
+    pub(super) fn accept_inventory(&mut self, desk: &Desk, env: Environment) {
+        if env.cursor != desk.view.cursor || env.date != desk.view.date {
+            return;
+        }
+        self.bind_library(desk);
+        self.observed_scope = Some(desk.scope);
+        self.sets.bind(&env, desk.scope);
+        #[cfg(feature = "inbox")]
+        {
+            self.inbox = super::agenda::inbox_indices(&env, desk.scope);
+        }
+        self.library.reconcile(&env, desk.scope);
+        self.inventory = Some(env);
+        self.inventory_error = None;
     }
     pub(in crate::desk) fn visible_env(&self, desk: &Desk) -> Option<&Environment> {
         self.inventory.as_ref().filter(|env| {
@@ -369,13 +386,7 @@ impl Workbench {
                         if env.cursor == app.shown.view.cursor
                             && env.date == app.shown.view.date =>
                     {
-                        app.room.sets.bind(&env, app.shown.scope);
-                        #[cfg(feature = "inbox")]
-                        {
-                            app.room.inbox = super::agenda::inbox_indices(&env, app.shown.scope);
-                        }
-                        app.room.library.reconcile(&env, app.shown.scope);
-                        app.room.inventory = Some(env);
+                        app.room.accept_inventory(&app.shown, env);
                     }
                     Ok(_) => return,
                     Err(e) if app.page == Page::Scopes || app.nav.mode == Mode::Graph => {
@@ -641,7 +652,10 @@ impl Workbench {
                 .journal
                 .can_edit_inline(editor, self.shown.view.date)
                 || self.room.inventory.is_none()
-                || editor.base != self.shown.view.cursor)
+                || self
+                    .room
+                    .visible_env(&self.shown)
+                    .is_none_or(|env| !editor.source.accepts(&editor.base, env, editor.scope)))
         {
             return root
                 .children(documents)

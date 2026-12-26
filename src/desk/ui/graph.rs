@@ -688,6 +688,7 @@ pub(super) mod tests {
         let mut rows: Vec<_> = (0..size)
             .map(|i| Row {
                 item: WorkItem {
+                    extra_blocks: vec![],
                     execution: Default::default(),
                     id: id(i),
                     home: Id::nil(),

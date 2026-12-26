@@ -373,7 +373,10 @@ fn finish(desk: &mut Desk, changes: Vec<RunUpdate>) -> Result<()> {
                 && desk.can_write_work()
                 && desk.write_status() == WriteStatus::Ready
                 && changes.iter().all(|update| {
-                    let RunUpdate::Finish { item, run, .. } = update else {
+                    let (RunUpdate::Finish { item, run, .. }
+                    | RunUpdate::Receive { item, run, .. }
+                    | RunUpdate::Stop { item, run, .. }) = update
+                    else {
                         return false;
                     };
                     desk.view
@@ -392,11 +395,11 @@ fn finish(desk: &mut Desk, changes: Vec<RunUpdate>) -> Result<()> {
         desk.update_runs(changes)
             .context("结果未写入，请刷新核对执行中的工作")?;
     } else {
-        write.context("Agent 已结束，结果写入未确认。请刷新核对执行中的工作，切勿重复运行")?;
+        write.context("结束记录写入未确认。请刷新核对执行中的工作，切勿重复运行")?;
     }
     ensure!(
         desk.write_status() == WriteStatus::Ready,
-        "Agent 已结束，请先核对结果回执。"
+        "请先核对执行结束回执。"
     );
     Ok(())
 }
@@ -408,6 +411,7 @@ pub(super) struct Timing {
     pub item: Id,
     pub run: Id,
     pub stage: Stage,
+    received_at: Option<DateTime<Utc>>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -417,10 +421,53 @@ pub(super) enum Stage {
     Started,
     CheckingFinish,
     FinishSaved,
+    NotSent,
     Review,
 }
 
 impl Timing {
+    /// Only a verified reply whose end write failed can use this path.
+    /// Keep the original end time; this action never calls the program.
+    pub fn repair_receipt(&self, run: &mcbtodo_client::desk::Run, user: Id) -> Option<RunUpdate> {
+        if self.stage != Stage::CheckingFinish
+            || run.id != self.run
+            || run.started_by != user
+            || run.status != RunStatus::Running
+            || !matches!(run.executor, Performer::Agent(_))
+        {
+            return None;
+        }
+        Some(RunUpdate::Receive {
+            item: self.item,
+            run: self.run,
+            at: self.received_at?,
+        })
+    }
+
+    pub fn observe(&mut self, desk: &Desk) {
+        if self.scope != desk.scope {
+            return;
+        }
+        let run = desk
+            .view
+            .rows
+            .iter()
+            .find(|row| row.item.id == self.item && row.item.home == self.scope)
+            .and_then(|row| {
+                row.item
+                    .execution
+                    .runs
+                    .iter()
+                    .find(|r| r.id == self.run && r.started_by == desk.user_id())
+            });
+        if let Some(run) = run
+            && run.agent_delivery.is_some()
+            && run.ended == self.received_at
+        {
+            self.stage = Stage::Review;
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self.stage {
             Stage::CheckingStart => "共享开始未确认 · 请查回执和工作",
@@ -428,7 +475,8 @@ impl Timing {
             Stage::FinishSaved => "共享结束已保存 · 刷新后核对执行",
             Stage::Started => "共享开始已确认 · 待人工核对结束",
             Stage::CheckingFinish => "共享开始已确认 · 结束待核对",
-            Stage::Review => "共享开始与结束已确认 · 当时进入待复核",
+            Stage::NotSent => "未派发 · 已结束计时并登记中止",
+            Stage::Review => "已共享收件与起止时间 · 原回复留在本机",
         }
     }
 }
@@ -442,7 +490,7 @@ fn expected_start(before: &Row, after: &Row, run: Id, user: Id) -> bool {
         || started.started_by != user
         || started.status != RunStatus::Running
         || started.assigned_by != user
-        || started.planned != before.item.block
+        || started.planned != before.item.planned_at(started.started)
         || started.assignment != before.item.execution.assignment
         || Some(&started.executor) != before.item.execution.assignment.executor.as_ref()
         || before.item.rev.checked_add(1) != Some(current.item.rev)
@@ -453,14 +501,14 @@ fn expected_start(before: &Row, after: &Row, run: Id, user: Id) -> bool {
     current == *before
 }
 
-// The SDK holds the final cross-process conversation lock within send().
-// Never duplicate that lock or infer a model failure from its refusal.
+// The SDK runs the timing callback only after locking the chat and checking
+// the recipient, payload and permissions. Only the worker may end this run.
 pub(super) fn timed_turn(
     desk: &mut Desk,
     item: Id,
     agent: &str,
     turn: &mut super::TurnState,
-    send: impl FnOnce(&mut Desk) -> Result<()>,
+    input: &super::ComposerInput,
 ) -> Result<()> {
     let row = desk
         .view
@@ -483,76 +531,109 @@ pub(super) fn timed_turn(
     let date = desk.view.date;
     let zone = desk.zone;
     let seq = desk.view.cursor.seq;
-    turn.check_cancel()?;
-    turn.timing = Some(Timing {
-        scope: desk.scope,
-        item,
-        run: job.run,
-        stage: Stage::CheckingStart,
-    });
-    ensure!(
-        desk.write_status() == WriteStatus::Ready && desk.can_write_work(),
-        "当前无法记录执行，本窗口未发起提问。"
-    );
-    if let Err(error) = begin(desk, std::slice::from_ref(&job)) {
-        if desk.write_status() == WriteStatus::SavedAwaitingRefresh {
-            turn.timing.as_mut().expect("start attempted").stage = Stage::StartSaved;
-            anyhow::bail!("共享开始已保存，尚未读回执行。请刷新核对，本窗口未发起提问。")
+    let reply = input.send_checked(desk, |desk| {
+        turn.check_cancel()?;
+        turn.timing = Some(Timing {
+            scope: desk.scope,
+            item,
+            run: job.run,
+            stage: Stage::CheckingStart,
+            received_at: None,
+        });
+        ensure!(
+            desk.write_status() == WriteStatus::Ready && desk.can_write_work(),
+            "当前无法记录执行，本窗口未发起提问。"
+        );
+        if let Err(error) = begin(desk, std::slice::from_ref(&job)) {
+            if desk.write_status() == WriteStatus::SavedAwaitingRefresh {
+                turn.timing.as_mut().expect("start attempted").stage = Stage::StartSaved;
+                anyhow::bail!("共享开始已保存，尚未读回执行。请刷新核对，本窗口未发起提问。")
+            }
+            return Err(error).context("没有确认共享开始，本窗口未调用提问。请先核对工作和回执");
         }
-        return Err(error).context("没有确认共享开始，本窗口未调用提问。请先核对工作和回执");
-    }
-    turn.timing.as_mut().expect("started").stage = Stage::Started;
-    // Start advances the target revision once. Rebuild the normal input
-    // from the new observation only when every other material fact matches.
-    let mut current = super::DraftContext::new(desk);
-    current.seen = prior.seen.clone();
-    ensure!(
-        prior.seen.same_scope(desk)
-            && current == prior
-            && desk.view.date == date
-            && desk.zone == zone
-            && seq.checked_add(1) == Some(desk.view.cursor.seq)
-            && desk.conversation_id() == chat
-            && desk
-                .view
-                .rows
-                .iter()
-                .find(|r| r.item.id == item)
-                .is_some_and(|now| expected_start(&row, now, job.run, desk.user_id()))
-            && !desk.refresh_agent_access()
-            && desk.agent_access().blocked(true).is_none(),
-        "工作、排期、对话或权限已变化。已开始计时，未发送，请核对这次执行。"
-    );
-    desk.validate_active_service()?;
-    let reply = turn.dispatch(desk, send);
-    // A generic error can happen either before or after dispatch. Never
-    // turn it into a false shared failure or automatically retry delivery.
-    if !turn.received {
+        turn.timing.as_mut().expect("started").stage = Stage::Started;
+        // Start advances the target revision once. Rebuild the normal input
+        // from the new observation only when every other material fact matches.
+        let mut current = super::DraftContext::new(desk);
+        current.seen = prior.seen.clone();
+        ensure!(
+            prior.seen.same_scope(desk)
+                && current == prior
+                && desk.view.date == date
+                && desk.zone == zone
+                && seq.checked_add(1) == Some(desk.view.cursor.seq)
+                && desk.conversation_id() == chat
+                && desk
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| r.item.id == item)
+                    .is_some_and(|now| expected_start(&row, now, job.run, desk.user_id()))
+                && !desk.refresh_agent_access()
+                && desk.agent_access().blocked(true).is_none(),
+            "工作、排期、对话或权限已变化，未发送。"
+        );
+        desk.validate_active_service()?;
+        turn.check_cancel()
+    });
+    turn.observe_question(desk.question_progress());
+    let Some(timing) = turn.timing.as_mut().filter(|t| t.stage == Stage::Started) else {
+        return reply;
+    };
+    // A partial write or an unverified return is never retried. Do not claim
+    // either a failure or a receipt while the provider's outcome is unknown.
+    if (turn.invoked && !turn.received) || !prior.seen.same_scope(desk) || !job.confirmed(desk) {
         return reply;
     }
-    let timing = turn.timing.as_mut().expect("started");
-    let finished = finish_timed(desk, &job, timing);
+    let finished = finish_timed(desk, &job, timing, turn.received);
     combine_turn(reply, finished)
 }
 
-fn finish_timed(desk: &mut Desk, job: &Job, timing: &mut Timing) -> Result<()> {
+fn finish_timed(desk: &mut Desk, job: &Job, timing: &mut Timing, received: bool) -> Result<()> {
     timing.stage = Stage::CheckingFinish;
-    let summary =
-        "已收到 Agent 返回。这里只记录收件，原回复未随执行共享，请向发起人核对成果。".to_owned();
+    let item = job.item;
+    let run = job.run;
+    let at = Utc::now();
+    timing.received_at = received.then_some(at);
+    let (update, status, stage) = if received {
+        (
+            RunUpdate::Receive { item, run, at },
+            RunStatus::PendingReview,
+            Stage::Review,
+        )
+    } else {
+        (
+            RunUpdate::Stop {
+                item,
+                run,
+                at,
+                reason: "提问未派发，计时已中止。".into(),
+            },
+            RunStatus::Stopped,
+            Stage::NotSent,
+        )
+    };
     let ready = desk.write_status() == WriteStatus::Ready;
-    if let Err(error) = finish(desk, vec![job.finish(Ok(summary))]) {
+    if let Err(error) = finish(desk, vec![update]) {
         if ready && desk.write_status() == WriteStatus::SavedAwaitingRefresh {
             timing.stage = Stage::FinishSaved;
-            anyhow::bail!("已收到返回，共享结束已保存。请刷新核对，不要重复发送。")
+            anyhow::bail!("共享结束已保存。请刷新核对，不要重复发送。")
         }
-        return Err(error)
-            .context("已收到返回，结束记录未确认。请核对执行与共享计划，不要重复发送");
+        return Err(error).context("结束记录未确认。请核对执行与共享计划，不要重复发送");
     }
-    ensure!(desk.view.rows.iter().find(|r| r.item.id == job.item && r.item.home == desk.scope)
-        .and_then(|r| r.item.execution.runs.iter().find(|r|r.id == job.run))
-        .is_some_and(|r| r.started_by == desk.user_id() && r.status == RunStatus::PendingReview),
-        "已收到返回，请核对原执行的最新复核状态。");
-    timing.stage = Stage::Review;
+    ensure!(
+        desk.view
+            .rows
+            .iter()
+            .find(|r| r.item.id == item && r.item.home == desk.scope)
+            .and_then(|r| r.item.execution.runs.iter().find(|r| r.id == run))
+            .is_some_and(|r| r.started_by == desk.user_id()
+                && r.status == status
+                && (!received
+                    || r.agent_delivery == Some(mcbtodo_client::desk::AgentDelivery::ReceiptOnly))),
+        "请核对原执行的最新复核状态。"
+    );
+    timing.stage = stage;
     Ok(())
 }
 
@@ -726,6 +807,7 @@ mod tests {
                     end: chrono::DateTime::from_timestamp(end * 60, 0).unwrap(),
                 }),
                 due: None,
+                extra_blocks: vec![],
                 execution: Default::default(),
             },
             requires: vec![],
@@ -765,9 +847,30 @@ mod tests {
             feedback: String::new(),
             reviewed_by: None,
             reviewed_with: None,
+            agent_delivery: None,
             review_assigned_by: None,
         });
         assert!(expected_start(&old, &new, run, user));
+        let record = &new.item.execution.runs[0];
+        let at = Utc::now();
+        let mut timing = Timing {
+            scope: old.item.home,
+            item: old.item.id,
+            run,
+            stage: Stage::CheckingFinish,
+            received_at: None,
+        };
+        assert!(timing.repair_receipt(record, user).is_none());
+        timing.received_at = Some(at);
+        assert!(timing.repair_receipt(record, Id::new_v4()).is_none());
+        assert!(matches!(timing.repair_receipt(record,user),
+            Some(RunUpdate::Receive {item, run: id, at: end}) if (item,id,end)==(old.item.id,run,at)));
+        timing.stage = Stage::FinishSaved;
+        assert!(timing.repair_receipt(record, user).is_none());
+        timing.stage = Stage::CheckingFinish;
+        let mut closed = record.clone();
+        closed.status = RunStatus::PendingReview;
+        assert!(timing.repair_receipt(&closed, user).is_none());
         assert!(!expected_start(&old, &new, Id::new_v4(), user));
         assert!(!expected_start(&old, &new, run, Id::new_v4()));
         for edit in 0..6 {

@@ -74,7 +74,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             connect_existing(&win)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
             // The original conversation is the second recent row in the sidebar.
-            win.click("88", "430")?;
+            win.click("88", "464")?;
             win.title("会话")?;
             poll("selected original conversation", || {
                 Ok(chat(&ws)?["id"] == original_chat["id"])

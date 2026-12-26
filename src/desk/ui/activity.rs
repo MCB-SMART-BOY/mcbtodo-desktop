@@ -157,8 +157,10 @@ impl Workbench {
         {
             let note = if self.last_turn.as_ref().is_some_and(|t| t.plan_unknown) {
                 "计划回执待核对。请检查原计划，避免重复提问。"
-            } else {
+            } else if self.last_turn.as_ref().is_some_and(|t| t.only_here) {
                 "回复可能仅在本窗口可见。请回到原会话复制内容。"
+            } else {
+                "请核对本轮派发与执行记录，避免重复提问。"
             };
             let mut pending = block("会话待核对", note);
             if drawer {

@@ -319,10 +319,11 @@ impl Workbench {
                     }
                 };
                 for r in &desk.view.rows {
-                    if !r.item.inbox
-                        && let Some(block) = r.item.block
-                    {
-                        let kind = if edited.contains(&r.item.id) {
+                    if r.item.inbox {
+                        continue;
+                    }
+                    for (index, block) in r.item.blocks().enumerate() {
+                        let kind = if index == 0 && edited.contains(&r.item.id) {
                             Kind::Original
                         } else {
                             Kind::Current

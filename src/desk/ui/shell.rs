@@ -206,6 +206,7 @@ impl Workbench {
                 .then_some(Link("manage-docs")),
         )
         .chain((self.has_quick_group() && !self.panels.quick_folded).then_some(Link("quick-items")))
+        .chain((self.page != Page::Scopes || !self.room.is_journal()).then_some(Link("my-week")))
         .chain([
             Link("nav-review"),
             Link("nav-chat"),
@@ -267,6 +268,7 @@ impl Workbench {
                         "fold-scopes" | "fold-quick" => {
                             self.fold_group(id, cx);
                         }
+                        "my-week" => self.open_week(w, cx),
                         "nav-review" => self.perform(Task::Plans, w, cx),
                         "nav-chat" => self.perform(Task::Chat, w, cx),
                         #[cfg(feature = "team")]
@@ -668,6 +670,12 @@ impl Workbench {
                         .tooltip(|w, cx| Tooltip::new("切换范围").build(w, cx))
                         .on_click(cx.listener(|app, _, w, cx| app.open_scopes(w, cx))),
                 )
+                .child(
+                    control("mini-week")
+                        .child(icon(Icon::Calendar, colors().subtle))
+                        .tooltip(|w, cx| Tooltip::new("我的一周    Ctrl Shift W").build(w, cx))
+                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
+                )
                 .child(div().flex_1())
                 .child(bottom_nav)
                 .child(profile.flex_none());
@@ -789,6 +797,12 @@ impl Workbench {
             } else {
                 tree = tree.child(div().px(px(10.)).child(directory));
             }
+            tree = tree.child(
+                div().px(px(10.)).child(
+                    self.side_nav_item(false, "my-week", Icon::Calendar, "我的一周", false)
+                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
+                ),
+            );
             if self.page == Page::Chat {
                 tree = tree.child(self.recent_chats(cx));
             }
@@ -951,7 +965,12 @@ impl Workbench {
         {
             return None;
         }
-        let note = self.notice.as_ref().filter(|s| !s.is_empty())?;
+        let note = self.notice.as_ref().filter(|s| !s.is_empty()).or_else(|| {
+            self.segment_alert
+                .as_ref()
+                .filter(|a| !self.read_denied && a.current(&self.shown))
+                .map(|a| &a.text)
+        })?;
         let action = self.recent_edit.as_ref().and_then(|edit| {
             if &edit.text != note || edit.seq != self.shown.view.cursor.seq {
                 return None;

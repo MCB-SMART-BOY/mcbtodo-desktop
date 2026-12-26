@@ -166,3 +166,74 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb"]
+fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result<()> {
+    scenario(|ws, gui| {
+        ws.cli(&["workspace", "init", "分段排期"])?;
+        let _daemon = ws.start()?;
+        let added = ws.cli(&["add", "一份报告", "--ids"])?;
+        let id = added.trim();
+        ws.cli(&["schedule", id, "2026-12-19T12:00", "13:00"])?;
+        let item = || -> Result<Value> { Ok(ws.json(&["show", id])?["rows"][0]["item"].take()) };
+        let original = item()?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        win.key("F8")?;
+        win.key("shift+t")?;
+        win.paste("2026-12-19 23:15")?;
+        win.xdo(&["key", "Tab"])?;
+        win.paste("2026-12-20 01:15")?;
+        win.key("Return")?;
+        poll("append second interval", || {
+            let row = item()?;
+            Ok(row["extra_blocks"][0]["start"] == "2026-12-19T23:15:00Z"
+                && row["block"] == original["block"])
+        })?;
+        win.quit_with("ctrl+q")?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        drag(&win, (1026, 186), (1026, 214), false)?;
+        poll("move only second interval", || {
+            let row = item()?;
+            Ok(row["extra_blocks"][0]["start"] == "2026-12-19T23:45:00Z"
+                && row["extra_blocks"][0]["end"] == "2026-12-20T01:45:00Z"
+                && row["block"] == original["block"])
+        })?;
+        win.title("工作台")?;
+        win.key("u")?;
+        poll("undo second interval only", || {
+            Ok(item()?["extra_blocks"][0]["start"] == "2026-12-19T23:15:00Z")
+        })?;
+        // Reopen to reset the scroll position after revealing the late start.
+        win.quit_with("ctrl+q")?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        win.click("1026", "186")?;
+        win.title("工作台")?;
+        win.key("n")?;
+        poll("remove only the selected continuation", || {
+            let row = item()?;
+            Ok(row.get("extra_blocks").is_none() && row["block"] == original["block"])
+        })?;
+        win.title("工作台")?;
+        win.key("u")?;
+        poll("restore removed interval", || {
+            Ok(item()?["extra_blocks"][0]["start"] == "2026-12-19T23:15:00Z")
+        })?;
+        win.title("工作台")?;
+        win.key("x")?;
+        poll("complete one item with both intervals", || {
+            let row = item()?;
+            Ok(row["status"] == "completed"
+                && row["id"] == id
+                && row["extra_blocks"].as_array().is_some_and(|v| v.len() == 1)
+                && row["block"] == original["block"])
+        })?;
+        win.quit_with("ctrl+q")
+    })
+}
