@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod aur;
 mod common;
+mod notices;
 #[cfg(target_os = "linux")]
 mod package;
 mod portable;
@@ -32,7 +33,7 @@ enum Task {
     #[cfg(any(target_os = "macos", windows))]
     /// Build and exercise the desktop distribution from the native release binary.
     Portable { out: PathBuf },
-    /// Check the locked SDK graph and linked build information. Prints JSON.
+    /// Check third-party notices, the locked SDK graph and linked build information. Prints JSON.
     #[cfg(target_os = "linux")]
     CheckSdk {
         #[arg(long)]

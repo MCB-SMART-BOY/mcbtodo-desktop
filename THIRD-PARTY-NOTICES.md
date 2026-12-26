@@ -7,19 +7,25 @@ own code and documentation remain under Apache-2.0 as stated in the root
 
 ## Desktop workspace
 
-The [GUI manifest](Cargo.toml) uses [gpui-kit](https://github.com/longbridge/gpui-kit)
-1.0.0 (Apache-2.0) and its bundled assets. The [GUI lockfile](Cargo.lock)
-is independent of the headless workspace. The Linux desktop build embeds
-Lucide icons via `gpui-kit-assets` 1.0.0 (Lucide 1.43.0). The complete
-upstream ISC and Feather MIT notices are reproduced below. The unmodified
-[option-ext 0.2.0 source](https://crates.io/crates/option-ext/0.2.0) is
+The [GUI manifest](Cargo.toml) uses
+[gpui-kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0) (Apache-2.0) and its bundled assets.
+The [GUI lockfile](Cargo.lock) is independent of the headless workspace. The Linux desktop build embeds
+Lucide icons via
+[gpui-kit-assets 1.0.0](https://crates.io/crates/gpui-kit-assets/1.0.0)
+(Lucide 1.43.0). The complete upstream ISC and Feather MIT notices are
+reproduced below. The unmodified
+[option-ext 0.2.0](https://crates.io/crates/option-ext/0.2.0) source is
 available under [MPL 2.0](https://www.mozilla.org/MPL/2.0/).
 
 ## Local model discovery
 
-The client uses the Apache-2.0 option for `ureq` 3.6.0,
-`ureq-proto` 0.7.2, `utf8-zero` 0.8.1, `percent-encoding` 2.3.2,
-`http` 1.6.0 and `httparse` 1.10.1. The MIT license for
+The client uses the Apache-2.0 option for
+[ureq 3.6.0](https://crates.io/crates/ureq/3.6.0),
+[ureq-proto 0.7.2](https://crates.io/crates/ureq-proto/0.7.2),
+[utf8-zero 0.8.1](https://crates.io/crates/utf8-zero/0.8.1),
+[percent-encoding 2.3.2](https://crates.io/crates/percent-encoding/2.3.2),
+[http 1.6.0](https://crates.io/crates/http/1.6.0) and
+[httparse 1.10.1](https://crates.io/crates/httparse/1.10.1). The MIT license for
 [bytes 1.12.2](https://crates.io/crates/bytes/1.12.2) follows.
 
 ```text
@@ -53,10 +59,10 @@ DEALINGS IN THE SOFTWARE.
 ## WorkUnit graph
 
 The SDK depends on `mcbtodo-domain`, which uses
-[meros-dag 0.1.0](https://crates.io/crates/meros-dag/0.1.0)
+[meros-dag 0.1.1](https://crates.io/crates/meros-dag/0.1.1)
 under the Apache-2.0 option.
 
-## Icon notices from gpui-kit-assets 1.0.0
+## Icon notices from gpui-kit-assets
 
 ```text
 ISC License
@@ -109,7 +115,7 @@ SOFTWARE.
 
 The Windows build uses [winapi-util 0.1.11](https://crates.io/crates/winapi-util/0.1.11)
 for file identities, [windows-permissions 0.2.4](https://crates.io/crates/windows-permissions/0.2.4)
-for checking private access and [WinSafe 0.0.29](https://crates.io/crates/winsafe/0.0.29)
+for checking private access and [winsafe 0.0.29](https://crates.io/crates/winsafe/0.0.29)
 for durable file publication. These dependencies are used under the MIT license.
 The author of windows-permissions is credited from its Cargo manifest.
 
@@ -211,26 +217,26 @@ authorization of the copyright holder.
 ## Workspace transport security
 
 The workspace client uses [rustls](https://github.com/rustls/rustls)
-0.23.49 with the AWS-LC provider. The registry packages and versions below
+with the AWS-LC provider. The registry packages and versions below
 come from [Cargo.lock](Cargo.lock). The [Apache-2.0 text](LICENSE)
 accompanies the distribution. We select Apache-2.0 wherever the following
 packages offer that choice and retain the additional notices below.
 
-| Dependency | Version | License used |
+| Dependency | Source | License used |
 | --- | --- | --- |
-| [rustls](https://crates.io/crates/rustls/0.23.49) | 0.23.49 | Apache-2.0 |
-| [rustls-pki-types](https://github.com/rustls/pki-types) | 1.16.0 | Apache-2.0 |
-| [zeroize](https://github.com/RustCrypto/utils) | 1.9.2 | Apache-2.0 |
-| [rustls-webpki](https://github.com/rustls/webpki) | 0.103.17 | ISC |
-| [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC |
-| [subtle](https://github.com/dalek-cryptography/subtle) | 2.6.1 | BSD-3-Clause |
-| [aws-lc-rs](https://crates.io/crates/aws-lc-rs/1.20.0) | 1.20.0 | ISC and Apache-2.0 |
-| [aws-lc-sys](https://crates.io/crates/aws-lc-sys/0.48.0) | 0.48.0 | ISC, Apache-2.0, MIT and BSD-3-Clause |
+| [rustls 0.23.49](https://crates.io/crates/rustls/0.23.49) | [Repository](https://github.com/rustls/rustls) | Apache-2.0 |
+| [rustls-pki-types 1.16.0](https://crates.io/crates/rustls-pki-types/1.16.0) | [Repository](https://github.com/rustls/pki-types) | Apache-2.0 |
+| [zeroize 1.9.2](https://crates.io/crates/zeroize/1.9.2) | [Repository](https://github.com/RustCrypto/utils) | Apache-2.0 |
+| [rustls-webpki 0.103.17](https://crates.io/crates/rustls-webpki/0.103.17) | [Repository](https://github.com/rustls/webpki) | ISC |
+| [untrusted 0.9.0](https://crates.io/crates/untrusted/0.9.0) | [Repository](https://github.com/briansmith/untrusted) | ISC |
+| [subtle 2.6.1](https://crates.io/crates/subtle/2.6.1) | [Repository](https://github.com/dalek-cryptography/subtle) | BSD-3-Clause |
+| [aws-lc-rs 1.20.0](https://crates.io/crates/aws-lc-rs/1.20.0) | [Repository](https://github.com/aws/aws-lc-rs) | ISC and Apache-2.0 |
+| [aws-lc-sys 0.48.0](https://crates.io/crates/aws-lc-sys/0.48.0) | [Repository](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause |
 
-The build tools include [cmake](https://github.com/rust-lang/cmake-rs)
-0.1.58, [dunce](https://gitlab.com/kornelski/dunce) 1.0.5 and
-[jobserver](https://github.com/rust-lang/jobserver-rs) 0.1.36 under
-Apache-2.0.
+The build tools include
+[cmake 0.1.58](https://crates.io/crates/cmake/0.1.58),
+[dunce 1.0.5](https://crates.io/crates/dunce/1.0.5) and
+[jobserver 0.1.36](https://crates.io/crates/jobserver/0.1.36) under Apache-2.0.
 
 ### rustls-webpki and untrusted
 

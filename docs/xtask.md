@@ -8,7 +8,7 @@
 
 | 原入口 | 当前入口 | 检查范围 |
 | --- | --- | --- |
-| `check-sdk.sh`、`sdk-graph.jq` | `cargo xtask check-sdk [--binary PATH]` | crates.io 来源、精确锁定、解析后的特性、链接的 SDK 版本、工作区契约 |
+| `check-sdk.sh`、`sdk-graph.jq` | `cargo xtask check-sdk [--binary PATH]` | crates.io 来源、精确锁定、解析后的特性、第三方声明、链接的 SDK 版本、工作区契约 |
 | `test-sdk.sh` | `cargo test --locked --manifest-path xtask/Cargo.toml` | 版本、来源、特性和依赖边界的正反例，以及发行工具回归 |
 | `package.sh` | `cargo xtask package NEW_OUT` | 校验标签，从 Git 归档全新构建，生成桌面归档、系统包、来源记录和摘要 |
 | `system-packages.sh` | `cargo xtask system-packages STAGE OUT` | 用已准备的桌面文件生成并解包检查 DEB、RPM，两个目录都须存在 |
@@ -18,6 +18,10 @@
 | `aur-upgrade.sh` | `cargo xtask aur-upgrade OLD_CORE CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用五个本地包验证临时 pacman 根目录内的真实事务 |
 | CI 图形测试 | `cargo xtask gui [--core-archive PATH | --runtime-dir DIR] [--previous-core-archive PATH] [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括使用[旧核心](../tests/previous-core.json)创建旧库、取消升级、核对副本、切换和重新授权 |
 | CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
+
+## 第三方声明
+
+`cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本和一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
 
 ## 原生发行
 

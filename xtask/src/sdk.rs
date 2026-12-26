@@ -64,6 +64,7 @@ struct Node {
 }
 
 pub fn expected(root: &Path) -> Result<Expected> {
+    crate::notices::check(root)?;
     let rustc = output(Command::new("rustc").current_dir(root).arg("-vV"))?;
     let host = rustc
         .lines()
