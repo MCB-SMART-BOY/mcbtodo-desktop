@@ -16,6 +16,12 @@ use mcbtodo_client::desk::{BackgroundJob, BackgroundState};
 type RunKey = (Id, Id);
 
 #[cfg(target_os = "linux")]
+const RESULT_NOTICE: &str = "结果正文最多保留 8192 个 UTF-8 字节，超出部分可能被截断。断线后请先核对原程序、共享记录和回执，有暂存时可补记，无需重新发送。";
+#[cfg(target_os = "linux")]
+const INTERRUPTED_NOTICE: &str =
+    "本机未发现可补记的结果，外部执行状态未知。请先核对原程序、共享记录和回执，避免重复启动。";
+
+#[cfg(target_os = "linux")]
 struct LaunchSheet {
     seen: Observation,
     jobs: Vec<BackgroundJob>,
@@ -442,10 +448,7 @@ impl Workbench {
             BackgroundState::Running => ("本机进程运行中 · 已发出的内容无法撤回", "请求停止"),
             BackgroundState::Stopping => return caption("已请求停止，等待实际终态。"),
             BackgroundState::Finishing => return caption("正在收尾，等待共享记录。"),
-            BackgroundState::Interrupted => (
-                "本机未发现可补记的结果。可能是进程中断、写入失败或完整记录超过 4,096 字节。外部结果未知，请先核对原程序。",
-                "登记中断…",
-            ),
+            BackgroundState::Interrupted => (INTERRUPTED_NOTICE, "登记中断…"),
             BackgroundState::ResultSaved => (
                 "发现暂存，内容和原提交状态尚未核验。补记会尝试共享其中的结果，不重新派发。",
                 "按暂存补记…",
@@ -563,6 +566,15 @@ impl Workbench {
 mod tests {
     use super::*;
     use mcbtodo_client::model::workspace::{Cursor, View};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn delivery_guidance_distinguishes_body_size_from_missing_evidence() {
+        assert!(RESULT_NOTICE.contains("8192") && RESULT_NOTICE.contains("UTF-8"));
+        assert!(INTERRUPTED_NOTICE.contains("未知") && INTERRUPTED_NOTICE.contains("核对"));
+        assert!(!INTERRUPTED_NOTICE.contains("字节"));
+        assert!(!RESULT_NOTICE.replace(',', "").contains("4096"));
+    }
 
     fn desk() -> Desk {
         let view = View {

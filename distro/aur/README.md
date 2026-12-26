@@ -4,6 +4,8 @@
 
 两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-9`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
 
+从核心 0.9.1 和 Desktop 0.10.1 升级时，先按[旧库升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.10.1.md)停服并保存原程序、配置和数据。旧版使用 IPC 5，单换一个包会导致依赖冲突。请在独立构建环境构建新版核心，安装到该环境后再构建新版桌面。在目标系统上把两个已构建的包一起交给同一次 `pacman -U`。不要跳过依赖检查。安装后再按向导转换副本。
+
 ## 发行与构建
 
 在 Arch Linux 使用普通账户，准备 Git 标签、Rust、Bash、makepkg 和两个架构的桌面发行文件。将以下文件与每份同名的 `.sha256` 放入同一目录。架构分别为 `x86_64` 与 `aarch64`。

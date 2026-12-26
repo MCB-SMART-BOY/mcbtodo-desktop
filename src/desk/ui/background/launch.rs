@@ -567,7 +567,7 @@ impl Workbench {
                 .child(row().flex_none().child(self.skill_button(true,cx))
                     .child(caption(format!("{bytes} / 4,096 字节 · 不计首尾空白")).text_size(px(11.))))
                 .child(paragraph("每项分别发送标题、计划、截止日和就绪状态，实际执行单独计时。默认不附对话和历史。技能按批次使用，修订材料仅附给对应工作。后台不提供工作台工具和计划起草。"))
-                .child(paragraph("结果暂存另有 4,096 字节上限，包含程序前缀、执行信息和转义字符。超限时本机可能无法补记，共享执行仍显示运行中。请先核对原程序，避免重复启动。").text_color(rgb(colors().amber)));
+                .child(paragraph(RESULT_NOTICE).text_color(rgb(colors().amber)));
         }
         root.child(dialog_overlay(panel.child(content).child(buttons)))
     }

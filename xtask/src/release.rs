@@ -370,7 +370,7 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
 
 新版工作台支持个人和团队授权、名册交接及管理资格核对。建议配套核心 0.10.1，核心 0.10.0 会拒绝按审阅版本变更名册。Linux 后台结果可保留最多 8192 字节正文，断线后可以核对并补记。
 
-使用旧 SQLite 工作区时，请先停服并保留旧程序和完整数据。Linux 桌面将冷备份、离线转换和确认切换分开处理。普通授权和旧票据在新库中失效，需重新授权。[升级及回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.10.1/docs/release-0.10.1.md)
+使用旧 SQLite 工作区时，请先停服并保留旧程序和完整数据。Linux 桌面将冷备份、离线转换和确认切换分开处理。普通授权和旧票据在新库中失效。请先核对管理授权和团队名册、补做备份后的撤权，再重新授权和签发票据。[升级及回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.10.1.md)
 
 ## 选择桌面下载
 

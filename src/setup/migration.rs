@@ -60,7 +60,7 @@ impl Wizard {
                     review.closed_sessions, review.inactive_grants, review.management_grants
                 )))
                 .child(
-                    caption("切换后请先复核根管理授权，再到各项目的「管理本范围授权」重新授权并签发登录文件。请保持原库离线，两边的后续写入不会合并。")
+                    caption("切换后先核对根管理授权和团队名册，补做备份之后的撤权，再重新授权并签发登录文件。请保持原库离线，两边的后续写入不会合并。")
                         .text_color(rgb(c.amber)),
                 );
         } else {
