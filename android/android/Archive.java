@@ -40,7 +40,7 @@ final class Archive {
     static JSONObject request(Context context, String operation, String token) throws Exception {
         JSONObject command = new JSONObject().put("op", operation);
         if (token != null) command.put("token", token);
-        if (operation.equals("export_lab") || operation.equals("cancel")) return command;
+        if (operation.equals("backup") || operation.equals("export_lab") || operation.equals("cancel")) return command;
         Map<String, ?> prefs = context.getSharedPreferences("decisions", Context.MODE_PRIVATE).getAll();
         if (prefs.containsKey("pending") && !(prefs.get("pending") instanceof String))
             throw new IOException("invalid pending preference");
@@ -113,9 +113,23 @@ final class Archive {
         }
     }
 
+    static File output(Context context) {
+        return new File(context.getFilesDir(), "workspace.out.tar");
+    }
+
+    static void sendNew(Context context, Uri uri, String expected) throws Exception {
+        document(uri);
+        // Even a provider that returns an existing document must not cause
+        // an earlier backup to be truncated.
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null || in.read() != -1) throw new IOException("expected a new document");
+        }
+        send(context, uri, expected);
+    }
+
     static void send(Context context, Uri uri, String expected) throws Exception {
         document(uri);
-        File file = new File(context.getFilesDir(), "workspace.out.tar");
+        File file = output(context);
         if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
             throw new IOException("missing export");
         try (InputStream in = new FileInputStream(file);

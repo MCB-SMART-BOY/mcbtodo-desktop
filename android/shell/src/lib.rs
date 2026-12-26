@@ -54,6 +54,17 @@ fn notify(view: u64, state: i32) {
     }
 }
 
+fn backup() {
+    if let Err(error) = mobile::with_env(|env| {
+        let activity = mobile::activity(env)?;
+        env.call_method(&activity, jni_str!("gpuiBackup"), jni_sig!("()V"), &[])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }) {
+        log::warn!("Could not open the backup dialog: {error}");
+    }
+}
+
 fn request_notifications() {
     if let Err(error) = mobile::with_env(|env| {
         let activity = mobile::activity(env)?;
@@ -134,6 +145,7 @@ pub extern "system" fn Java_dev_gpui_mobile_GpuiActivity_nativeStart<'a>(
                             background,
                             notify,
                             request_notifications,
+                            backup,
                         };
                         workbench::open_android(cx, desk, opening, host, startup_error);
                     }

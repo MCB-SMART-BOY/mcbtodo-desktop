@@ -64,7 +64,7 @@ public final class UpgradeActivity extends TransferActivity {
 
     private void choose() {
         show(new AlertDialog.Builder(this).setTitle("开始使用 mcbtodo")
-                .setMessage("本机尚未建立工作区。若要从预览版或 Desktop Lab 迁入，请先导入导出文件。已有工作区不能被导入覆盖。")
+                .setMessage("本机尚未建立工作区。如需恢复正式版备份，或从预览版、Desktop Lab 迁入，请先选择「导入工作区」。已有工作区不能被导入覆盖。")
                 .setPositiveButton("新建本地工作区", (d, b) -> enter(true))
                 .setNegativeButton("导入工作区", (d, b) -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .setType("*/*"))));

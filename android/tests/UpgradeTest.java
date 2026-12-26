@@ -226,6 +226,115 @@ public class UpgradeTest {
         assertThrows(java.io.IOException.class, () -> Archive.send(export, uri, digest));
     }
 
+    private BackupActivity startBackup() throws Exception {
+        BackupActivity backup = Robolectric.buildActivity(BackupActivity.class).setup().get();
+        prompt("文件未加密").getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        Intent picker = ((ShadowActivity) extract(backup)).getNextStartedActivity();
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.getAction());
+        assertEquals("application/x-tar", picker.getType());
+        assertEquals("mcbtodo-backup.tar", picker.getStringExtra(Intent.EXTRA_TITLE));
+        return backup;
+    }
+
+    private byte[] saveBackup() throws Exception {
+        BackupActivity backup = startBackup();
+        ShadowContentResolver documents = extract(backup.getContentResolver());
+        Uri uri = Uri.parse("content://test/document/backup");
+        ByteArrayOutputStream saved = new ByteArrayOutputStream();
+        documents.registerOutputStream(uri, saved);
+        documents.registerInputStreamSupplier(uri, () -> new ByteArrayInputStream(saved.toByteArray()));
+        backup.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        AlertDialog done = prompt("SHA-256");
+        byte[] bytes = saved.toByteArray();
+        String message = String.valueOf(((ShadowAlertDialog) extract(done)).getMessage());
+        assertTrue(message.contains("共 1 项工作"));
+        assertTrue(message.contains(Archive.copy(new ByteArrayInputStream(bytes), null)));
+        assertFalse(Archive.output(context).exists());
+        done.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        return bytes;
+    }
+
+    @Test public void formalBackupIsVerifiedAndOnlyRestoresIntoFreshInstall() throws Exception {
+        checkLegacy(true);
+        byte[] bytes = saveBackup();
+        String pending = decisions.getString("pending", null);
+        String digest = Archive.copy(new ByteArrayInputStream(bytes), null);
+        File manifest = new File(vault, ".mcb/manifest.toml");
+        byte[] original = Files.readAllBytes(manifest.toPath());
+        Files.write(Archive.input(context).toPath(), bytes);
+        JSONObject refused = new JSONObject(UpgradeActivity.nativePrepare(files.getPath(),
+                "{\"op\":\"import\",\"pending\":null}"));
+        assertFalse(refused.getBoolean("ok"));
+        assertArrayEquals(original, Files.readAllBytes(manifest.toPath()));
+        Files.delete(Archive.input(context).toPath());
+
+        // Move the two synthetic roots aside to model a new app sandbox.
+        Files.move(vault.getParentFile().toPath(), new File(files, "first-install").toPath());
+        Files.move(new File(files, "workspace").toPath(), new File(files, "old-library").toPath());
+        assertTrue(decisions.edit().clear().commit());
+        coldProcess();
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        prompt("恢复正式版备份").getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT,
+                ((ShadowActivity) extract(gate)).getNextStartedActivity().getAction());
+        Uri uri = Uri.parse("content://test/document/restore");
+        ShadowContentResolver documents = extract(gate.getContentResolver());
+        documents.registerInputStream(uri, new ByteArrayInputStream(bytes));
+        gate.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        AlertDialog review = prompt("正式版备份");
+        assertTrue(String.valueOf(((ShadowAlertDialog) extract(review)).getMessage()).contains(digest));
+        assertFalse(Archive.input(context).exists());
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+        review.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        entered(gate);
+        assertFalse(UpgradeActivity.createRequested());
+        assertTrue(manifest.isFile());
+        JSONObject report = new JSONObject(UpgradeActivity.nativePrepare(files.getPath(), "{\"op\":\"review\"}"));
+        assertEquals(digest, report.getString("sha256"));
+        assertEquals(1, report.getInt("count"));
+        assertEquals(report.getJSONObject("source").getString("root"), report.getJSONObject("target").getString("root"));
+        assertNotEquals(report.getJSONObject("source").getString("epoch"), report.getJSONObject("target").getString("epoch"));
+        assertTrue(report.isNull("pending"));
+        assertFalse(decisions.contains("pending"));
+        assertEquals("ready", gate.dispatch("prepare", null).getString("status"));
+        byte[] again = saveBackup();
+        String id = new JSONObject(pending).getString("request_id");
+        // The historical request must survive as read-only provenance in
+        // the first tar entry. Finding a receipt in SQLite alone is insufficient.
+        assertTrue(new String(again, 0, 100, StandardCharsets.US_ASCII).startsWith("android-handoff.json"));
+        int length = Integer.parseInt(new String(again, 124, 12, StandardCharsets.US_ASCII).trim(), 8);
+        assertTrue(new String(again, 512, length, StandardCharsets.UTF_8).contains(id));
+    }
+
+    @Test public void backupCancellationAndDocumentFailuresCannotReportSuccess() throws Exception {
+        checkLegacy(true);
+        BackupActivity cancelled = startBackup();
+        cancelled.onActivityResult(1, android.app.Activity.RESULT_CANCELED, null);
+        assertTrue(cancelled.isFinishing());
+        assertFalse(Archive.output(context).exists());
+        for (boolean existing : new boolean[]{true, false}) {
+            BackupActivity backup = startBackup();
+            ShadowContentResolver documents = extract(backup.getContentResolver());
+            Uri uri = Uri.parse("content://test/document/failure-" + existing);
+            ByteArrayOutputStream saved = new ByteArrayOutputStream();
+            documents.registerOutputStream(uri, saved);
+            documents.registerInputStreamSupplier(uri, () ->
+                    new ByteArrayInputStream(existing || saved.size() != 0 ? new byte[]{42} : new byte[0]));
+            backup.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+            prompt("不要使用未核对的文件").getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            ShadowLooper.idleMainLooper();
+            assertEquals(existing, saved.size() == 0);
+            assertFalse(Archive.output(context).exists());
+        }
+        assertTrue(new File(vault, ".mcb/manifest.toml").isFile());
+        coldProcess();
+        assertTrue(Robolectric.buildActivity(BackupActivity.class).setup().get().isFinishing());
+    }
+
     // Optional fixtures produced by the two historical preview owners after a
     // restore, selection switch, and an acknowledged write on the selected copy.
     private void preview(String version) throws Exception {

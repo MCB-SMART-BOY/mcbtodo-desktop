@@ -328,6 +328,15 @@ impl Workbench {
     }
 
     fn can_open_workspace(&self, cx: &App) -> bool {
+        !cfg!(target_os = "android") && self.can_manage_workspace(cx)
+    }
+
+    #[cfg(target_os = "android")]
+    fn can_backup_workspace(&self, cx: &App) -> bool {
+        self.shown.remote_address().is_none() && self.can_manage_workspace(cx)
+    }
+
+    fn can_manage_workspace(&self, cx: &App) -> bool {
         #[cfg(feature = "team")]
         if self.team_panel.editing() || self.background.has_review_draft(cx) {
             return false;
@@ -340,8 +349,7 @@ impl Workbench {
         {
             return false;
         }
-        !cfg!(target_os = "android")
-            && self.shown.is_owner()
+        self.shown.is_owner()
             && self.shown.session_id().is_none()
             && self.offline.is_none()
             && !self.read_denied
@@ -421,6 +429,22 @@ impl Workbench {
                     );
                     #[cfg(target_os = "android")]
                     {
+                        let view = owner.clone();
+                        let allowed = owner
+                            .upgrade()
+                            .is_some_and(|e| e.read(cx).can_backup_workspace(cx));
+                        menu = menu.item(
+                            PopupMenuItem::new("备份本机工作区…")
+                                .disabled(!allowed)
+                                .on_click(move |_, _, cx| {
+                                    if view
+                                        .upgrade()
+                                        .is_some_and(|e| e.read(cx).can_backup_workspace(cx))
+                                    {
+                                        (cx.global::<crate::AndroidHost>().backup)();
+                                    }
+                                }),
+                        );
                         menu =
                             menu.item(PopupMenuItem::new("后台操作通知…").on_click(|_, _, cx| {
                                 (cx.global::<crate::AndroidHost>().request_notifications)()

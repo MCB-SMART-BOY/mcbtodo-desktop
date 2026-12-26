@@ -15,6 +15,13 @@
 
 首次打开读取应用私有的 `files/workspace`、`workspace.selected`、所选的 `workspace.copy-*` 和偏好 `decisions.pending`。核对程序保留原请求和原库，在独立目录转换并验证副本。核对结果可能显示回执相符、未查到回执、无法核对。后两种情况仍需根据任务与历史自行核实，请勿直接重做。程序不会重发旧写入。确认后新库位于 `files/.mcbtodo/vault`。缺少原库、选择记录异常、已有未完成的核对、空间不足时保留数据，处理原因后重试。
 
+## 备份与恢复正式版
+
+1. 先保存编辑内容，核对所有视图中尚待确认的操作。本机工作区所有者可从工作台右上角「… → 备份本机工作区…」进入。未完成打开、身份或权限不符、仍有待核对操作时，入口可能不可用或备份会停止。
+2. 点「选择保存位置」，在系统文件选择器中新建 `mcbtodo-backup.tar`。文件未加密，最多 256 MiB。它含工作、历史、回执、成员与授权记录、资源、工作区内文件和以前的迁移核对记录（可能含旧请求原文）。它不保存未提交的界面草稿、应用设置、设备登录文件或其他旧库的完整副本。请使用可信的本地位置，避免泄露。
+3. 应用先在私有目录验证快照并试恢复，再将归档写入新文档，关闭后重新读取并核对 SHA-256。看到「已回读并核对备份」时核对条数并另行保存摘要。取消、空间不足、系统回收进程或文档提供方不支持回读时，请保留本机工作区，重新创建新文件。不要使用未核对的文档。
+4. 在同一正式应用的全新安装中选「导入工作区」，打开备份，核对「正式版备份」、摘要、工作区标识、世代及条数。点「确认使用副本」后才可使用恢复的工作区。逻辑根保留，恢复时创建新的世代。旧迁移信息只供追溯，程序不会重发旧请求。已有工作区不能覆盖或合并。请保留原设备和备份，直至复核恢复结果。
+
 ## 工作台和平台范围
 
 `shell/` 与 `gpui-test/` 都从 `../..` 引用同一个 Desktop 包。Android Activity 提供窗口、表面、触摸、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区，SDK 与工作台共用业务操作和回执。首启由 `UpgradeActivity` 交给 `apps/android/native` 的迁移器，只有核对完成或明确选择新建后才进入 `GpuiActivity`。从最近任务或旧通知恢复冷进程也要通过检查。
@@ -54,7 +61,7 @@ cargo xtask registry-release --check ../../android-preflight
 cargo xtask registry-release ../../android-release
 ```
 
-预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。暂存前检查 Desktop、Android 工具、两个入口、owner 与 native 的六份锁。四个目标子工程的锁随后在两种 ABI 上重验。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
+预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。暂存前检查 Desktop、Android 工具、两个入口、owner 与 native 的六份锁。四个目标子工程的锁随后在两种 ABI 上重验，并逐一比对 `meros-dag` 与 Desktop 根锁中 crates.io 包的身份。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
 
 **两个证书分别管理。** 正式包只能用原正式应用的兼容证书签署。Lab 迁出包只给旧实验包使用，必须匹配其原实验签名。两种构建均不创建或读取签名材料。签名后重新验证证书、包名、版本、两种 ABI 和对齐，逐版覆盖旧 APK 并复测实际设备。禁止用实验签名替换正式发行身份。
 
@@ -73,7 +80,7 @@ cargo xtask fixtures
 
 将对应目标的 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 放到独立虚拟机，使用临时、可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。GPUI TestPlatform 能检验视图、按键与场景输出。实际 GPU、首帧、输入法、旋转、分屏、暂停、杀进程重开和离线落盘需要另测。
 
-`cargo xtask test-upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。用 `MCB_PREVIEW_SAMPLES` 指定两版预览程序生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar` 所在目录，样本应含一次选择切换及可核对回执。未设置时会跳过这两例。主机测试需要 GNU timeout 和已缓存的 Cargo 依赖。测试只观察 GPUI 启动 Intent，不会创建真实 Surface。
+`cargo xtask test-upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。用 `MCB_PREVIEW_SAMPLES` 指定两版预览程序生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar` 所在目录，样本应含一次选择切换及可核对回执。未设置时会跳过这两例。主机测试需要 GNU timeout 和已缓存的 Cargo 依赖。测试包含新文档的写入和回读、已有文档拒写、取消、回读损坏、全新安装显式恢复与再次导出。主机测试使用离线持有者和模拟文档提供方，只观察 GPUI 启动 Intent，不会创建真实 Surface。运行中的持有者和真实系统文件选择器另在隔离设备验证。
 
 `tests/Load.java` 用于核对 ART 加载与 JNI 方法。`cargo xtask fixtures` 输出独立的 `ime-fixture-unsigned.apk` 和 `notification-fixture-unsigned.apk`，仅供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。测试程序位于 `tests/ime-fixture/` 和 `tests/notification-fixture/`，均不进入发行包。
 

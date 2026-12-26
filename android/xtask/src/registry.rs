@@ -311,6 +311,11 @@ impl Graph {
     }
 
     fn verify(&self, linux: &Graph, project: &str, sdk: &str, core: &str) -> Result<()> {
+        let dag = self.unique("meros-dag")?;
+        ensure!(
+            dag.source.as_deref() == Some(REGISTRY) && dag.id == linux.unique("meros-dag")?.id,
+            "{project} and Desktop must use the same crates.io meros-dag package"
+        );
         for name in PUBLIC {
             if project == "native" && matches!(name, "mcbtodo-client" | "mcbtodo-protocol") {
                 continue;
@@ -526,6 +531,7 @@ mcbtodo-client = { version = "1.0", path = "../other" }
         let mut graph = Graph {
             packages: PUBLIC
                 .iter()
+                .chain(["meros-dag"].iter())
                 .map(|name| Package {
                     id: name.to_string(),
                     name: name.to_string(),
@@ -540,6 +546,28 @@ mcbtodo-client = { version = "1.0", path = "../other" }
         };
         let valid = |g: &Graph| g.verify(g, "android-owner", "1.0.0", "1.0.0").is_ok();
         assert!(valid(&graph));
+        let mut dag = graph.packages.pop().unwrap();
+        assert!(!valid(&graph));
+        dag.source = None;
+        graph.packages.push(dag);
+        assert!(!valid(&graph));
+        graph.packages.last_mut().unwrap().source = Some(REGISTRY.to_owned());
+        let linux = Graph {
+            packages: vec![Package {
+                id: "meros-dag@different-release".into(),
+                name: "meros-dag".into(),
+                version: "2.0.0".into(),
+                source: Some(REGISTRY.to_owned()),
+            }],
+            resolve: Resolution {
+                root: None,
+                nodes: vec![],
+            },
+        };
+        for host in ["native", "android-owner", "gpui-test", "shell"] {
+            let error = graph.verify(&linux, host, "1.0.0", "1.0.0").unwrap_err();
+            assert!(error.to_string().contains("meros-dag"));
+        }
         graph.packages.push(Package {
             id: "other".to_owned(),
             name: "mcbtodo-vault".to_owned(),

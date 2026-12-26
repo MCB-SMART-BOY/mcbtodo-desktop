@@ -71,6 +71,7 @@ pub struct AndroidHost {
     pub background: fn(),
     pub notify: fn(u64, i32),
     pub request_notifications: fn(),
+    pub backup: fn(),
 }
 #[cfg(target_os = "android")]
 impl gpui_kit::Global for AndroidHost {}

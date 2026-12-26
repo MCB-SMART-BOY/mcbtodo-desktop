@@ -146,6 +146,7 @@ impl Tools {
             "android/WorkNotifications.java",
             "android/UpgradeActivity.java",
             "android/ExportActivity.java",
+            "android/BackupActivity.java",
             "android/TransferActivity.java",
             "android/Archive.java",
             "android/NOTICE.txt",

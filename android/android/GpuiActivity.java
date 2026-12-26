@@ -57,6 +57,14 @@ public final class GpuiActivity extends GpuiInputActivity implements SurfaceHold
         ((WorkNotifications) getApplication()).report(view, state);
     }
 
+    /** Open the system picker only after explicit confirmation in our private Activity. */
+    public void gpuiBackup() {
+        runOnUiThread(() -> {
+            if (!ownsWindow() || isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+            startActivity(new android.content.Intent(this, BackupActivity.class));
+        });
+    }
+
     /** JNI ()V. Only the user's explicit notification action calls this. */
     public void gpuiRequestNotifications() {
         runOnUiThread(() -> {

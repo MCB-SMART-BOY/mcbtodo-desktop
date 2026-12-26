@@ -70,6 +70,7 @@ fn smoke() -> Result<()> {
                 background: || {},
                 notify: |_, _| {},
                 request_notifications: || {},
+                backup: || {},
             },
             move |error| {
                 *failed.borrow_mut() = Some(error);
