@@ -133,6 +133,20 @@ fn run(cli: Cli) -> Result<()> {
     {
         return mcbtodo_desktop::run_setup(paths, cli.vault, cli.choose, opening, timezone);
     }
+    // A saved selection can be too old for normal service discovery. Only
+    // the owner's setup flow may inspect it for an offline conversion.
+    if !cli.markdown && std::env::var_os("MCB_SESSION").is_none() {
+        use mcbtodo_client::desk::workspace::{Kind, Target};
+        if let Ok(target) = Target::discover(&paths, cli.vault.as_deref())
+            && matches!(target.kind, Kind::Upgrade | Kind::Backup)
+        {
+            anyhow::ensure!(
+                cli.scope.is_none(),
+                "请先不带 --scope 升级或恢复工作区，再打开指定范围。"
+            );
+            return mcbtodo_desktop::run_setup(paths, cli.vault, cli.choose, opening, timezone);
+        }
+    }
     let root = if cli.markdown {
         paths.vault_root()
     } else {
@@ -160,7 +174,9 @@ fn run(cli: Cli) -> Result<()> {
         std::env::var_os("MCB_SESSION").is_none(),
         "MCB_SESSION requires a SQLite workspace"
     );
-    if !cfg!(target_os = "linux") {
+    // --week explicitly requests SQLite. A pre-existing Markdown notebook
+    // must not silently redirect that request to an unrelated data store.
+    if cli.week || !cfg!(target_os = "linux") {
         return mcbtodo_desktop::run_setup(paths, None, false, opening, timezone);
     }
     let config = if cli.markdown {

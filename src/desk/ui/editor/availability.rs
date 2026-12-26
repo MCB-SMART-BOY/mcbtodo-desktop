@@ -307,29 +307,30 @@ pub(super) fn alternatives(
             let stop = window.end.min(block.start);
             if date == day {
                 result.longest = result.longest.max(stop - start);
+                // A long free morning must not consume all three suggestions
+                // before an afternoon request is even considered. Bound the
+                // fallback loop for sub-minute durations.
+                let mut fallback = start;
+                while earlier.len() < 3 && fallback < requested.start && stop - fallback >= duration
+                {
+                    earlier.push(TimeBlock {
+                        start: fallback,
+                        end: fallback + first,
+                    });
+                    fallback += duration;
+                }
+                start = start.max(requested.start.min(stop));
             }
             while stop - start >= duration {
-                let slot = TimeBlock {
+                result.slots.push(TimeBlock {
                     start,
                     end: start + first,
-                };
-                // Prefer later on the requested day. Keep earlier gaps as
-                // a fallback, then show one option per future date.
-                if date == day && start < requested.start {
-                    if earlier.len() < 3 {
-                        earlier.push(slot);
-                    }
-                    if earlier.len() == 3 {
-                        break;
-                    }
-                } else {
-                    result.slots.push(slot);
-                    if result.slots.len() == 3 {
-                        return result;
-                    }
-                    if date != day {
-                        break;
-                    }
+                });
+                if result.slots.len() == 3 {
+                    return result;
+                }
+                if date != day {
+                    break;
                 }
                 start += duration;
             }
@@ -460,6 +461,19 @@ mod tests {
         let almost = search(vec![at(0, 1321)]);
         assert_eq!(almost.longest.num_minutes(), 59);
         assert_eq!(almost.slots[0], at(1860, 1920));
+    }
+
+    #[test]
+    fn a_long_morning_does_not_displace_valid_afternoon_suggestions() {
+        let found = alternatives(
+            at(840, 900),
+            1,
+            Shanghai,
+            Hours::default(),
+            vec![at(870, 930)],
+            at(0, 1).start,
+        );
+        assert_eq!(found.slots, [at(930, 990), at(990, 1050), at(1050, 1110)]);
     }
 
     #[test]

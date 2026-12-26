@@ -1,0 +1,680 @@
+//! A date and a selected occurrence have one identity across all three
+//! projections. Changing the projection never sends a scheduling command.
+use super::*;
+use chrono::{Days, Months};
+use gpui_kit::{ScrollHandle, Stateful, point, relative};
+use mcbtodo_client::model::workspace::TimeBlock;
+use time_grid::{DayAxis, Event, MonthLayout, STANDARD_HOUR, WEEK_AXIS, date_badge};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::markdown) enum View {
+    Day,
+    #[default]
+    Week,
+    Month,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct Anchor {
+    day: NaiveDate,
+    view: View,
+    slot: Option<Slot>,
+    width: u32,
+    height: u32,
+}
+
+struct TimedEntry {
+    width: f32,
+    height: f32,
+    start: chrono::DateTime<chrono::Utc>,
+    shifted: bool,
+}
+
+#[derive(Default)]
+pub(in crate::markdown) struct Calendar {
+    pub(super) view: View,
+    horizontal: ScrollHandle,
+    week: ScrollHandle,
+    month: ScrollHandle,
+    anchor: std::cell::Cell<Option<Anchor>>,
+}
+
+impl WorkspaceApp {
+    pub(super) fn calendar_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if !matches!(self.location, Location::Day(_)) {
+            self.jump(
+                self.day,
+                Location::Day(self.selected_work().map(Slot::work)),
+                cx,
+            );
+        }
+        self.calendar.view = view;
+        self.reveal();
+        cx.notify();
+    }
+
+    fn page_date(&self, next: bool) -> Option<NaiveDate> {
+        let days = Days::new(if self.calendar.view == View::Week {
+            7
+        } else {
+            1
+        });
+        match (self.calendar.view, next) {
+            (View::Month, true) => self.day.checked_add_months(Months::new(1)),
+            (View::Month, false) => self.day.checked_sub_months(Months::new(1)),
+            (_, true) => self.day.checked_add_days(days),
+            (_, false) => self.day.checked_sub_days(days),
+        }
+    }
+
+    pub(super) fn calendar_bar(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.calendar.view;
+        let label = match current {
+            View::Day => self.day.format("%-m 月 %-d 日").to_string(),
+            _ if self.day.year() != self.today().year() => {
+                self.day.format("%Y 年 %-m 月").to_string()
+            }
+            _ => self.day.format("%-m 月").to_string(),
+        };
+        let mut bar = shell::paper_bar().gap_1().child(
+            control("calendar-today")
+                .px_0()
+                .text_color(rgb(colors().text))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(label)
+                .tooltip(|w, cx| Tooltip::new("回到今天    T").build(w, cx))
+                .on_click(|_, w, cx| w.dispatch_action(Today.boxed_clone(), cx)),
+        );
+        for (id, glyph, next) in [("previous", Icon::Left, false), ("next", Icon::Right, true)] {
+            bar = bar.child(
+                control(id)
+                    .px_1()
+                    .child(icon(glyph, colors().subtle))
+                    .aria_label(match (current, next) {
+                        (View::Day, false) => "前一天",
+                        (View::Day, true) => "后一天",
+                        (View::Week, false) => "上一周",
+                        (View::Week, true) => "下一周",
+                        (View::Month, false) => "上个月",
+                        (View::Month, true) => "下个月",
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(day) = app.page_date(next) {
+                            app.select_day(day, cx);
+                        }
+                    })),
+            );
+        }
+        let mut tabs = segments();
+        for (mode, label, tip) in [
+            (View::Day, "日", "当日日程    Ctrl 1"),
+            (View::Week, "周", "周历    Ctrl 2"),
+            (View::Month, "月", "月历    Ctrl 3"),
+        ] {
+            tabs = tabs.child(
+                segment(label, current == mode, 32.)
+                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                    .on_click(cx.listener(move |app, _, _, cx| app.calendar_view(mode, cx))),
+            );
+        }
+        bar.child(div().flex_1())
+            .child(tabs)
+            .child(self.page_actions())
+    }
+
+    fn show_date_list(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
+        self.calendar.view = View::Day;
+        if day != self.day {
+            self.select_day(day, cx);
+        }
+        self.reveal();
+        cx.notify();
+    }
+
+    fn calendar_entry(
+        &self,
+        day: NaiveDate,
+        index: usize,
+        block: Option<TimedEntry>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let row = &self.cache.calendar()[index];
+        let slot = Slot::from(row);
+        let selected = self.day == day && self.location == Location::Day(Some(slot));
+        let (kind, ink) = self.kind(row.kind);
+        let status = self
+            .schedule
+            .work
+            .get(&row.id)
+            .and_then(|&i| self.cache.graph().get(i))
+            .map(|x| x.status);
+        let done = matches!(
+            status,
+            Some(WorkUnitStatus::Completed | WorkUnitStatus::Cancelled)
+        );
+        let tip = format!(
+            "{} · {}   {}\n{}",
+            day,
+            kind,
+            time_text(row, self.timezone),
+            row.title
+        );
+        let mut card = column()
+            .id(format!("entry-{day}-{index}"))
+            .aria_label(tip.clone())
+            .flex_none()
+            .overflow_hidden()
+            .cursor_pointer()
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .rounded(px(5.))
+            .bg(rgb(if selected {
+                colors().select
+            } else {
+                colors().soft
+            }))
+            .border_1()
+            .border_color(rgb(if selected {
+                colors().focus
+            } else {
+                colors().border
+            }))
+            .hover(|s| s.border_color(rgb(colors().edge)))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                if app
+                    .schedule
+                    .day(day)
+                    .iter()
+                    .any(|&i| Slot::from(&app.cache.calendar()[i]) == slot)
+                {
+                    app.jump(day, Location::Day(Some(slot)), cx);
+                    app.details_open = (!app.can_dock()).then_some(true);
+                    cx.notify();
+                }
+            }));
+        let title = if row.kind == CalendarKind::Deadline {
+            format!("◇ {}", row.title)
+        } else {
+            row.title.clone()
+        };
+        let name = div()
+            .min_w_0()
+            .w_full()
+            .overflow_hidden()
+            .flex_none()
+            .when(done, |s| s.line_through().text_color(rgb(colors().muted)));
+        let Some(TimedEntry {
+            width,
+            height,
+            start,
+            shifted,
+        }) = block
+        else {
+            return card
+                .justify_center()
+                .px(px(4.))
+                .text_color(rgb(colors().subtle))
+                .child(
+                    name.line_height(px(15.))
+                        .text_size(px(11.))
+                        .truncate()
+                        .child(title),
+                );
+        };
+        if height < 12. || width < 24. {
+            return card
+                .border_0()
+                .bg(if selected { rgb(colors().focus) } else { ink });
+        }
+        let padding = time_grid::card_padding(width);
+        let available = width - padding * 2. - 8.;
+        let compact = width < 78. || height < 25.;
+        let size = time_grid::card_font(available, height, compact);
+        let line = (size + if compact { 2. } else { 5. }).min(height);
+        let (lines, timed) = time_grid::card_text(&title, available, height, size, line);
+        let clock = start
+            .with_timezone(&self.timezone)
+            .format(if shifted { "%R %:z" } else { "%R" })
+            .to_string();
+        let used = line * lines as f32 + if timed { 14. } else { 0. };
+        let inset = ((height - used - 2.) / 2.).clamp(0., 6.);
+        let name = name
+            .line_height(px(line))
+            .text_size(px(size))
+            .font_weight(FontWeight::MEDIUM)
+            .map(|n| {
+                if lines > 1 {
+                    n.whitespace_normal()
+                        .line_clamp(lines)
+                        .text_ellipsis()
+                        .max_h(px(line * lines as f32))
+                } else {
+                    n.truncate()
+                }
+            })
+            .child(if !timed && lines == 1 && available >= 66. {
+                format!("{clock}  {title}")
+            } else {
+                title
+            });
+        card = card
+            .rounded(px(if compact { 4. } else { 5. }))
+            .px(px(padding))
+            .pt(px(inset))
+            .border_color(rgb(if selected {
+                colors().focus
+            } else if done {
+                colors().border
+            } else {
+                colors().event_rule
+            }))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(2.))
+                    .bg(if done { rgb(colors().edge) } else { ink }),
+            )
+            .child(name);
+        if timed {
+            card = card.child(
+                caption(clock)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .truncate(),
+            );
+        }
+        card
+    }
+
+    fn calendar_more(&self, day: NaiveDate, count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        control(format!("all-{day}"))
+            .px(px(3.))
+            .h(px(22.))
+            .text_size(px(11.))
+            .text_color(rgb(colors().accent))
+            .child(format!("+{count}"))
+            .tooltip(|w, cx| Tooltip::new("展开当天的全部日程").build(w, cx))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.show_date_list(day, cx)
+            }))
+    }
+
+    fn month_days(&self, width: f32, height: f32, reveal: bool, cx: &mut Context<Self>) -> Div {
+        let start = self.grid_start();
+        let visible = ((height - 56.) / 100.).floor().clamp(1., 6.);
+        let layout = MonthLayout::new(((height - 56.) / visible).max(100.), 0, width);
+        if reveal {
+            self.calendar
+                .month
+                .scroll_to_item((self.day - start).num_days() as usize / 7);
+        }
+        let today = self.today();
+        let header = row()
+            .h(px(56.))
+            .gap_0()
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(colors().rule))
+            .children(WEEK.map(|d| {
+                caption(format!("周{d}"))
+                    .flex_1()
+                    .text_center()
+                    .text_size(px(11.))
+            }));
+        let mut weeks = column()
+            .id("months")
+            .track_scroll(&self.calendar.month)
+            .flex_1()
+            .overflow_y_scroll();
+        for week in 0..6 {
+            let mut line = row()
+                .h(relative(1. / visible))
+                .gap_0()
+                .items_stretch()
+                .flex_none()
+                .min_h(px(layout.min_height()))
+                .border_b_1()
+                .border_color(rgb(colors().rule));
+            for weekday in 0..7 {
+                let date = start + Days::new(week * 7 + weekday);
+                let selected = date == self.day;
+                let entries = self.schedule.day(date);
+                let mut head = row()
+                    .flex_none()
+                    .h(px(layout.header_height))
+                    .border_t_2()
+                    .border_color(rgb(if selected {
+                        colors().focus
+                    } else {
+                        colors().panel
+                    }))
+                    .justify_between()
+                    .child(
+                        div()
+                            .size(px(21.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .when(date.month() != self.day.month(), |s| {
+                                s.text_color(rgb(colors().muted))
+                            })
+                            .when(selected, |s| {
+                                s.bg(rgb(colors().select)).text_color(rgb(colors().accent))
+                            })
+                            .when(date == today, |s| {
+                                s.bg(rgb(colors().ink)).text_color(rgb(colors().inverse))
+                            })
+                            .child(date.day().to_string()),
+                    );
+                let mut indices: Vec<_> = entries.iter().copied().take(layout.slots).collect();
+                if entries.len() > layout.slots {
+                    head = head.child(self.calendar_more(date, entries.len() - layout.slots, cx));
+                    if selected && let Some(i) = self.index().filter(|&i| i >= layout.slots) {
+                        indices[layout.slots - 1] = entries[i];
+                    }
+                }
+                let mut cell = column()
+                    .id(format!("month-{date}"))
+                    .flex_1()
+                    .px(px(6.))
+                    .border_l_1()
+                    .border_color(rgb(colors().rule))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .child(head)
+                    .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, _, cx| {
+                        if e.click_count() == 2 {
+                            app.show_date_list(date, cx)
+                        } else {
+                            app.select_day(date, cx)
+                        }
+                    }));
+                for i in indices {
+                    cell = cell.child(
+                        self.calendar_entry(date, i, None, cx)
+                            .mt(px(layout.gap))
+                            .h(px(layout.item_height)),
+                    );
+                }
+                line = line.child(cell);
+            }
+            weeks = weeks.child(line);
+        }
+        column()
+            .h_full()
+            .w(px(width))
+            .flex_none()
+            .child(header)
+            .child(weeks)
+    }
+
+    fn week_days(&self, width: f32, reveal: bool, cx: &mut Context<Self>) -> Div {
+        let monday = self.day - Days::new(self.day.weekday().num_days_from_monday().into());
+        let dates = std::array::from_fn::<_, 7, _>(|i| monday + Days::new(i as u64));
+        let axes = dates.map(|d| DayAxis::new(d, self.timezone));
+        let mut head = row()
+            .gap_0()
+            .flex_none()
+            .h(px(56.))
+            .border_b_1()
+            .border_color(rgb(colors().rule))
+            .child(
+                caption(self.timezone.to_string())
+                    .text_size(px(10.))
+                    .truncate()
+                    .w(px(WEEK_AXIS))
+                    .text_center(),
+            );
+        let hours = axes
+            .iter()
+            .flatten()
+            .map(|a| a.minutes.div_ceil(60))
+            .max()
+            .unwrap_or(24)
+            .max(24);
+        let mut scale = column().w(px(WEEK_AXIS)).flex_none();
+        for hour in 0..hours {
+            scale = scale.child(
+                caption(format!("{hour:02}:00"))
+                    .pr(px(7.))
+                    .text_right()
+                    .text_size(px(10.))
+                    .h(px(STANDARD_HOUR))
+                    .flex_none(),
+            );
+        }
+        let mut all_day = row().gap_0().flex_none().h(px(29.)).child(
+            caption("全天")
+                .w(px(WEEK_AXIS))
+                .text_size(px(11.))
+                .text_center(),
+        );
+        let mut has_all_day = false;
+        let mut axis_row = row()
+            .gap_0()
+            .items_stretch()
+            .w_full()
+            .flex_none()
+            .h(px(hours as f32 * STANDARD_HOUR))
+            .child(scale);
+        let mut first = u32::MAX;
+        let mut focus = None;
+        let today = self.today();
+        let day_width = (width - WEEK_AXIS) / 7.;
+        for (n, day) in dates.into_iter().enumerate() {
+            let axis = axes[n];
+            let mut intervals = Vec::new();
+            let mut other = Vec::new();
+            for i in self.schedule.day(day) {
+                let entry = &self.cache.calendar()[*i];
+                if entry.kind != CalendarKind::ActivePeriod
+                    && let Occurrence::Span(Span::DateTimeSpan(span)) = entry.occurrence
+                    && let Some(axis) = axis
+                    && let Some(event) = Event::clipped(
+                        i,
+                        TimeBlock {
+                            start: span.start().to_utc(),
+                            end: span.end().to_utc(),
+                        },
+                        axis,
+                    )
+                {
+                    first = first.min(event.start);
+                    if day == self.day && self.location == Location::Day(Some(Slot::from(entry))) {
+                        focus = Some(event.start);
+                    }
+                    intervals.push(event);
+                } else {
+                    other.push(*i);
+                }
+            }
+            time_grid::assign_lanes(&mut intervals, |&i| self.cache.calendar()[i].id);
+            let shifted = axis.is_some_and(|a| a.minutes != 1440);
+            let mut button = control(format!("day-header-{n}"))
+                .flex_1()
+                .gap(px(6.))
+                .h_full()
+                .child(caption(format!("周{}", WEEK[n])).text_size(px(11.)))
+                .child(date_badge(day, today, day == self.day))
+                .tooltip(move |w, cx| {
+                    Tooltip::new(format!("{day} · 双击查看当天日程")).build(w, cx)
+                })
+                .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, _, cx| {
+                    if e.click_count() == 2 {
+                        app.show_date_list(day, cx)
+                    } else {
+                        app.select_day(day, cx)
+                    }
+                }));
+            if shifted {
+                button = button.child(caption("＊").text_color(rgb(colors().amber)));
+            }
+            head = head.child(button);
+            let mut top = row().flex_1().min_w_0().gap_0().px(px(3.));
+            if let Some(&i) = other.first() {
+                has_all_day = true;
+                top = top.child(self.calendar_entry(day, i, None, cx).flex_1().h(px(23.)));
+                if other.len() > 1 {
+                    top = top.child(self.calendar_more(day, other.len() - 1, cx));
+                }
+            }
+            all_day = all_day.child(top);
+            let mut col = column()
+                .relative()
+                .flex_1()
+                .border_l_1()
+                .border_color(rgb(colors().rule));
+            for hour in 0..hours {
+                let mut line = div()
+                    .h(px(STANDARD_HOUR))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(rgb(colors().rule));
+                if let Some(axis) = axis
+                    && shifted
+                    && hour * 60 < axis.minutes
+                {
+                    line = line.child(
+                        caption(axis.local(hour * 60).format("%R %:z").to_string())
+                            .text_size(px(10.)),
+                    );
+                }
+                col = col.child(line);
+            }
+            let mut dense_until = 0;
+            for event in intervals {
+                let lane_width = day_width / event.width as f32;
+                let (y, h) =
+                    time_grid::event_bounds(event.start, event.visual_end(), STANDARD_HOUR);
+                if lane_width < 32. {
+                    // One route to the complete day instead of overlapping labels.
+                    if event.start >= dense_until {
+                        col = col.child(
+                            control(format!("dense-{day}-{}", event.start))
+                                .absolute()
+                                .top(px(y))
+                                .left(px(2.))
+                                .right(px(2.))
+                                .h(px(h.clamp(4., 26.)))
+                                .overflow_hidden()
+                                .bg(rgb(colors().soft))
+                                .text_size(px(11.))
+                                .child(format!("{} 项并行", event.width))
+                                .on_click(
+                                    cx.listener(move |app, _, _, cx| app.show_date_list(day, cx)),
+                                ),
+                        );
+                    }
+                    dense_until = dense_until.max(event.visual_end());
+                    continue;
+                }
+                // There can be several occurrences of the same work in one day.
+                let i = *event.row;
+                let block = self
+                    .calendar_entry(
+                        day,
+                        i,
+                        Some(TimedEntry {
+                            width: lane_width - 6.,
+                            height: h,
+                            start: event.interval.start,
+                            shifted,
+                        }),
+                        cx,
+                    )
+                    .absolute()
+                    .top(px(y))
+                    .left(px(event.lane as f32 * lane_width + 3.))
+                    .w(px(lane_width - 6.))
+                    .h(px(h));
+                col = col.child(block);
+            }
+            axis_row = axis_row.child(col);
+        }
+        if reveal {
+            let start = focus.unwrap_or(first.min(9 * 60));
+            let scroll = &self.calendar.week;
+            let top = -f32::from(scroll.offset().y);
+            let height = f32::from(scroll.bounds().size.height);
+            let y = start as f32 * STANDARD_HOUR / 60.;
+            if height <= 0. || y < top || y + STANDARD_HOUR.min(height) > top + height {
+                scroll.set_offset(point(
+                    px(0.),
+                    px(-((start / 60).saturating_sub(1) as f32) * STANDARD_HOUR),
+                ));
+            }
+        }
+        column()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .child(head)
+            .when(has_all_day, |pane| pane.child(all_day))
+            .child(
+                column()
+                    .id("week-hours")
+                    .track_scroll(&self.calendar.week)
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .child(axis_row),
+            )
+    }
+
+    pub(super) fn calendar_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        let viewport = f32::from(self.content_width())
+            - if self.inspector_visible() && self.can_dock() {
+                shell::INSPECTOR
+            } else {
+                0.
+            };
+        let height = f32::from(self.viewport.height) - HEADER_HEIGHT - PAGE_BAR - GUTTER - 2.;
+        let day = self.day.weekday().num_days_from_monday() as usize;
+        let anchor = Some(Anchor {
+            day: self.day,
+            view: self.calendar.view,
+            slot: match self.location {
+                Location::Day(slot) => slot,
+                _ => None,
+            },
+            width: viewport.round() as u32,
+            height: height.round() as u32,
+        });
+        let reveal = self.calendar.anchor.replace(anchor) != anchor;
+        let (_, stride) = time_grid::week_columns(viewport);
+        let width = (WEEK_AXIS + 7. * stride).max(viewport);
+        if reveal {
+            let shift = time_grid::week_reveal(
+                day,
+                viewport,
+                -f32::from(self.calendar.horizontal.offset().x),
+            );
+            self.calendar
+                .horizontal
+                .set_offset(point(px(-shift), px(0.)));
+        }
+        let grid = if self.calendar.view == View::Month {
+            self.month_days(width, height, reveal, cx)
+        } else {
+            self.week_days(width, reveal, cx)
+        };
+        row()
+            .id("date-grid")
+            .gap_0()
+            .items_stretch()
+            .track_scroll(&self.calendar.horizontal)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_x_scroll()
+            .child(grid)
+            .into_any_element()
+    }
+}

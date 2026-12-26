@@ -61,9 +61,17 @@ impl WorkspaceApp {
             .flex_none()
             .px_5()
             .py_2()
-            .bg(tint.gpui_alpha(0.10))
+            .bg(tint.gpui_alpha(0.08))
             .child(
                 row()
+                    .child(chip(
+                        if notice.warning {
+                            "需核对"
+                        } else {
+                            "本机回执"
+                        },
+                        tint.gpui(),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -127,7 +135,39 @@ impl WorkspaceApp {
             d.item.status,
             WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
         );
-        let mut timing = row();
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants as _},
+            menu::DropdownMenu as _,
+        };
+        let focus = self.focus_handle.clone();
+        let has_links = !d.prerequisites.is_empty();
+        let blocked = d.item.blocked;
+        let extra = Button::new("more-work-actions")
+            .ghost()
+            .tab_stop(false)
+            .child("更多")
+            .child(icon(Icon::Down, colors().muted))
+            .dropdown_menu(move |menu, window, _| {
+                let mut menu = menu
+                    .action_context(focus.clone())
+                    .scrollable(true)
+                    .max_h(window.viewport_size().height - px(64.))
+                    .menu("修改标题", Rename.boxed_clone())
+                    .menu("截止日期", Due.boxed_clone())
+                    .menu("添加后续工作", FollowUp.boxed_clone());
+                if !closed {
+                    menu = menu.menu("添加前置工作", Link.boxed_clone());
+                    if has_links {
+                        menu = menu.menu("移除前置", Unlink.boxed_clone());
+                    }
+                    menu = if blocked {
+                        menu.menu("查看前置", Prerequisite.boxed_clone())
+                    } else {
+                        menu.menu("标记为完成", Done.boxed_clone())
+                    };
+                }
+                menu.menu("撤回", Undo.boxed_clone())
+            });
         if let Some(entry) = self.review_row()
             && let Some(span) = entry.previous
         {
@@ -144,74 +184,21 @@ impl WorkspaceApp {
                     ),
             );
         }
-        if !closed {
-            timing = timing.child(
-                button("schedule", "安排时间  S", ScheduleBlock)
-                    .flex_1()
-                    .bg(p.accent.gpui())
-                    .text_color(rgb(colors().bg)),
-            );
-        }
-        actions = actions.child(
-            timing.child(
-                button("due", "截止日期  D", Due)
-                    .flex_1()
-                    .bg(rgb(colors().card)),
-            ),
-        );
-        let mut links = row().child(
-            button("follow-up", "＋ 后续  F", FollowUp)
-                .flex_1()
-                .bg(rgb(colors().card)),
-        );
-        if !closed {
-            links = links.child(if d.item.blocked {
-                button("prerequisite", "查看前置  gd", Prerequisite)
-                    .flex_1()
-                    .bg(p.warning.gpui_alpha(0.12))
-                    .text_color(p.warning.gpui())
-            } else {
-                button("done", "✓ 完成  X", Done)
-                    .flex_1()
-                    .bg(p.success.gpui_alpha(0.16))
-                    .text_color(p.success.gpui())
-            });
+        let main = if closed {
+            button("reopen", "重开工作", Reopen)
         } else {
-            links = links.child(
-                button("reopen", "重开  O", Reopen)
-                    .flex_1()
-                    .bg(p.accent.gpui_alpha(0.14))
-                    .text_color(p.accent.gpui()),
-            );
-        }
-        actions = actions.child(links).child(
+            button("schedule", "安排时间", ScheduleBlock)
+        };
+        actions = actions.child(
             row()
                 .child(
-                    button("rename", "改标题  E", Rename)
-                        .flex_1()
-                        .bg(rgb(colors().card)),
+                    main.border_1()
+                        .border_color(rgb(colors().border))
+                        .text_size(px(12.))
+                        .child(icon(Icon::Calendar, colors().subtle)),
                 )
-                .child(
-                    button("undo", "撤回  Ctrl-Z", Undo)
-                        .flex_1()
-                        .bg(rgb(colors().card)),
-                ),
+                .child(extra),
         );
-        if !closed {
-            actions = actions.child(
-                row()
-                    .child(
-                        button("link", "＋ 前置  B", Link)
-                            .flex_1()
-                            .bg(rgb(colors().card)),
-                    )
-                    .children((!d.prerequisites.is_empty()).then(|| {
-                        button("unlink", "移除前置", Unlink)
-                            .flex_1()
-                            .bg(rgb(colors().card))
-                    })),
-            );
-        }
         if !d.blocks.is_empty() {
             let len = d.blocks.len();
             let blocks = uniform_list(
@@ -373,20 +360,8 @@ impl WorkspaceApp {
             ),
             Form::Done(t) => ("完成工作项", Some(t.title.clone()), "确认完成"),
         };
-        let mut panel = column()
-            .id("draft")
-            .w(px(488.))
-            .max_w_full()
-            .max_h_full()
-            .overflow_y_scroll()
-            .p_6()
-            .rounded_xl()
-            .bg(rgb(colors().panel))
-            .border_1()
-            .border_color(rgb(colors().border))
-            .shadow_lg()
-            .gap_4()
-            .child(title(heading));
+        let mut panel =
+            crate::components::dialog_surface("draft").child(title(heading).text_size(px(15.)));
         if let Some(item) = item {
             panel = panel.child(div().flex_none().text_color(p.accent.gpui()).child(item));
         }
@@ -460,11 +435,21 @@ impl WorkspaceApp {
             Form::File(_) => panel = panel.child(self.muted("转入默认任务，保留收件箱原文。")),
             Form::Done(_) => panel = panel.child(self.muted("完成后将显示本次解锁的工作项。")),
 
-            Form::Pick { spans, scroll, .. } => {
-                panel = panel.child(self.muted(format!(
-                    "{}    ·    ↑ ↓  选择    Enter  编辑",
-                    self.timezone
-                )));
+            Form::Pick {
+                spans,
+                scroll,
+                selected,
+                ..
+            } => {
+                panel = panel
+                    .child(chip(
+                        format!("已选第 {} / {} 段", selected + 1, spans.len()),
+                        p.accent.gpui(),
+                    ))
+                    .child(caption(format!(
+                        "按 {} 显示。只处理选中的时间块，其余时段保留。↑ ↓ 选择，Enter 继续。",
+                        self.timezone
+                    )));
                 let entries = uniform_list(
                     "pick-block",
                     spans.len(),
@@ -637,7 +622,7 @@ impl WorkspaceApp {
                                 .disabled(editor.busy || editor.locked)
                                 .w_full()
                                 .h(px(39.))
-                                .bg(rgb(colors().bg))
+                                .bg(rgb(colors().field))
                                 .text_size(px(15.)),
                         ),
                 );
@@ -687,27 +672,11 @@ impl WorkspaceApp {
                 .text_color(p.muted.gpui()),
             );
             if !editor.locked {
-                footer = footer.child(
-                    button("confirm", submit, Confirm)
-                        .child("↵")
-                        .bg(p.accent.gpui())
-                        .text_color(rgb(colors().bg))
-                        .h(px(36.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                );
+                footer = footer.child(primary_action("confirm", submit, Confirm).child("↵"));
             }
         }
         let panel = panel.child(footer);
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .bg(gpui_kit::rgba(colors().scrim))
-            .child(panel)
+        crate::components::dialog_overlay(panel)
     }
 }
 

@@ -1,11 +1,16 @@
 //! Run GPUI on a private X server. Screen changes only synchronize input.
 //! Read durable state back through the CLI or the local conversation archive.
+mod center;
 mod connect;
 pub(crate) use connect::connect;
 mod desktop;
 mod drag;
+#[cfg(feature = "inbox")]
+mod inbox;
 mod install;
 mod journal;
+#[cfg(feature = "team")]
+mod rail;
 mod windows;
 
 use super::*;
@@ -95,10 +100,7 @@ impl<'a> Window<'a> {
         // software rendering. A failed process must still fail immediately.
         poll_for("GUI window", Duration::from_secs(30), || {
             ensure!(client.0.try_wait()?.is_none(), "GUI exited during startup");
-            if let Some(id) = visible_windows(ws, &display, client.0.id())?
-                .into_iter()
-                .next()
-            {
+            if let Some(id) = visible_windows(&display, client.0.id())?.into_iter().next() {
                 window = id;
                 return Ok(true);
             }
@@ -169,7 +171,7 @@ impl<'a> Window<'a> {
             width,
             height,
         ])?;
-        self.transition(&before, "fixed desktop viewport")
+        self.settled_frame(&before, 0, "fixed desktop viewport", true)
     }
 
     fn click(&self, x: &str, y: &str) -> Result<()> {
@@ -261,14 +263,33 @@ impl<'a> Window<'a> {
     }
 
     fn transition_from(&self, before: &[u8], offset: usize, cause: &str) -> Result<()> {
+        self.settled_frame(before, offset, cause, false)
+    }
+
+    fn settled_frame(
+        &self,
+        before: &[u8],
+        offset: usize,
+        cause: &str,
+        resizing: bool,
+    ) -> Result<()> {
         // Demand a visible transition, then wait for any async UI redraw.
         // Ignore a blinking text caret. No reference bitmap is persisted.
         let mut last = None;
+        let mut stable_since = Instant::now();
         poll(&format!("GPUI transition after {cause}"), || {
             let frame = self.frame()?;
             // Xvfb may show a cleared surface for several frames during resize.
             // Never send a coordinate-based click into that transient surface.
-            if !Self::painted(&frame) {
+            // Xvfb can also retain a cropped or black-padded copy of the
+            // old surface. Require a painted far corner and a stable layout
+            // over several refreshes before targeting any resized controls.
+            if !Self::painted(&frame)
+                || (resizing
+                    && frame.as_chunks::<240>().0[149..153]
+                        .iter()
+                        .all(|row| row[232..237].iter().all(|p| *p == 0)))
+            {
                 last = None;
                 return Ok(false);
             }
@@ -282,8 +303,11 @@ impl<'a> Window<'a> {
             };
             let done = changed(&before[offset..], &frame[offset..])
                 && last.as_deref().is_some_and(|old| !changed(old, &frame));
+            if !done {
+                stable_since = Instant::now();
+            }
             last = Some(frame);
-            Ok(done)
+            Ok(done && (!resizing || stable_since.elapsed() >= Duration::from_millis(150)))
         })
     }
 
@@ -343,70 +367,40 @@ impl<'a> Window<'a> {
     }
 }
 
-fn window_disappeared(stderr: &[u8]) -> bool {
-    let error = String::from_utf8_lossy(stderr);
-    let mut lines = error.lines().map(str::trim).peekable();
-    if lines.peek().is_none() {
-        return false;
-    }
-    while lines.next_if_eq(&"XGetWindowProperty failed!").is_some() {}
-    let Some(first) = lines.next() else {
-        return true;
-    };
-    first.starts_with("X Error of failed request:")
-        && first.contains("BadWindow")
-        && lines.next().is_some_and(|opcode| {
-            opcode.starts_with("Major opcode of failed request:")
-                && opcode.ends_with("(X_QueryTree)")
-        })
-}
+fn visible_windows(display: &str, pid: u32) -> Result<Vec<String>> {
+    use x11rb::connection::Connection;
+    use x11rb::errors::ReplyError;
+    use x11rb::protocol::ErrorKind;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
 
-#[test]
-fn retries_only_stale_windows() {
-    let stale = b"X Error of failed request:  BadWindow (invalid Window parameter)\n  Major opcode of failed request:  15 (X_QueryTree)";
-    assert!(window_disappeared(stale));
-    assert!(window_disappeared(b"XGetWindowProperty failed!\n"));
-    assert!(!window_disappeared(b""));
-    assert!(!window_disappeared(
-        b"XGetWindowProperty failed!\nCan't open display"
-    ));
-    assert!(!window_disappeared(b"X Error of failed request:  BadWindow\n  Major opcode of failed request:  4 (X_DestroyWindow)"));
-}
-
-fn visible_windows(ws: &Workspace, display: &str, pid: u32) -> Result<Vec<String>> {
-    // When a window closes between enumeration and PID lookup, xdotool can
-    // abort with a partial list. Only retry that specific failure. An empty
-    // list (no matching window) is handled by the caller's poll.
-    let search = || {
-        ws.command("/usr/bin/xdotool")
-            .env("DISPLAY", display)
-            .args(["search", "--onlyvisible", "--pid", &pid.to_string()])
-            .output()
-    };
-    use std::os::unix::process::ExitStatusExt as _;
-    let mut out = search()?;
-    for _ in 0..3 {
-        // Some xdotool builds crash on the same stale PID property.
-        // Only retry the read-only helper with that exact diagnostic.
-        // Keep the application's exit status independent of this probe.
-        let stale = (out.status.code() == Some(1) && window_disappeared(&out.stderr))
-            || (out.status.signal() == Some(11) && out.stderr == b"XGetWindowProperty failed!\n");
-        if !stale {
-            break;
+    // Xvfb runs without a window manager. Each GPUI window is a direct
+    // child of the root. xdotool search can crash if a window closes
+    // between QueryTree and GetProperty. Only ignore that window's BadWindow.
+    let (conn, screen) = x11rb::connect(Some(display))?;
+    let root = conn.setup().roots[screen].root;
+    let property = conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+    let mut ids = Vec::new();
+    for id in conn.query_tree(root)?.reply()?.children {
+        let visible = || -> std::result::Result<bool, ReplyError> {
+            if conn.get_window_attributes(id)?.reply()?.map_state != MapState::VIEWABLE {
+                return Ok(false);
+            }
+            let owner = conn
+                .get_property(false, id, property, AtomEnum::CARDINAL, 0, 1)?
+                .reply()?;
+            Ok(owner
+                .value32()
+                .is_some_and(|mut values| values.next() == Some(pid)))
+        };
+        match visible() {
+            Ok(true) => ids.push(id.to_string()),
+            Ok(false) => {}
+            Err(ReplyError::X11Error(e))
+                if e.error_kind == ErrorKind::Window && e.bad_value == id => {}
+            Err(error) => return Err(error.into()),
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        out = search()?;
     }
-    ensure!(
-        out.status.success() || (out.status.code() == Some(1) && out.stderr.is_empty()),
-        "X window search failed ({}): {}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(String::from_utf8(out.stdout)?
-        .lines()
-        .map(str::to_owned)
-        .collect())
+    Ok(ids)
 }
 
 /// Includes input and capture overhead, excluding Xvfb startup and CLI checks.
@@ -503,11 +497,11 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     .with_context(|| format!("expected updated time, got {:?}", read()))?;
     win.title("会话 · 草案")?;
     send("/review")?;
-    win.title("会话 · 待提交")?;
+    win.title("会话 · 待采纳")?;
     win.key("ctrl+p")?;
-    win.title("共享计划 · 待提交")?;
+    win.title("共享计划 · 待采纳")?;
     win.key("ctrl+l")?;
-    win.title("会话 · 待提交")?;
+    win.title("会话 · 待采纳")?;
     ensure!(
         read()?["status"] == "draft"
             && ws.json(&["show", work])?["rows"][0]["item"]["block"].is_null(),
@@ -521,9 +515,9 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.title("会话 · 需处理")?;
     ensure!(read()?["status"] == "draft", "GUI used stale approval");
     send("/review")?;
-    win.title("会话 · 待提交")?;
+    win.title("会话 · 待采纳")?;
     send("/confirm")?;
-    win.title("会话 · 已提交")?;
+    win.title("会话 · 已采纳")?;
     poll("GUI published the selected change", || {
         Ok(read()?["status"] == "applied"
             && ws.json(&["show", work])?["rows"][0]["item"]["block"]["start"]
@@ -539,7 +533,7 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.title("会话 · 重连中")?;
     let _restarted = ws.start()?;
     win.xdo(&["key", "F5"])?;
-    win.title("会话 · 已提交")?;
+    win.title("会话 · 已采纳")?;
     win.xdo(&[
         "key", "--delay", "40", "ctrl+a", "slash", "r", "e", "v", "i", "e", "w", "ctrl+a", "ctrl+c",
     ])?;
@@ -776,8 +770,12 @@ fn plans(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     let mut daemon = ws.init_ui()?;
     let board = Board::seed(ws)?;
     let win = Window::open(ws, gui_binary, &[])?;
+    // The initial paint can still be the asynchronous workspace refresh.
+    win.title("工作区")?;
     win.key("Return")?;
+    win.title("工作详情")?;
     win.key("Escape")?;
+    win.title("工作区")?;
     win.key("p")?;
     win.key("e")?;
     win.paste("10:30")?;
@@ -869,6 +867,66 @@ fn plans(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.close()
 }
 
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn multiline_document_keeps_the_caret_visible_after_resizing() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "放映检查"])?;
+        let _daemon = ws.start()?;
+        let win = Window::open(ws, binary, &[])?;
+        win.key("ctrl+s")?;
+        win.title("目录与集合")?;
+        win.key("m")?;
+        let lines = (1..=24)
+            .map(|n| format!("第 {n:02} 行  影展交接与放映检查。"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        win.paste(&lines)?;
+        for (width, height) in [
+            ("480", "380"),
+            ("768", "510"),
+            ("1350", "838"),
+            ("480", "380"),
+        ] {
+            win.viewport(width, height)?;
+        }
+        win.key("ctrl+Home")?;
+        win.key("ctrl+End")?;
+        let before = win.frame()?;
+        win.xdo(&["type", "--delay", "40", "ENDVERIFIED"])?;
+        // The visible end of the document must repaint, beyond a blinking
+        // caret. A successful CLI read alone also passes when typing offscreen.
+        poll("last line repainted after typing", || {
+            let frame = win.frame()?;
+            // The scrollbar itself fades after scrolling. Compare only
+            // the text region of frame_for's 240 by 156 grayscale sample.
+            let (old_rows, _) = before.as_chunks::<240>();
+            let (new_rows, _) = frame.as_chunks::<240>();
+            Ok(old_rows
+                .iter()
+                .zip(new_rows)
+                .skip(40)
+                .take(63)
+                .flat_map(|(a, b)| a[40..208].iter().zip(&b[40..208]))
+                .filter(|(a, b)| a.abs_diff(**b) > 12)
+                .count()
+                > 40)
+        })?;
+        win.key("ctrl+Return")?;
+        let expected = format!("{lines}ENDVERIFIED");
+        poll("single saved revision includes the visible suffix", || {
+            let state: Value = serde_json::from_str(&ws.cli(&["workspace", "show"])?)?;
+            let Some(doc) = list(&state["resources"])?.first() else {
+                return Ok(false);
+            };
+            Ok(state["cursor"]["seq"] == 1
+                && ws.cli(&["workspace", "resource", "read", text(&doc["id"])?])? == expected)
+        })?;
+        win.title("目录与集合")?;
+        win.quit_with("ctrl+q")
+    })
+}
+
 fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
     ws.cli(&["workspace", "init", "研究室"])?;
     let _daemon = ws.start()?;
@@ -876,7 +934,7 @@ fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
         || -> Result<Value> { Ok(serde_json::from_str(&ws.cli(&["workspace", "show"])?)?) };
     let win = Window::open(ws, binary, &[])?;
     win.key("ctrl+s")?;
-    win.title("选择范围")?;
+    win.title("目录与集合")?;
     let markdown = "# 研究室\n\n核对同一对象在多个集合中的身份。";
     for (key, value, seq) in [("n", "验证集", 1), ("m", markdown, 2)] {
         win.key(key)?;
@@ -885,7 +943,7 @@ fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
         poll("Scope edit published", || {
             Ok(snapshot()?["cursor"]["seq"] == seq)
         })?;
-        win.title("选择范围")?;
+        win.title("目录与集合")?;
     }
     let state = snapshot()?;
     let root = &state["cursor"]["root"];
@@ -939,6 +997,67 @@ fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
         "browsing or reopening changed the workspace"
     );
     Ok(())
+}
+
+fn chat_archive(ws: &Workspace) -> Result<PathBuf> {
+    fs::read_dir(ws.paths.state_dir())?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|f| f.to_string_lossy().starts_with("chats-"))
+                && p.extension().is_some_and(|f| f == "json")
+        })
+        .context("private chat archive")
+}
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb"]
+fn local_note_stays_editable_if_the_archive_fails_during_submission() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "本机记录"])?;
+        let _daemon = ws.start()?;
+        let mut desk = mcbtodo_client::desk::Desk::open(
+            &ws.paths,
+            ws.paths.vault_root(),
+            chrono_tz::UTC,
+            Some(DATE.parse()?),
+        )?;
+        desk.send("历史记录")?;
+        let archive = chat_archive(ws)?;
+        let backup = archive.with_extension("saved");
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.paste("交接草稿")?;
+        // Interrupt the private archive after editing, before saving the turn.
+        fs::rename(&archive, &backup)?;
+        fs::create_dir(&archive)?;
+        win.key("Return")?;
+        win.title("会话")?;
+        win.xdo(&["key", "--delay", "40", "End", "x", "ctrl+a", "ctrl+c"])?;
+        poll("local note remains editable and can be copied", || {
+            let result = win
+                .tool("/usr/bin/xclip")
+                .args(["-out", "-selection", "clipboard"])
+                .output()?;
+            Ok(result.status.success() && result.stdout == "交接草稿x".as_bytes())
+        })?;
+        fs::remove_dir(&archive)?;
+        let history = fs::read(&backup)?;
+        fs::rename(&backup, &archive)?;
+        win.key("ctrl+q")?;
+        win.title("会话 · 未保存输入")?;
+        win.key("Escape")?;
+        win.title("会话")?;
+        win.key("ctrl+q")?;
+        win.title("会话 · 未保存输入")?;
+        win.quit_with("ctrl+d")?;
+        ensure!(
+            fs::read(&archive)? == history,
+            "discard altered the saved archive"
+        );
+        Ok(())
+    })
 }
 
 fn scenario(run: impl FnOnce(&Workspace, &Path) -> Result<()>) -> Result<()> {
@@ -1035,6 +1154,113 @@ fn markdown_edits() -> Result<()> {
 
 #[test]
 #[ignore = "requires mcbtodo and a private Xvfb display"]
+fn markdown_calendar_switches_views_without_modifying_the_selected_block() -> Result<()> {
+    markdown(|ws, binary| {
+        let _daemon = ws.init_ui()?;
+        let id = ws.cli(&["add", "跨视图定位", "--ids"])?;
+        let id = id.trim();
+        ws.cli(&["schedule", id, "2026-12-19T09:15", "10:30"])?;
+        let before = ws.show(id)?;
+        let win = Window::open(ws, binary, &["--markdown"])?;
+        win.viewport("1350", "838")?;
+        win.key("F7")?;
+        win.title("工作详情")?;
+        for key in ["ctrl+3", "ctrl+1", "ctrl+2"] {
+            win.key(key)?;
+            win.title("工作详情")?;
+        }
+        win.viewport("480", "380")?;
+        win.key("F4")?;
+        win.key("Escape")?;
+        win.key("ctrl+3")?;
+        win.key("ctrl+2")?;
+        win.key("e")?;
+        win.title("编辑")?;
+        win.key("Escape")?;
+        win.title("工作详情")?;
+        win.quit_with("ctrl+q")?;
+        ensure!(ws.show(id)? == before, "calendar browsing changed the work");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn markdown_sidebar_search_and_history() -> Result<()> {
+    markdown(|ws, binary| {
+        let _daemon = ws.init_ui()?;
+        let first = ws.cli(&["add", "核对清单", "--ids"])?;
+        let second = ws.cli(&["add", "核对清单", "--ids"])?;
+        let (first, second) = (first.trim(), second.trim());
+        let win = Window::open(ws, binary, &["--markdown"])?;
+        win.viewport("1200", "760")?;
+        // The same rail entry works as a labelled button and as an icon.
+        win.click("55", "169")?;
+        win.title("工作详情")?;
+        win.key("ctrl+k")?;
+        win.title("搜索工作项")?;
+        win.xdo(&["type", "--delay", "25", "qiwax"])?;
+        win.title("搜索工作项")?;
+        win.key("Escape")?;
+        win.title("工作详情")?;
+        win.key("w")?;
+        win.click("600", "21")?;
+        win.paste(&format!("#{second}"))?;
+        win.key("Return")?;
+        win.title("工作详情")?;
+        win.key("alt+Left")?;
+        win.key("alt+Right")?;
+        win.title("工作详情")?;
+        win.viewport("480", "380")?;
+        win.key("F4")?;
+        win.key("Escape")?;
+        win.key("e")?;
+        win.title("编辑")?;
+        win.paste("核对清单 · 第二项")?;
+        win.key("Return")?;
+        win.check_item(second, "searched item", |v| {
+            v["item"]["title"] == "核对清单 · 第二项"
+        })?;
+        ensure!(ws.show(first)?["item"]["title"] == "核对清单");
+        win.click("24", "101")?;
+        win.click("24", "152")?;
+        win.title("工作详情")?;
+        win.close()
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn reminder_close_restores_the_edit_and_confirmation() -> Result<()> {
+    markdown(|ws, binary| {
+        let _daemon = ws.init_ui()?;
+        let win = Window::open(ws, binary, &["--markdown"])?;
+        win.key("ctrl+r")?;
+        win.title("提醒")?;
+        win.key("a")?;
+        win.paste("保留这一条未提交的提醒")?;
+        win.key("ctrl+w")?;
+        win.title("关闭确认")?;
+        win.key("Escape")?;
+        win.title("提醒")?;
+        // Only a non-empty restored title and a valid instant can enter review.
+        win.key("Return")?;
+        win.title("核对提醒")?;
+        win.key("ctrl+q")?;
+        win.title("关闭确认")?;
+        win.key("Escape")?;
+        win.title("核对提醒")?;
+        win.key("Escape")?;
+        win.key("Return")?;
+        win.title("核对提醒")?;
+        win.key("ctrl+w")?;
+        win.title("关闭确认")?;
+        win.quit_with("ctrl+d")
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
 fn markdown_resume() -> Result<()> {
     markdown(resume)
 }
@@ -1043,4 +1269,66 @@ fn markdown_resume() -> Result<()> {
 #[ignore = "requires mcbtodo and a private Xvfb display"]
 fn markdown_plans() -> Result<()> {
     markdown(plans)
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn lookup_preserves_chat_drafts_and_opens_the_exact_namesake() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "查找演练"])?;
+        let _service = ws.start()?;
+        let first = ws.cli(&["add", "同名工作", "--ids"])?;
+        let second = ws.cli(&["add", "同名工作", "--ids"])?;
+        let (first, second) = (first.trim(), second.trim());
+        ensure!(first != second, "expected two work identities");
+        let head = || ws.cli(&["workspace", "head"]);
+        let reference = head()?;
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "860")?;
+        win.key("ctrl+l")?;
+        win.title("会话")?;
+        win.paste("保留原草稿")?;
+        for q in ["/done", "/ask --focus", "--focus"] {
+            win.key("ctrl+k")?;
+            win.paste(q)?;
+            // No matching object. Enter cannot invoke a command or change
+            // the recipient, attachments or draft of the original thread.
+            win.xdo(&["key", "Return"])?;
+            win.key("Escape")?;
+            win.title("会话")?;
+        }
+        win.key("ctrl+k")?;
+        win.paste(second)?;
+        win.key("Return")?;
+        win.title("工作台")?;
+        win.key("alt+Left")?;
+        win.title("会话")?;
+        ensure!(
+            head()? == reference,
+            "lookup or navigation published a write"
+        );
+        win.key("Return")?;
+        poll("only the preserved local note was recorded", || {
+            let chat = connect::chat(ws)?;
+            Ok(chat["messages"][0]["text"] == "保留原草稿" && chat["messages"][0]["user"] == true)
+        })?;
+        ensure!(
+            head()? == reference,
+            "recording a private note wrote shared work"
+        );
+        win.key("ctrl+k")?;
+        win.paste(second)?;
+        win.key("Return")?;
+        win.title("工作台")?;
+        win.key("x")?;
+        poll("complete only the exact namesake", || {
+            Ok(ws.json(&["show", second])?["rows"][0]["item"]["status"] == "completed")
+        })?;
+        ensure!(
+            ws.json(&["show", first])?["rows"][0]["item"]["status"] == "todo",
+            "wrong same-title work was completed"
+        );
+        win.quit_with("ctrl+q")
+    })
 }

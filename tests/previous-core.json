@@ -1,0 +1,11 @@
+{
+  "version": "0.9.1",
+  "sha256": {
+    "mcbtodo-linux-aarch64.tar.gz": "8e68073a5c99438a2381f6d2cc29b27fb72df43101cda60f78943806cb35f8a1",
+    "mcbtodo-cli-macos-aarch64.tar.gz": "56e4b4572474f2cde51af9001174b94c505f96f0ce57b5cd146d09a0b7fd56d5",
+    "mcbtodo-cli-macos-x86_64.tar.gz": "aa5a0b251b60071a375482ebc9859163c0fd773dcab4c158c7fa3e26a5763ce8",
+    "mcbtodo-cli-windows-aarch64.zip": "2762d833bd6ebb0a94e64b521dfe961268dd10948aea075208ce666e448e6535",
+    "mcbtodo-cli-windows-x86_64.zip": "55ed34e025ed2cd87f8816eccef5b8426d1f614a735e2cc158edf25760953fe8",
+    "mcbtodo-linux-x86_64.tar.gz": "bdf961d42544207543b12fa58e5e62c31f9deb464483797e2a9b99e4c9cc8be3"
+  }
+}

@@ -4,6 +4,7 @@
 mod edit;
 mod navigation;
 mod planning;
+mod reminders;
 mod ui;
 
 use std::time::Duration;
@@ -29,10 +30,15 @@ actions!(
     mcbtodo_desktop,
     [
         Quit,
+        ResumeWindow,
+        DiscardWindow,
         PrevDay,
         NextDay,
         PrevMonth,
         NextMonth,
+        CalendarDay,
+        CalendarWeek,
+        CalendarMonth,
         Today,
         Reload,
         Up,
@@ -41,8 +47,22 @@ actions!(
         Last,
         Open,
         Back,
+        Forward,
+        ToggleDetails,
+        FindMarkdown,
+        SearchUp,
+        SearchDown,
+        CloseSearch,
         Board,
         NextLane,
+        Reminders,
+        ReminderNew,
+        ReminderReview,
+        ReminderSave,
+        ReminderClose,
+        ReminderRefresh,
+        ReminderNext,
+        ReminderPrev,
         PlanOpen,
         PlanNew,
         PlanAppend,
@@ -93,12 +113,19 @@ actions!(
     ]
 );
 
+const CHECK_WINDOW: &str = "McbCheckWindow";
 const CONTEXT: &str = "McbTodo";
+const RAIL_CONTEXT: &str = "MarkdownSidebar";
+const SEARCHING: &str = "McbMarkdownSearch";
 const PLANNING: &str = "McbPlan";
 const PLAN_INPUT: &str = "McbPlanInput";
 const PLAN_CONFIRM: &str = "McbPlanConfirm";
 const EDITING: &str = "McbEdit";
 const CHOOSING: &str = "McbChooseBlock";
+const REMINDERS: &str = "McbReminderInbox";
+const REMINDER_DRAFT: &str = "McbReminderDraft";
+const REMINDER_CONFIRM: &str = "McbReminderConfirm";
+const REMINDER_RESULT: &str = "McbReminderResult";
 
 pub fn bind_keys(cx: &mut App) {
     macro_rules! bind {
@@ -108,19 +135,58 @@ pub fn bind_keys(cx: &mut App) {
     }
     bind! {
         Board: ["w"], NextLane: ["tab"], PlanOpen: ["p"], PlanNew: ["z"],
-        Quit: ["q", "cmd-q"], PrevDay: ["left","h"], NextDay: ["right","l"],
+        Quit: ["q"], PrevDay: ["left","h"], NextDay: ["right","l"],
+        CalendarDay: ["ctrl-1"], CalendarWeek: ["ctrl-2"], CalendarMonth: ["ctrl-3"],
         PrevMonth: ["[","pageup"], NextMonth: ["]","pagedown"], Today: ["t"],
         Reload: ["r","f5"], Up: ["up","k"], Down: ["down","j"], Open: ["enter"],
         First: ["home"], Last: ["end"],
-        Back: ["escape","ctrl-o"], Agenda: ["f7"], Work: ["f8"], Graph: ["f9"],
+        Back: ["escape","ctrl-o","alt-left"], Forward: ["alt-right"], FindMarkdown:["ctrl-k","cmd-k"], ToggleDetails: ["f4"], Agenda: ["f7"], Work: ["f8"], Graph: ["f9"],
         Prerequisite: ["g d"], Dependent: ["g r"], TimerToggle: ["ctrl-t"], TimerStop: ["ctrl-shift-t"],
         Add: ["a"], FollowUp: ["f"], Capture: ["c"], Inbox: ["i"],
         FileItem: ["ctrl-enter"], Due: ["d"], ScheduleBlock: ["s"], MoveBlock: ["m"], Done: ["x"],
-        Dismiss: ["ctrl-l"], Unlock:["u"],
+        Dismiss: ["ctrl-l"], Unlock:["u"], Reminders:["ctrl-r"],
         Review: ["v", "f6"], Rename: ["e"], Unschedule: ["n"], Reopen: ["o"],
         Undo: ["ctrl-z"], Link: ["b"], Unlink: ["shift-b"],
     }
     cx.bind_keys([
+        KeyBinding::new("escape", Back, Some(RAIL_CONTEXT)),
+        KeyBinding::new("up", SearchUp, Some(SEARCHING)),
+        KeyBinding::new("down", SearchDown, Some(SEARCHING)),
+        KeyBinding::new("escape", CloseSearch, Some(SEARCHING)),
+    ]);
+    for context in [
+        SEARCHING,
+        CONTEXT,
+        PLANNING,
+        PLAN_INPUT,
+        PLAN_CONFIRM,
+        EDITING,
+        CHOOSING,
+        REMINDERS,
+        REMINDER_DRAFT,
+        REMINDER_CONFIRM,
+        REMINDER_RESULT,
+    ] {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-q", Quit, Some(context)),
+            KeyBinding::new("ctrl-w", Quit, Some(context)),
+            KeyBinding::new("cmd-w", Quit, Some(context)),
+            KeyBinding::new("cmd-q", Quit, Some(context)),
+        ]);
+    }
+    cx.bind_keys([
+        KeyBinding::new("escape", ResumeWindow, Some(CHECK_WINDOW)),
+        KeyBinding::new("ctrl-d", DiscardWindow, Some(CHECK_WINDOW)),
+        KeyBinding::new("escape", ReminderClose, Some(REMINDERS)),
+        KeyBinding::new("escape", ReminderClose, Some(REMINDER_DRAFT)),
+        KeyBinding::new("escape", ReminderClose, Some(REMINDER_CONFIRM)),
+        KeyBinding::new("escape", ReminderClose, Some(REMINDER_RESULT)),
+        KeyBinding::new("a", ReminderNew, Some(REMINDERS)),
+        KeyBinding::new("r", ReminderRefresh, Some(REMINDERS)),
+        KeyBinding::new("left", ReminderPrev, Some(REMINDERS)),
+        KeyBinding::new("right", ReminderNext, Some(REMINDERS)),
+        KeyBinding::new("enter", ReminderReview, Some(REMINDER_DRAFT)),
+        KeyBinding::new("ctrl-enter", ReminderSave, Some(REMINDER_CONFIRM)),
         KeyBinding::new("escape", PlanClose, Some(PLANNING)),
         KeyBinding::new("escape", PlanClose, Some(PLAN_CONFIRM)),
         KeyBinding::new("escape", PlanClose, Some(PLAN_INPUT)),
@@ -169,10 +235,17 @@ pub struct WorkspaceApp {
     live_day: Option<NaiveDate>,
     cache: ViewCache,
     schedule: Schedule,
+    calendar: ui::calendar::Calendar,
     location: Location,
     history: Vec<(NaiveDate, Location)>,
+    forward: Vec<(NaiveDate, Location)>,
+    rail_folded: bool,
+    rail_open: bool,
+    details_open: Option<bool>,
+    search: Option<ui::search::Query>,
     details: Option<DependencyDetails>,
     inbox: Vec<InboxSummary>,
+    reminders: Option<reminders::Inbox>,
     board: planning::Board,
     review: Vec<mcbtodo_client::model::ReviewItem>,
     review_task: Option<gpui_kit::Task<()>>,
@@ -192,6 +265,7 @@ pub struct WorkspaceApp {
     timer_task: Option<gpui_kit::Task<()>>,
     timer_writing: bool,
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    close_focus: Option<gpui_kit::FocusHandle>,
     focus_handle: gpui_kit::FocusHandle,
     list_scroll: UniformListScrollHandle,
     edges_scroll: [UniformListScrollHandle; 2],
@@ -212,6 +286,11 @@ impl WorkspaceApp {
         theme: TuiTheme,
         opening: crate::Opening,
     ) -> Self {
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |app, cx| app.can_close(w, cx))
+                .unwrap_or(true)
+        });
         let zone = if !opening.agenda {
             workspace_zone
         } else {
@@ -230,6 +309,7 @@ impl WorkspaceApp {
             live_day: opening.date.is_none().then_some(day),
             cache: ViewCache::default(),
             schedule: Schedule::default(),
+            calendar: Default::default(),
             location: if opening.review {
                 Location::Review(None)
             } else if opening.agenda {
@@ -239,8 +319,14 @@ impl WorkspaceApp {
             },
             board: planning::Board::default(),
             history: Vec::new(),
+            forward: Vec::new(),
+            rail_folded: false,
+            rail_open: false,
+            details_open: None,
+            search: None,
             details: None,
             inbox: Vec::new(),
+            reminders: None,
             review: Vec::new(),
             review_task: None,
             review_error: None,
@@ -259,6 +345,7 @@ impl WorkspaceApp {
             timer_task: None,
             timer_writing: false,
             viewport: window.viewport_size(),
+            close_focus: None,
             focus_handle: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             edges_scroll: Default::default(),
@@ -281,6 +368,7 @@ impl WorkspaceApp {
                             && app.board.panel.is_none()
                             && !app.pending
                             && app.editor.is_none()
+                            && app.reminders.is_none()
                             && matches!(
                                 app.location,
                                 Location::Board(..) | Location::Day(_) | Location::Review(_)
@@ -568,6 +656,9 @@ impl WorkspaceApp {
     }
 
     fn reveal(&self) {
+        if let Location::Board(lane, _) = self.location {
+            self.board.columns.scroll_to_item(lane);
+        }
         let Some(index) = self.index() else { return };
         if let Location::Board(lane, _) = self.location {
             self.board.scroll[lane].scroll_to_item(index, ScrollStrategy::Nearest);
@@ -630,6 +721,7 @@ impl WorkspaceApp {
         self.live_day = None;
         let old = self.grid_start();
         self.history.clear();
+        self.forward.clear();
         self.day = day;
         if let Location::Board(lane, _) = self.location {
             self.location = Location::Board(lane, None);
@@ -687,6 +779,7 @@ impl WorkspaceApp {
     }
 
     fn show_graph(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.forward.clear();
         self.history.push((self.day, self.location));
         let edge = self
             .details

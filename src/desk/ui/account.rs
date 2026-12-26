@@ -42,6 +42,9 @@ impl InitialChat {
 }
 
 impl Identities {
+    pub(in crate::desk) fn has_hidden_drafts(&self) -> bool {
+        self.drafts.values().any(|drafts| !drafts.0.is_empty())
+    }
     pub(in crate::desk) fn remember_blank(&mut self, desk: &Desk, text: &str) {
         let key = InitialChat::key(desk);
         if !text.is_empty() && InitialChat::only_blank(desk) {
@@ -124,14 +127,33 @@ fn initial(name: &str) -> String {
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_else(|| "·".into())
 }
-fn eligible(snapshot: &ScopeAccess, user: Id) -> bool {
-    snapshot.grants.iter().any(|g| {
-        g.user == user
-            && g.scope == snapshot.scope
+// Only ordinary grants are exercised by a member window. A user may
+// independently hold management rights, including Manage + Delegate.
+fn ordinary_grants(
+    snapshot: &ScopeAccess,
+    user: Id,
+) -> impl Iterator<Item = &mcbtodo_client::workspace::Grant> {
+    snapshot.grants.iter().filter(move |g| {
+        g.scope == snapshot.scope
             && !g.revoked
             && g.rights.contains(&ScopeRight::Read)
+            && snapshot.covers_user(g, user)
     })
 }
+
+pub(super) fn eligible(snapshot: &ScopeAccess, user: Id) -> bool {
+    ordinary_grants(snapshot, user).next().is_some()
+}
+
+pub(super) fn ordinary_rights(
+    snapshot: &ScopeAccess,
+    user: Id,
+) -> std::collections::BTreeSet<ScopeRight> {
+    ordinary_grants(snapshot, user)
+        .flat_map(|g| g.rights.iter().copied())
+        .collect()
+}
+
 // The same account can be authorized in several projects with identical
 // names. The summary, the temporary switch and the durable issuance all use
 // the reviewed UUIDs, even if this window cannot resolve the target's path.
@@ -144,7 +166,8 @@ fn account_scope(desk: &Desk, scope: Id) -> String {
     }
 }
 
-fn confirmed_account(desk: &Desk, choice: &Switch, profile: Option<&Profile>) -> Div {
+fn confirmed_account(desk: &Desk, choice: &Switch, menu: &AccountMenu) -> Div {
+    let profile = menu.profiles.get(&choice.identity.0);
     let (user, name, scope) = &choice.identity;
     let alias = profile.map_or(name.as_str(), |p| p.name(name));
     let mut card = column().flex_none().gap_1().child(
@@ -161,6 +184,12 @@ fn confirmed_account(desk: &Desk, choice: &Switch, profile: Option<&Profile>) ->
     let path = scope_caption(desk, *scope);
     if !path.is_empty() {
         card = card.child(caption(path).line_height(px(19.)));
+    }
+    if let Login::Issued(index) | Login::IssueFile(index) = choice.source
+        && let Some(snapshot) = menu.accounts.get(index)
+    {
+        card =
+            card.child(caption(Workbench::ordinary_summary(snapshot, *user)).line_height(px(19.)));
     }
     card.child(caption(format!("账号 ID　{user}")).text_size(px(11.)))
         .child(caption(format!("范围 ID　{scope}")).text_size(px(11.)))
@@ -195,7 +224,14 @@ impl Workbench {
             .on_click(cx.listener(|app, _, w, cx| app.accounts(w, cx)))
     }
 
-    fn accounts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rail_profile(&self) -> (Div, String) {
+        let name = self.shown.user_name();
+        (
+            self.profile.avatar(self.shown.user_id(), name, 28.),
+            self.profile.name(name).to_owned(),
+        )
+    }
+    pub(super) fn accounts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.lost_access() || self.offline.is_some() {
             return;
         }
@@ -224,7 +260,7 @@ impl Workbench {
                         let mut profiles = HashMap::new();
                         for snapshot in &accounts {
                             for u in &snapshot.users {
-                                if !u.owner && eligible(snapshot, u.id) {
+                                if u.id != desk.user_id() && eligible(snapshot, u.id) {
                                     profiles
                                         .entry(u.id)
                                         .or_insert_with(|| Profile::load(&desk, u.id));
@@ -280,7 +316,7 @@ impl Workbench {
                                     source: Login::File(path),
                                 })
                             })
-                            .map_err(|_| "登录文件无效、属于其他库或权限已失效。")
+                            .map_err(|_| "请选择本库有效的普通会话登录文件。")
                     })
                     .await
                 }
@@ -304,6 +340,7 @@ impl Workbench {
 
     fn switch_blocked(&self, cx: &App) -> Option<&'static str> {
         if self.sending
+            || self.shown.confirm
             || self.checking.is_some()
             || self.queued.is_some()
             || self.shown.write_status() != WriteStatus::Ready
@@ -493,7 +530,7 @@ impl Workbench {
             for account in snapshot
                 .users
                 .iter()
-                .filter(|u| !u.owner && eligible(snapshot, u.id))
+                .filter(|u| u.id != desk.user_id() && eligible(snapshot, u.id))
             {
                 let profile = menu.profiles.get(&account.id);
                 let target = Switch {
@@ -501,8 +538,9 @@ impl Workbench {
                     source: Login::Issued(i),
                 };
                 let suffix = format!("#{:.8} · {project}", account.id.to_string());
+                let session = Workbench::ordinary_summary(snapshot, account.id);
                 let hint = format!(
-                    "{} · {}\n{project} · {}",
+                    "{} · {}\n{project} · {}\n{session}",
                     account.name, account.id, snapshot.scope
                 );
                 panel = panel.child(
@@ -548,7 +586,7 @@ impl Workbench {
             }
         }
         if count == 0 {
-            panel = panel.child(caption("还没有获得范围权限的成员。").p_2());
+            panel = panel.child(caption("还没有获普通查看权限的其他成员。").p_2());
         }
         panel
     }
@@ -576,7 +614,7 @@ impl Workbench {
             .p_2()
             .gap_1()
             .rounded_xl()
-            .shadow_lg()
+            .shadow(crate::components::flyout_shadow())
             .border_1()
             .border_color(rgb(colors().border))
             .bg(rgb(colors().bg))
@@ -597,14 +635,43 @@ impl Workbench {
                                 "{} · {} · #{:.8}",
                                 desk.user_name(),
                                 if owner {
-                                    "本机库主"
+                                    "本机管理凭据"
+                                } else if desk.is_owner() {
+                                    "管理会话"
                                 } else {
-                                    "已登录成员"
+                                    "普通会话"
                                 },
                                 user.to_string()
                             ))),
                     )
-                    .child(icon(Icon::Check, colors().blue)),
+                    .child(icon(Icon::Check, colors().accent)),
+            )
+            .child(
+                caption(format!("当前范围 · {}", desk.scope_label()))
+                    .px_2()
+                    .whitespace_normal(),
+            )
+            .child(
+                caption(format!(
+                    "工作{} · 草案{} · 决议{}",
+                    if desk.can_write_work() {
+                        "可写"
+                    } else {
+                        "只读"
+                    },
+                    if desk.can_draft() {
+                        "可起草"
+                    } else {
+                        "不可起草"
+                    },
+                    if desk.can_decide() {
+                        "可决定"
+                    } else {
+                        "不可决定"
+                    }
+                ))
+                .px_2()
+                .whitespace_normal(),
             )
             .child(separator());
         if !self.profile.summary().is_empty() && menu.editor.is_none() {
@@ -628,7 +695,7 @@ impl Workbench {
                         app.account=None;
                         cx.notify();
                     })))
-                    .child(primary(button("copy-ticket-path","复制文件路径")).on_click(cx.listener(move |app,_,_,cx|{
+                    .child(primary_button("copy-ticket-path","复制文件路径").on_click(cx.listener(move |app,_,_,cx|{
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.to_string_lossy().into_owned()));
                         app.account=None;
                         app.notice=Some("已复制登录文件路径。".into());
@@ -644,10 +711,7 @@ impl Workbench {
                     "持有此文件即可使用该成员的项目权限。关闭窗口不会注销，需库主手动撤销。仅在本机私有目录保存。",
                     "确认签发",
                 ),
-                Login::File(_) => (
-                    "使用所选文件在当前窗口登录。退出账号不会撤销这份登录文件。",
-                    "登录",
-                ),
+                Login::File(_) => ("使用普通会话登录。退出账号不会撤销这份登录文件。", "登录"),
             };
             let mut actions = row().justify_end().gap_1().p_2();
             if let Login::Issued(index) = s.source {
@@ -671,11 +735,11 @@ impl Workbench {
                     })),
                 )
                 .child(
-                    primary(button("switch-account", action))
+                    primary_button("switch-account", action)
                         .on_click(cx.listener(|app, _, w, cx| app.switch_account(w, cx))),
                 );
             panel = panel
-                .child(confirmed_account(desk, s, menu.profiles.get(&s.identity.0)).p_2())
+                .child(confirmed_account(desk, s, menu).p_2())
                 .child(caption(description).px_2().line_height(px(20.)))
                 .child(actions);
         } else {
@@ -700,12 +764,12 @@ impl Workbench {
                     control("account-login")
                         .justify_start()
                         .h(px(36.))
-                        .child(icon(Icon::Plus, colors().blue))
+                        .child(icon(Icon::Plus, colors().accent))
                         .child("登录其他账号…")
                         .on_click(cx.listener(|app, _, _, cx| app.browse_account(cx))),
                 )
-                .child(caption("选择库主签发的本地登录文件。").px_2().pb_1());
-            if owner {
+                .child(caption("选择本地普通会话的登录文件。").px_2().pb_1());
+            if desk.is_owner() {
                 panel = panel.child(
                     control("account-settings")
                         .justify_start()
@@ -722,7 +786,7 @@ impl Workbench {
                     control("return-owner")
                         .justify_start()
                         .h(px(38.))
-                        .child(icon(Icon::Left, colors().blue))
+                        .child(icon(Icon::Left, colors().accent))
                         .child("返回本机库主")
                         .on_click(cx.listener(|app, _, w, cx| app.return_owner(w, cx))),
                 );
@@ -735,7 +799,7 @@ impl Workbench {
                         .child("退出当前账号窗口")
                         .on_click(cx.listener(|app, _, w, cx| {
                             app.account = None;
-                            if app.can_close(cx) {
+                            if app.can_close(w, cx) {
                                 w.remove_window();
                             }
                         })),
@@ -774,6 +838,55 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_uses_current_team_and_personal_grants_even_for_a_manager() {
+        use ScopeRight::*;
+        use mcbtodo_client::workspace::{Cursor, Grant, Subject, User};
+        let user = Id::new_v4();
+        let scope = Id::new_v4();
+        let team = Id::new_v4();
+        let grant = |subject, rights| Grant {
+            id: Id::new_v4(),
+            issuer: Id::new_v4(),
+            subject,
+            scope,
+            rights,
+            parent: None,
+            revoked: false,
+        };
+        let mut list = ScopeAccess {
+            cursor: Cursor {
+                root: scope,
+                epoch: Id::new_v4(),
+                seq: 2,
+                digest: "current".into(),
+            },
+            scope,
+            users: vec![User {
+                id: user,
+                name: "Manager".into(),
+                owner: true,
+            }],
+            grants: vec![
+                grant(Subject::Team(team), [Read, Write].into()),
+                grant(Subject::User(user), [Manage, Delegate].into()),
+            ],
+            rosters: [(team, [user].into())].into(),
+        };
+        assert!(eligible(&list, user));
+        assert_eq!(ordinary_rights(&list, user), [Read, Write].into());
+        list.rosters.clear();
+        assert!(!eligible(&list, user));
+        list.grants
+            .push(grant(Subject::User(user), [Read, Draft].into()));
+        assert_eq!(ordinary_rights(&list, user), [Read, Draft].into());
+        list.grants[2].revoked = true;
+        assert!(!eligible(&list, user));
+        list.grants[2].revoked = false;
+        list.grants[2].scope = Id::new_v4();
+        assert!(!eligible(&list, user));
+    }
+
     #[test]
     fn initial_chat_draft_survives_a_new_empty_tab_for_the_same_account_and_scope() {
         let mut accounts = Identities::default();

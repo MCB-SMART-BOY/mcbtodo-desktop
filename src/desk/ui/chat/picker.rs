@@ -327,22 +327,27 @@ impl Workbench {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let left = if self.chat_panel(true, width) {
-            SESSIONS
-        } else {
-            0.
-        };
-        let right = if self.chat_panel(false, width) {
+        let content = self.chat_width(width);
+        let left = width - content - 7.
+            + if self.chat_panel(true, content) {
+                SESSIONS
+            } else {
+                0.
+            };
+        let right = if self.chat_panel(false, content) {
             CONTEXT_WIDTH
         } else {
             0.
         };
         let center = width - left - right;
         let card_width = (center - 32.).clamp(235., 420.).min(width - 16.);
-        let x =
-            (left + (center - 920.).max(0.) / 2. + if center < 600. { 18. } else { 42. } + 102.)
-                .min(width - right - card_width - 12.)
-                .max(8.);
+        let inset = if center < 600. { 36. } else { 42. };
+        let right_edge = width - right - (center - 920.).max(0.) / 2. - inset;
+        // Keep the popup near the recipient and within the message column.
+        let x = (right_edge - card_width - 88.)
+            .max(left + inset)
+            .min(width - right - card_width - 8.)
+            .max(8.);
         // The composer grows with multiline drafts, attachment previews and
         // permission notices. Anchor above its measured edge, not the send row.
         let room = self.history.bounds().bottom().to_f64() as f32;
@@ -379,7 +384,7 @@ impl Workbench {
                     .aria_label("搜索模型")
                     .w_full()
                     .h(px(34.))
-                    .bg(rgb(colors().bg)),
+                    .bg(rgb(colors().field)),
             );
         if rows.is_empty() {
             let empty = if p.lookup.is_some() {
@@ -425,12 +430,12 @@ impl Workbench {
                                         colors().panel
                                     }))
                                     .text_color(rgb(if current {
-                                        colors().sky
+                                        colors().info
                                     } else {
                                         colors().text
                                     }))
                                     .child(description)
-                                    .children(current.then(|| icon(Icon::Check, colors().sky)))
+                                    .children(current.then(|| icon(Icon::Check, colors().info)))
                                     .tooltip(move |w, cx| {
                                         gpui_kit::component::tooltip::Tooltip::new(hint.clone())
                                             .build(w, cx)

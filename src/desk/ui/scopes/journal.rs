@@ -18,6 +18,7 @@ struct Address {
     scope: Id,
     cursor: Cursor,
     period: Period,
+    ticket: u64,
 }
 struct Leaf {
     page: Sheet,
@@ -31,6 +32,7 @@ struct Reading {
     entries: Vec<(Entry, Result<String, String>)>,
     resources: Vec<Id>,
     scheduled: Vec<Id>,
+    planned_count: usize,
 }
 pub(super) struct Book {
     scale: Scale,
@@ -39,6 +41,7 @@ pub(super) struct Book {
     address: Option<Address>,
     reading: Option<Reading>,
     expanded: bool,
+    show_all_work: bool,
     children: Option<bool>,
     pub(super) scroll: ScrollHandle,
     reveal: Option<Sheet>,
@@ -53,6 +56,7 @@ impl Default for Book {
             address: None,
             reading: None,
             expanded: false,
+            show_all_work: false,
             children: None,
             scroll: ScrollHandle::new(),
             reveal: None,
@@ -117,6 +121,13 @@ impl Book {
     }
 }
 
+pub(super) fn entry_dates(env: &Environment, scope: Id) -> BTreeMap<Id, NaiveDate> {
+    Entry::visible(env, scope)
+        .into_iter()
+        .map(|e| (e.id, e.period.start))
+        .collect()
+}
+
 pub(super) fn work_title(markdown: &str) -> String {
     markdown
         .lines()
@@ -137,13 +148,58 @@ pub(super) fn work_title(markdown: &str) -> String {
 }
 
 impl Room {
+    fn current_document_text(&self, desk: &Desk, id: Id, revision: Id) -> Option<&str> {
+        let (item, rev, body) = self.opened.as_ref()?;
+        if self.document != Some(id) || (*item, *rev) != (id, revision) {
+            return None;
+        }
+        self.visible_env(desk)?
+            .resources
+            .iter()
+            .any(|doc| doc.id == id && doc.revision == revision)
+            .then_some(body)
+    }
+
     pub(in crate::desk) fn journal_day(&self, date: NaiveDate) -> Option<NaiveDate> {
-        if self.is_journal() && self.journal.scale == Scale::Day {
+        if self.is_journal() && self.document.is_none() && self.journal.scale == Scale::Day {
             Some(self.journal.anchor.unwrap_or(date))
         } else {
             None
         }
     }
+}
+
+#[test]
+fn denied_reads_drop_cached_documents_even_when_reauthorization_has_the_same_cursor() {
+    let desk = crate::desk::tests::desk();
+    let (id, revision) = (Id::from_u128(21), Id::from_u128(22));
+    let mut env = super::test_environment(desk.scope, id, revision);
+    env.editable = false;
+    env.date = desk.view.date;
+    env.cursor = desk.view.cursor.clone();
+    let mut room = Room {
+        observed_scope: Some(desk.scope),
+        load: 8,
+        ..Default::default()
+    };
+    room.inventory = Some(env.clone());
+    room.select_document(id, true);
+    room.opened = Some((id, revision, "原文".to_owned()));
+    room.loading = Some((id, revision));
+    assert_eq!(
+        room.current_document_text(&desk, id, revision),
+        Some("原文")
+    );
+    room.inventory.as_mut().unwrap().resources[0].revision = Id::new_v4();
+    assert_eq!(room.current_document_text(&desk, id, revision), None);
+    room.invalidate_access();
+    assert!(room.visible_env(&desk).is_none());
+    assert!(room.document.is_none() && room.opened.is_none() && room.loading.is_none());
+    room.observed_scope = Some(desk.scope);
+    room.inventory = Some(env);
+    assert!(!room.accepts_load(8, desk.scope, true));
+    assert_eq!(room.current_document_text(&desk, id, revision), None);
+    assert!(room.is_journal());
 }
 
 impl Workbench {
@@ -170,44 +226,33 @@ impl Workbench {
     }
 
     pub(super) fn load_journal(&mut self, cx: &mut Context<Self>) {
-        if self.room.tab != Tab::Journal || self.room.editing() {
+        if self.room.tab != Tab::Journal || self.room.document.is_some() || self.room.editing() {
             return;
         }
-        let Some(env) = &self.room.inventory else {
+        let Some(env) = self.room.visible_env(&self.shown) else {
             return;
         };
         let Some(period) = self.room.journal.period(env.date) else {
             return;
         };
         let scope = self.shown.scope;
+        let ticket = self.room.load;
         let key = Address {
             scope,
             cursor: env.cursor.clone(),
             period,
+            ticket,
         };
-        let book = &mut self.room.journal;
-        if book.address.as_ref().is_none_or(|old| old.scope != scope) {
-            book.children = None;
-        }
-        if book.address.as_ref() == Some(&key) {
+        if self.room.journal.address.as_ref() == Some(&key) {
             return;
         }
-        if book
-            .address
-            .as_ref()
-            .is_none_or(|old| old.period != period || old.scope != scope)
-        {
-            book.expanded = false;
-            book.scroll = ScrollHandle::new();
-        }
-        book.address = Some(key.clone());
-        book.reading = None;
         let desk = self.shown.clone();
         let mut scheduled = period
             .items(env, scope, desk.zone)
             .iter()
             .map(|i| i.id)
             .collect::<Vec<_>>();
+        let planned_count = scheduled.len();
         let entries = Entry::visible(env, scope);
         let mut pages = BTreeSet::from(PAGES.map(|p| period.id(scope, p)));
         pages.extend(entries.iter().filter(|e| e.period == period).map(|e| e.id));
@@ -258,6 +303,21 @@ impl Workbench {
             .collect::<Vec<_>>();
         let related = view::rollup(&related);
         let docs = PAGES.map(|page| (page, period.revision(env, scope, page)));
+        let book = &mut self.room.journal;
+        if book.address.as_ref().is_none_or(|old| old.scope != scope) {
+            book.children = None;
+        }
+        if book
+            .address
+            .as_ref()
+            .is_none_or(|old| old.period != period || old.scope != scope)
+        {
+            book.expanded = false;
+            book.show_all_work = false;
+            book.scroll = ScrollHandle::new();
+        }
+        book.address = Some(key.clone());
+        book.reading = None;
         cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move {
@@ -304,11 +364,15 @@ impl Workbench {
                         pages,
                         activity,
                         scheduled,
+                        planned_count,
                         related,
                     }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.read_denied || app.room.load != ticket {
+                    return;
+                }
                 let book = &mut app.room.journal;
                 if book.address.as_ref() == Some(&key) {
                     book.reading = Some(reading);
@@ -323,7 +387,8 @@ impl Workbench {
         let env = self.room.visible_env(&self.shown)?;
         let book = &self.room.journal;
         let key = book.address.as_ref()?;
-        if key.cursor != env.cursor
+        if key.ticket != self.room.load
+            || key.cursor != env.cursor
             || key.period != entry.period
             || key.scope != self.shown.scope
             || book.period(env.date) != Some(entry.period)
@@ -384,20 +449,25 @@ impl Workbench {
     }
 
     pub(super) fn sheet_text(&self, period: Period, page: Sheet) -> Option<&str> {
-        let env = self.room.inventory.as_ref()?;
+        let env = self.room.visible_env(&self.shown)?;
         let book = &self.room.journal;
         let key = book.address.as_ref()?;
-        if key.cursor != env.cursor || key.period != period || key.scope != self.shown.scope {
+        if key.ticket != self.room.load
+            || key.cursor != env.cursor
+            || key.period != period
+            || key.scope != self.shown.scope
+            || book.period(env.date) != Some(period)
+        {
             return None;
         }
         book.leaf(page)?.text.as_deref().ok()
     }
 
-    pub(super) fn source_text(&self, id: Id, revision: Id) -> Option<&str> {
-        if let Some((item, rev, body)) = &self.room.opened
-            && (*item, *rev) == (id, revision)
-        {
-            return Some(body);
+    pub(in crate::desk::ui) fn source_text(&self, id: Id, revision: Id) -> Option<&str> {
+        if self.room.document == Some(id) {
+            // A view refresh can invalidate this body before its replacement
+            // has arrived. Even a queued click must use the current revision.
+            return self.room.current_document_text(&self.shown, id, revision);
         }
         let book = &self.room.journal;
         if let Some((entry, _)) = book
@@ -446,6 +516,15 @@ impl Workbench {
         if matches!(key, "b" | "d" | "4" | "5" | "6" | "7" | "[" | "]" | "t") {
             self.remember();
         }
+        if self.room.document.is_some()
+            && matches!(
+                key,
+                "4" | "5" | "6" | "7" | "[" | "]" | "t" | "i" | "p" | "r"
+            )
+        {
+            self.room.select(Tab::Journal);
+            self.load_journal(cx);
+        }
         let book = &mut self.room.journal;
         match key {
             "b" => self.room.select(Tab::Journal),
@@ -465,18 +544,23 @@ impl Workbench {
             }
             "p" => self.edit_sheet(Sheet::Plan, w, cx),
             "r" => self.edit_sheet(Sheet::Review, w, cx),
-            "w" => {
-                if book.page == Sheet::Note
+            "o" | "w" => {
+                let source = if book.page == Sheet::Note
                     && let Some((entry, _)) = book.reading.as_ref().and_then(|r| r.entries.first())
-                    && let Some(rev) = entry.revision
                 {
-                    let id = entry.id;
-                    self.edit_object(Operation::Extract(id, rev), w, cx);
-                } else if let Some(key) = &book.address
-                    && let Some(rev) = book.leaf(book.page).and_then(|l| l.revision)
-                {
-                    let id = key.period.id(key.scope, book.page);
-                    self.edit_object(Operation::Extract(id, rev), w, cx);
+                    entry.revision.map(|rev| (entry.id, rev))
+                } else {
+                    book.address.as_ref().and_then(|k| {
+                        let rev = book.leaf(book.page)?.revision?;
+                        Some((k.period.id(k.scope, book.page), rev))
+                    })
+                };
+                if let Some((id, rev)) = source {
+                    if key == "o" {
+                        self.open_resource(id, w, cx);
+                    } else {
+                        self.edit_object(Operation::Extract(id, rev), w, cx);
+                    }
                 }
             }
             "4" | "5" | "6" | "7" => book.scale = SCALES[(key.as_bytes()[0] - b'4') as usize],
@@ -493,5 +577,141 @@ impl Workbench {
         }
         cx.notify();
         true
+    }
+}
+
+impl Workbench {
+    pub(super) fn period_info(&self, env: &Environment, cx: &mut Context<Self>) -> Div {
+        let Some(reading) = &self.room.journal.reading else {
+            return column().child(caption("正在读取本期工作…"));
+        };
+        let planned = &reading.scheduled[..reading.planned_count];
+        let items = env
+            .items
+            .iter()
+            .map(|i| (i.id, i))
+            .collect::<BTreeMap<_, _>>();
+        let completed = planned
+            .iter()
+            .filter(|id| {
+                items
+                    .get(id)
+                    .is_some_and(|i| i.status == WorkItemStatus::Completed)
+            })
+            .count();
+        let mut info = column()
+            .flex_none()
+            .gap_1()
+            .text_size(px(12.))
+            .child(title("本期安排").text_size(px(13.)).mb_1())
+            .child(caption(format!(
+                "共 {} 项 · 当前完成 {completed} 项",
+                planned.len()
+            )))
+            .child(caption("按截止日或时段相交，含本范围和直接收录的工作。").text_size(px(11.)));
+        let all = self.room.journal.show_all_work;
+        let hidden = planned.len().saturating_sub(12)
+            + (reading.scheduled.len() - planned.len()).saturating_sub(6);
+        for (index, id) in reading.scheduled.iter().copied().enumerate() {
+            if !all && (index < planned.len() && index >= 12 || index >= planned.len() + 6) {
+                continue;
+            }
+            if index == reading.planned_count {
+                info = info.child(
+                    title("仅关联本期记录")
+                        .text_size(px(13.))
+                        .mt(px(18.))
+                        .mb_1(),
+                );
+            }
+            if let Some(item) = items.get(&id) {
+                info = info.child(
+                    control(("period-work", index))
+                        .justify_start()
+                        .px_1()
+                        .child(icon(Icon::List, colors().muted))
+                        .child(div().flex_1().truncate().child(item.title.clone()))
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            if a.shown.view.rows.iter().any(|r| r.item.id == id) {
+                                a.inspect_journal_work(id, w, cx);
+                            } else {
+                                a.open_item(id, false, w, cx);
+                            }
+                        })),
+                );
+            }
+        }
+        if hidden > 0 {
+            info = info.child(
+                control("period-work-toggle")
+                    .child(if all {
+                        "收起列表".into()
+                    } else {
+                        format!("另有 {hidden} 项，展开全部")
+                    })
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.room.journal.show_all_work = !a.room.journal.show_all_work;
+                        cx.notify();
+                    })),
+            );
+        }
+        info = info.child(
+            title("本期发生")
+                .text_size(px(13.))
+                .mt(px(18.))
+                .pt(px(18.))
+                .mb_1()
+                .border_t_1()
+                .border_color(rgb(colors().rule)),
+        );
+        match &reading.activity {
+            Ok(activity) => {
+                info = info
+                    .child(caption(format!(
+                        "完成 {} 次 · 重开 {} 次",
+                        activity.completed, activity.reopened
+                    )))
+                    .child(
+                        caption(format!("按发生时归属 · {}", self.shown.zone)).text_size(px(11.)),
+                    );
+                if activity.omitted > 0 {
+                    info = info.child(caption(format!(
+                        "明细仅最近 {} 次，已省略 {} 次。",
+                        activity.events.len(),
+                        activity.omitted
+                    )));
+                }
+                if env.editable {
+                    info = info
+                        .child(
+                            title("最近编辑")
+                                .text_size(px(13.))
+                                .mt(px(18.))
+                                .pt(px(18.))
+                                .mb_1()
+                                .border_t_1()
+                                .border_color(rgb(colors().rule)),
+                        )
+                        .child(
+                            caption("独立于本期 · 最近 32 批、1 MiB 内最多 8 个对象。")
+                                .text_size(px(11.)),
+                        );
+                    for record in &activity.recent {
+                        let id = record.id;
+                        info = info.child(
+                            control(format!("recent-{id}"))
+                                .justify_start()
+                                .px_1()
+                                .child(div().flex_1().truncate().child(label(env, id)))
+                                .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
+                        );
+                    }
+                }
+            }
+            Err(message) => {
+                info = info.child(caption(message.clone()).text_color(rgb(colors().amber)))
+            }
+        }
+        info
     }
 }

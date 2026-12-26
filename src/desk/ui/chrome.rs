@@ -4,32 +4,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 pub(super) use crate::components::{control, outline};
 
-pub(super) fn segments() -> Div {
-    row()
-        .flex_none()
-        .rounded(px(10.))
-        .p(px(3.))
-        .gap_0()
-        .bg(rgb(colors().card))
-}
-pub(super) fn segment(label: &'static str, active: bool, width: f32) -> Stateful<Div> {
-    control(label)
-        .h(px(28.))
-        .w(px(width))
-        .px_0()
-        .rounded(px(7.))
-        .text_size(px(14.))
-        .text_color(rgb(colors().subtle))
-        .when(active, |b| {
-            b.bg(rgb(colors().bg))
-                .shadow_sm()
-                .text_color(rgb(colors().text))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
-        .child(label)
-}
+pub(super) use crate::components::{segment, segments};
 
-fn item_count(visible: usize, total: usize) -> String {
+pub(super) fn item_count(visible: usize, total: usize) -> String {
     if visible == total {
         format!("{total} 项")
     } else {
@@ -96,7 +73,7 @@ impl Workbench {
             .w(px(6.))
             .id("resize")
             .cursor_col_resize()
-            .hover(|s| s.bg(rgb(colors().blue)))
+            .hover(|s| s.bg(rgb(colors().accent)))
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize))
             .on_drag_move(
                 cx.listener(|app, e: &gpui_kit::DragMoveEvent<Resize>, w, cx| {
@@ -113,20 +90,24 @@ impl Workbench {
             }))
     }
     pub(super) fn header(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let compact = width < 950.;
+        let (search_x, search_width) = search_bounds(width);
+        let slot = (search_x - 184.).clamp(34., 204.);
+        let brand_width = if slot >= 114. { slot } else { 34. };
         let tiny = width < 720.;
         let mut leading = row().flex_1().min_w_0().gap_0p5().child(
             control("home")
-                .px_1()
-                .child(brand(!compact))
+                .w(px(brand_width))
+                .px(px(5.))
+                .justify_start()
+                .child(brand(brand_width >= 114.))
                 .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("主页 · 根范围今日手账").build(w, cx)
+                    gpui_kit::component::tooltip::Tooltip::new("主页 · 当前身份的今日手账")
+                        .build(w, cx)
                 })
                 .on_click(cx.listener(|app, _, w, cx| app.open_home(w, cx))),
         );
-        if !tiny {
+        if width >= 600. {
             leading = leading
-                .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(colors().border)))
                 .child(self.tool(Task::Back, cx).px_1())
                 .child(self.tool(Task::Forward, cx).px_1());
         }
@@ -143,13 +124,9 @@ impl Workbench {
                 .flex_shrink(1.)
                 .min_w_0()
                 .px_1()
-                .gap_1()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
+                .gap_1p5()
+                .child(icon(Icon::Scope, colors().subtle))
+                .child(div().min_w_0().text_size(px(12.)).truncate().child(label))
                 .child(icon(Icon::Down, colors().muted))
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(format!(
@@ -163,11 +140,8 @@ impl Workbench {
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px(px(if tiny { 6. } else { 13. }))
-            .gap_1()
-            .bg(rgb(colors().panel))
-            .border_b_1()
-            .border_color(rgb(colors().border));
-        if self.nav.finding {
+            .gap_1();
+        if self.nav.finding && self.page == Page::Board && self.lookup.is_none() {
             return line
                 .child(leading)
                 .child(
@@ -175,7 +149,7 @@ impl Workbench {
                         Input::new(&self.search)
                             .aria_label("搜索工作项")
                             .w_full()
-                            .bg(rgb(colors().bg)),
+                            .bg(rgb(colors().field)),
                     ),
                 )
                 .child(
@@ -185,105 +159,43 @@ impl Workbench {
                 )
                 .child(div().flex_1());
         }
-        let mut views = row()
-            .flex_none()
-            .gap_0p5()
-            .rounded_lg()
-            .bg(rgb(colors().hover))
-            .p(px(2.));
-        let (calendar, _) = self.nav.calendar.tab();
-        let choices = [
-            (Some(calendar), "日程", Icon::Calendar),
-            (None, "手账", Icon::Book),
-            (Some(Mode::Graph), "关系图", Icon::Graph),
-        ];
-        for (mode, label, kind) in choices {
-            let active = match mode {
-                None => self.page == Page::Scopes && self.room.is_journal(),
-                Some(Mode::Graph) => {
-                    matches!(self.page, Page::Board | Page::Review) && self.nav.mode == Mode::Graph
-                }
-                Some(_) => {
-                    matches!(self.page, Page::Board | Page::Review) && self.nav.mode != Mode::Graph
-                }
-            };
-            let ink = if active {
-                colors().blue
+        let search = search_button(
+            "header-search",
+            if tiny {
+                "查找"
             } else {
-                colors().subtle
-            };
-            views = views.child(
-                control(label)
-                    .h(px(29.))
-                    .gap_1()
-                    .px(px(if width >= 1180. {
-                        12.
-                    } else if tiny {
-                        7.
-                    } else {
-                        8.
-                    }))
-                    .text_color(rgb(ink))
-                    .when(active, |v| {
-                        v.bg(rgb(colors().bg))
-                            .shadow_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(width >= 870. || width < 490., |v| v.child(icon(kind, ink)))
-                    .when(width >= 490., |v| v.child(label))
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| match mode {
-                        None => app.open_room_tab(scopes::Tab::Journal, w, cx),
-                        Some(m) => app.set_mode(m, w, cx),
-                    })),
-            );
-        }
-
-        let mut right = row().flex_1().min_w_0().justify_end().gap_1();
-        if !tiny {
-            right = right.child(self.tool(Task::Preferences, cx).px_1());
-        }
-        if !tiny && self.page != Page::Review {
-            right = right.child(self.tool(Task::Find, cx).px_1());
-        }
-        for (task, label, selected) in [
-            (Task::Plans, "审阅", self.page == Page::Review),
-            (Task::Chat, "会话", self.page == Page::Chat),
-        ] {
-            let pending = task == Task::Plans && self.has_pending_plan();
-            let ink = if selected {
-                colors().blue
-            } else if pending {
-                colors().amber
-            } else {
-                colors().subtle
-            };
-            let (_, _, _, glyph) = task.info();
-            let tip = task.hint(&self.shown);
-            right = right.child(
-                control(label)
-                    .px(px(if tiny { 4. } else { 7. }))
-                    .gap_1()
-                    .text_color(rgb(ink))
-                    .child(icon(glyph, ink))
-                    .when(!compact, |b| {
-                        b.child(if pending { "待审阅" } else { label })
-                    })
-                    .when(selected, |b| b.bg(rgb(colors().select)))
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| app.perform(task, w, cx))),
-            );
-        }
-        let right = right.child(self.more_views(tiny, cx));
-        #[cfg(all(feature = "team", target_os = "linux"))]
+                "在当前范围查找"
+            },
+            search_width,
+        )
+        .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Find, w, cx)));
+        let search = if self.page == Page::Board && self.nav.review_board {
+            control("return-to-review")
+                .flex_none()
+                .px_2()
+                .child(icon(Icon::Left, colors().accent))
+                .child("返回核对")
+                .when(!tiny, |b| b.child(caption("Ctrl P")))
+                .on_click(cx.listener(|app, _, w, cx| app.navigate(Page::Review, w, cx)))
+        } else {
+            search
+        };
+        let right = row().flex_1().min_w_0().justify_end().gap_1();
         let right = right
-            .child(self.center_button(cx))
-            .child(self.account_button(cx));
-        line.child(leading).child(views).child(right)
+            .child(self.activity_button(tiny, cx))
+            .child(self.more_views(tiny, cx));
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let right = right.when(self.panes(width).rail == 0., |r| {
+            r.child(self.account_button(cx))
+        });
+        let inset = if tiny { 6. } else { 13. };
+        line.relative()
+            .child(leading.max_w(px(search_x - inset - 5.)))
+            .child(div().flex_1())
+            .child(right.max_w(px(width - search_x - search_width - inset)))
+            .when(self.lookup.is_none(), |r| {
+                r.child(search.absolute().left(px(search_x)).top(px(7.)))
+            })
     }
 
     pub(super) fn week_zoom(&self, cx: &mut Context<Self>) -> Div {
@@ -298,14 +210,14 @@ impl Workbench {
             Button::new("calendar-zoom")
                 .ghost()
                 .tab_stop(false)
-                .child(caption(format!("{hours} 小时")).text_size(px(14.)))
+                .child(caption(Preferences::week_label(hours)))
                 .child(icon(Icon::Down, colors().muted))
-                .tooltip("周历一次显示的小时数")
+                .tooltip("周历比例 · 标准为每小时 56 像素，或按窗口高度调整")
                 .dropdown_menu(move |mut menu, _, _| {
                     for choice in Preferences::WEEK_HOURS {
                         let owner = owner.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(format!("{} 小时", choice))
+                            PopupMenuItem::new(Preferences::week_label(choice))
                                 .checked(choice == hours)
                                 .on_click(move |_, _, cx| {
                                     let _ = owner.update(cx, |app, cx| {
@@ -327,6 +239,34 @@ impl Workbench {
                 }),
         )
     }
+    fn can_open_workspace(&self, cx: &App) -> bool {
+        #[cfg(feature = "team")]
+        if self.team_panel.editing() {
+            return false;
+        }
+        #[cfg(feature = "inbox")]
+        if self
+            .inbox_drafts
+            .values()
+            .any(|v| !v.read(cx).value().trim().is_empty())
+        {
+            return false;
+        }
+        self.shown.is_owner()
+            && self.shown.session_id().is_none()
+            && self.offline.is_none()
+            && !self.read_denied
+            && !self.sending
+            && self.queued.is_none()
+            && self.form.is_none()
+            && !self.shown.confirm
+            && self.nav.shift.is_none()
+            && self.shown.write_status() == WriteStatus::Ready
+            && self.chat_rename.is_none()
+            && self.unsent.is_empty()
+            && !self.room.unsaved(cx)
+    }
+
     fn more_views(&self, tiny: bool, cx: &mut Context<Self>) -> Div {
         use gpui_kit::component::{
             IconName, Sizable as _,
@@ -360,6 +300,32 @@ impl Workbench {
                                 });
                             }),
                     );
+                    if let Some(entity) = owner.upgrade()
+                        && entity.read(cx).shown.is_owner()
+                        && entity.read(cx).shown.session_id().is_none()
+                    {
+                        let view = owner.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new("在新窗口打开其他工作区…")
+                                .disabled(!entity.read(cx).can_open_workspace(cx))
+                                .on_click(move |_, _, cx| {
+                                    if !view
+                                        .upgrade()
+                                        .is_some_and(|e| e.read(cx).can_open_workspace(cx))
+                                    {
+                                        return;
+                                    }
+                                    let origin = view.clone();
+                                    crate::setup::choose_window(cx, move |err, cx| {
+                                        let _ = origin.update(cx, |app, cx| {
+                                            app.error =
+                                                Some(format!("无法打开工作区选择窗口 · {err}"));
+                                            cx.notify();
+                                        });
+                                    });
+                                }),
+                        );
+                    }
                     let mut extra = vec![];
                     if tiny {
                         extra.extend([Task::Find, Task::Back, Task::Forward]);
@@ -399,10 +365,9 @@ impl Workbench {
     }
 
     pub(super) fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.nav.finding = false;
-        self.nav.query.clear();
-        self.search.update(cx, |s, cx| s.set_value("", w, cx));
-        self.nav.reset_focus(Arc::make_mut(&mut self.shown));
+        self.nav.cancel_search(Arc::make_mut(&mut self.shown));
+        self.search
+            .update(cx, |s, cx| s.set_value(self.nav.query.clone(), w, cx));
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -410,111 +375,113 @@ impl Workbench {
     pub(super) fn toolbar(
         &self,
         width: f32,
-        camera: Option<canvas::camera::Frame>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.board_toolbar(width, camera, None, cx)
-    }
-    fn board_toolbar(
-        &self,
-        width: f32,
-        camera: Option<canvas::camera::Frame>,
-        visible: Option<usize>,
+        graph_controls: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         let date = self.shown.view.date;
         let compact = width < 766.;
         let mut bar = row()
             .flex_none()
-            .px(px(if compact { 16. } else { 26. }))
-            .h(px(if compact { 62. } else { 76. }))
-            .gap_1();
-        let label = match self.nav.mode {
-            Mode::Items => "日程".to_string(),
-            Mode::Graph => "关系图".to_string(),
-            Mode::Week => {
-                let first = date - Days::new(date.weekday().num_days_from_monday().into());
-                let last = first + Days::new(6);
-                if compact {
-                    format!("{}–{}", first.format("%m/%d"), last.format("%m/%d"))
-                } else if first.month() == last.month() {
-                    format!("{}月{}日 – {}日", first.month(), first.day(), last.day())
-                } else {
-                    format!(
-                        "{}月{}日 – {}月{}日",
-                        first.month(),
-                        first.day(),
-                        last.month(),
-                        last.day()
-                    )
-                }
-            }
-            Mode::Month => format!("{} 年 {} 月", date.year(), date.month()),
-        };
-        if width >= 410. || self.nav.mode != Mode::Items {
+            .px(px(16.))
+            .h(px(PAGE_BAR))
+            .gap_2()
+            .border_b_1()
+            .border_color(rgb(colors().border));
+        if self.page == Page::Review && self.nav.review_board {
             bar = bar.child(
-                title(label)
-                    .min_w_0()
-                    .text_size(px(if compact { 19. } else { 25. })),
+                control("show-comparison")
+                    .px_1()
+                    .child(icon(Icon::Left, colors().muted))
+                    .child("计划对照")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.nav.review_board = false;
+                        cx.notify();
+                    })),
             );
         }
-        if width >= 930. && self.nav.mode == Mode::Week {
-            bar = bar.child(caption(format!(" {} 年 ", date.year())));
-        }
-        if !compact && self.nav.mode == Mode::Graph {
-            bar = bar.child(caption(date.format("%m 月 %d 日").to_string()).ml_2());
+        let label = match self.nav.mode {
+            Mode::Items if self.nav.in_inbox() => "收件箱".to_string(),
+            Mode::Items => "工作项".to_string(),
+            Mode::Graph => "关系图".to_string(),
+            Mode::Week | Mode::Month => format!("{} 月", date.month()),
+        };
+        if width >= 410. || self.nav.mode != Mode::Items {
+            let label = title(label)
+                .min_w_0()
+                .text_size(px(15.))
+                .id("board-page-name");
+            bar = bar.child(match self.nav.mode {
+                Mode::Month => label
+                    .cursor_pointer()
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(format!(
+                            "{} 年 {} 月 · 点击回到今天",
+                            date.year(),
+                            date.month()
+                        ))
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+                Mode::Week => label
+                    .cursor_pointer()
+                    .tooltip(move |w, cx| {
+                        let monday = date - Days::new(date.weekday().num_days_from_monday().into());
+                        gpui_kit::component::tooltip::Tooltip::new(format!(
+                            "{} – {} · 点击回到今天",
+                            monday,
+                            monday + Days::new(6)
+                        ))
+                        .build(w, cx)
+                    })
+                    .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+                Mode::Items if !self.nav.in_inbox() => label.tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(format!("排期参考日 {}", date))
+                        .build(w, cx)
+                }),
+                _ => label,
+            });
         }
         if self.nav.mode == Mode::Items {
-            if !self.nav.multi && self.page == Page::Board {
-                bar = bar.child(self.work_filter(cx))
-            }
-            if !compact && let Some(visible) = visible {
-                let (visible, total) = self.item_counts(visible);
-                bar = bar.child(caption(item_count(visible, total)));
-            }
-            if !self.nav.multi && self.page == Page::Board && width >= 560. {
-                bar = bar.child(caption(format!("排期参考日 {}", date.format("%m/%d"))).ml_2());
+            if !self.nav.multi && !self.nav.in_inbox() {
+                bar = bar.child(self.work_filter(cx));
             }
         } else if self.nav.mode != Mode::Graph && self.page == Page::Board {
             bar = bar
                 .child(day_arrow("prev", -1, false, cx))
                 .child(day_arrow("next", 1, false, cx));
-            if width > 525. {
+        }
+        bar = bar.child(graph_controls.unwrap_or_else(|| div().flex_1()));
+        #[cfg(feature = "inbox")]
+        if self.nav.in_inbox() {
+            if width >= 460.
+                && let Some(n) = self.inbox_count()
+            {
+                bar = bar.child(caption(format!("{n} 项待整理")));
+            }
+            if self.shown.can_write_work() && self.can_write() {
                 bar = bar.child(
-                    control("go-today")
-                        .child(caption("今天"))
-                        .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+                    primary_button("inbox-add-top", "＋ 记收件")
+                        .h(px(30.))
+                        .on_click(cx.listener(|a, _, w, cx| a.new_capture(w, cx))),
                 );
             }
-        }
-        bar = bar.child(div().flex_1());
-        if let Some(frame) = camera {
-            bar = bar.child(frame.controls(cx));
+            return bar;
         }
         if self.nav.mode != Mode::Graph {
-            if self.nav.mode == Mode::Week && width > 720. {
-                bar = bar.child(self.week_zoom(cx));
-            }
             let mut switch = segments();
             for (mode, label, hint) in [
                 (Mode::Week, "周", "周历    F6"),
                 (Mode::Month, "月", "月历    F7"),
                 (Mode::Items, "工作项", "全部工作、收件与批量排期    F8"),
             ] {
-                let wide = mode == Mode::Items;
                 let b = segment(
                     label,
-                    mode == self.nav.mode,
-                    match (compact, wide) {
-                        (true, true) => 57.,
-                        (true, false) => 32.,
-                        (false, true) => 76.,
-                        (false, false) => 46.,
-                    },
+                    mode == self.nav.mode && !self.nav.in_inbox(),
+                    if mode == Mode::Items { 54. } else { 30. },
                 )
                 .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
                 .on_click(cx.listener(move |app, _, w, cx| {
-                    if app.nav.mode != mode {
+                    if app.nav.mode != mode || app.nav.in_inbox() {
                         app.set_mode(mode, w, cx);
                     }
                 }));
@@ -522,7 +489,7 @@ impl Workbench {
             }
             bar = bar.child(switch);
         }
-        if self.page == Page::Review {
+        if self.page == Page::Review || self.nav.in_inbox() {
             return bar;
         }
         if self.nav.multi && self.nav.mode != Mode::Items {
@@ -536,29 +503,12 @@ impl Workbench {
             );
         }
         if self.shown.can_write_work() && !self.first_work() {
-            if !self.shown.view.rows.is_empty() && self.nav.mode == Mode::Items && width >= 475. {
-                let mut multi = control("multi")
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("选择多项工作").build(w, cx)
-                    })
-                    .ml_2()
-                    .child(icon(
-                        Icon::Multi,
-                        if self.nav.multi {
-                            colors().blue
-                        } else {
-                            colors().text
-                        },
-                    ))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.toggle_selection(cx);
-                    }));
-                if !compact {
-                    multi = multi.child(if self.nav.multi { "取消" } else { "多选" });
-                }
-                bar = bar.child(multi);
-            }
             if self.nav.multi {
+                bar = bar.child(
+                    control("multi")
+                        .child("取消多选")
+                        .on_click(cx.listener(|app, _, _, cx| app.toggle_selection(cx))),
+                );
                 return bar.child(
                     control("mark-all")
                         .ml_1()
@@ -567,18 +517,19 @@ impl Workbench {
                 );
             }
             let mut new = clickable("create")
+                .h(px(34.))
                 .px_2()
                 .gap_1p5()
                 .tooltip(|w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("新建工作    A").build(w, cx)
                 })
                 .ml_2()
-                .bg(rgb(colors().blue))
-                .text_color(rgb(colors().bg))
-                .hover(|s| s.bg(rgb(colors().sky)).text_color(rgb(colors().bg)))
-                .child(icon(Icon::Plus, colors().bg))
+                .bg(primary_surface())
+                .text_color(rgb(colors().inverse))
+                .hover(|s| s.bg(rgb(colors().ink_hover)))
+                .child(icon(Icon::Plus, colors().inverse))
                 .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Add, w, cx)));
-            if !compact {
+            if !compact && self.nav.mode != Mode::Graph {
                 new = new
                     .child("新建工作")
                     .font_weight(FontWeight::SEMIBOLD)
@@ -589,17 +540,24 @@ impl Workbench {
         bar
     }
 
-    pub(super) fn board_content(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let body = (height - if width < 766. { 62. } else { 76. }).max(120.);
-        let mut visible = None;
+    pub(super) fn board_content(
+        &self,
+        width: f32,
+        height: f32,
+        inspector_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let body = (height - PAGE_BAR - 2.).max(120.);
+        if self.page == Page::Review && !self.nav.review_board {
+            return self.plan_comparison(width, height, cx);
+        }
         let content = match self.nav.mode {
             Mode::Items => {
                 let indices = self.nav.indices(&self.shown);
-                visible = Some(indices.len());
-                self.agenda(indices, width, body, cx)
+                self.agenda(indices, width, body, inspector_visible, cx)
             }
-            Mode::Graph => return self.graph(width, cx),
-            Mode::Week if self.first_work() => self.start_here(width, cx),
+            Mode::Graph => return self.graph(width, height, inspector_visible, cx),
+            Mode::Week if self.first_work() => self.start_here(cx),
             Mode::Week | Mode::Month => {
                 self.calendar_grid(self.nav.mode == Mode::Month, width, body, cx)
             }
@@ -607,7 +565,7 @@ impl Workbench {
         column()
             .flex_1()
             .overflow_hidden()
-            .child(self.board_toolbar(width, None, visible, cx))
+            .child(self.toolbar(width, None, cx))
             .child(content)
     }
 
@@ -617,6 +575,8 @@ impl Workbench {
             .flex_none()
             .items_stretch()
             .w(px(width))
+            .border_l_1()
+            .border_color(rgb(colors().border))
             .child(self.inspector(width, cx))
             .when(resizable, |b| b.child(self.divider(cx)))
     }
@@ -629,15 +589,15 @@ impl Workbench {
             && self.nav.calendar_details == navigation::CalendarDetails::Work
     }
 
-    pub(super) fn start_here(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut prompt = column()
+    pub(super) fn start_here(&self, cx: &mut Context<Self>) -> Div {
+        let prompt = column()
             .w_full()
             .max_w(px(390.))
             .gap_3()
             .child(
-                row().child(icon(Icon::Calendar, colors().blue)).child(
+                row().child(icon(Icon::Calendar, colors().accent)).child(
                     caption(self.shown.scope_label())
-                        .text_color(rgb(colors().sky))
+                        .text_color(rgb(colors().info))
                         .truncate(),
                 ),
             )
@@ -653,38 +613,34 @@ impl Workbench {
                 )
                 .text_size(px(24.)),
             );
-        if let Some(form) = &self.form {
-            prompt = prompt.child(self.edit_form(form, width.min(390.), cx));
-        } else {
-            prompt = prompt
-                .child(
-                    div()
-                        .text_color(rgb(colors().subtle))
-                        .child("先写下工作名称。可以稍后再安排时间。"),
+        let prompt = prompt
+            .child(
+                div()
+                    .text_color(rgb(colors().subtle))
+                    .child("先写下工作名称。可以稍后再安排时间。"),
+            )
+            .child(
+                primary_button(
+                    "first",
+                    if self.shown.scopes.len() > 1 {
+                        "在此范围新建工作"
+                    } else {
+                        "新建第一项工作"
+                    },
                 )
-                .child(
-                    primary(button(
-                        "first",
-                        if self.shown.scopes.len() > 1 {
-                            "在此范围新建工作"
-                        } else {
-                            "新建第一项工作"
-                        },
-                    ))
-                    .mt_1()
-                    .h(px(40.))
-                    .on_click(cx.listener(|app, _, w, cx| app.new_work(w, cx))),
-                )
-                .child(div().mt_3().h(px(1.)).bg(rgb(colors().border)))
-                .child(
-                    control("agents")
-                        .h(px(38.))
-                        .child(icon(Icon::Chat, colors().blue))
-                        .child("连接 OpenCode 或 Codex")
-                        .child(icon(Icon::Right, colors().muted))
-                        .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
-                );
-        }
+                .mt_1()
+                .h(px(40.))
+                .on_click(cx.listener(|app, _, w, cx| app.new_work(w, cx))),
+            )
+            .child(div().mt_3().h(px(1.)).bg(rgb(colors().border)))
+            .child(
+                control("agents")
+                    .h(px(38.))
+                    .child(icon(Icon::Chat, colors().accent))
+                    .child("连接 OpenCode 或 Codex")
+                    .child(icon(Icon::Right, colors().muted))
+                    .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
+            );
         column()
             .flex_1()
             .items_center()
@@ -694,14 +650,15 @@ impl Workbench {
     }
 }
 pub(super) fn key(text: &str) -> Div {
+    // Prototype `kbd`: 11px faint on a hairline cap, no fill.
     mono(text)
-        .text_size(px(12.))
-        .text_color(rgb(colors().subtle))
-        .px_1()
-        .rounded_sm()
-        .bg(rgb(colors().card))
+        .text_size(px(11.))
+        .text_color(rgb(colors().muted))
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(4.))
         .border_1()
-        .border_color(rgb(colors().rule))
+        .border_color(rgb(colors().border))
 }
 
 #[cfg(test)]

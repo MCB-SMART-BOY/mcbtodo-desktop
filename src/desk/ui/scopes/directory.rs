@@ -12,14 +12,14 @@ fn local_captures_have_a_dedicated_section_above_regular_work() {
     assert_eq!(local_work_group(false), 4);
 }
 
-fn revision_label(media: &str) -> &str {
+pub(super) fn revision_label(media: &str) -> &str {
     if media == "text/markdown" {
         "Markdown 文档"
     } else {
         "文本资源"
     }
 }
-fn short(id: Id) -> String {
+pub(super) fn short(id: Id) -> String {
     id.to_string()[..8].into()
 }
 pub(super) fn label(env: &Environment, id: Id) -> String {
@@ -45,9 +45,15 @@ impl Workbench {
         self.new_work(w, cx);
     }
     pub(super) fn edit_object(&mut self, op: Operation, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(env) = &self.room.inventory else {
+        let Some(env) = self.room.visible_env(&self.shown) else {
             return;
         };
+        if matches!(op, Operation::Revise(id) if self.room.library.drafts.contains_key(&(self.shown.scope,id)))
+        {
+            self.error = Some("当前文档有保留的草稿，请先继续编辑。".into());
+            cx.notify();
+            return;
+        }
         if !env.editable
             || self.form.is_some()
             || !self.can_write()
@@ -56,26 +62,38 @@ impl Workbench {
         {
             return;
         }
-        let (value, rows) = match op {
-            Operation::Rename => (label(env, self.shown.scope), 1),
-            Operation::Child => (String::new(), 1),
+        let value = match op {
+            Operation::Rename => label(env, self.shown.scope),
+            Operation::Child => String::new(),
             Operation::Entry(entry) => {
                 let Some(text) = self.entry_text(entry) else {
                     return;
                 };
-                (text.to_owned(), 6)
+                text.to_owned()
             }
             Operation::Write(period, page) => {
                 let Some(text) = self.sheet_text(period, page) else {
                     return;
                 };
-                (text.to_owned(), 3)
+                text.to_owned()
             }
             Operation::Extract(id, revision) => {
+                if !can_extract(env, self.shown.scope, id, revision) {
+                    return;
+                }
                 let Some(text) = self.source_text(id, revision) else {
                     return;
                 };
-                (journal::work_title(text), 1)
+                let selection = gpui_kit::base::TextSelection::selected_text(w, cx);
+                let body = if self.room.document == Some(id)
+                    && !selection.trim().is_empty()
+                    && text.contains(selection.trim())
+                {
+                    selection.trim()
+                } else {
+                    text
+                };
+                journal::work_title(body)
             }
             Operation::Revise(id) => {
                 let Some((open, rev, text)) = &self.room.opened else {
@@ -89,11 +107,13 @@ impl Workbench {
                 {
                     return;
                 }
-                (text.clone(), 14)
+                text.clone()
             }
-            _ => (String::new(), 14),
+            _ => String::new(),
         };
-        let field = cx.new(|cx| TextareaState::new(w, cx).rows(rows));
+        // GPUI treats rows as a minimum, even on a shorter parent. The
+        // editor's actual viewport must drive scrolling and caret reveal.
+        let field = cx.new(|cx| TextareaState::new(w, cx).rows(1));
         field.update(cx, |s, cx| {
             s.set_value(value.clone(), w, cx);
             s.focus(w, cx);
@@ -118,8 +138,12 @@ impl Workbench {
             }
         })
         .detach();
+        let base = env.cursor.clone();
+        if let Some(id) = self.room.document {
+            self.room.library.shelf.fix(id);
+        }
         self.room.editor = Some(Editor {
-            base: env.cursor.clone(),
+            base,
             scope: self.shown.scope,
             op,
             field,
@@ -140,6 +164,11 @@ impl Workbench {
         let Some(env) = &self.room.inventory else {
             return;
         };
+        if !env.editable || env.cursor != form.base || env.date != self.shown.view.date {
+            self.error = Some("原版本已变化，请保留草稿并重新核对。".into());
+            cx.notify();
+            return;
+        }
         let text = form.field.read(cx).value().to_string();
         if matches!(
             form.op,
@@ -182,6 +211,11 @@ impl Workbench {
                 }
             },
             Operation::Extract(id, revision) => {
+                if !can_extract(env, home, id, revision) {
+                    self.error = Some("原文或权限已变化，请先重新核对。".into());
+                    cx.notify();
+                    return;
+                }
                 if text.trim().contains(['\r', '\n']) {
                     self.error = Some("请用一行写下要做的事。原文会保留。".into());
                     cx.notify();
@@ -211,6 +245,19 @@ impl Workbench {
                 markdown: matches!(form.op, Operation::Markdown),
                 text,
             },
+            Operation::Note(id) => {
+                if env.resources.iter().any(|r| r.id == id) {
+                    self.error = Some("新文档编号已占用，请复制草稿后重新创建。".into());
+                    cx.notify();
+                    return;
+                }
+                ResourceEdit::Revise {
+                    id,
+                    home,
+                    media: "text/markdown".into(),
+                    text,
+                }
+            }
             Operation::Revise(id) => {
                 let Some(r) = env.resources.iter().find(|r| r.id == id && r.home == home) else {
                     self.error = Some("文档已移出当前范围。请保留草稿，核对文档归属。".into());
@@ -227,14 +274,20 @@ impl Workbench {
         };
         self.mutate_room(base, change, w, cx);
     }
-    fn mutate_room(
+    pub(super) fn mutate_room(
         &mut self,
         base: Cursor,
         change: ResourceEdit,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_write() || self.offline.is_some() {
+        if !self.can_write()
+            || self.offline.is_some()
+            || !self
+                .room
+                .visible_env(&self.shown)
+                .is_some_and(|env| env.editable)
+        {
             return;
         }
         if self.shown.view.cursor != base || self.shown.confirm {
@@ -266,14 +319,7 @@ impl Workbench {
             self.open_item(id, false, w, cx);
             return;
         }
-        self.remember();
-        self.room.select(Tab::Directory);
-        self.room.document = Some(id);
-        self.error = None;
-        if self.page != Page::Scopes {
-            self.navigate(Page::Scopes, w, cx);
-        }
-        cx.notify();
+        self.preview_resource(id, false, w, cx);
     }
 
     pub(super) fn load_document(&mut self, cx: &mut Context<Self>) {
@@ -284,11 +330,12 @@ impl Workbench {
             return;
         };
         let Some(r) = env.resources.iter().find(|r| r.id == id) else {
-            self.room.home();
-            self.error = Some("原文档已不在当前范围，请重新选择。".into());
+            self.room.select(Tab::Journal);
+            self.error = Some("当前位置已不可用，请重新选择。".into());
             return;
         };
         let rev = r.revision;
+        let markdown = r.media == "text/markdown";
         if self
             .room
             .opened
@@ -312,9 +359,20 @@ impl Workbench {
                 }
                 a.room.loading = None;
                 match result {
-                    Ok(text) => a.room.opened = Some((id, rev, text)),
+                    Ok(text)
+                        if a.room.document == Some(id)
+                            && a.room.visible_env(&a.shown).is_some_and(|env| {
+                                env.resources
+                                    .iter()
+                                    .any(|r| r.id == id && r.revision == rev)
+                            }) =>
+                    {
+                        a.room.library.loaded(id, rev, &text, markdown);
+                        a.room.opened = Some((id, rev, text));
+                    }
+                    Ok(_) => return,
                     Err(e) => {
-                        a.room.home();
+                        a.room.select(Tab::Journal);
                         a.error = Some(format!("{e:#}"));
                     }
                 }
@@ -324,9 +382,15 @@ impl Workbench {
         .detach();
     }
     pub(super) fn edit_actions(&self, edit: &Editor, cx: &mut Context<Self>) -> Div {
-        row()
-            .flex_wrap()
-            .flex_none()
+        let mut actions = row().flex_wrap().flex_none();
+        if matches!(edit.op, Operation::Revise(_)) && edit.dirty(cx) && !self.sending {
+            actions = actions.child(
+                control("hold-document")
+                    .child("保留草稿")
+                    .on_click(cx.listener(|a, _, w, cx| a.hold_document(w, cx))),
+            );
+        }
+        actions
             .child(
                 control("cancel-room")
                     .child(if edit.discard {
@@ -342,13 +406,13 @@ impl Workbench {
                     })),
             )
             .child(
-                primary(
-                    control("save-room").child(if matches!(edit.op, Operation::Extract(..)) {
+                primary(clickable("save-room").child(
+                    if matches!(edit.op, Operation::Extract(..)) {
                         "创建并关联原文"
                     } else {
                         "保存"
-                    }),
-                )
+                    },
+                ))
                 .tooltip(|w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("保存    Ctrl ↵").build(w, cx)
                 })
@@ -364,6 +428,7 @@ impl Workbench {
     ) -> Div {
         let heading = match edit.op {
             Operation::Markdown => "新建范围说明",
+            Operation::Note(_) => "新建 Markdown 资料",
             Operation::Write(_, page) => page.label(),
             Operation::Entry(_) => "手账记录",
             Operation::Extract(..) => "从原文创建工作",
@@ -372,7 +437,7 @@ impl Workbench {
             Operation::Rename => "重命名范围",
             Operation::Revise(_) => "编辑文档",
         };
-        let short = matches!(
+        let single_line = matches!(
             edit.op,
             Operation::Child | Operation::Rename | Operation::Extract(..)
         );
@@ -385,37 +450,158 @@ impl Workbench {
                 .map_or_else(|| heading.to_owned(), |env| label(env, id)),
             _ => heading.to_owned(),
         };
-        let stale = edit.base != self.shown.view.cursor;
-        let mut pane = column()
-            .flex_1()
-            .px(px(page_inset(width)))
-            .pt(px(if height < 480. { 16. } else { 36. }))
-            .gap_3()
-            .child(title(subtitle).text_size(px(23.)).flex_none())
-            .child(
-                Textarea::new(&edit.field)
-                    .disabled(!self.can_write())
-                    .aria_label(heading)
-                    .h(px(if short {
-                        56.
-                    } else {
-                        (height - 310.).clamp(92., 450.)
-                    })),
-            )
-            .child(self.edit_actions(edit, cx));
+        let stale = edit.base != self.shown.view.cursor || edit.scope != self.shown.scope;
+        let field = Textarea::new(&edit.field)
+            .disabled(!self.can_write())
+            .aria_label(heading);
+        let mut pane = if single_line {
+            column()
+                .flex_1()
+                .px(px(page_inset(width)))
+                .pt(px(if height < 480. { 16. } else { 36. }))
+                .child(title(subtitle).text_size(px(23.)).flex_none())
+                .child(field.bg(rgb(colors().field)).h(px(56.)))
+        } else {
+            let field = field
+                .appearance(false)
+                .text_size(px(14.))
+                .line_height(px(28.))
+                .h(gpui_kit::relative(1.));
+            let viewport = div().w_full().overflow_hidden();
+            // Conflicts can contain the complete saved revision below
+            // the editor. Only that comparison needs outer scrolling.
+            let viewport = if stale {
+                viewport.h(px((height - 310.).clamp(92., 450.))).flex_none()
+            } else {
+                viewport.flex_1().min_h_0()
+            };
+            note_sheet(width)
+                .min_h_0()
+                .pb_4()
+                .child(note_title(width).flex_none().truncate().child(subtitle))
+                .child(viewport.child(field))
+        }
+        .gap_3()
+        .child(self.edit_actions(edit, cx));
         if matches!(edit.op, Operation::Markdown) {
             pane = pane.child(caption("保存后，获准读取范围说明的会话也能看到这篇文档。"));
         }
-        if matches!(edit.op, Operation::Extract(..)) {
+        if matches!(edit.op, Operation::Note(_)) {
             pane = pane.child(caption(
-                "可直接修改标题。工作会保留对整篇原文的引用，不会改动原文或自动排期。",
+                "保存到当前范围。不会自动关联为范围说明，首行用作标题。",
             ));
         }
+        if let Operation::Extract(id, revision) = edit.op
+            && let Some(env) = self.room.visible_env(&self.shown)
+        {
+            let count = env
+                .relations
+                .iter()
+                .filter(|l| {
+                    l.kind == RelationKind::Describes
+                        && l.target == id
+                        && env.items.iter().any(|i| i.id == l.source)
+                })
+                .count();
+            pane = pane
+                .child(caption(format!(
+                    "来源 · {}  /  {}  ·  修订 {}",
+                    label(env, edit.scope),
+                    label(env, id),
+                    short(revision)
+                )))
+                .child(caption(format!(
+                    "已有 {count} 项关联工作。确认后另建一项，关联整篇原文，尚不能整笔撤销。"
+                )))
+                .child(caption(
+                    "工作标题会出现在可见范围。工作读者不会因此获得原文权限。",
+                ));
+        }
         if stale {
-            pane = pane.child(
-                caption("工作区已更新。请复制草稿，重新打开核对后再提交。")
-                    .text_color(rgb(colors().amber)),
-            );
+            pane = pane
+                .child(
+                    caption("工作区已更新，请先核对当前版本。原草稿保留在这个窗口。")
+                        .text_color(rgb(colors().amber)),
+                )
+                .child(
+                    control("copy-draft")
+                        .child("复制我的草稿")
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(e) = &app.room.editor {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                    e.field.read(cx).value().to_string(),
+                                ));
+                                app.notice = Some("草稿已复制。".into());
+                                cx.notify();
+                            }
+                        })),
+                );
+            if matches!(
+                edit.op,
+                Operation::Revise(_)
+                    | Operation::Write(..)
+                    | Operation::Entry(_)
+                    | Operation::Note(_)
+            ) && self
+                .room
+                .visible_env(&self.shown)
+                .is_some_and(|e| e.editable)
+                && edit.scope == self.shown.scope
+                && !self.sending
+                && self.offline.is_none()
+            {
+                pane = pane.child(
+                    outline("draft-as-new")
+                        .child("改为独立 Markdown 草稿…")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            if a.sending || a.offline.is_some() || !a.can_write() {
+                                return;
+                            }
+                            let Some(base) = a
+                                .room
+                                .visible_env(&a.shown)
+                                .filter(|e| e.editable)
+                                .map(|e| e.cursor.clone())
+                            else {
+                                return;
+                            };
+                            if let Some(editor) = &mut a.room.editor
+                                && editor.scope == a.shown.scope
+                                && editor.base != base
+                                && matches!(
+                                    editor.op,
+                                    Operation::Revise(_)
+                                        | Operation::Write(..)
+                                        | Operation::Entry(_)
+                                        | Operation::Note(_)
+                                )
+                            {
+                                editor.op = Operation::Note(Id::new_v4());
+                                editor.base = base;
+                                editor.initial.clear();
+                                editor.discard = false;
+                                a.error = None;
+                                a.notice = Some(
+                                    "请核对后保存。会新增独立资料，原文及其关联保持不变。".into(),
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            if let Some((id, rev, text)) = &self.room.opened
+                && matches!(edit.op,Operation::Revise(i) if i==*id)
+                && self.room.visible_env(&self.shown).is_some_and(|env| {
+                    env.resources
+                        .iter()
+                        .any(|r| r.id == *id && r.revision == *rev)
+                })
+            {
+                pane = pane.child(title("当前原文")).child(markdown(text, true));
+            }
+        }
+        if !single_line && !stale {
+            return pane;
         }
         column().flex_1().child(
             column()
@@ -425,7 +611,7 @@ impl Workbench {
                 .child(pane.pb(px(52.)).flex_none()),
         )
     }
-    fn action(
+    pub(super) fn action(
         &self,
         id: impl Into<ElementId>,
         name: &'static str,
@@ -433,26 +619,148 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let base = self.shown.view.cursor.clone();
-        control(id).child(name).on_click(
-            cx.listener(move |a, _, w, cx| a.mutate_room(base.clone(), action.clone(), w, cx)),
-        )
+        control(id)
+            .child(name)
+            .on_click(cx.listener(move |a, _, _, cx| {
+                a.preview_resource_change(base.clone(), action.clone(), cx)
+            }))
+    }
+    // Resolve the selected object against this frame's authorized inventory.
+    // A member link on its own does not imply access to the linked object.
+    fn object_info(&self, env: &Environment, home: Id, id: Id, cx: &mut Context<Self>) -> Div {
+        let info = column()
+            .w(px(DETAIL_WIDTH))
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(rgb(colors().border))
+            .child(detail_header("归属与访问"));
+        let mut body = column()
+            .id(format!("object-info-{id}"))
+            .flex_1()
+            .overflow_y_scroll()
+            .text_size(px(12.))
+            .p(px(17.));
+        let Some((kind, owner)) = env
+            .scopes
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| ("范围", s.home))
+            .or_else(|| {
+                env.items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| (if i.inbox { "收件箱" } else { "工作" }, Some(i.home)))
+            })
+            .or_else(|| {
+                env.resources
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| (revision_label(&r.media), Some(r.home)))
+            })
+        else {
+            return info.child(body.child(caption("当前范围没有可读取的对象详情。")));
+        };
+        let member = env.members.iter().any(|m| m.scope == home && m.item == id);
+        let local = owner == Some(home);
+        let path = |scope| scope_caption(&self.shown, scope);
+        body = body
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .child(label(env, id)),
+            )
+            .child(caption(format!("{kind}  /  #{}", short(id))).mb_3());
+        for (key, val) in [
+            ("原归属", owner.map_or_else(|| "根范围".to_owned(), path)),
+            ("当前范围", path(home)),
+            (
+                "收录关系",
+                match (local, member) {
+                    (true, true) => "直接归属 · 同时收录",
+                    (true, false) => "直接归属",
+                    (false, true) => "跨范围收录",
+                    _ => "说明引用",
+                }
+                .to_owned(),
+            ),
+        ] {
+            body = body.child(
+                row()
+                    .min_h(px(32.))
+                    .flex_none()
+                    .child(caption(key).w(px(65.)).flex_none())
+                    .child(div().min_w_0().flex_1().child(val)),
+            );
+        }
+        body = body.child(
+            caption(if !env.editable {
+                "当前身份只能浏览此目录。"
+            } else if local {
+                "移动会改变归属。收录只增加集合成员关系，访问权限单独管理。"
+            } else {
+                "收录和引用都不会改变原归属。编辑前请进入原范围，重新核对访问权限。"
+            })
+            .mt(px(18.))
+            .pt(px(18.))
+            .border_t_1()
+            .border_color(rgb(colors().rule))
+            .line_height(px(21.)),
+        );
+        let mut actions = row().flex_wrap().flex_none().mt_2();
+        actions = actions.child(
+            primary_button("object-read", "打开")
+                .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
+        );
+        if !local
+            && let Some(owner) = owner
+            && env.scopes.iter().any(|s| s.id == owner)
+        {
+            actions = actions.child(outline("object-home").child("前往原归属").on_click(
+                cx.listener(move |a, _, w, cx| {
+                    if a.room
+                        .visible_env(&a.shown)
+                        .is_some_and(|e| e.scopes.iter().any(|s| s.id == owner))
+                    {
+                        a.choose_scope(owner, Page::Scopes, w, cx)
+                    }
+                }),
+            ));
+        }
+        if env.editable {
+            actions = self.object_actions(actions, home, id, member, local, cx);
+        }
+        info.child(body.child(actions))
     }
     fn object_row(
         &self,
         env: &Environment,
         home: Id,
         id: Id,
-        kind: &str,
-        local: bool,
+        relation: (&str, bool),
+        focus: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let (kind, local) = relation;
         let collected = env.members.iter().any(|m| m.item == id && m.scope == home);
         let item = env.items.iter().find(|i| i.id == id);
         let scope = env.scopes.iter().any(|s| s.id == id);
+        let document = !scope && item.is_none();
         let mut line = row()
             .flex_none()
             .flex_wrap()
-            .min_h(px(49.))
+            .min_h(px(42.))
+            .px(px(17.))
+            .gap(px(11.))
+            .text_size(px(12.))
+            .bg(rgb(if focus == Some(id) {
+                colors().select
+            } else {
+                colors().panel
+            }))
             .border_b_1()
             .border_color(rgb(colors().rule))
             .child(
@@ -460,7 +768,8 @@ impl Workbench {
                     .id(format!("obj-{id}"))
                     .flex_1()
                     .min_w(px(118.))
-                    .h(px(42.))
+                    .gap(px(11.))
+                    .h(px(41.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(colors().hover)))
                     .child(icon(
@@ -471,11 +780,30 @@ impl Workbench {
                         } else {
                             Icon::Book
                         },
-                        if local { colors().muted } else { colors().blue },
+                        if local {
+                            colors().muted
+                        } else {
+                            colors().accent
+                        },
                     ))
                     .child(div().flex_1().truncate().child(label(env, id)))
-                    .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
+                    .on_click(cx.listener(move |a, event: &gpui_kit::ClickEvent, w, cx| {
+                        if focus.is_some() && event.click_count() == 1 {
+                            a.room.directory_focus = Some((home, id));
+                            cx.notify()
+                        } else if document && event.click_count() > 1 {
+                            a.open_resource(id, w, cx)
+                        } else {
+                            a.read_object(id, w, cx)
+                        }
+                    })),
             );
+        if let Some(date) = self.room.library.entry_dates.get(&id) {
+            line = line.child(caption(format!("日记 · {date}")));
+        }
+        if document && !env.labels.contains_key(&id) {
+            line = line.child(caption("标题未载入"));
+        }
         if !local {
             line = line.child(caption(kind))
         }
@@ -490,36 +818,58 @@ impl Workbench {
                 "已完成".into()
             }));
         }
+        if focus.is_some() {
+            return line.child(
+                control(format!("open-{id}"))
+                    .px_1()
+                    .child("打开")
+                    .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
+            );
+        }
         if env.editable {
-            if collected {
-                line = line.child(self.action(
-                    format!("remove-{id}"),
-                    "移出集合",
-                    ResourceEdit::Remove {
-                        scope: home,
-                        item: id,
-                    },
-                    cx,
-                ))
-            } else if local {
-                line = line.child(self.action(
-                    format!("collect-{id}"),
-                    "收录",
-                    ResourceEdit::Collect {
-                        scope: home,
-                        item: id,
-                    },
-                    cx,
-                ))
-            }
-            if local {
-                line = line.child(control(format!("move-{id}")).child("移动…").on_click(
-                    cx.listener(move |a, _, _, cx| {
+            line = self.object_actions(line, home, id, collected, local, cx);
+        }
+        line
+    }
+    fn object_actions(
+        &self,
+        mut line: Div,
+        home: Id,
+        id: Id,
+        collected: bool,
+        local: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if collected {
+            line = line.child(self.action(
+                format!("remove-{id}"),
+                "移出集合",
+                ResourceEdit::Remove {
+                    scope: home,
+                    item: id,
+                },
+                cx,
+            ))
+        } else if local {
+            line = line.child(self.action(
+                format!("collect-{id}"),
+                "收录",
+                ResourceEdit::Collect {
+                    scope: home,
+                    item: id,
+                },
+                cx,
+            ))
+        }
+        if local {
+            line = line.child(
+                control(format!("move-{id}"))
+                    .child("移动…")
+                    .on_click(cx.listener(move |a, _, _, cx| {
                         a.room.picker = Some(Some(id));
                         cx.notify()
-                    }),
-                ))
-            }
+                    })),
+            )
         }
         line
     }
@@ -578,7 +928,7 @@ impl Workbench {
             let path = home.map_or_else(|| "根".into(), |h| agenda::scope_name(&self.shown, h));
             list = list.child(
                 row()
-                    .h(px(42.))
+                    .h(px(39.))
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(colors().rule))
@@ -586,7 +936,7 @@ impl Workbench {
                     .child(div().flex_1().truncate().child(label(env, id)))
                     .child(
                         self.action(format!("pick-{id}"), name, op, cx)
-                            .text_color(rgb(colors().blue)),
+                            .text_color(rgb(colors().accent)),
                     ),
             );
         }
@@ -596,106 +946,32 @@ impl Workbench {
         &self,
         scope: &Scope,
         env: &Environment,
+        tabs: Div,
         width: f32,
         stacked: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let home = scope.id;
-        let mut pane = column()
-            .flex_1()
-            .gap_2()
-            .px(px(page_inset(width)))
-            .pt(px(if stacked { 20. } else { 36. }))
-            .pb(px(45.));
+        let split = width >= 954.;
+        let mut pane = column().flex_1().child(tabs);
         if let Some(target) = self.room.picker {
-            return pane.child(self.picker(env, home, target, cx));
+            return pane.child(self.picker(env, home, target, cx).p_4());
         }
-        if self.room.loading.is_some() {
-            return pane.child(caption("正在打开文档…"));
-        }
-        if let Some((id, rev, text)) = &self.room.opened
-            && let Some(r) = env
-                .resources
-                .iter()
-                .find(|r| r.id == *id && r.revision == *rev)
-        {
-            let id = *id;
-            let mut actions = row()
-                .flex_wrap()
-                .flex_none()
-                .child(
-                    control("go-back")
-                        .child(icon(Icon::Left, colors().muted))
-                        .child("目录")
-                        .on_click(cx.listener(|a, _, w, cx| {
-                            a.dismiss_room(w, cx);
-                        })),
-                )
-                .child(caption(revision_label(&r.media)))
-                .child(div().flex_1());
-            if env.editable {
-                if r.home == home {
-                    actions = actions.child(outline("revise").child("编辑").on_click(
-                        cx.listener(move |a, _, w, cx| a.edit_object(Operation::Revise(id), w, cx)),
-                    ));
-                } else {
-                    let origin = r.home;
-                    actions =
-                        actions
-                            .child(caption(format!(
-                                "只读引用 · {}",
-                                scope_caption(&self.shown, origin)
-                            )))
-                            .child(outline("open-home").child("到原范围编辑").on_click(
-                                cx.listener(move |a, _, w, cx| {
-                                    a.choose_scope(origin, Page::Scopes, w, cx)
-                                }),
-                            ));
-                }
-                if r.media == "text/markdown" && r.home == home {
-                    let revision = r.revision;
-                    actions = actions.child(control("extract").child("转为工作…").on_click(
-                        cx.listener(move |a, _, w, cx| {
-                            a.edit_object(Operation::Extract(id, revision), w, cx)
-                        }),
-                    ));
-                }
-                if let Some(link) = env.relations.iter().find(|l| {
-                    l.kind == RelationKind::Describes && l.source == home && l.target == id
-                }) {
-                    let link = link.id;
-                    let base = env.cursor.clone();
-                    actions = actions.child(control("unlink").child("解除说明关联").on_click(
-                        cx.listener(move |a, _, w, cx| {
-                            a.mutate_room(base.clone(), ResourceEdit::Unlink { id: link }, w, cx)
-                        }),
-                    ));
-                } else {
-                    actions = actions.child(self.action(
-                        "describe",
-                        "关联为说明",
-                        ResourceEdit::Link {
-                            item: home,
-                            resource: id,
-                        },
-                        cx,
-                    ));
-                }
-            }
-            let mut body = column()
-                .id(format!("reading-{id}"))
-                .overflow_y_scroll()
-                .flex_1()
-                .gap_2()
-                .py_3();
-            body = body.child(markdown(text, r.media == "text/markdown"));
-            body = body.child(self.related_work(env, id, cx));
-            return pane.child(actions).child(body);
-        }
-        let mut head = row()
+        let mut tools = row()
             .flex_wrap()
             .flex_none()
-            .child(title("文档与资源").text_size(px(25.)).flex_1())
+            .gap(px(2.))
+            .px(px(12.))
+            .py(px(5.))
+            .text_size(px(12.))
+            .border_t_1()
+            .border_color(rgb(colors().rule))
+            .child(
+                control("directory-journal")
+                    .child(icon(Icon::Book, colors().muted))
+                    .child("手账")
+                    .on_click(cx.listener(|a, _, w, cx| a.open_room_tab(Tab::Journal, w, cx))),
+            )
             .child(
                 control("open-chat")
                     .child(icon(Icon::Chat, colors().muted))
@@ -705,23 +981,29 @@ impl Workbench {
                     ),
             );
         if env.editable {
-            head = head.child(
+            tools = tools.child(
                 control("rename")
                     .child("重命名范围")
                     .on_click(cx.listener(|a, _, w, cx| a.edit_object(Operation::Rename, w, cx))),
             );
         }
-        pane = pane.child(head);
-        let mut tools = row().flex_wrap().flex_none();
         if self.shown.can_write_work() {
             tools = tools.child(
                 outline("add-work")
-                    .child(icon(Icon::Plus, colors().blue))
-                    .child("工作")
+                    .px(px(if stacked { 5. } else { 9. }))
+                    .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
+                    .child(if stacked { "+ 工作" } else { "工作" })
                     .on_click(cx.listener(|a, _, w, cx| a.room_add(w, cx))),
             )
         }
         if env.editable {
+            tools = tools.child(
+                control("new-note")
+                    .px(px(if stacked { 5. } else { 9. }))
+                    .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
+                    .child("资料")
+                    .on_click(cx.listener(|a, _, w, cx| a.new_document(None, w, cx))),
+            );
             for (name, op) in [
                 ("子范围", Operation::Child),
                 ("范围说明", Operation::Markdown),
@@ -729,25 +1011,31 @@ impl Workbench {
             ] {
                 tools = tools.child(
                     control(name)
-                        .child(icon(Icon::Plus, colors().blue))
+                        .px(px(if stacked { 5. } else { 9. }))
+                        .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
                         .child(name)
                         .on_click(cx.listener(move |a, _, w, cx| a.edit_object(op, w, cx))),
                 );
             }
             tools = tools.child(
                 control("collect")
-                    .child(icon(Icon::Graph, colors().muted))
-                    .child("跨范围收录…")
+                    .px(px(if stacked { 5. } else { 9. }))
+                    .children((!stacked).then(|| icon(Icon::Graph, colors().muted)))
+                    .child(if stacked {
+                        "收录…"
+                    } else {
+                        "跨范围收录…"
+                    })
                     .on_click(cx.listener(|a, _, _, cx| {
                         a.room.picker = Some(None);
                         cx.notify()
                     })),
             );
         }
-        pane = pane.child(tools);
         let mut list = column()
             .id(format!("dir-{home}"))
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll();
         let mut groups: [Vec<(Id, &str)>; 6] = Default::default();
         for s in &env.scopes {
@@ -786,8 +1074,22 @@ impl Workbench {
                 groups[5].push((l.target, "说明"))
             }
         }
+        let focus = if split {
+            self.room
+                .directory_focus
+                .filter(|(h, id)| *h == home && groups.iter().flatten().any(|(i, _)| i == id))
+                .map(|(_, id)| id)
+                .or_else(|| {
+                    groups[2]
+                        .first()
+                        .or_else(|| groups.iter().flatten().next())
+                        .map(|(id, _)| *id)
+                })
+        } else {
+            None
+        };
         if groups.iter().all(Vec::is_empty) {
-            list = list.child(caption("这里还没有内容。可以新建工作、子范围或文档。").py_4());
+            list = list.child(caption("这里还没有内容。可以新建工作、子范围或文档。").p(px(17.)));
         }
         for (idx, (name, items)) in [
             "收件箱",
@@ -806,32 +1108,61 @@ impl Workbench {
             }
             list = list.child(
                 row()
-                    .h(px(44.))
+                    .h(px(32.))
+                    .px(px(17.))
                     .flex_none()
+                    .bg(rgb(colors().soft))
+                    .border_b_1()
+                    .border_color(rgb(colors().rule))
                     .child(caption(name).font_weight(FontWeight::SEMIBOLD))
                     .child(caption(items.len().to_string())),
             );
             for (id, kind) in items {
-                list = list.child(self.object_row(env, home, id, kind, idx != 5, cx));
+                list = list.child(self.object_row(env, home, id, (kind, idx != 5), focus, cx));
             }
         }
-        pane.child(list)
+        pane = pane.child(list);
+        if !split {
+            pane = pane.child(
+                caption(if env.editable {
+                    "移动会改变归属。收录保留同一份内容，访问权限另行核对。"
+                } else {
+                    "仅显示当前身份可读的内容。未载入的资料不计入结果。"
+                })
+                .text_size(px(11.))
+                .px(px(17.))
+                .py_1(),
+            );
+        }
+        let pane = pane.child(tools);
+        if let Some(id) = focus {
+            row()
+                .flex_1()
+                .min_h_0()
+                .gap_0()
+                .items_stretch()
+                .child(pane)
+                .child(self.object_info(env, home, id, cx))
+        } else {
+            pane
+        }
     }
 }
 
 pub(super) fn markdown(text: &str, formatted: bool) -> Div {
     let mut body = column()
         .flex_none()
-        .text_size(px(16.))
-        .line_height(px(27.))
-        .text_color(rgb(colors().subtle));
+        .text_size(px(14.))
+        .line_height(px(28.))
+        .text_color(rgb(colors().text));
     for l in text.lines() {
         let line = if formatted
             && let Some((prefix, heading)) = l.split_once(' ')
             && matches!(prefix, "#" | "##" | "###")
         {
             div()
-                .pt_2()
+                .mt(px(27.))
+                .mb(px(10.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(22. - 2. * prefix.len() as f32))
                 .text_color(rgb(colors().text))
@@ -844,4 +1175,155 @@ pub(super) fn markdown(text: &str, formatted: bool) -> Div {
         body = body.child(line.flex_none());
     }
     body
+}
+
+fn can_extract(env: &Environment, scope: Id, id: Id, revision: Id) -> bool {
+    env.editable
+        && env.resources.iter().any(|doc| {
+            doc.id == id
+                && doc.revision == revision
+                && doc.home == scope
+                && doc.media == "text/markdown"
+        })
+}
+fn change_summary(
+    env: &Environment,
+    change: &ResourceEdit,
+) -> Option<(&'static str, String, &'static str)> {
+    let result = match change {
+        ResourceEdit::Move { id, home } => (
+            "确认移动",
+            format!("{} → {}", label(env, *id), label(env, *home)),
+            "将改变对象的归属范围。请核对目标范围的读者和后续编辑位置。",
+        ),
+        ResourceEdit::Collect { scope, item } => (
+            "确认收录",
+            format!("{} → {}", label(env, *item), label(env, *scope)),
+            "加入集合，保留原归属和原内容。收录不增加授权。",
+        ),
+        ResourceEdit::Remove { scope, item } => (
+            "移出集合",
+            format!("{} · {}", label(env, *scope), label(env, *item)),
+            "只移除这条收录。原对象、工作历史与正文保留。",
+        ),
+        ResourceEdit::Link { item, resource } => (
+            "关联为范围说明",
+            format!("{} · {}", label(env, *item), label(env, *resource)),
+            "获得此范围说明阅读权限的成员也可能读到这篇文档。",
+        ),
+        ResourceEdit::Unlink { id } => {
+            let link = env
+                .relations
+                .iter()
+                .find(|r| r.id == *id && r.kind == RelationKind::Describes)?;
+            (
+                "解除说明关联",
+                format!("{} · {}", label(env, link.source), label(env, link.target)),
+                "移除该条说明关系，保留文档原文和其他关联。",
+            )
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+impl Workbench {
+    fn preview_resource_change(
+        &mut self,
+        base: Cursor,
+        change: ResourceEdit,
+        cx: &mut Context<Self>,
+    ) {
+        if self.room.editing() || self.form.is_some() || self.sending || self.offline.is_some() {
+            return;
+        }
+        if !self
+            .room
+            .visible_env(&self.shown)
+            .is_some_and(|e| e.editable && e.cursor == base && change_summary(e, &change).is_some())
+        {
+            self.error = Some("范围或对象已变化，请重新核对。".into());
+        } else {
+            self.room.decision = Some((base, change));
+        }
+        cx.notify();
+    }
+    pub(super) fn confirm_resource_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((base, edit)) = self.room.decision.take() {
+            self.mutate_room(base, edit, w, cx);
+            cx.notify();
+        }
+    }
+    pub(super) fn resource_confirmation(
+        &self,
+        env: &Environment,
+        base: &Cursor,
+        edit: &ResourceEdit,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some((verb, name, consequence)) = change_summary(env, edit) else {
+            return column().p_5().child(caption("对象已变化。按 Esc 返回。"));
+        };
+        let mut pane = column()
+            .px(px(page_inset(width)))
+            .pt_5()
+            .gap_3()
+            .child(title(verb))
+            .child(div().child(name))
+            .child(caption(consequence));
+        let mut actions =
+            row()
+                .flex_wrap()
+                .child(
+                    control("cancel-structure")
+                        .child("返回")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.room.decision = None;
+                            cx.notify();
+                        })),
+                );
+        if *base == env.cursor && self.can_write() && self.offline.is_none() && env.editable {
+            let expected = (base.clone(), edit.clone());
+            actions = actions.child(primary_button("confirm-structure", verb).on_click(
+                cx.listener(move |a, _, w, cx| {
+                    if a.room.decision.as_ref() == Some(&expected) {
+                        a.confirm_resource_change(w, cx);
+                    }
+                }),
+            ));
+        } else {
+            pane = pane.child(caption("当前无法提交，请先返回并核对工作区状态。"));
+        }
+        pane.child(actions)
+    }
+}
+
+#[test]
+fn extraction_needs_the_current_owned_markdown_revision() {
+    let [scope, id, rev, other] = [1, 2, 3, 4].map(Id::from_u128);
+    let mut env = super::test_environment(scope, id, rev);
+    assert!(can_extract(&env, scope, id, rev));
+    assert!(!can_extract(&env, other, id, rev));
+    assert!(!can_extract(&env, scope, id, other));
+    env.editable = false;
+    assert!(!can_extract(&env, scope, id, rev));
+    env.editable = true;
+    env.resources[0].media = "text/plain".into();
+    assert!(!can_extract(&env, scope, id, rev));
+}
+#[test]
+fn collecting_removing_and_sharing_a_description_have_distinct_effects() {
+    let [scope, id, rev] = [1, 2, 3].map(Id::from_u128);
+    let env = super::test_environment(scope, id, rev);
+    let impact = |edit| change_summary(&env, &edit).unwrap().2;
+    assert!(impact(ResourceEdit::Collect { scope, item: id }).contains("不增加授权"));
+    assert!(impact(ResourceEdit::Remove { scope, item: id }).contains("正文保留"));
+    assert!(
+        impact(ResourceEdit::Link {
+            item: scope,
+            resource: id
+        })
+        .contains("可能读到")
+    );
+    assert!(change_summary(&env, &ResourceEdit::Unlink { id }).is_none());
 }

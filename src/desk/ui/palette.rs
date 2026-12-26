@@ -97,7 +97,7 @@ impl Task {
             Self::Unschedule => ("取消排期", "N", "unschedule", Icon::Clock),
             Self::Details => ("查看工作详情", "Enter", "why detail 依赖", Icon::Pane),
             Self::Multi => ("切换多选", "V", "select 选区", Icon::Multi),
-            Self::Find => ("搜索全部工作", "Ctrl K", "search find 查找", Icon::Find),
+            Self::Find => ("在当前范围查找", "Ctrl K", "search find 查找", Icon::Find),
             Self::Today => ("回到今天", "G G", "today", Icon::Calendar),
             Self::Date => ("跳到日期", ":date", "date 日期", Icon::Calendar),
             Self::Week => ("日程 · 周", "F6", "week 周视图", Icon::Calendar),
@@ -211,6 +211,12 @@ fn resolve_day(input: &str, base: NaiveDate, today: NaiveDate) -> Option<NaiveDa
     }
     .filter(|d| (1..=9999).contains(&d.year()))
 }
+// A direct journal-row button selects its own work before dispatch. A
+// command opened from prose must not inherit an old board selection.
+fn journal_target_matches(palette_open: bool, inspected: Option<Id>, focused: Option<Id>) -> bool {
+    focused.is_some() && (!palette_open || inspected == focused)
+}
+
 impl Workbench {
     pub(super) fn enabled(&self, t: Task) -> bool {
         self.enabled_for(t, self.selected())
@@ -227,7 +233,14 @@ impl Workbench {
         }
         let board = self.page == Page::Board;
         let write = self.shown.can_write_work();
-        let single = (board || self.page == Page::Scopes && self.room.is_journal())
+        let journal = self.page == Page::Scopes
+            && self.room.is_journal()
+            && journal_target_matches(
+                self.palette.is_some(),
+                self.panels.journal_work,
+                self.shown.focus,
+            );
+        let single = (board || journal)
             && !self.nav.multi
             && self.nav.calendar_details == navigation::CalendarDetails::Work;
         match t {
@@ -235,7 +248,7 @@ impl Workbench {
             Back | Forward => self.trail.available(t == Back),
             Undo => self.shown.can_undo() && !self.shown.confirm,
             Redo => self.shown.can_redo() && !self.shown.confirm,
-            Multi => board && write && self.nav.mode == Mode::Items,
+            Multi => board && write && self.nav.mode == Mode::Items && !self.nav.in_inbox(),
             Add => write && board && !self.nav.multi,
             Done => {
                 single
@@ -251,7 +264,8 @@ impl Workbench {
                 self.enabled_for(Rename, target) && target.is_some_and(|r| r.item.block.is_some())
             }
             Details => board && !self.nav.multi,
-            Find | Today | Date => self.page != Page::Review,
+            Find => true,
+            Today | Date => self.page != Page::Review,
             _ => true,
         }
     }
@@ -323,7 +337,7 @@ impl Workbench {
         let n = match p.panel {
             Panel::Actions => matches(&p.query).len(),
             Panel::Log => self.shown.history().len(),
-            Panel::Guide => GUIDE.len(),
+            Panel::Guide => guide_keys().count(),
         };
         p.selected = p
             .selected
@@ -378,6 +392,19 @@ impl Workbench {
         use Task::*;
         if !self.enabled(t) {
             self.warn("此操作当前不可用，请核对选择、范围和权限。", cx);
+            return;
+        }
+        // Recheck at dispatch, including after closing a form or returning
+        // from another page while a filtered work list was not rendered.
+        if self.page == Page::Board
+            && self.nav.mode == Mode::Items
+            && !self.nav.multi
+            && matches!(t, Done | Unschedule | Schedule | Rename | Due)
+            && !self
+                .nav
+                .item_focus_visible(&self.shown, &self.nav.indices(&self.shown))
+        {
+            self.warn("原工作已不符合当前筛选，请重新选择。", cx);
             return;
         }
         // A calendar can retain the selection from a different week or
@@ -496,10 +523,10 @@ impl Workbench {
             Multi => self.toggle_selection(cx),
             Details => {
                 self.nav.hide_details = false;
-                self.nav.compact_details = w.viewport_size().width < px(layout::SPLIT);
+                self.nav.compact_details = self.needs_detail_sheet(w);
                 cx.notify();
             }
-            Find => self.find(w, cx),
+            Find => self.open_lookup(w, cx),
             Back | Forward => self.travel(t == Back, w, cx),
             Week => self.set_mode(Mode::Week, w, cx),
             Month => self.set_mode(Mode::Month, w, cx),
@@ -541,36 +568,63 @@ impl Workbench {
 }
 
 // Gestures that don't belong to a single menu entry.
-pub(super) const GUIDE: &[(&str, &str)] = &[
-    ("命令面板", "Space  /  :  /  Ctrl Shift P"),
-    ("新建窗口、关闭当前窗口", "Ctrl Shift N  /  Ctrl W"),
-    ("切换浅色和深色", "Ctrl Shift T"),
-    ("日程的周、月、工作项 · 关系图", "F6 – F9"),
-    ("跳转日期", "date +2d  /  date 2026-12-18"),
-    ("返回与前进", "Ctrl O  /  Ctrl I"),
-    ("上一项、下一项", "K  /  J"),
-    ("翻周、翻月，或切换工作项排期参考日", "H  /  L  或  ←  /  →"),
-    ("前置、后续、回到今天", "G D  /  G R  /  G G"),
-    ("搜索工作", "/  或  Space Space"),
-    ("新建、改名、完成", "A  /  E  /  X"),
-    ("查看详情、收起侧栏", "Enter  /  F4"),
-    ("排期、截止、取消排期", "T  /  D  /  N"),
-    ("选中可见的未完成工作", "%"),
-    ("安排或移动时段", "Space A P"),
-    ("多选、扩选、单独增减", "V  /  2 J  /  Ctrl 点击"),
-    ("连续排期、整体改期", "选中后 Enter  /  M"),
-    ("顺延选区", "plan +2d"),
-    ("操作历史", "Ctrl H"),
-    ("撤销、重做", "U  /  Shift U"),
-    ("切换范围、管理工作环境", "Ctrl Shift S  /  Ctrl S"),
-    ("会话、审阅计划", "Ctrl L  /  Ctrl P"),
-    ("计划切换、逐行采纳", "[  ]  /  1 – 9"),
-    ("复核、确认计划", "Enter  /  Ctrl Enter"),
-    ("打开设置", "Ctrl ,"),
-    ("选择会话模型", "Ctrl Shift M"),
-    ("会话命令补全", "/  然后 Tab"),
-    ("取消、退出", "Esc  /  Ctrl Q"),
+type Shortcuts = &'static [(&'static str, &'static str)];
+pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
+    (
+        "窗口与导航",
+        &[
+            ("命令面板", "Space  /  :  /  Ctrl Shift P"),
+            ("新建窗口、关闭当前窗口", "Ctrl Shift N  /  Ctrl W"),
+            ("切换浅色和深色", "Ctrl Shift T"),
+            ("日程的周、月、工作项 · 关系图", "F6 – F9"),
+            ("跳转日期", "date +2d  /  date 2026-12-18"),
+            ("返回与前进", "Ctrl O  /  Ctrl I"),
+            ("上一项、下一项", "K  /  J"),
+            ("关系图列表、沿关系移动", "I  /  ←  /  →"),
+            ("关窗时返回编辑、明确放弃", "Esc  /  Ctrl D"),
+        ],
+    ),
+    (
+        "工作与排期",
+        &[
+            ("翻周、翻月，或切换工作项排期参考日", "H  /  L  或  ←  /  →"),
+            ("前置、后续、回到今天", "G D  /  G R  /  G G"),
+            ("周历、月历查看当日并行", "Shift P"),
+            ("在当前范围查找", "Ctrl K"),
+            ("查找覆盖与更多结果", "Tab  /  Shift Tab  /  ↵"),
+            ("筛选工作列表", "/  或  Space Space"),
+            ("新建、改名、完成", "A  /  E  /  X"),
+            ("查看详情、收起侧栏", "Enter  /  F4"),
+            ("排期、截止、取消排期", "T  /  D  /  N"),
+            ("选中可见的未完成工作", "%"),
+            ("安排或移动时段", "Space A P"),
+            ("多选、扩选、单独增减", "V  /  2 J  /  Ctrl 点击"),
+            ("连续排期、整体改期", "选中后 Enter  /  M"),
+            ("顺延选区", "plan +2d"),
+        ],
+    ),
+    (
+        "历史与协作",
+        &[
+            ("操作历史", "Ctrl H"),
+            ("撤销、重做", "U  /  Shift U"),
+            ("切换范围、管理工作环境", "Ctrl Shift S  /  Ctrl S"),
+            ("会话、审阅计划", "Ctrl L  /  Ctrl P"),
+            ("计划切换、逐行采纳", "[  ]  /  1 – 9"),
+            ("复核、确认计划", "Enter  /  Ctrl Enter"),
+            ("打开设置", "Ctrl ,"),
+            ("选择会话模型", "Ctrl Shift M"),
+            ("会话命令补全", "/  然后 Tab"),
+            ("取消、退出", "Esc  /  Ctrl Q"),
+        ],
+    ),
 ];
+
+pub(super) fn guide_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
+    GUIDE
+        .iter()
+        .flat_map(|(_, shortcuts)| shortcuts.iter().copied())
+}
 
 impl Workbench {
     pub(super) fn tool(&self, t: Task, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -607,7 +661,7 @@ impl Workbench {
         ] {
             let mut tab = control(label).child(label);
             if page == p.panel {
-                tab = tab.bg(rgb(colors().select)).text_color(rgb(colors().sky));
+                tab = tab.bg(rgb(colors().select)).text_color(rgb(colors().info));
             } else {
                 tab = tab.on_click(cx.listener(move |app, _, w, cx| app.open_panel(page, w, cx)));
             }
@@ -619,6 +673,11 @@ impl Workbench {
             format!("已选 {} 项", self.nav.marked.len())
         } else if self.page == Page::Board {
             self.shown.focus_title().unwrap_or_default().to_owned()
+        } else if self.page == Page::Scopes && self.room.is_journal() {
+            self.selected()
+                .filter(|row| self.panels.journal_work == Some(row.item.id))
+                .map(|row| format!("#{:.8}  ·  {}", row.item.id.to_string(), row.item.title))
+                .unwrap_or_else(|| "请先在手账中选择工作".into())
         } else {
             self.shown.scope_label().to_string()
         };
@@ -650,7 +709,7 @@ impl Workbench {
                 card = card.child(
                     Input::new(&self.command_input)
                         .aria_label("搜索命令")
-                        .bg(rgb(colors().bg))
+                        .bg(rgb(colors().field))
                         .w_full(),
                 );
                 for t in &commands {
@@ -713,7 +772,7 @@ impl Workbench {
             }
             Panel::Guide => {
                 hint = "工作台快捷键仅在没有编辑文字时生效";
-                for &(label, shortcut) in GUIDE {
+                for (label, shortcut) in guide_keys() {
                     rows.push((
                         Icon::List,
                         label.into(),
@@ -780,7 +839,7 @@ impl Workbench {
                                     .child(icon(
                                         *kind,
                                         if active {
-                                            colors().blue
+                                            colors().accent
                                         } else {
                                             colors().muted
                                         },
@@ -823,7 +882,7 @@ impl Workbench {
                                     if shortcut == "已撤销" {
                                         colors().amber
                                     } else {
-                                        colors().mint
+                                        colors().positive
                                     },
                                 ))
                             } else {
@@ -887,6 +946,20 @@ mod tests {
         assert_eq!(parts(":add 下一项 Work"), ("add", "下一项 Work"));
         assert!(matches("/ask").is_empty());
     }
+    #[test]
+    fn journal_commands_need_the_inspected_work_and_direct_row_buttons_keep_their_target() {
+        let board = Some(Id::from_u128(10));
+        let journal = Some(Id::from_u128(11));
+        assert!(!journal_target_matches(true, None, board));
+        assert!(!journal_target_matches(true, journal, board));
+        assert!(!journal_target_matches(true, None, None));
+        assert!(journal_target_matches(true, journal, journal));
+        // A checkmark or date button explicitly selects a work without
+        // requiring the inspector to be open on that row.
+        assert!(journal_target_matches(false, None, journal));
+        assert!(journal_target_matches(false, board, journal));
+    }
+
     #[test]
     fn distinguish_today_from_the_selection_anchor() {
         let base = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();

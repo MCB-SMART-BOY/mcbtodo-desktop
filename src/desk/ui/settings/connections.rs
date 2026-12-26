@@ -149,15 +149,15 @@ impl Provider {
         } else if self.stale_default().is_some() {
             ("默认连接已失效", colors().amber)
         } else if self.preferred.is_some() || self.services.iter().any(|s| s.default) {
-            ("已设置默认连接", colors().sky)
+            ("已设置默认连接", colors().info)
         } else if self.account.default_index().is_some() {
-            ("已找到配置", colors().mint)
+            ("已找到配置", colors().positive)
         } else if self.local.is_some() {
-            ("已设本机模型", colors().sky)
+            ("已设本机模型", colors().info)
         } else if !self.services.is_empty() {
-            ("有本机服务", colors().sky)
+            ("有本机服务", colors().info)
         } else if matches!(self.account, Existing::Models { .. }) {
-            ("请选择模型", colors().sky)
+            ("请选择模型", colors().info)
         } else {
             ("已安装", colors().muted)
         }
@@ -187,6 +187,18 @@ fn preferred(providers: &[Provider; 2], requested: &str) -> usize {
         .unwrap_or_else(|| usize::from(providers[1].rank() > providers[0].rank()))
 }
 
+impl Settings {
+    pub(in crate::desk) fn dirty_connections(&self, cx: &App) -> usize {
+        self.connections.as_ref().map_or(0, |model| {
+            model
+                .forms
+                .iter()
+                .filter(|form| form.editor.dirty(cx))
+                .count()
+        })
+    }
+}
+
 pub(in crate::desk) struct ModelSettings {
     forms: [Connection; 2],
     selected: usize,
@@ -195,8 +207,18 @@ pub(in crate::desk) struct ModelSettings {
 
 // Switching clients must not discard a partially entered local address or
 // interpret an index in a different client's list of models.
+#[derive(Default, Clone, Copy)]
+enum ConnectionCheck {
+    #[default]
+    Unknown,
+    Config,
+    Reachable,
+    Failed,
+}
+
 struct Connection {
     provider: Provider,
+    checked: ConnectionCheck,
     personal: bool,
     choice: Option<usize>,
     search: Entity<InputState>,
@@ -399,6 +421,7 @@ impl Workbench {
                 && form.personal
             {
                 form.lookup = None;
+                form.checked = ConnectionCheck::Unknown;
                 form.status = None;
                 cx.notify();
             }
@@ -412,6 +435,7 @@ impl Workbench {
         let editor = services::Editor::initial(&provider, current, window, cx);
         Connection {
             provider,
+            checked: ConnectionCheck::Unknown,
             personal,
             choice,
             search,
@@ -464,7 +488,7 @@ impl Workbench {
             }
         } else {
             self.close_settings(w, cx);
-            if self.page != Page::Chat {
+            if self.settings.is_none() && self.page != Page::Chat {
                 self.navigate(Page::Chat, w, cx);
             }
         }
@@ -513,9 +537,9 @@ impl Workbench {
                     .child(icon(
                         if selected { Icon::Check } else { Icon::Right },
                         if selected {
-                            colors().mint
+                            colors().accent
                         } else {
-                            colors().sky
+                            colors().muted
                         },
                     ))
                     .child(div().flex_1().truncate().child(model.to_owned()))
@@ -573,7 +597,7 @@ impl Workbench {
             .child(title("模型与连接").text_size(px(23.)).flex_1())
             .child(
                 control("refresh-connections")
-                    .child(icon(Icon::Redo, colors().sky))
+                    .child(icon(Icon::Redo, colors().info))
                     .child("重新检测")
                     .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
             );
@@ -590,6 +614,20 @@ impl Workbench {
             let name = p.name;
             let selected = provider.name == name;
             let (status, ink) = p.status();
+            let active = self.shown.agent_name() == name;
+            let (check, check_color) = if other.lookup.is_some() {
+                ("检测中…", colors().info)
+            } else if p.program_error.is_some() {
+                ("", colors().muted)
+            } else {
+                match other.checked {
+                    ConnectionCheck::Config => ("配置可读", colors().info),
+                    ConnectionCheck::Reachable => ("本机服务已连通", colors().positive),
+                    ConnectionCheck::Failed => ("检测失败", colors().red),
+                    ConnectionCheck::Unknown if other.personal => ("", colors().muted),
+                    ConnectionCheck::Unknown => ("未测试连接", colors().muted),
+                }
+            };
             clients = clients.child(
                 column()
                     .id(format!("connect-{name}"))
@@ -614,10 +652,37 @@ impl Workbench {
                     })
                     .child(
                         row()
-                            .child(title(agent_label(name)).text_size(px(16.)).flex_1())
-                            .children(selected.then(|| icon(Icon::Check, colors().blue))),
+                            .child(title(agent_label(name)).text_size(px(15.)).flex_1())
+                            .children(
+                                other
+                                    .editor
+                                    .dirty(cx)
+                                    .then(|| caption("未保存").text_color(rgb(colors().amber))),
+                            )
+                            .children(
+                                selected.then(|| caption("已选").text_color(rgb(colors().accent))),
+                            ),
                     )
-                    .child(caption(status).text_color(rgb(ink)).truncate())
+                    .child(
+                        row()
+                            .min_w_0()
+                            .child(
+                                caption(if active {
+                                    format!("{status} · 本会话在用")
+                                } else {
+                                    status.to_owned()
+                                })
+                                .text_color(rgb(ink))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .children(
+                                (!check.is_empty()).then(|| {
+                                    caption(check).text_color(rgb(check_color)).truncate()
+                                }),
+                            ),
+                    )
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.select_program(name, w, cx);
                     })),
@@ -644,7 +709,7 @@ impl Workbench {
                 content = content.child(
                     outline("agent-install")
                         .child(format!("前往 {} 官网", agent_label(name)))
-                        .child(icon(Icon::Right, colors().sky))
+                        .child(icon(Icon::Right, colors().info))
                         .on_click(move |_, _, cx| cx.open_url(site)),
                 );
             }
@@ -715,7 +780,7 @@ impl Workbench {
                                     .aria_label("筛选供应商或模型")
                                     .w_full()
                                     .h(px(35.))
-                                    .bg(rgb(colors().bg)),
+                                    .bg(rgb(colors().field)),
                             );
                         }
                         view = view.child(self.model_list(
@@ -757,7 +822,7 @@ impl Workbench {
                             );
                         } else {
                             view = view
-                                .child(caption("请选择会话模型。").text_color(rgb(colors().sky)));
+                                .child(caption("请选择会话模型。").text_color(rgb(colors().info)));
                         }
                         view
                     }
@@ -788,7 +853,7 @@ impl Workbench {
                 content = content.child(
                     control(("custom-agent", i))
                         .justify_start()
-                        .child(icon(Icon::Command, colors().sky))
+                        .child(icon(Icon::Command, colors().info))
                         .child(name.clone())
                         .child(div().flex_1())
                         .child(icon(Icon::Right, colors().muted))

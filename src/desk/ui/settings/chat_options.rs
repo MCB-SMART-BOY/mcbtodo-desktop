@@ -50,7 +50,9 @@ impl Workbench {
                     .px_2()
                     .child(target.label())
                     .when(level == target, |b| {
-                        b.bg(rgb(colors().select)).font_weight(FontWeight::SEMIBOLD)
+                        b.bg(rgb(colors().select))
+                            .text_color(rgb(colors().accent))
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(s) = &mut app.settings {
@@ -145,7 +147,7 @@ impl Workbench {
                     control(("inherit", index))
                         .px_1()
                         .child("恢复继承")
-                        .text_color(rgb(colors().blue))
+                        .text_color(rgb(colors().accent))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.set_chat_option(level, key, None, cx)
                         })),
@@ -159,7 +161,9 @@ impl Workbench {
                             .px_3()
                             .child(name)
                             .when(value == ctrl, |b| {
-                                b.bg(rgb(colors().select)).text_color(rgb(colors().text))
+                                b.bg(rgb(colors().select))
+                                    .text_color(rgb(colors().accent))
+                                    .child(icon(Icon::Check, colors().accent))
                             })
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.set_chat_option(level, key, Some(ctrl), cx)
@@ -168,14 +172,16 @@ impl Workbench {
                 }
                 actions = actions.child(keys);
             } else {
-                actions = actions.child(
-                    Switch::new(label)
-                        .accessibility_label(label)
-                        .checked(value)
-                        .on_change(cx.listener(move |app, v: &bool, _, cx| {
-                            app.set_chat_option(level, key, Some(*v), cx)
-                        })),
-                );
+                actions = actions
+                    .child(caption(if value { "已开启" } else { "已关闭" }))
+                    .child(
+                        Switch::new(label)
+                            .accessibility_label(label)
+                            .checked(value)
+                            .on_change(cx.listener(move |app, v: &bool, _, cx| {
+                                app.set_chat_option(level, key, Some(*v), cx)
+                            })),
+                    );
             }
             page = page.child(rule()).child(
                 row()
@@ -196,7 +202,7 @@ impl Workbench {
             control("chat-models")
                 .justify_start()
                 .gap_2()
-                .child(icon(Icon::Model, colors().blue))
+                .child(icon(Icon::Model, colors().accent))
                 .child("模型与连接")
                 .child(div().flex_1())
                 .child(icon(Icon::Right, colors().muted))

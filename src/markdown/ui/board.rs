@@ -1,7 +1,6 @@
 //! Day workspace. One service observation supplies all three independently
 //! scrollable lists. The same work can be both overdue and ready to start.
 use super::*;
-use mcbtodo_client::model::planning::PlanStatus;
 
 const LANES: [&str; 3] = ["待处理", "可执行", "时间轴"];
 
@@ -22,40 +21,28 @@ impl WorkspaceApp {
         // with the exact time block targeted by the current selection.
         let linked = !selected && slot.is_some_and(|s| Some(s.work_id()) == self.location.id());
         let active = if selected {
-            p.accent.gpui_alpha(0.14)
+            rgb(colors().select)
         } else if linked {
             p.accent.gpui_alpha(0.075)
         } else {
             rgb(colors().card)
         };
-        let mut card = column()
+        let c = colors();
+        let mut body = row()
             .id(ElementId::named_usize(
                 ["pending-row", "ready-row", "timeline-row"][lane],
                 i,
             ))
-            .gap_1()
-            .flex_1()
-            .h(px(72.))
-            .justify_center()
-            .px_3()
-            .rounded_lg()
+            .w_full()
+            .min_w_0()
+            .h(px(50.))
+            .px(px(15.))
+            .gap(px(11.))
             .cursor_pointer()
             .bg(active)
-            .border_1()
-            .border_color(if selected {
-                p.accent.gpui()
-            } else if linked {
-                p.accent.gpui_alpha(0.36)
-            } else {
-                rgb(colors().card)
-            })
-            .hover(move |s| {
-                s.bg(if selected {
-                    active
-                } else {
-                    rgb(colors().hover)
-                })
-            })
+            .border_b_1()
+            .border_color(rgb(c.rule))
+            .hover(move |s| if selected { s } else { s.bg(rgb(c.hover)) })
             .on_click(
                 cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
                     app.select_board(lane, i, cx);
@@ -67,7 +54,18 @@ impl WorkspaceApp {
                 }),
             );
 
-        let mut body = row().w_full().min_w_0().h(px(82.)).items_center();
+        let mut text = column().flex_1().gap(px(2.));
+        let label = |name: &str| {
+            title(name.to_owned())
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+        };
+        let linked_mark = || {
+            caption("同一工作")
+                .text_color(p.accent.gpui())
+                .text_size(px(11.))
+                .flex_none()
+        };
         if lane == 2 {
             let item = &data.timeline[i];
             let (kind, tint) = self.kind(item.kind);
@@ -84,16 +82,15 @@ impl WorkspaceApp {
             let mut stamp = row().child(
                 mono(time_text(item, self.workspace_zone))
                     .flex_1()
+                    .text_size(px(11.))
                     .text_color(tint),
             );
             if linked {
-                stamp = stamp.child(chip("同一工作", p.accent.gpui()));
-            } else if self.viewport.width >= px(1000.) || self.viewport.width < px(810.) {
-                stamp = stamp.child(self.muted(kind));
+                stamp = stamp.child(linked_mark());
+            } else {
+                stamp = stamp.child(caption(kind).text_size(px(11.)));
             }
-            card = card
-                .child(stamp)
-                .child(title(item.title.clone()).text_size(px(15.)));
+            text = text.child(label(&item.title)).child(stamp);
         } else {
             let (item, subtitle) = if lane == 0 {
                 let r = &data.pending[i];
@@ -123,62 +120,82 @@ impl WorkspaceApp {
                 let item = &data.ready[i];
                 (item, format!("{}  /  {}", item.project, item.task))
             };
-            let mut top = row().child(title(item.title.clone()).text_size(px(15.)).flex_1());
+            body = body.child(super::agenda::progress_mark(
+                Some(item.status),
+                item.blocked,
+            ));
+            let mut top = row().min_w_0().child(label(&item.title).flex_1());
             if linked {
-                top = top.child(chip("同一工作", p.accent.gpui()));
+                top = top.child(linked_mark());
             }
-            if item.blocked {
-                top = top.child(chip("受阻", p.warning.gpui()));
+            let mut meta = row().min_w_0().child(
+                caption(subtitle)
+                    .text_size(px(11.))
+                    .min_w_0()
+                    .truncate()
+                    .flex_1()
+                    .when(lane == 0 && data.pending[i].overdue, |d| {
+                        d.text_color(p.error.gpui())
+                    }),
+            );
+            let tag = if item.blocked {
+                Some(("受阻".into(), p.warning))
             } else if lane == 1 && item.status == WorkUnitStatus::InProgress {
-                top = top.child(chip("进行中", p.success.gpui()));
-            } else if lane == 1
-                && let Some(day) = item
-                    .deadline
+                Some(("进行中".into(), p.success))
+            } else if lane == 1 {
+                item.deadline
                     .and_then(|d| d.local_date(self.workspace_zone))
-            {
-                top = top.child(chip(
-                    format!("{} 截止", day.format("%m-%d")),
-                    if day < self.day {
-                        p.error.gpui()
-                    } else {
-                        p.muted.gpui()
-                    },
-                ));
-            }
-            let color = if lane == 0 && data.pending[i].overdue {
-                p.error
+                    .map(|day| {
+                        (
+                            format!("{} 截止", day.format("%m-%d")),
+                            if day < self.day { p.error } else { p.muted },
+                        )
+                    })
             } else {
-                p.muted
+                None
             };
-            card = card
-                .child(top)
-                .child(self.muted(subtitle).text_color(color.gpui()));
+            if let Some((name, ink)) = tag {
+                meta = meta.child(
+                    caption(name)
+                        .text_size(px(11.))
+                        .flex_none()
+                        .text_color(ink.gpui()),
+                );
+            }
+            text = text.child(top).child(meta);
         }
-        body.child(card).into_any_element()
+        body.child(text).into_any_element()
     }
 
-    fn lane(&self, lane: usize, active: bool, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn lane(&self, lane: usize, active: usize, cx: &mut Context<Self>) -> Div {
+        let c = colors();
         let n = self.board.len(lane);
+        let header = row()
+            .id(ElementId::named_usize("lane", lane))
+            .h(px(38.))
+            .flex_none()
+            .gap(px(8.))
+            .px(px(17.))
+            .cursor_pointer()
+            .border_b_1()
+            .border_color(rgb(c.rule))
+            .when(active == lane, |t| t.bg(rgb(c.hover)))
+            .hover(move |s| s.bg(rgb(c.hover)))
+            .child(div().size(px(6.)).rounded_full().bg(self.lane_color(lane)))
+            .child(title(LANES[lane]).text_size(px(12.)))
+            .child(caption(n.to_string()).text_size(px(11.)))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if lane != active {
+                    app.locate(Location::Board(lane, app.board.slot(lane, 0)), cx);
+                }
+            }));
         let mut list = column()
             .flex_1()
+            .min_w(px(244.))
             .h_full()
-            .p_3()
-            .gap_2()
-            .rounded_xl()
-            .bg(rgb(colors().panel));
-        if !narrow {
-            list = list.child(
-                row()
-                    .flex_none()
-                    .h(px(33.))
-                    .px_1()
-                    .child(div().rounded_full().size_2().bg(self.lane_color(lane)))
-                    .child(title(LANES[lane]).text_size(px(16.)))
-                    .child(mono(n.to_string()).text_color(self.palette.muted.gpui()))
-                    .child(div().flex_1())
-                    .child(self.muted(if active { "↑  ↓" } else { "" })),
-            );
-        }
+            .overflow_hidden()
+            .when(lane > 0, |s| s.border_l_1().border_color(rgb(c.border)))
+            .child(header);
         if n > 0 {
             list = list.child(
                 uniform_list(
@@ -216,28 +233,7 @@ impl WorkspaceApp {
 
     pub(super) fn render_board(&self, lane: usize, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let narrow = self.viewport.width < px(810.);
-        let small = self.viewport.width < px(590.);
-        let mut head = row()
-            .flex_none()
-            .h(px(if small { 42. } else { 59. }))
-            .child(
-                title(format!(
-                    "{}    周{}",
-                    self.day.format("%-m 月 %-d 日"),
-                    WEEK[self.day.weekday().num_days_from_monday() as usize]
-                ))
-                .text_size(px(if small { 17. } else { 23. })),
-            );
-        if !small {
-            head = head.child(self.muted(self.workspace_zone.name()).ml_2());
-        }
-        head = head
-            .child(div().flex_1())
-            .child(button("prev-day", "‹", PrevDay).text_size(px(23.)))
-            .child(button("go-today", "今天", Today).bg(rgb(colors().card)))
-            .child(button("next-day", "›", NextDay).text_size(px(23.)));
-        let mut outer = column().p_4().pt_1().flex_1().gap_2().child(head);
+        let mut outer = column().flex_1().min_h_0().gap_0();
         if let Some(err) = &self.board.error {
             outer = outer.child(
                 div()
@@ -245,70 +241,55 @@ impl WorkspaceApp {
                     .child(format!("工作台读取失败 · {err}    R 重试")),
             );
         }
-        if narrow {
-            outer =
-                outer
-                    .px_2()
-                    .child(row().flex_none().children(LANES.iter().enumerate().map(
-                        |(i, name)| {
-                            row()
-                                .id(ElementId::named_usize("lane", i))
-                                .flex_1()
-                                .cursor_pointer()
-                                .justify_center()
-                                .rounded_md()
-                                .h(px(32.))
-                                .bg(if lane == i {
-                                    rgb(colors().hover)
-                                } else {
-                                    rgb(colors().panel)
-                                })
-                                .text_color(self.lane_color(i))
-                                .child(format!("{name}  {}", self.board.len(i)))
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.locate(Location::Board(i, app.board.slot(i, 0)), cx);
-                                }))
-                        },
-                    )));
-        }
-        let mut lanes = row().flex_1().min_h_0().gap_3();
-        for i in 0..3 {
-            if !narrow || lane == i {
-                lanes = lanes.child(self.lane(i, lane == i, narrow, cx))
-            }
-        }
+        let c = colors();
+        let lanes = row()
+            .id("board-columns")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.board.columns)
+            .children((0..LANES.len()).map(|i| self.lane(i, lane, cx)));
         outer = outer.child(lanes);
-        let mut selection = row().h(px(43.)).flex_none().gap_2();
+        let mut selection = row()
+            .h(px(42.))
+            .flex_none()
+            .px(px(16.))
+            .gap_1()
+            .border_t_1()
+            .border_color(rgb(c.border));
         if let Some(item) = self.selected_summary() {
             let closed = matches!(
                 item.status,
                 WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
             );
-            selection = selection.child(title(item.title.clone()).text_size(px(14.)).flex_1());
-            if !small {
-                if item.blocked {
-                    selection = selection.child(self.muted("需先完成前置工作"));
+            selection = selection.child(title(item.title.clone()).text_size(px(12.)).flex_1());
+            if item.blocked {
+                selection = selection.child(self.muted("有前置").flex_none().text_size(px(11.)));
+            }
+            selection = selection.child(
+                control("board-graph")
+                    .px_1p5()
+                    .child(icon(Icon::Graph, c.subtle))
+                    .aria_label("关系图")
+                    .tooltip(|w, cx| Tooltip::new("关系图    F9").build(w, cx))
+                    .on_click(|_, w, cx| w.dispatch_action(Graph.boxed_clone(), cx)),
+            );
+            if closed {
+                selection = selection.child(button("board-reopen", "重开  O", Reopen));
+            } else {
+                if self.selected_span().is_some()
+                    || self.review_row().is_some_and(|r| r.previous.is_some())
+                {
+                    selection = selection.child(button("carry", "移动  M", MoveBlock).px_1p5());
                 }
                 selection =
-                    selection.child(button("board-graph", "关系图", Graph).bg(rgb(colors().card)));
-            }
-            if closed {
-                selection = selection
-                    .child(button("board-reopen", "重开  O", Reopen).bg(rgb(colors().card)));
-            } else {
-                if !small
-                    && (self.selected_span().is_some()
-                        || self.review_row().is_some_and(|r| r.previous.is_some()))
-                {
-                    selection = selection
-                        .child(button("carry", "移动  M", MoveBlock).bg(rgb(colors().card)));
-                }
-                selection = selection.child(
-                    button("board-schedule", "排期  S", ScheduleBlock).bg(rgb(colors().card)),
-                );
+                    selection.child(button("board-schedule", "排期  S", ScheduleBlock).px_1p5());
                 if !item.blocked {
                     selection = selection.child(
                         button("board-done", "完成  X", Done)
+                            .px_1p5()
                             .text_color(p.success.gpui())
                             .bg(p.success.gpui_alpha(0.1)),
                     );
@@ -324,70 +305,11 @@ impl WorkspaceApp {
                 .flex_1(),
             );
         }
-        outer = outer.child(selection);
-
-        let mut shelf = row()
-            .flex_none()
-            .h(px(62.))
-            .rounded_lg()
-            .px_3()
-            .bg(p.accent.gpui_alpha(0.08));
-        if let Some(err) = &self.board.plans_error {
-            shelf = shelf.child(
-                self.muted(format!("计划读取失败 · {err}"))
-                    .text_color(p.error.gpui())
-                    .flex_1(),
-            );
-        } else {
-            let drafts = self
-                .board
-                .plans
-                .iter()
-                .filter(|s| s.status == PlanStatus::Draft)
-                .count();
-            let (top, hint) = match self.board.plans.first() {
-                Some(s) => {
-                    let state = match s.status {
-                        PlanStatus::Draft => "待审阅",
-                        PlanStatus::Applied => "已提交",
-                        PlanStatus::Undone => "已撤回",
-                    };
-                    (
-                        format!("{}  ·  {state}   {}/{} 项", s.source, s.selected, s.total),
-                        match s.status {
-                            PlanStatus::Draft => {
-                                format!("共 {drafts} 份待审阅草稿    ·    可调整或跳过部分变更")
-                            }
-                            PlanStatus::Applied => format!(
-                                "打开计划可核对并撤回整批变更    ·    另有 {drafts} 份待审阅草稿"
-                            ),
-                            PlanStatus::Undone => {
-                                format!("已恢复原安排    ·    另有 {drafts} 份待审阅草稿")
-                            }
-                        },
-                    )
-                }
-                None => (
-                    "还没有计划".into(),
-                    "可从选中的工作开始，或由 Agent 起草".into(),
-                ),
-            };
-            let mut label = column()
-                .flex_1()
-                .child(title(top).text_size(px(14.)).text_color(p.accent.gpui()));
-            if !small {
-                label = label.child(self.muted(hint));
-            }
-            shelf = shelf.child(label);
-        }
-        shelf = shelf
-            .child(button("new-plan", "起草  Z", PlanNew).bg(rgb(colors().card)))
-            .child(
-                button("plan-preview", "计划  P", PlanOpen)
-                    .bg(p.accent.gpui())
-                    .text_color(rgb(colors().bg))
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
-        outer.child(shelf)
+        selection = selection.child(
+            button("new-plan", "起草  Z", PlanNew)
+                .px_1p5()
+                .text_color(rgb(c.accent)),
+        );
+        outer.child(selection)
     }
 }

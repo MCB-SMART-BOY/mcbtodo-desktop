@@ -15,13 +15,72 @@ use mcbtodo_client::desk::{
 pub(in crate::desk) struct TeamPanel {
     editor: Option<Editor>,
     pub(in crate::desk::ui) history: Option<Id>,
-    pub(in crate::desk) reading: Option<Id>,
+    pub(in crate::desk) reading: Option<(Id, Id)>,
+    selected: Option<(Id, Id)>,
 }
 
 impl TeamPanel {
-    #[cfg(target_os = "linux")]
+    pub(in crate::desk) fn select_run(&mut self, item: Id, run: Option<Id>) {
+        self.selected = run.map(|id| (item, id));
+        self.reading = None;
+        self.history = None;
+    }
+
+    pub(in crate::desk) fn selected_run(&self, desk: &Desk) -> Option<Id> {
+        self.selected
+            .filter(|(item, _)| Some(*item) == desk.focus)
+            .map(|(_, run)| run)
+    }
+
+    /// Presentation hint from the current assignment. The service checks roles
+    /// again on the submitted revision. Names and old snapshots grant nothing.
+    pub(in crate::desk::ui) fn reviewer(e: &Execution) -> Option<Id> {
+        e.assigned_by.map(|issuer| match e.assignment.reviewer {
+            Some(Performer::Member(id)) => id,
+            _ => issuer,
+        })
+    }
+
+    pub(in crate::desk::ui) fn my_review(row: &Row, user: Id, home: Id, write: bool) -> bool {
+        let e = &row.item.execution;
+        write
+            && !row.item.inbox
+            && row.item.home == home
+            && e.runs
+                .last()
+                .is_some_and(|r| r.status == RunStatus::PendingReview)
+            && Self::reviewer(e) == Some(user)
+    }
+
+    pub(in crate::desk) fn has_record_draft(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|e| match &e.draft {
+            Draft::Record(_, _, text) => {
+                let state = text.read(cx);
+                !state.value().is_empty() || state.is_composing()
+            }
+            Draft::Assign(_) => true,
+        })
+    }
+
+    pub(in crate::desk::ui) fn review_update(
+        item: Id,
+        run: Id,
+        approve: bool,
+        value: &str,
+    ) -> Result<RunUpdate, &'static str> {
+        let outcome = if approve {
+            Outcome::Approve
+        } else {
+            Outcome::Return
+        };
+        outcome.update(item, run, value)
+    }
+
     pub(in crate::desk) fn editing(&self) -> bool {
         self.editor.is_some()
+    }
+    pub(in crate::desk) fn draft_scope(&self) -> Option<Id> {
+        self.editor.as_ref().map(|edit| edit.scope)
     }
     pub(in crate::desk) fn clear_editor(&mut self) {
         self.editor = None;
@@ -30,10 +89,12 @@ impl TeamPanel {
 
 struct Editor {
     token: Id,
+    scope: Id,
     item: Id,
     rev: u64,
     seen: Observation,
     draft: Draft,
+    discarding: bool,
 }
 
 enum Draft {
@@ -45,6 +106,7 @@ enum Draft {
 enum Outcome {
     Success,
     Failure,
+    Stop,
     Approve,
     Return,
 }
@@ -57,7 +119,8 @@ impl Outcome {
     fn labels(self) -> (&'static str, &'static str) {
         match self {
             Self::Success => ("执行结果", "结束并送审"),
-            Self::Failure => ("失败或中止原因", "记录失败"),
+            Self::Failure => ("失败原因", "记录失败"),
+            Self::Stop => ("中止说明", "登记中止"),
             Self::Approve => ("复核意见（可选）", "确认通过"),
             Self::Return => ("退回原因", "确认退回"),
         }
@@ -84,6 +147,14 @@ impl Outcome {
         } else {
             if text.is_empty() || text.len() > 8192 {
                 return Err("请填写结果或失败原因，最多 8192 字节。");
+            }
+            if self == Self::Stop {
+                return Ok(RunUpdate::Stop {
+                    item,
+                    run,
+                    at: Utc::now(),
+                    reason: text.into(),
+                });
             }
             Ok(RunUpdate::Finish {
                 item,
@@ -156,28 +227,59 @@ fn start(item: Id, execution: &Execution, user: Id) -> Result<Source, &'static s
     }
 }
 
+fn owner_may_end(
+    owner: bool,
+    starter: Id,
+    members: Option<&[mcbtodo_client::desk::ScopeMember]>,
+    outcome: Outcome,
+) -> bool {
+    owner
+        && matches!(outcome, Outcome::Failure | Outcome::Stop)
+        && members.is_some_and(|rows| !rows.iter().any(|m| m.id == starter && m.can_execute))
+}
+
 impl Workbench {
-    fn may_record(&self, e: &Execution, run: &Run, outcome: Outcome) -> bool {
+    fn may_record(&self, row: &Row, run: &Run, outcome: Outcome) -> bool {
         let user = self.shown.user_id();
+        if row
+            .item
+            .execution
+            .runs
+            .last()
+            .is_none_or(|last| last.id != run.id)
+        {
+            return false;
+        }
         match run.status {
             RunStatus::PendingReview => {
-                outcome.review() && responsible(e.assignment.reviewer.as_ref(), e.assigned_by, user)
+                outcome.review()
+                    && TeamPanel::my_review(
+                        row,
+                        user,
+                        self.shown.scope,
+                        self.shown.can_write_work(),
+                    )
             }
             RunStatus::Running if !outcome.review() && run.started_by == user => {
-                outcome == Outcome::Failure || !matches!(run.executor, Performer::Agent(_))
+                #[cfg(target_os = "linux")]
+                if matches!(&run.executor,Performer::Agent(p) if p!="local" && !builtin(p)) {
+                    return matches!(outcome, Outcome::Failure | Outcome::Stop)
+                        && self.background.untracked(&self.shown, row.item.id, run.id);
+                }
+                matches!(outcome, Outcome::Failure | Outcome::Stop)
+                    || !matches!(run.executor, Performer::Agent(_))
             }
-            RunStatus::Running => {
-                outcome == Outcome::Failure
-                    && self.shown.is_owner()
-                    && self.members.rows(&self.shown).is_some_and(|rows| {
-                        !rows.iter().any(|m| m.id == run.started_by && m.can_execute)
-                    })
-            }
+            RunStatus::Running => owner_may_end(
+                self.shown.is_owner(),
+                run.started_by,
+                self.members.rows(&self.shown),
+                outcome,
+            ),
             _ => false,
         }
     }
 
-    fn team_writable(&self) -> bool {
+    pub(in crate::desk::ui) fn team_writable(&self) -> bool {
         self.can_write()
             && self
                 .selected()
@@ -203,11 +305,11 @@ impl Workbench {
         let seen = Observation::capture(&self.shown);
         let id = self.shown.focus;
         let b = if accent {
-            primary(button(format!("execution-{title}"), title))
+            primary_button(format!("execution-{title}"), title)
         } else {
             control(format!("execution-{title}"))
                 .child(title)
-                .text_color(rgb(colors().blue))
+                .text_color(rgb(colors().accent))
         };
         b.text_size(px(13.)).h(px(30.)).on_click(cx.listener(
             move |app, event: &gpui_kit::ClickEvent, w, cx| {
@@ -249,6 +351,16 @@ impl Workbench {
             }
             return Ok(());
         }
+        // The editor belongs to its original item even when the user has
+        // highlighted another row. Stale controls must never replace it.
+        if self.team_panel.editing() && !matches!(command, Command::Save(_) | Command::Recheck(_)) {
+            return Err("请先返回原工作，保存或取消执行编辑。");
+        }
+        if let Some(id) = self.team_panel.selected_run(&self.shown)
+            && execution.runs.last().is_none_or(|r| r.id != id)
+        {
+            return Err("这是历史执行，请先返回最新执行。");
+        }
         if !self.team_writable() {
             return Err("当前无法写入，请核对权限和连接。");
         }
@@ -279,8 +391,11 @@ impl Workbench {
                         Source::Assign(item, roles.value(&execution.assignment, self, cx)?)
                     }
                     Draft::Record(action, run, field) => {
+                        if field.read(cx).is_composing() {
+                            return Err("请先完成输入，再提交记录。");
+                        }
                         if !current_run(execution)
-                            .is_some_and(|r| r.id == *run && self.may_record(execution, r, *action))
+                            .is_some_and(|r| r.id == *run && self.may_record(row, r, *action))
                         {
                             return Err("不能代替其他账号记录，请核对执行状态和权限。");
                         }
@@ -315,7 +430,7 @@ impl Workbench {
                         r.id == id && (r.status == RunStatus::PendingReview) == action.review()
                     })
                     .ok_or("执行状态已变化，请重新核对。")?;
-                if !self.may_record(execution, run, action) {
+                if !self.may_record(row, run, action) {
                     return Err("不能代替其他账号记录，请核对执行状态和权限。");
                 }
                 let field = cx.new(|cx| {
@@ -327,6 +442,7 @@ impl Workbench {
                             action.labels().0
                         })
                 });
+                cx.observe(&field, |_, _, cx| cx.notify()).detach();
                 field.update(cx, |s, cx| s.focus(w, cx));
                 Draft::Record(action, id, field)
             }
@@ -334,12 +450,107 @@ impl Workbench {
         self.error = None;
         self.team_panel.editor = Some(Editor {
             token: new_id(),
+            discarding: false,
+            scope: self.shown.scope,
             item,
             rev,
             seen,
             draft,
         });
         Ok(())
+    }
+
+    fn detached_edit(&self) -> Option<&Editor> {
+        let edit = self.team_panel.editor.as_ref()?;
+        (!self.sending
+            && !self.lost_access()
+            && edit.seen.same_scope(&self.shown)
+            && !self.shown.view.rows.iter().any(|r| r.item.id == edit.item))
+        .then_some(edit)
+    }
+
+    /// Keep a way out even if the edited item was the last work in the scope.
+    pub(in crate::desk::ui) fn detached_editor_actions(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let edit = self.detached_edit()?;
+        let token = edit.token;
+        let discarding = edit.discarding;
+        let mut actions = row()
+            .flex_none()
+            .min_h(px(46.))
+            .px(px(49.))
+            .border_t_1()
+            .border_color(rgb(colors().border))
+            .child(
+                caption(if discarding {
+                    "放弃后无法恢复"
+                } else {
+                    "原工作已移出，执行编辑未保存"
+                })
+                .text_color(rgb(colors().amber))
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal(),
+            );
+        if discarding {
+            actions = actions.child(button("keep-detached", "保留").on_click(cx.listener(
+                move |app, _, _, cx| {
+                    if let Some(edit) = app.team_panel.editor.as_mut().filter(|e| e.token == token)
+                    {
+                        edit.discarding = false;
+                        cx.notify();
+                    }
+                },
+            )));
+        } else {
+            actions = actions.child(button("copy-detached", "复制输入").on_click(cx.listener(
+                move |app, _, _, cx| {
+                    let Some(edit) = app.detached_edit().filter(|e| e.token == token) else {
+                        return;
+                    };
+                    let text = match &edit.draft {
+                        Draft::Record(_, _, entry) => entry.read(cx).value().to_string(),
+                        Draft::Assign(roles) => roles.unsent_text(cx),
+                    };
+                    if text.is_empty() {
+                        app.notice = Some("没有新输入的文字。".into());
+                    } else {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                        app.notice = Some("已复制输入的文字。".into());
+                    }
+                    cx.notify();
+                },
+            )));
+        }
+        Some(
+            actions.child(
+                button(
+                    "discard-detached",
+                    if discarding {
+                        "确认放弃"
+                    } else {
+                        "放弃编辑"
+                    },
+                )
+                .text_color(rgb(colors().red))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app
+                        .detached_edit()
+                        .is_some_and(|e| e.token == token && e.discarding == discarding)
+                    {
+                        if discarding {
+                            app.team_panel.clear_editor();
+                            w.focus(&app.focus, cx);
+                        } else if let Some(edit) = app.team_panel.editor.as_mut() {
+                            edit.discarding = true;
+                        }
+                        cx.notify();
+                    }
+                })),
+            ),
+        )
     }
 
     fn execution_editor(&self, edit: &Editor, rev: u64, cx: &mut Context<Self>) -> Div {
@@ -373,7 +584,7 @@ impl Workbench {
                                     colors().card
                                 }))
                                 .text_color(rgb(if *action == target {
-                                    colors().blue
+                                    colors().accent
                                 } else {
                                     colors().subtle
                                 }))
@@ -394,16 +605,33 @@ impl Workbench {
                     }
                     text = text.child(modes);
                 }
-                let text = text.child(caption(title)).child(
-                    Textarea::new(field)
-                        .aria_label(title)
-                        .h(px(88.))
-                        .disabled(self.sending),
-                );
+                let limit = if action.review() { 4096 } else { 8192 };
+                let used = field.read(cx).value().trim().len();
+                let text = text
+                    .child(row().justify_between().child(caption(title)).child(
+                        caption(format!("{used} / {limit} 字节")).text_color(rgb(
+                            if used > limit {
+                                colors().red
+                            } else {
+                                colors().muted
+                            },
+                        )),
+                    ))
+                    .child(
+                        Textarea::new(field)
+                            .bg(gpui_kit::rgb(crate::appearance::colors().field))
+                            .aria_label(title)
+                            .h(px(88.))
+                            .disabled(self.sending),
+                    );
                 let hint = if action.review() {
                     "仅复核本次执行，工作完成状态保持不变。"
+                } else if *action == Outcome::Stop {
+                    "仅在已核实中止或未派发时登记。以确认时刻为结束，不会停止外部程序。"
+                } else if *action == Outcome::Failure {
+                    "登记失败会结束这次执行，不能停止正在运行的程序。"
                 } else {
-                    "提交时记录实际结束时间。"
+                    "提交时记录实际结束时间。成功后仍需复核。"
                 };
                 (text.child(caption(hint)), save)
             }
@@ -438,6 +666,32 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_verified_loss_of_effective_write_can_enable_owner_intervention() {
+        let starter = Id::new_v4();
+        let mut member = mcbtodo_client::desk::ScopeMember {
+            id: starter,
+            name: "同名账号".into(),
+            owner: false,
+            can_execute: true,
+            can_review: true,
+        };
+        for action in [Outcome::Failure, Outcome::Stop] {
+            assert!(!owner_may_end(true, starter, None, action));
+            assert!(!owner_may_end(false, starter, Some(&[]), action));
+            assert!(!owner_may_end(
+                true,
+                starter,
+                Some(std::slice::from_ref(&member)),
+                action
+            ));
+            assert!(owner_may_end(true, starter, Some(&[]), action));
+        }
+        member.can_execute = false;
+        assert!(owner_may_end(true, starter, Some(&[member]), Outcome::Stop));
+        assert!(!owner_may_end(true, starter, Some(&[]), Outcome::Success));
+    }
 
     #[test]
     fn a_members_self_assignment_does_not_switch_to_the_viewer() {
@@ -527,6 +781,10 @@ mod tests {
                 if item == i && run == r && success == (status==Outcome::Success) && result == "核对时段")
             );
         }
+        assert!(Outcome::Stop.update(item, run, "  ").is_err());
+        assert!(
+            matches!(Outcome::Stop.update(item,run,"确认未派发"),Ok(RunUpdate::Stop {item:i,run:r,reason,..}) if i==item&&r==run&&reason=="确认未派发")
+        );
         assert!(Outcome::Return.update(item, run, " ").is_err());
         assert!(
             Outcome::Approve

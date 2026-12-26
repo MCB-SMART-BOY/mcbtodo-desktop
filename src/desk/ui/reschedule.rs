@@ -92,7 +92,7 @@ impl Workbench {
             .px_1()
             .child(icon(
                 if n < 0 { Icon::Left } else { Icon::Right },
-                colors().sky,
+                colors().info,
             ))
             .on_click(cx.listener(move |app, _, _, cx| app.offset_day(n, cx)))
     }
@@ -100,6 +100,13 @@ impl Workbench {
         let Some((from, to)) = self.nav.shift else {
             return;
         };
+        if !self.validate_schedule_selection(cx) || self.marked_start() != Some(from) {
+            self.nav.shift = None;
+            self.error
+                .get_or_insert_with(|| "所选时段已变化，请重新核对后改期。".into());
+            cx.notify();
+            return;
+        }
         let delta = (to - from).num_days();
         if delta == 0
             || self
@@ -143,7 +150,7 @@ impl Workbench {
         };
         let head = row()
             .flex_none()
-            .child(icon(Icon::Calendar, colors().blue))
+            .child(icon(Icon::Calendar, colors().accent))
             .child(title("改期预览"))
             .child(caption(format!("{n} 项  ·  {}", minutes(total))))
             .child(div().flex_1())
@@ -171,7 +178,7 @@ impl Workbench {
             .child(
                 mono(day_label(to))
                     .text_size(px(15.))
-                    .text_color(rgb(colors().blue)),
+                    .text_color(rgb(colors().accent)),
             )
             .child(self.date_arrow(1, cx));
         let mut dates = row().flex_none().flex_wrap();
@@ -198,7 +205,7 @@ impl Workbench {
                     cx.notify()
                 }));
             if to == target {
-                b = b.bg(rgb(colors().select)).text_color(rgb(colors().sky));
+                b = b.bg(rgb(colors().select)).text_color(rgb(colors().info));
             }
             dates = dates.child(b);
         }
@@ -253,12 +260,12 @@ impl Workbench {
                     outside += 1;
                     line = line.child(caption("偏好时段外"));
                 } else if conflicts > 0 {
-                    line = line.child(caption("并行").text_color(rgb(colors().sky)));
+                    line = line.child(caption("并行").text_color(rgb(colors().info)));
                 }
                 let at = block.start.with_timezone(&self.shown.zone);
                 if !narrow || at.date_naive() != to {
                     line = line
-                        .child(mono(at.format("%m/%d").to_string()).text_color(rgb(colors().sky)));
+                        .child(mono(at.format("%m/%d").to_string()).text_color(rgb(colors().info)));
                 }
                 line = line.child(mono(agenda::time_label(&self.shown, block)));
             } else {
@@ -280,9 +287,9 @@ impl Workbench {
         } else if outside > 0 {
             "有工作在偏好时段之外，可按原时刻一起移动。"
         } else if narrow {
-            "先保存草稿，确认后再移动。"
+            "先共享草案，采纳后再移动。"
         } else {
-            "按第一项的日期整体移动，保留时刻、时长和截止日。确认后生效。"
+            "先共享草案，采纳后整体移动。保留时刻、时长和截止日。"
         };
         let warning = delta != 0 && (outside > 0 || short > 0 || !risks.is_empty());
         let mut advice = row().flex_none().flex_wrap();
@@ -319,9 +326,14 @@ impl Workbench {
             {
                 advice = advice.child(
                     control("shift-to-free")
-                        .text_color(rgb(colors().blue))
+                        .text_color(rgb(colors().accent))
                         .child(format!(
-                            "可选空档 {} 周{}",
+                            "{} {} 周{}",
+                            if calendar.workspace.is_some() {
+                                "工作区空档"
+                            } else {
+                                "当前范围空档"
+                            },
                             day.format("%m/%d"),
                             WEEK[day.weekday().num_days_from_monday() as usize]
                         ))
@@ -331,7 +343,11 @@ impl Workbench {
                         })),
                 );
             } else {
-                advice = advice.child(caption("未来 31 天没有整组空档，仍可并行。"));
+                advice = advice.child(caption(if calendar.workspace.is_some() {
+                    "此后 31 天内没有整组空档，仍可并行。"
+                } else {
+                    "仅核对当前范围，此后 31 天内没有整组空档，仍可并行。"
+                }));
             }
         }
         let mut foot = row().flex_none().justify_end().child(
@@ -341,10 +357,7 @@ impl Workbench {
         );
         if valid && delta != 0 {
             foot = foot.child(
-                control("draft-dates")
-                    .bg(rgb(colors().blue))
-                    .text_color(rgb(colors().bg))
-                    .child("保存草稿")
+                primary_button("draft-dates", "创建共享草案")
                     .on_click(cx.listener(|app, _, w, cx| app.draft_shift(w, cx))),
             );
         }

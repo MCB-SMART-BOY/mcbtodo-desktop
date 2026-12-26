@@ -13,8 +13,15 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
         let win = Window::open(&ws, gui, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        // The connection link sits below the first-work action in the main pane.
-        win.click("790", "592")?;
+        // Xvfb can resize before GPUI lays out the larger agenda. Wait for
+        // the connection label itself at its final position below New Work.
+        poll("connection link in the resized agenda", || {
+            let frame = win.frame()?;
+            Ok(frame.as_chunks::<240>().0[102..105]
+                .iter()
+                .any(|row| Window::painted(&row[122..156])))
+        })?;
+        win.click("790", "570")?;
         connect_existing(&win)?;
         let default_saved = || -> Result<bool> {
             Ok(fs::read_dir(ws.paths.state_dir())?.flatten().any(|e| {
@@ -66,8 +73,12 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             poll("explicitly saved default", default_saved)?;
             connect_existing(&win)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
-            win.click("80", "195")?;
+            // The original conversation is the second recent row in the sidebar.
+            win.click("88", "430")?;
             win.title("会话")?;
+            poll("selected original conversation", || {
+                Ok(chat(&ws)?["id"] == original_chat["id"])
+            })?;
             win.paste("personal-probe 切回")?;
             send_draft(&win, "personal-probe 切回", native::SECONDARY)?;
             ensure!(chat(&ws)?["id"] == original_chat["id"]);

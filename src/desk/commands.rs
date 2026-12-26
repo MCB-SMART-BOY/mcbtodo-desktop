@@ -1,7 +1,115 @@
 //! Route user intent and reconcile the result with the current location.
 use super::*;
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex, atomic::Ordering},
+};
+
+// This is a window-to-window reservation inside this process only. It
+// prevents a second timed start here before the SDK checks its own lock.
+// Other processes remain subject to the SDK's independent chat lock.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct ChatKey(Id, Id, Id, Id, Id);
+static TURNS: LazyLock<Mutex<HashSet<ChatKey>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+struct Reservation(ChatKey);
+
+impl Reservation {
+    fn acquire(desk: &Desk) -> anyhow::Result<Self> {
+        let key = ChatKey(
+            desk.view.cursor.root,
+            desk.view.cursor.epoch,
+            desk.user_id(),
+            desk.scope,
+            desk.conversation_id(),
+        );
+        anyhow::ensure!(
+            TURNS.lock().unwrap_or_else(|e| e.into_inner()).insert(key),
+            "本程序的另一个窗口正在使用这段会话。本轮未开始、未发送。"
+        );
+        Ok(Self(key))
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        TURNS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+impl TurnState {
+    pub(super) fn check_cancel(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.cancel.load(Ordering::Acquire),
+            "已取消，尚未调用提问。"
+        );
+        Ok(())
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        desk: &mut Desk,
+        send: impl FnOnce(&mut Desk) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.check_cancel()?;
+        self.invoked = true;
+        let result = send(desk);
+        // For an ask, a typed uncertain draft receipt is emitted only
+        // after the adapter returned edits. It does not confirm storage.
+        self.received = result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.is::<mcbtodo_client::desk::UnconfirmedPlan>());
+        result
+    }
+}
 
 impl ComposerInput {
+    fn reserve(&self, desk: &mut Desk) -> anyhow::Result<Reservation> {
+        let reservation = Reservation::acquire(desk)?;
+        let line = self.entered().trim();
+        anyhow::ensure!(
+            !line.is_empty() && line.len() <= 4096 && !line.contains('\0'),
+            "问题或命令限 1 至 4096 字节，请检查是否含空字符。"
+        );
+        if let Self::Text(_) = self {
+            let mut words = line.split_whitespace().skip(1);
+            if self.shares_focus() {
+                words.next();
+            }
+            anyhow::ensure!(words.next().is_some(), "请填写要发送的问题。");
+        }
+        anyhow::ensure!(
+            desk.agent_name() != "local" && !desk.agent_running(),
+            "请先核对当前 Agent 和会话。"
+        );
+        anyhow::ensure!(
+            !desk.refresh_agent_access(),
+            "本机权限已改变，请先核对当前接收方和附件。"
+        );
+        if let Some(reason) = desk.agent_access().blocked(self.shares_focus()) {
+            anyhow::bail!(reason);
+        }
+        desk.validate_active_service()?;
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if let Self::Question { skills, .. } = self
+            && !skills.is_empty()
+        {
+            let current = desk.vault_skills()?;
+            anyhow::ensure!(
+                skills.len() <= 32
+                    && skills
+                        .iter()
+                        .enumerate()
+                        .all(|(i, s)| current.contains(s) && !skills[..i].contains(s)),
+                "所选技能有变化。请重新核对全文。"
+            );
+        }
+        Ok(reservation)
+    }
+
     fn send(&self, desk: &mut Desk) -> anyhow::Result<()> {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if let Self::Question {
@@ -24,6 +132,12 @@ impl ComposerInput {
             Self::Text(line) => line,
             Self::Question { entered, .. } => entered,
         }
+    }
+
+    // Plain text addressed to the local conversation is the record itself.
+    // Slash commands may already have committed a separate workspace write.
+    pub(super) fn is_local_note(&self) -> bool {
+        matches!(self, Self::Text(line) if !line.trim_start().starts_with('/'))
     }
 
     pub(super) fn asks(&self) -> bool {
@@ -64,6 +178,39 @@ impl ComposerInput {
 }
 
 impl Source {
+    fn changes_scope(&self, desk: &Desk) -> bool {
+        match self {
+            Self::Home => {
+                desk.is_owner()
+                    && desk.session_id().is_none()
+                    && desk.scope != desk.view.cursor.root
+            }
+            Self::Travel(_, target) => target.changes_scope(desk),
+            Self::Switch(_, DeskAction::Scope(_))
+            | Self::Form(DeskAction::Scope(_))
+            | Self::Button(DeskAction::Scope(_)) => true,
+            Self::Chat(ComposerInput::Text(line)) => {
+                line.split_whitespace().next() == Some("/scope")
+            }
+            _ => false,
+        }
+    }
+
+    fn replaces_receipt(&self, desk: &Desk) -> bool {
+        self.changes_scope(desk)
+            || match self {
+                Self::Travel(_, target) => target.changes_chat(desk),
+                Self::Switch(_, DeskAction::Switch(_) | DeskAction::NewChat(_))
+                | Self::Form(DeskAction::Switch(_) | DeskAction::NewChat(_))
+                | Self::Button(DeskAction::Switch(_) | DeskAction::NewChat(_)) => true,
+                Self::Chat(ComposerInput::Text(line)) => matches!(
+                    line.split_whitespace().next(),
+                    Some("/switch" | "/chat-new" | "/ask")
+                ),
+                _ => self.chat().is_some_and(ComposerInput::asks),
+            }
+    }
+
     fn navigate(&self) -> bool {
         match self {
             Self::Switch(..) | Self::Slots(..) | Self::Shift(..) | Self::OpenPlan(_) => true,
@@ -167,15 +314,20 @@ impl Submission {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn apply(&self, desk: &mut Desk) -> anyhow::Result<bool> {
+        self.apply_with(desk, &mut TurnState::default())
+    }
+
+    pub(super) fn apply_with(&self, desk: &mut Desk, turn: &mut TurnState) -> anyhow::Result<bool> {
         if self.transcript {
-            self.run(desk)
+            self.run(desk, turn)
         } else {
-            desk.with_feedback(|desk| self.run(desk))
+            desk.with_feedback(|desk| self.run(desk, turn))
         }
     }
 
-    fn run(&self, desk: &mut Desk) -> anyhow::Result<bool> {
+    fn run(&self, desk: &mut Desk, turn: &mut TurnState) -> anyhow::Result<bool> {
         match &self.source {
             #[cfg(feature = "inbox")]
             Source::Inbox(seen, action) => {
@@ -196,7 +348,7 @@ impl Submission {
                     InboxAction::Move { id, home } => {
                         anyhow::ensure!(
                             desk.is_owner() && desk.session_id().is_none(),
-                            "只有本地所有者可以移动收件"
+                            "只有本机库主可以移动收件"
                         );
                         desk.edit_resource(
                             base,
@@ -221,7 +373,11 @@ impl Submission {
             Source::DismissReceipt(pending) => desk.dismiss_write(*pending)?,
             Source::Home => {
                 let mut home = desk.clone();
-                home.enter_scope(home.view.cursor.root)?;
+                // The session's current authorized scope is its home. Only the
+                // unsessioned owner can choose the workspace root implicitly.
+                if home.is_owner() && home.session_id().is_none() {
+                    home.enter_scope(home.view.cursor.root)?;
+                }
                 home.set_day(None)?;
                 *desk = home;
             }
@@ -250,6 +406,11 @@ impl Submission {
             }
             // Capture the local reply without generating a user message or touching the draft.
             Source::VaultPermission(command) => desk.send_ephemeral(command)?,
+            Source::Chat(input) if input.asks() => {
+                turn.check_cancel()?;
+                let _reservation = input.reserve(desk)?;
+                turn.dispatch(desk, |desk| input.send(desk))?;
+            }
             Source::Chat(input) => input.send(desk)?,
             #[cfg(feature = "team")]
             Source::TimedChat(input, id, agent) => {
@@ -257,7 +418,13 @@ impl Submission {
                     input.asks() && input.shares_focus(),
                     "计时仅用于附上工作的提问"
                 );
-                team::timed_turn(desk, *id, agent, |desk| input.send(desk))?;
+                turn.check_cancel()?;
+                anyhow::ensure!(
+                    desk.conversation_warning().is_none(),
+                    "本机会话档案暂不可用，未开始计时。请先核对并保存需要的内容。"
+                );
+                let _reservation = input.reserve(desk)?;
+                team::timed_turn(desk, *id, agent, turn, |desk| input.send(desk))?;
             }
             Source::Button(action) if self.transcript => desk.execute_recorded(action.clone())?,
             Source::Button(action) | Source::Switch(_, action) | Source::Form(action) => {
@@ -336,6 +503,21 @@ impl Workbench {
         {
             return;
         }
+        if self.input.read(cx).is_composing() {
+            return;
+        }
+        if self.chat_panels.cancel_timing() && timed.is_none() {
+            self.error = Some("已退出计时确认，尚未发送。请重新选择普通发送或计时。".into());
+            cx.notify();
+            return;
+        }
+        if timed.is_some()
+            && (!self.can_write() || self.shown.confirm || !self.shown.can_write_work())
+        {
+            self.error = Some("请先核对当前写入状态，再确认计时。".into());
+            cx.notify();
+            return;
+        }
         let input = match self.chat_submission(&text) {
             Ok(input) => input,
             Err(error) => {
@@ -378,7 +560,7 @@ impl Workbench {
                     cx.notify();
                     return;
                 };
-                *skills = std::mem::take(&mut self.agents.chat);
+                *skills = self.agents.chat.clone();
             }
             input
         };
@@ -393,6 +575,25 @@ impl Workbench {
     }
 
     pub(super) fn submit(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "team")]
+        if self.team_panel.editing()
+            && self.team_panel.has_record_draft(cx)
+            && source.changes_scope(&self.shown)
+        {
+            self.error = Some("原工作有执行编辑，请先保存或取消再切换范围。".into());
+            cx.notify();
+            return;
+        }
+        if self
+            .last_turn
+            .as_ref()
+            .is_some_and(TurnReceipt::needs_check)
+            && source.replaces_receipt(&self.shown)
+        {
+            self.error = Some("请先在会话中复制或核对上一轮结果，再点“已核对”。".into());
+            cx.notify();
+            return;
+        }
         if self.page == Page::Review
             && matches!(
                 source,
@@ -418,6 +619,10 @@ impl Workbench {
         if self.sending || (source.is_edit() && !self.can_write()) {
             return;
         }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if source.chat().is_some_and(ComposerInput::asks) {
+            self.agents.chat.clear();
+        }
         if source.navigate() {
             self.remember();
         }
@@ -428,6 +633,8 @@ impl Workbench {
         if !matches!(submission.source, Source::VaultPermission(_)) {
             self.clear_vault_prompt();
         }
+        self.chat_panels.cancel_timing();
+        self.submitted_version = self.input_version;
         self.sending = true;
         self.checking = None;
         self.error = None;
@@ -474,13 +681,14 @@ impl Workbench {
             #[cfg(all(feature = "team", target_os = "linux"))]
             Source::Background(action) => {
                 self.nav.clear_marks();
-                self.team_panel.clear_editor();
                 self.notice = Some(action.message());
                 return None;
             }
             #[cfg(feature = "team")]
             Source::Assign(..) | Source::Runs(_) | Source::Agents(_) => {
-                self.team_panel.clear_editor();
+                if matches!(sent.source, Source::Assign(..) | Source::Runs(_)) {
+                    self.team_panel.clear_editor();
+                }
                 self.notice = Some(match &sent.source {
                     Source::Agents(ids) => {
                         self.nav.clear_marks();
@@ -529,7 +737,7 @@ impl Workbench {
                         self.panels.journal_work = desk.focus;
                         "已创建，可以在详情里安排时间。"
                     } else {
-                        "已创建，可以拖到时间轴或点「安排时间」。"
+                        "已创建，在工作详情中点「排期」安排时间。"
                     }
                     .into(),
                 );
@@ -648,6 +856,13 @@ impl Workbench {
                     .and_then(|r| r.item.block)
                 {
                     let start = block.start.with_timezone(&desk.zone);
+                    if matches!(sent.source, Source::Form(_))
+                        && self.page == Page::Board
+                        && self.nav.mode == Mode::Week
+                        && desk.view.date == start.date_naive()
+                    {
+                        self.reveal_saved_slot(block, desk.view.date, desk.zone);
+                    }
                     self.notice = Some(format!("已安排在 {}", start.format("%m 月 %d 日 %H:%M")));
                 }
             }
@@ -676,6 +891,100 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_receipts_survive_new_questions_and_navigation_until_checked() {
+        let desk = crate::desk::tests::desk();
+        let mut receipt = TurnReceipt {
+            id: Id::new_v4(),
+            state: TurnState::default(),
+            only_here: true,
+            plan_unknown: false,
+            copy_text: None,
+            prompt: None,
+        };
+        assert!(receipt.needs_check());
+        receipt.only_here = false;
+        receipt.plan_unknown = true;
+        assert!(receipt.needs_check());
+        receipt.plan_unknown = false;
+        assert!(!receipt.needs_check());
+        let cmd = |s: &str| Source::Chat(ComposerInput::Text(s.into()));
+        for command in [
+            "/ask question",
+            "  /chat-new hello",
+            "/switch 1",
+            "/scope another",
+        ] {
+            assert!(cmd(command).replaces_receipt(&desk));
+        }
+        assert!(!cmd("/today").replaces_receipt(&desk));
+        assert!(!cmd("/plan").replaces_receipt(&desk));
+        assert!(Source::Switch(Page::Board, DeskAction::Scope(Id::new_v4())).changes_scope(&desk));
+        assert!(!Source::Switch(Page::Board, DeskAction::Day(None)).changes_scope(&desk));
+    }
+
+    #[test]
+    fn receipt_copy_never_grabs_the_previous_answer() {
+        let message = |user, text: &str| Message {
+            user,
+            text: text.into(),
+            actor: None,
+            model: None,
+            plan: None,
+            tools: vec![],
+        };
+        let mut messages = vec![message(true, "/ask old"), message(false, "previous")];
+        assert_eq!(TurnReceipt::copy_for("/ask now", &messages), None);
+        messages.push(message(true, "/ask now"));
+        assert_eq!(TurnReceipt::copy_for("/ask now", &messages), None);
+        messages.push(message(false, "answer"));
+        assert_eq!(
+            TurnReceipt::copy_for("/ask now", &messages).as_deref(),
+            Some("/ask now\n\nanswer")
+        );
+        assert_eq!(TurnReceipt::copy_for("/ask old", &messages), None);
+    }
+
+    #[test]
+    fn a_reservation_rejects_the_same_chat_and_releases_on_drop() {
+        let desk = crate::desk::tests::desk();
+        let mut other = desk.clone();
+        other.scope = Id::new_v4();
+        let guard = Reservation::acquire(&desk).unwrap();
+        assert!(Reservation::acquire(&desk.clone()).is_err());
+        assert!(Reservation::acquire(&other).is_ok());
+        drop(guard);
+        assert!(Reservation::acquire(&desk).is_ok());
+    }
+
+    #[test]
+    fn cancellation_before_dispatch_and_a_lost_draft_receipt_are_distinct() {
+        let mut desk = crate::desk::tests::desk();
+        let mut turn = TurnState::default();
+        turn.cancel.store(true, Ordering::Release);
+        assert!(
+            turn.dispatch(&mut desk, |_| panic!("cancelled turn was sent"))
+                .is_err()
+        );
+        assert!(!turn.invoked && !turn.received);
+        let mut turn = TurnState::default();
+        let result = turn.dispatch(&mut desk, |_| {
+            Err(mcbtodo_client::desk::UnconfirmedPlan { id: None }.into())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .is::<mcbtodo_client::desk::UnconfirmedPlan>()
+        );
+        assert!(turn.invoked && turn.received);
+        let mut turn = TurnState::default();
+        assert!(
+            turn.dispatch(&mut desk, |_| anyhow::bail!("no proof"))
+                .is_err()
+        );
+        assert!(turn.invoked && !turn.received);
+    }
 
     #[test]
     fn pending_writes_block_plan_changes_but_leave_read_only_navigation_available() {

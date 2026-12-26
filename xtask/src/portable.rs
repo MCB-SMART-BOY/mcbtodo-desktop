@@ -102,7 +102,7 @@ mod native {
         format!(
             r#"# mcbtodo Desktop {version} · {OS} {ARCH}
 
-本包提供原版 SQLite 桌面工作台，核心需要另行安装。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)选择支持工作区 IPC {ipc} 的版本，下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。
+本包提供 SQLite 桌面工作台，核心需要另行安装。团队名册交接需核心 0.10.1 或支持核对名册版本的更新核心。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)选择支持工作区 IPC {ipc} 的版本，下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。
 
 把解压出的 `{core}` 放在 `{app}` 旁边，或将环境变量 `MCB_RUNTIME_DIR` 设为包含核心程序的目录。双击 `{app}`，在首次启动页创建工作区或选择现有的 SQLite 工作区。也可在解压目录中打开终端，替换示例路径后执行以下命令。
 

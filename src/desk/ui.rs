@@ -1,8 +1,10 @@
 //! Daily workbench and plan editor. Conversation has its own page and input.
-#[cfg(all(feature = "team", target_os = "linux"))]
+#[cfg(feature = "team")]
 mod background;
+#[cfg(feature = "team")]
+pub(super) use background::Background;
 #[cfg(all(feature = "team", target_os = "linux"))]
-pub(super) use background::{Background, BackgroundAction};
+pub(super) use background::BackgroundAction;
 #[cfg(all(feature = "team", target_os = "linux"))]
 mod account;
 #[cfg(all(feature = "team", target_os = "linux"))]
@@ -20,13 +22,16 @@ mod chat;
 pub(super) use chat::{ChatPanels, ModelPicker};
 mod settings;
 pub(super) use settings::Settings;
+mod activity;
+mod lookup;
+pub(super) use lookup::Lookup;
 mod palette;
 mod plans;
 pub(super) use palette::Palette;
 use palette::{Panel, Task};
 mod chrome;
 mod graph;
-mod icons;
+use crate::icons;
 pub(super) mod inspect;
 mod overview;
 mod reschedule;
@@ -42,12 +47,38 @@ use gpui_kit::{
 };
 use icons::{Icon, icon};
 
+/// A run has the same meaning on the timeline, in the queue and in history.
+#[cfg(feature = "team")]
+pub(super) fn run_ink(state: mcbtodo_client::desk::RunStatus) -> u32 {
+    use mcbtodo_client::desk::RunStatus::*;
+    match state {
+        Running => colors().info,
+        PendingReview | Returned => colors().amber,
+        Approved => colors().positive,
+        Failed => colors().red,
+        Stopped => colors().muted,
+    }
+}
+
+#[cfg(feature = "team")]
+pub(super) fn run_icon(state: mcbtodo_client::desk::RunStatus) -> Icon {
+    use mcbtodo_client::desk::RunStatus::*;
+    match state {
+        Running => Icon::Progress,
+        PendingReview => Icon::Clock,
+        Returned => Icon::Undo,
+        Approved => Icon::Check,
+        Failed => Icon::Alert,
+        Stopped => Icon::Stop,
+    }
+}
+
 fn plan_status(status: PlanStatus, confirm: bool) -> &'static str {
     match (status, confirm) {
-        (PlanStatus::Draft, true) => "待提交",
+        (PlanStatus::Draft, true) => "待采纳",
         (PlanStatus::Applied, true) => "待撤回",
         (PlanStatus::Draft, false) => "草案",
-        (PlanStatus::Applied, false) => "已提交",
+        (PlanStatus::Applied, false) => "已采纳",
         (PlanStatus::Undone, _) => "已撤回",
     }
 }
@@ -189,12 +220,98 @@ impl Workbench {
                 .text_color(rgb(if error.is_some() {
                     colors().red
                 } else {
-                    colors().mint
+                    colors().positive
                 }))
                 .bg(rgb(colors().panel))
                 .rounded_md()
                 .child(notice.clone()),
         )
+    }
+}
+
+impl Workbench {
+    fn resume_after_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.close_focus.take() {
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn abandon_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_focus.is_none() {
+            return;
+        }
+        if self.live.is_some() {
+            // Keep the modal in front of the composer while the turn stops.
+            // The user may still cancel the close without losing input.
+            self.stop_reply(cx);
+        } else if !self.sending {
+            window.remove_window();
+        }
+    }
+
+    fn close_sheet(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let stopping = self.live.as_ref().is_some_and(|reply| reply.stopping);
+        let label = if stopping {
+            "正在停止回复…"
+        } else if self.live.is_some() {
+            "先停止回复"
+        } else {
+            "放弃并关闭  Ctrl D"
+        };
+        window_content()
+            .key_context("DailyClose")
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|app, _: &Back, w, cx| {
+                cx.stop_propagation();
+                app.resume_after_close(w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &Dismiss, w, cx| {
+                cx.stop_propagation();
+                app.abandon_window(w, cx);
+            }))
+            .items_center()
+            .justify_center()
+            .child(
+                dialog(width.min(535.))
+                    .max_h_full()
+                    .p_4()
+                    .gap_3()
+                    .child(title("关闭窗口前，请核对未保存的输入"))
+                    .child(
+                        column()
+                            .id("window-draft-summary")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .gap_1()
+                            .line_height(px(22.))
+                            .children(
+                                self.unsaved_labels(cx)
+                                    .into_iter()
+                                    .map(|line| div().flex_none().whitespace_normal().child(line)),
+                            ),
+                    )
+                    .child(
+                        caption("关闭会丢失本窗口中尚未保存的内容，不会提交或发送。")
+                            .whitespace_normal(),
+                    )
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button("abandon-window", label)
+                                    .text_color(rgb(colors().red))
+                                    .on_click(
+                                        cx.listener(|app, _, w, cx| app.abandon_window(w, cx)),
+                                    ),
+                            )
+                            .child(primary_button("keep-window", "返回编辑  Esc").on_click(
+                                cx.listener(|app, _, w, cx| app.resume_after_close(w, cx)),
+                            )),
+                    ),
+            )
     }
 }
 
@@ -206,16 +323,20 @@ impl Render for Workbench {
         }
         self.sync_chat_options(cx);
         self.finish_jump();
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        self.invalidate_stale_recovery(window.viewport_size().width.to_f64() as f32);
         // The native window switcher should reflect the active page and any
         // pending decision, without exposing message content or work titles.
         let page = match self.page {
             Page::Chat => "会话",
             Page::Scopes if self.room.is_journal() => "手账",
-            Page::Scopes => "选择范围",
+            Page::Scopes => "目录与集合",
             Page::Board => "工作台",
             Page::Review => "共享计划",
         };
-        let state = if self.sending {
+        let state = if self.close_focus.is_some() {
+            Some("未保存输入")
+        } else if self.sending {
             Some("处理中")
         } else if self.lost_access() {
             Some("无访问权限")
@@ -260,6 +381,9 @@ impl Render for Workbench {
             window.set_window_title(&title);
             self.window_title = title;
         }
+        if self.close_focus.is_some() {
+            return self.close_sheet(window.viewport_size().width.to_f64() as f32, cx);
+        }
         if self.lost_access() {
             // Keep drafts in this window while the reader reauthenticates,
             // without showing work, settings, the scope name or cached chat.
@@ -268,15 +392,18 @@ impl Render for Workbench {
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|app, _: &Reconnect, w, cx| app.reconnect(w, cx)))
                 .on_action(cx.listener(|app, _: &Exit, w, cx| {
-                    if app.can_close(cx) {
+                    if app.can_close(w, cx) {
                         w.remove_window();
                     }
                 }))
                 .child(self.connection_banner(cx));
-            if self.room.unsaved(cx) && !self.sending {
+            if !self.unsaved_labels(cx).is_empty() && !self.sending {
                 cover = cover.child(
-                    button("discard-and-quit", "放弃当前未保存的修改并退出")
-                        .on_click(cx.listener(|_, _, w, _| w.remove_window())),
+                    button("discard-and-quit", "核对未保存的输入并退出").on_click(cx.listener(
+                        |app, _, w, cx| {
+                            app.can_close(w, cx);
+                        },
+                    )),
                 );
             }
             #[cfg(all(feature = "team", target_os = "linux"))]
@@ -290,11 +417,16 @@ impl Render for Workbench {
         }
         let width = window.viewport_size().width.to_f64() as f32;
         let height = window.viewport_size().height.to_f64() as f32;
-        if let Some(settings) = &self.settings {
+        if let Some(settings) = &self.settings
+            && !settings.desktop_controls()
+        {
             return self.settings_view(settings, width, height, cx);
         }
         self.fit_week(height);
         let body = self.surface(width, height, window, cx);
+        if self.settings.is_some() {
+            return self.desktop_controls(body, width, cx);
+        }
         #[cfg(all(feature = "team", target_os = "linux"))]
         if let Some(menu) = &self.account {
             return self.account_menu(menu, body, width, height, cx);
@@ -304,13 +436,13 @@ impl Render for Workbench {
             return self.agent_sheet(body, width, height, cx);
         }
         #[cfg(feature = "team")]
-        if let Some(id) = self.team_panel.reading {
+        if let Some((item, id)) = self.team_panel.reading {
             if let Some((work, run)) = self
                 .shown
                 .view
                 .rows
                 .iter()
-                .find(|r| Some(r.item.id) == self.shown.focus)
+                .find(|r| r.item.id == item && Some(item) == self.shown.focus)
                 .and_then(|r| {
                     r.item
                         .execution
@@ -329,9 +461,9 @@ impl Render for Workbench {
                         row()
                             .child(
                                 caption(self.members.label(&self.shown, &who))
-                                    .text_color(rgb(colors().blue)),
+                                    .text_color(rgb(colors().accent)),
                             )
-                            .child(caption(team::status(run.status)))
+                            .child(caption(format!("共享记录 · {}", team::status(run.status))))
                             .child(div().flex_1())
                             .child(button("close-reading", "关闭").on_click(cx.listener(
                                 |app, _, _, cx| {
@@ -358,7 +490,9 @@ impl Render for Workbench {
                                     .child(run.result.clone()),
                             ),
                     )
-                    .child(caption("关闭阅读窗口后，可在工作详情通过或退回。"));
+                    .child(caption(
+                        "共享记录可能只有收件说明或节选。请核对实际交付内容。",
+                    ));
                 return window_content()
                     .relative()
                     .track_focus(&self.focus)
@@ -382,7 +516,7 @@ impl Render for Workbench {
             }
             self.team_panel.reading = None;
         }
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(feature = "team")]
         if self.background.viewing() {
             return self.center_view(body, width, height, cx);
         }
@@ -390,9 +524,17 @@ impl Render for Workbench {
         if self.background.reviewing() {
             return self.background_sheet(body, width, height, cx);
         }
+        if self.activity_focus.is_some() {
+            return self.activity_view(body, width, cx);
+        }
+        if let Some(lookup) = &self.lookup {
+            return self.lookup_view(lookup, body, width, height, cx);
+        }
         let mut root = window_content()
             .relative()
-            .key_context(if self.scope_picker {
+            .key_context(if self.panels.drawer {
+                "DailyDrawer"
+            } else if self.scope_picker {
                 "DailyScopePicker"
             } else if self.palette.is_some() || self.model_picker.is_some() {
                 "DailyPalette"
@@ -403,6 +545,8 @@ impl Render for Workbench {
             {
                 if self.room.editing() {
                     "DailyScopeEditor"
+                } else if self.room.tab() == scopes::Tab::References {
+                    "DailyDesk DailyScopes DailyReferences"
                 } else {
                     "DailyDesk DailyScopes"
                 }
@@ -410,15 +554,35 @@ impl Render for Workbench {
                 "DailyDesk DailyChat"
             } else if self.page == Page::Review && self.form.is_none() {
                 "DailyDesk DailyPlan"
-            } else if self.page == Page::Board && self.form.is_none() && !self.nav.finding {
+            } else if self.page == Page::Board
+                && self.form.is_none()
+                && !self.nav.finding
+                && self.focus.is_focused(window)
+            {
+                // Bindings dispatch before on_key_down. Never put single-letter
+                // navigation or work undo above a focused text input.
                 "DailyDesk DailyBoard"
             } else {
                 CONTEXT
             })
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|_, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.is_held && event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|app, _: &OpenSettings, w, cx| {
                 cx.stop_propagation();
                 app.open_preferences(w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &DayParallel, w, cx| {
+                cx.stop_propagation();
+                if matches!(app.nav.mode, Mode::Week | Mode::Month)
+                    && !app.sending
+                    && !app.nav.multi
+                {
+                    app.open_day_parallel(w, cx);
+                }
             }))
             .capture_action(cx.listener(|app, _: &MarkAll, _, cx| {
                 cx.stop_propagation();
@@ -501,7 +665,7 @@ impl Render for Workbench {
                 cx.listener(|app, _: &ChangeAppearance, w, cx| app.perform(Task::Theme, w, cx)),
             )
             .on_action(cx.listener(|app, _: &Exit, w, cx| {
-                if app.can_close(cx) {
+                if app.can_close(w, cx) {
                     w.remove_window();
                 }
             }))
@@ -510,8 +674,27 @@ impl Render for Workbench {
                     app.reconnect(w, cx)
                 }
             }))
-            .on_action(cx.listener(|app, _: &Find, w, cx| app.find(w, cx)))
+            .on_action(cx.listener(|app, _: &DrawerNext, w, cx| {
+                if app.panels.drawer {
+                    app.drawer_key("tab", false, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|app, _: &DrawerPrev, w, cx| {
+                if app.panels.drawer {
+                    app.drawer_key("backtab", false, w, cx);
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &Find, w, cx| {
+                cx.stop_propagation();
+                app.open_lookup(w, cx);
+            }))
             .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if app.panels.drawer {
+                    if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
+                        app.drawer_key(event.keystroke.key.as_str(), event.is_held, w, cx);
+                    }
+                    return;
+                }
                 if app.scope_picker {
                     let key = event.keystroke.key.as_str();
                     match key {
@@ -584,6 +767,21 @@ impl Render for Workbench {
                 if app.change_view_key(&event.keystroke.key, w, cx) {
                     return;
                 }
+                #[cfg(feature = "inbox")]
+                if app.nav.in_inbox() {
+                    let key = event.keystroke.key.as_str();
+                    if key == "f4" && app.nav.inbox_focus.is_none() {
+                        app.inbox_key("enter", w, cx);
+                    } else if key == "f4" {
+                        app.details(w, cx);
+                    } else {
+                        app.inbox_key(key, w, cx);
+                    }
+                    return;
+                }
+                if app.graph_key(&event.keystroke.key, w, cx) {
+                    return;
+                }
                 if app.nav.multi
                     && app.nav.mode != Mode::Items
                     && matches!(
@@ -597,6 +795,9 @@ impl Render for Workbench {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
+                if !app.nav.multi && app.parallel_key(key, w, cx) {
+                    return;
+                }
                 if app.nav.multi {
                     if let Ok(digit @ 0..=9) = key.parse::<usize>() {
                         app.nav.repeat = (app.nav.repeat * 10 + digit).min(999);
@@ -662,6 +863,8 @@ impl Render for Workbench {
             .on_key_up(cx.listener(|app, event: &gpui_kit::KeyUpEvent, w, cx| {
                 if event.keystroke.key == "x"
                     && let Some(target) = app.completing.take()
+                    && !app.panels.drawer
+                    && !app.nav.in_inbox()
                     && target == DraftContext::new(&app.shown)
                     && !app.nav.multi
                     && !app.nav.finding
@@ -730,18 +933,36 @@ impl Render for Workbench {
                 if cx.stop_active_drag(w) {
                     return;
                 }
+                #[cfg(feature = "inbox")]
+                if app.page == Page::Board
+                    && app.nav.in_inbox()
+                    && !app.focus.is_focused(w)
+                    && app
+                        .inbox_drafts
+                        .get(&app.shown.scope)
+                        .is_some_and(|draft| draft.read(cx).is_composing())
+                {
+                    cx.propagate();
+                    return;
+                }
                 if app.panels.drawer {
-                    app.panels.drawer = false;
-                    cx.notify();
+                    app.dismiss_drawer(w, cx);
                 } else if app.form.as_ref().is_some_and(|form| form.page == app.page) {
                     app.cancel_form(w, cx);
+                } else if app.page == Page::Board && app.nav.in_inbox() && !app.nav.finding {
+                    app.nav.compact_details = false;
+                    app.nav.hide_details = true;
+                    w.focus(&app.focus, cx);
+                    cx.notify();
                 } else if app.page == Page::Chat
                     && let Some(left) = app.chat_drawer(w)
                 {
                     app.toggle_chat_panel(left, w, cx);
+                } else if app.page == Page::Chat && app.input.read(cx).is_composing() {
+                    cx.propagate();
+                } else if app.page == Page::Chat && app.dismiss_chat_controls(w, cx) {
                 } else if app.page == Page::Chat && app.live.is_some() {
                     app.stop_reply(cx);
-                } else if app.page == Page::Chat && app.dismiss_chat_controls(w, cx) {
                 } else if app.page == Page::Scopes
                     && !app.room.editing()
                     && app.panels.journal_work.take().is_some()
@@ -754,7 +975,11 @@ impl Render for Workbench {
                 } else if app.shown.confirm && matches!(app.page, Page::Review | Page::Chat) {
                     app.submit(Source::Button(DeskAction::Cancel), w, cx);
                 } else if app.page == Page::Board && app.nav.finding {
-                    app.clear_search(w, cx);
+                    if app.search.read(cx).is_composing() {
+                        cx.propagate();
+                    } else {
+                        app.clear_search(w, cx);
+                    }
                 } else if app.page == Page::Review {
                     app.close_review(w, cx);
                 } else if app.page == Page::Board
@@ -764,6 +989,7 @@ impl Render for Workbench {
                     cx.notify();
                 } else if app.page == Page::Board && app.nav.multi {
                     app.nav.clear_marks();
+                    app.nav.reveal_cursor(&app.shown);
                     cx.notify();
                 } else if app.page == Page::Board
                     && app.panes(w.viewport_size().width.to_f64() as f32).floating
@@ -772,6 +998,8 @@ impl Render for Workbench {
                 } else if app.page == Page::Board && app.nav.compact_details {
                     app.nav.compact_details = false;
                     cx.notify();
+                } else if app.page == Page::Board && app.nav.review_board {
+                    app.navigate(Page::Review, w, cx);
                 } else {
                     app.error = None;
                     app.notice = None;
@@ -795,6 +1023,13 @@ impl Render for Workbench {
             .child(self.header(width, cx))
             .child(body);
         root = self.decorate(root, width, height, cx);
+        if let Some(form) = &self.form
+            && form.page == self.page
+            && form.kind.adding()
+            && !self.panels.fold_form
+        {
+            root = root.child(self.create_dialog(form, cx));
+        }
         if self.scope_picker {
             root = root.child(self.scope_menu(width, height, cx));
         }

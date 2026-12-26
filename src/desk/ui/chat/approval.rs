@@ -168,7 +168,7 @@ fn business_fields(change: &presentation::Change<'_>) -> Div {
     for (name, value) in &change.fields {
         let ink = match *name {
             "时段冲突" | "同时段" => colors().subtle,
-            "新时段" | "新截止" => colors().blue,
+            "新时段" | "新截止" => colors().accent,
             "原时段" | "原截止" => colors().muted,
             _ => colors().text,
         };
@@ -196,6 +196,15 @@ fn business_fields(change: &presentation::Change<'_>) -> Div {
     rows
 }
 
+fn same_request(
+    turn: Id,
+    active: Option<Id>,
+    expected: &AgentApproval,
+    current: Option<&AgentApproval>,
+) -> bool {
+    active == Some(turn) && current == Some(expected)
+}
+
 impl Workbench {
     pub(super) fn approval_card(
         &self,
@@ -204,6 +213,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = request.id;
+        let Some(turn) = self.live.as_ref().filter(|l| !l.stopping).map(|l| l.id) else {
+            return caption("工具请求已结束，无法再批准。");
+        };
         let (accept, reminder) = approval_copy(&request.name);
         let write = request.name == "mcbtodo · 变更确认";
         let change = presentation::change(&request);
@@ -225,29 +237,45 @@ impl Workbench {
             .child(stop_button(cx))
             .child(div().flex_1());
         for (allow, label) in [(false, "拒绝"), (true, accept)] {
-            let mut choice = outline(format!("choice-{id}-{allow}"))
-                .rounded_full()
+            let expected = request.clone();
+            let choice = action_button(format!("choice-{id}-{allow}"), label, allow)
+                .rounded(px(6.))
                 .px_4()
-                .h(px(35.))
-                .child(label)
+                .h(px(32.))
                 .on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
                         if event.click_count() > 1 {
                             return;
                         }
-                        if !app.shown.answer_agent(id, allow) {
-                            app.error = Some("这项工具请求已结束，请核对当前状态。".into());
+                        let live = app.live.as_ref().filter(|l| !l.stopping).map(|l| l.id);
+                        if !same_request(turn, live, &expected, app.shown.agent_approval().as_ref())
+                            || !app.shown.answer_agent(id, allow)
+                        {
+                            app.error = Some("工具请求已失效或发生变化，本次选择未生效。".into());
+                        } else if let Some(live) = &mut app.live {
+                            live.approval = None;
+                            app.chat_panels.expanded_write = None;
+                            app.notice = Some(
+                                if allow {
+                                    "已答复仅允许此次请求，等待实际处理结果。"
+                                } else {
+                                    "已拒绝此次请求，等待程序结束。"
+                                }
+                                .into(),
+                            );
                         }
                         cx.notify();
                     }),
                 );
-            if allow {
-                choice = primary(choice);
-            }
+
             actions = actions.child(choice);
         }
 
-        let accent = if write { colors().amber } else { colors().blue };
+        let accent = if write {
+            colors().amber
+        } else {
+            colors().accent
+        };
         let header = row()
             .flex_none()
             .child(
@@ -294,10 +322,10 @@ impl Workbench {
                 .h(px(24.))
                 .px_0()
                 .text_size(px(13.))
-                .text_color(rgb(colors().blue))
+                .text_color(rgb(colors().accent))
                 .child(icon(
                     if expanded { Icon::Down } else { Icon::Right },
-                    colors().blue,
+                    colors().accent,
                 ))
                 .child(if expanded {
                     "收起原始参数"
@@ -336,13 +364,33 @@ impl Workbench {
             let tokens = (request.name == "mcbtodo · 原生 CLI")
                 .then(|| native_args(&request.detail))
                 .flatten();
-            body = body.child(code(tokens.as_deref().unwrap_or(&request.detail)));
-            hint = hint.child(caption("在上方滚动核对完整参数").text_size(px(12.)));
+            if tokens.is_some() && !expanded {
+                body = body.child(code(tokens.as_deref().unwrap_or_default()));
+                let request = request.clone();
+                hint = hint.child(
+                    control(format!("show-arguments-{id}"))
+                        .child("展开完整参数")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let live = app.live.as_ref().filter(|l| !l.stopping).map(|l| l.id);
+                            if same_request(
+                                turn,
+                                live,
+                                &request,
+                                app.shown.agent_approval().as_ref(),
+                            ) {
+                                app.chat_panels.expanded_write = Some(id);
+                                cx.notify();
+                            }
+                        })),
+                );
+            } else {
+                body = body.child(code(&request.detail));
+                hint = hint.child(caption("在上方滚动核对完整参数").text_size(px(12.)));
+            }
         }
         column()
             .flex_none()
-            .rounded(px(18.))
-            .shadow_sm()
+            .rounded(px(10.))
             .bg(rgb(colors().panel))
             .border_1()
             .border_color(rgb(colors().rule))
@@ -350,6 +398,7 @@ impl Workbench {
             .py_2()
             .gap_1p5()
             .child(header)
+            .child(caption(format!("请求 #{id}  ·  {}", self.shown.scope_label())).truncate())
             .child(reminder.flex_none().line_height(px(18.)))
             .child(body)
             .child(hint)
@@ -374,4 +423,39 @@ fn only_host_write_reviews_have_separate_raw_fields() {
     );
     assert!(native_args(r#"{"argv":["add","--stdin"],"stdin":"body"}"#).is_none());
     assert_eq!(cli_label("inbox"), "运行原生 CLI");
+}
+
+#[test]
+fn decisions_require_the_exact_live_request_even_without_reply_text() {
+    let active = Id::new_v4();
+    let request = AgentApproval {
+        id: 7,
+        name: "shell".into(),
+        detail: "原参数".into(),
+    };
+    assert!(same_request(active, Some(active), &request, Some(&request)));
+    assert!(!same_request(active, None, &request, Some(&request)));
+    assert!(!same_request(
+        active,
+        Some(Id::new_v4()),
+        &request,
+        Some(&request)
+    ));
+    assert!(!same_request(active, Some(active), &request, None));
+    for stale in [
+        AgentApproval {
+            id: 8,
+            ..request.clone()
+        },
+        AgentApproval {
+            name: "同名替换".into(),
+            ..request.clone()
+        },
+        AgentApproval {
+            detail: "新参数".into(),
+            ..request.clone()
+        },
+    ] {
+        assert!(!same_request(active, Some(active), &request, Some(&stale)));
+    }
 }

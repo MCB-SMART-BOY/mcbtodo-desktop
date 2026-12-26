@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct Editor {
     pub(super) original: Option<ModelService>,
+    prefill: Option<(String, String, String)>,
     name: Entity<InputState>,
     pub(super) endpoint: Entity<InputState>,
     pub(super) model: Entity<InputState>,
@@ -27,7 +28,7 @@ impl Editor {
             Some((url, _)) => provider.services.iter().find(|s| s.endpoint == *url),
             None => provider.services.first(),
         };
-        let editor = Self::new(service.cloned(), w, cx);
+        let mut editor = Self::new(service.cloned(), w, cx);
         if service.is_none()
             && let Some((url, model)) = destination
         {
@@ -37,6 +38,7 @@ impl Editor {
             editor
                 .model
                 .update(cx, |s, cx| s.set_value(model.clone(), w, cx));
+            editor.prefill = Some(editor.values(cx));
         }
         editor
     }
@@ -95,6 +97,7 @@ impl Editor {
         );
         Self {
             original,
+            prefill: None,
             name,
             endpoint,
             model,
@@ -114,8 +117,20 @@ impl Editor {
             self.model.read(cx).value().trim().to_owned(),
         )
     }
-    fn dirty(&self, cx: &App) -> bool {
-        let (name, url, model) = self.values(cx);
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        if [&self.name, &self.endpoint, &self.model]
+            .iter()
+            .any(|input| input.read(cx).is_composing())
+        {
+            return true;
+        }
+        let current = self.values(cx);
+        if self.original.is_none()
+            && let Some(initial) = &self.prefill
+        {
+            return &current != initial;
+        }
+        let (name, url, model) = current;
         match &self.original {
             Some(old) => name != old.name || url != old.endpoint || model != old.model,
             None => !name.is_empty() || !model.is_empty() || url != "http://127.0.0.1:1234/v1",
@@ -167,6 +182,7 @@ impl Connection {
         self.status = None;
         self.problem = None;
         self.lookup = None;
+        self.checked = ConnectionCheck::Unknown;
         self.choices.clear();
         self.editor.confirmation = None;
     }
@@ -289,6 +305,7 @@ impl Workbench {
             Ok(service) => {
                 form.rebind(Provider::probe(&desk, name));
                 form.editor.original = Some(service);
+                form.editor.prefill = None;
                 form.status = Some("服务已保存在本机。当前会话未切换。".into());
                 form.problem = None;
                 w.focus(&self.focus, cx);
@@ -460,6 +477,7 @@ impl Workbench {
                 form.lookup = None;
                 match result {
                     Ok(Some(ids)) => {
+                        form.checked = ConnectionCheck::Reachable;
                         if !form.personal {
                             if let [id] = ids.as_slice()
                                 && form.editor.model.read(cx).value().is_empty()
@@ -473,9 +491,13 @@ impl Workbench {
                         form.status = Some("已连通本机服务并取得模型列表。未发送提问。".into());
                     }
                     Ok(None) => {
+                        form.checked = ConnectionCheck::Config;
                         form.status = Some("配置可读取，模型与地址一致。未测试远程连接。".into())
                     }
-                    Err(e) => form.problem = Some(e),
+                    Err(e) => {
+                        form.checked = ConnectionCheck::Failed;
+                        form.problem = Some(e);
+                    }
                 }
                 cx.notify();
             });

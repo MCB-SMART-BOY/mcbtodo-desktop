@@ -5,32 +5,35 @@
 use super::*;
 use gpui_kit::{Pixels, Point, WeakEntity, rgba};
 
-pub(super) fn axis(width: f32) -> f32 {
-    if width < 540. {
-        48.
-    } else if width < 825. {
-        64.
-    } else {
-        94.
-    }
+pub(super) fn axis(_width: f32) -> f32 {
+    // Keep the header, actor picker, ruler and pointer coordinates aligned.
+    WEEK_AXIS
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum EventKind {
+    Week,
+    Month,
+    Due,
+    Pending,
 }
 
 #[derive(Clone)]
 pub(super) struct DragBlock {
-    view_date: NaiveDate,
+    seen: Observation,
     zone: Tz,
     mode: Mode,
     id: Id,
     title: String,
-    cursor: Cursor,
-    scope: Id,
+    // Only a block drawn on a specific day has a grab position. A list
+    // entry or an unscheduled chip still places its start under the cursor.
+    day: Option<NaiveDate>,
 }
 
 impl DragBlock {
     fn current(&self, app: &Workbench) -> bool {
-        self.cursor == app.shown.view.cursor
-            && self.scope == app.shown.scope
-            && self.view_date == app.shown.view.date
+        !app.lost_access()
+            && self.seen == Observation::capture(&app.shown)
             && self.zone == app.shown.zone
             && self.mode == app.nav.mode
     }
@@ -86,6 +89,7 @@ impl Preview {
 struct Slot {
     date: NaiveDate,
     minute: u32,
+    pointer_minute: u32,
     origin: Point<Pixels>,
     width: f32,
 }
@@ -97,6 +101,7 @@ fn hit(
     scroll: Pixels,
     pointer: Point<Pixels>,
     unit: f32,
+    zone: Tz,
 ) -> Option<Slot> {
     if mode != Mode::Week || !bounds.contains(&pointer) {
         return None;
@@ -111,33 +116,72 @@ fn hit(
     let local = pointer - origin;
     let day = (local.x.to_f64() as f32 / width).floor();
     let half = (local.y.to_f64() as f32 / (unit / 2.)).floor();
-    if !(0. ..COLUMNS as f32).contains(&day) || !(0. ..48.).contains(&half) {
+    if !(0. ..COLUMNS as f32).contains(&day) || half < 0. {
         return None;
     }
+    let date = monday(date) + TimeDelta::days(day as i64);
+    let day_axis = DayAxis::new(date, zone)?;
+    let elapsed = half as u32 * 30;
+    if elapsed >= day_axis.minutes {
+        return None;
+    }
+    let minute = day_axis.local(elapsed).num_seconds_from_midnight() / 60;
+    let offset = (f32::from(local.y) * 60. / unit - elapsed as f32).clamp(0., 29.);
     Some(Slot {
-        date: monday(date) + TimeDelta::days(day as i64),
-        minute: half as u32 * 30,
+        date,
+        minute,
+        pointer_minute: minute + offset as u32,
         origin: origin + point(px(day * width), px(half * unit / 2.)),
         width,
     })
 }
 
 fn initial_offset(first: Option<u32>, work_start: u32, unit: f32) -> f32 {
-    // Leave the first timestamp fully legible above its hour line.
-    (first.unwrap_or(work_start) as f32 * unit / 60. - 10.).max(0.)
+    // Leave an hour of context before the first appointment. An empty week
+    // opens at the configured start, keeping the first timestamp visible.
+    match first {
+        Some(minute) => (minute / 60).saturating_sub(1) as f32 * unit,
+        None => (work_start as f32 * unit / 60. - 10.).max(0.),
+    }
 }
 
-fn placement(
+impl Slot {
+    fn drop_minute(&self, source: &DragBlock) -> u32 {
+        if source.day.is_some() {
+            self.pointer_minute
+        } else {
+            self.minute
+        }
+    }
+}
+
+// Snap the movement, not the original start. This keeps e.g. 09:15 and
+// lets the user grab the second half of a block that crosses midnight.
+fn shifted_start(
+    start: chrono::NaiveDateTime,
+    grab: chrono::NaiveDateTime,
+    target: chrono::NaiveDateTime,
+) -> Option<chrono::NaiveDateTime> {
+    let steps = ((target - grab).num_minutes() as f64 / 30.).round() as i64;
+    start.checked_add_signed(TimeDelta::try_minutes(steps * 30)?)
+}
+
+// The hit area already identifies an instant, including during a repeated
+// hour. Preserve that instant while using the SDK's elapsed-duration policy.
+fn selected_block(local: DateTime<Tz>, previous: Option<TimeBlock>) -> Option<TimeBlock> {
+    place_block(local.naive_utc(), previous, chrono_tz::UTC)
+}
+
+fn civil_start(
     date: NaiveDate,
     minute: Option<u32>,
     previous: Option<TimeBlock>,
     zone: Tz,
-) -> Option<TimeBlock> {
-    let at = match minute {
-        Some(m) => date.and_hms_opt(m / 60, m % 60, 0)?,
-        None => date.and_time(previous?.start.with_timezone(&zone).time()),
-    };
-    place_block(at, previous, zone)
+) -> Option<chrono::NaiveDateTime> {
+    match minute {
+        Some(m) => date.and_hms_opt(m / 60, m % 60, 0),
+        None => Some(date.and_time(previous?.start.with_timezone(&zone).time())),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,7 +216,7 @@ impl Render for Preview {
         // pointer even if the original row was wider than the target column.
         let offset = self.offset - pointer;
         let mut view = div().size(px(1.)).relative();
-        let mut tint = colors().blue;
+        let mut tint = colors().accent;
         let mut label = self.source.title.clone();
         let mut pos = pointer + point(px(14.), px(12.));
         if let Some(app) = self.app.upgrade() {
@@ -189,31 +233,44 @@ impl Render for Preview {
                     .iter()
                     .find(|r| r.item.id == self.source.id)
                     .and_then(|r| r.item.block);
-                if let Some(block) = placement(slot.date, Some(slot.minute), previous, desk.zone) {
+                if let Some(at) = app.drop_start(
+                    &self.source,
+                    slot.date,
+                    Some(slot.drop_minute(&self.source)),
+                    previous,
+                ) && let Some(block) = place_block(at, previous, desk.zone)
+                    && let Some((begin, end)) = project_minutes(block, slot.date, desk.zone)
+                {
                     let hint = app.placement_hint(self.source.id, block);
-                    let end = clock(block.end, slot.date, desk.zone);
-                    let height =
-                        (end.saturating_sub(slot.minute) as f32 * app.hour_height() / 60.).max(12.);
+                    let unit = app.hour_height();
+                    let (y, height) = event_bounds(begin, end, unit);
+                    let start = app.week_scroll.bounds().top() + app.week_scroll.offset().y + px(y);
                     let bounds = app.week_scroll.bounds();
-                    let top = slot.origin.y.max(bounds.top());
-                    let height = (slot.origin.y + px(height)).min(bounds.bottom()) - top;
-                    label = format!(
-                        "{}  ·  {}",
-                        agenda::time_label(desk, block),
-                        hint.label(&self.source.title)
-                    );
+                    let top = start.max(bounds.top());
+                    let height = ((start + px(height)).min(bounds.bottom()) - top).max(px(0.));
+                    let from = block.start.with_timezone(&desk.zone);
+                    let to = block.end.with_timezone(&desk.zone);
+                    let when = if from.date_naive() != to.date_naive() {
+                        format!("{}–{}", from.format("%m/%d %R"), to.format("%m/%d %R"))
+                    } else {
+                        agenda::time_label(desk, block)
+                    };
+                    label = format!("{when}  ·  {}", hint.label(&self.source.title));
                     if hint == PlacementHint::TimingRisk {
                         tint = colors().amber;
                     }
-                    let origin = slot.origin + offset;
+                    let viewport = app.panels.week_strip.bounds();
+                    let left = slot.origin.x.max(viewport.left() + px(axis(0.)));
+                    let right = (slot.origin.x + px(slot.width)).min(viewport.right());
                     view = view.child(
                         div()
                             .absolute()
                             .top(top + offset.y)
-                            .left(origin.x)
-                            .w(px(slot.width))
+                            .left(left + offset.x)
+                            .w((right - left).max(px(0.)))
                             .h(height)
-                            .border_2()
+                            .border_1()
+                            .overflow_hidden()
                             .rounded_md()
                             .border_color(rgb(tint))
                             .bg(rgba(tint << 8 | 0x44)),
@@ -238,7 +295,7 @@ impl Render for Preview {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .shadow_md()
+                .shadow(crate::components::flyout_shadow())
                 .bg(rgb(tint))
                 .text_color(rgb(colors().bg))
                 .text_size(px(13.))
@@ -262,6 +319,44 @@ pub(super) fn pending(desk: &Desk) -> Vec<&Row> {
 }
 
 impl Workbench {
+    fn can_add_slot(&self) -> bool {
+        self.nav.mode == Mode::Week
+            && self.enabled(Task::Add)
+            && self.can_write()
+            && !self.shown.confirm
+            && !self.lost_access()
+    }
+
+    fn open_slot(
+        &mut self,
+        local: DateTime<Tz>,
+        selected: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if selected
+            && let Some(r) = self.placement_selection()
+            && let Some(block) = selected_block(local, r.item.block)
+        {
+            self.offer_placement(r.item.id, block, r.item.block.is_some(), false, w, cx);
+        } else if self.can_add_slot()
+            && !selected
+            && let Some(at) = selected_block(local, None)
+        {
+            self.nav.hide_details = false;
+            self.nav.compact_details = self.needs_detail_sheet(w);
+            self.edit(
+                "新工作",
+                FormKind::AddAt(at),
+                &FormValue::Text(String::new()),
+                w,
+                cx,
+            );
+        } else {
+            self.show_date(local.date_naive(), w, cx);
+        }
+    }
+
     fn placement_hint(&self, id: Id, block: TimeBlock) -> PlacementHint {
         let zone = self.shown.zone;
         if !self.time_limits(id, &[], false).allows(block, zone) {
@@ -288,32 +383,51 @@ impl Workbench {
             && self.can_write()
             && !self.nav.multi
             && !self.shown.confirm
+            && !self.lost_access()
             && self.offline.is_none()
             && self.form.is_none()
             && self.shown.can_write_work()
     }
 
+    fn drop_start(
+        &self,
+        dragged: &DragBlock,
+        date: NaiveDate,
+        minute: Option<u32>,
+        previous: Option<TimeBlock>,
+    ) -> Option<chrono::NaiveDateTime> {
+        let zone = self.shown.zone;
+        let target = civil_start(date, minute, previous, zone)?;
+        let Some(day) = dragged.day else {
+            return Some(target);
+        };
+        let start = previous?.start.with_timezone(&zone).naive_local();
+        let grab = if minute.is_some() {
+            let (id, at) = self.panels.week_grab?;
+            if id != dragged.id || at.date() != day {
+                return None;
+            }
+            at
+        } else {
+            day.and_time(start.time())
+        };
+        shifted_start(start, grab, target)
+    }
+
     pub(super) fn drop_slot(
         &mut self,
-        dragged: Option<&DragBlock>,
+        dragged: &DragBlock,
         date: NaiveDate,
         minute: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = if let Some(source) = dragged {
-            if !source.current(self) {
-                self.error = Some("工作区已变化，请核对时间后再移动。".into());
-                cx.notify();
-                return;
-            }
-            source.id
-        } else if let Some(r) = self.placement_selection() {
-            r.item.id
-        } else {
-            self.show_date(date, window, cx);
+        if !dragged.current(self) {
+            self.error = Some("工作区已变化，请核对时间后再移动。".into());
+            cx.notify();
             return;
-        };
+        }
+        let id = dragged.id;
         let Some(r) = self
             .shown
             .view
@@ -321,30 +435,52 @@ impl Workbench {
             .iter()
             .find(|r| r.item.id == id && self.can_place(r))
         else {
-            if dragged.is_some() {
-                self.error = Some("当前无法改期，请核对工作状态后重新拖动。".into());
-                cx.notify();
-            }
-            return;
-        };
-        let previous = r.item.block;
-        let Some(block) = placement(date, minute, previous, self.shown.zone) else {
-            self.error = Some("这个时间不存在或有两种偏移，请在「安排」中指定准确时间。".into());
+            self.error = Some("当前无法改期，请核对工作状态后重新拖动。".into());
             cx.notify();
             return;
         };
-        if dragged.is_some() && previous == Some(block) {
+        let previous = r.item.block;
+        let Some(at) = self.drop_start(dragged, date, minute, previous) else {
+            self.error = Some("没有找到原来的时间位置，请重新拖动。".into());
+            cx.notify();
+            return;
+        };
+        if previous.is_some_and(|b| b.start.with_timezone(&self.shown.zone).naive_local() == at) {
             return;
         }
-        if self
-            .placement_hint(id, block)
-            .needs_editor(dragged.is_some())
-        {
+        let Some(block) = place_block(at, previous, self.shown.zone) else {
             self.select(id, cx);
             self.nav.hide_details = false;
-            self.nav.compact_details = window.viewport_size().width < px(layout::SPLIT);
+            self.nav.compact_details = self.needs_detail_sheet(window);
             self.edit(
-                if previous.is_some() {
+                "指定新时段",
+                FormKind::Schedule,
+                &FormValue::Time(at.format("%F %T").to_string(), String::new()),
+                window,
+                cx,
+            );
+            self.error = Some("这个本地时间不存在或有两种偏移，请明确指定时间和偏移。".into());
+            cx.notify();
+            return;
+        };
+        self.offer_placement(id, block, previous.is_some(), true, window, cx);
+    }
+
+    fn offer_placement(
+        &mut self,
+        id: Id,
+        block: TimeBlock,
+        moving: bool,
+        dragged: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.placement_hint(id, block).needs_editor(dragged) {
+            self.select(id, cx);
+            self.nav.hide_details = false;
+            self.nav.compact_details = self.needs_detail_sheet(window);
+            self.edit(
+                if moving {
                     "移动时段"
                 } else {
                     "安排时间"
@@ -363,19 +499,35 @@ impl Workbench {
         &self,
         card: Stateful<Div>,
         row: &Row,
+        day: Option<NaiveDate>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if !self.can_place(row) || (self.nav.mode == Mode::Month && row.item.block.is_none()) {
             return card;
         }
         let source = DragBlock {
-            view_date: self.shown.view.date,
+            seen: Observation::capture(&self.shown),
             zone: self.shown.zone,
             mode: self.nav.mode,
             id: row.item.id,
             title: row.item.title.clone(),
-            scope: self.shown.scope,
-            cursor: self.shown.view.cursor.clone(),
+            day,
+        };
+        let id = source.id;
+        let card = if day.is_some() && self.nav.mode == Mode::Week {
+            // GPUI's drag callback runs after crossing the movement threshold.
+            // Capture the actual press before a fast gesture can skip a slot.
+            card.on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(move |app, e: &gpui_kit::MouseDownEvent, _, _| {
+                    app.panels.week_grab = app.slot_at(e.position).and_then(|slot| {
+                        let minute = slot.pointer_minute;
+                        Some((id, slot.date.and_hms_opt(minute / 60, minute % 60, 0)?))
+                    });
+                }),
+            )
+        } else {
+            card
         };
         let app = cx.weak_entity();
         card.cursor_grab()
@@ -393,9 +545,15 @@ impl Workbench {
         &self,
         row: &Row,
         date: NaiveDate,
-        key: &'static str,
+        kind: EventKind,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let key = match kind {
+            EventKind::Week => "week-event",
+            EventKind::Month => "month-event",
+            EventKind::Due => "deadline",
+            EventKind::Pending => "pending",
+        };
         let id = row.item.id;
         let card = column()
             .id(format!("{key}-{date}-{id}"))
@@ -405,11 +563,20 @@ impl Workbench {
                 cx.stop_propagation();
                 app.open_appointment(id, date, w, cx);
             }));
-        self.draggable(card, row, cx)
+        match kind {
+            EventKind::Due => card,
+            EventKind::Pending => self.draggable(card, row, None, cx),
+            EventKind::Week | EventKind::Month => self.draggable(card, row, Some(date), cx),
+        }
     }
 
     fn slot_at(&self, pointer: Point<Pixels>) -> Option<Slot> {
         let scroll = &self.week_scroll;
+        // The pinned ruler occludes scrolled content. Never place through it.
+        let viewport = self.panels.week_strip.bounds();
+        if pointer.x < viewport.left() + px(axis(0.)) || pointer.x >= viewport.right() {
+            return None;
+        }
         hit(
             self.nav.mode,
             self.shown.view.date,
@@ -417,6 +584,7 @@ impl Workbench {
             scroll.offset().y,
             pointer,
             self.hour_height(),
+            self.shown.zone,
         )
     }
 
@@ -426,31 +594,41 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let desk = &self.shown;
         let unit = self.hour_height();
-        let now = Utc::now().with_timezone(&desk.zone);
         let axis = axis(width);
         let col_width = (width - axis) / days.len() as f32;
+        let strip = &self.panels.week_strip;
+        let length = days
+            .iter()
+            .filter_map(|d| d.axis.map(|a| a.minutes))
+            .max()
+            .unwrap_or(1440);
         let ruler = column()
-            .relative()
+            .absolute()
+            .left(-strip.offset().x)
+            .top_0()
+            .h_full()
+            .occlude()
+            .bg(rgb(colors().panel))
             .w(px(axis))
             .flex_none()
             .children((0..24).map(|hour| {
-                mono(if axis < 44. {
-                    format!("{hour:02}")
-                } else {
-                    format!("{hour:02}:00")
-                })
-                .absolute()
-                .right(px(8.))
-                .top(px((hour as f32 * unit - 7.).max(0.)))
-                .line_height(px(14.))
-                .text_size(px(11.5))
-                .text_color(rgb(colors().muted))
+                // Prototype `.hour`: 10px faint, right aligned with 7px
+                // breathing room, sitting just below the hour line.
+                caption(format!("{hour:02}:00"))
+                    .absolute()
+                    .right(px(7.))
+                    .top(px(hour as f32 * unit))
+                    .line_height(px(15.5))
+                    .text_size(px(10.))
+                    .text_color(rgb(colors().muted))
             }));
         let scroll = &self.week_scroll;
         let measured = scroll.clone();
         let hours_on_screen = crate::appearance::preferences().week_hours();
+        let previous_height = f32::from(measured.bounds().size.height);
+        let strip = strip.clone();
+        let old_x = strip.offset().x;
         // The scroll handle is populated during GPUI prepaint. Re-render
         // once after layout if the actual viewport differs from the previous
         // measurement, including on first open without any user input.
@@ -458,7 +636,11 @@ impl Workbench {
             |_, _, _| (),
             move |_, _, window, _| {
                 let height = f32::from(measured.bounds().size.height);
-                if height > 0. && week_unit(height, hours_on_screen) != unit {
+                if strip.offset().x != old_x
+                    || height > 0.
+                        && hours_on_screen.is_some()
+                        && (week_unit(height, hours_on_screen) != unit || height != previous_height)
+                {
                     window.request_animation_frame();
                 }
             },
@@ -470,104 +652,134 @@ impl Workbench {
             .gap_0()
             .items_stretch()
             .w_full()
-            .h(px(24. * unit))
+            .h(px(length as f32 * unit / 60.))
             .flex_none()
             .child(probe)
-            .child(ruler);
+            .child(div().w(px(axis)).flex_none());
         let place = self.placement_selection().is_some();
+        let add = self.can_add_slot();
         let hours = self.preference_layers.hours();
+        let now = Utc::now().with_timezone(&self.shown.zone);
         for day in days {
             let date = day.date;
-            let tint = if date == desk.view.date {
-                rgba(colors().blue << 8 | 0x08)
-            } else if date.weekday().num_days_from_monday() >= 5 {
-                rgba(colors().muted << 8 | 0x08)
-            } else {
-                rgba(0)
-            };
             let mut col = column()
                 .relative()
                 .flex_1()
-                .bg(rgb(colors().bg).blend(tint))
+                .min_w_0()
+                .bg(rgb(colors().panel))
                 .border_l_1()
-                .border_color(rgb(colors().rule));
-            // Shade only the off-hours backdrop. Keep all appointments
-            // visible and all 24 hours available for deliberate placement.
-            for (a, b) in [(0, hours.start), (hours.end, 1440)] {
-                if a < b {
-                    col = col.child(
-                        div()
-                            .absolute()
-                            .w_full()
-                            .top(px(a as f32 * unit / 60.))
-                            .h(px((b - a) as f32 * unit / 60.))
-                            .bg(rgba(colors().muted << 8 | 0x14)),
-                    );
-                }
-            }
-            for half in 0..48 {
-                let minute = half * 30;
+                .border_color(rgb(colors().grid_minor));
+            let Some(day_axis) = day.axis else {
+                timeline = timeline.child(col.child(caption("本地无此日期")));
+                continue;
+            };
+            for half in 0..day_axis.minutes.div_ceil(30) {
+                let elapsed = half * 30;
+                let local = day_axis.local(elapsed);
+                let minute = local.num_seconds_from_midnight() / 60;
+                let shifted = day_axis.minutes != 1440;
                 let mut slot = div()
                     .id(("slot", half as usize))
                     .group("calendar-slot")
-                    .h(px(unit / 2.))
+                    .h(px(unit * (day_axis.minutes - elapsed).min(30) as f32 / 60.))
                     .flex_none();
-                slot = slot.border_t_1().border_color(if half % 2 == 0 {
-                    rgb(colors().border)
-                } else {
-                    rgba(colors().muted << 8 | 0x16)
-                });
+                // Draw one rule per hour. Each half still has an independent
+                // hit area, including both copies of a repeated civil hour.
+                if half.is_multiple_of(2) {
+                    slot = slot.border_t_1().border_color(rgb(colors().rule));
+                }
                 slot = slot
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(colors().hover)))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.drop_slot(None, date, Some(minute), w, cx)
+                    .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
+                        app.open_slot(local, e.modifiers().shift, w, cx)
                     }));
-                if place {
+                // The common ruler shows ordinary days. A transition day
+                // carries its own local clock, including the repeated offset.
+                let label = if shifted {
+                    local.format("%R %:z").to_string()
+                } else {
+                    hhmm(minute)
+                };
+                if shifted && half.is_multiple_of(2) {
                     slot = slot.child(
-                        caption(if col_width < 76. {
-                            hhmm(minute)
-                        } else {
-                            format!("＋ {}", hhmm(minute))
-                        })
-                        .text_size(px(12.))
-                        .pl_1()
-                        .text_color(rgb(colors().blue))
-                        .invisible()
-                        .group_hover("calendar-slot", |s| s.visible()),
+                        caption(label.clone())
+                            .absolute()
+                            .left(px(5.))
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(rgb(colors().muted))
+                            .group_hover(
+                                "calendar-slot",
+                                move |s| if add { s.invisible() } else { s },
+                            ),
                     );
+                }
+                if add {
+                    let mut hint = format!("在 {date} {label} 新建工作");
+                    if place {
+                        hint.push_str("\nShift + 单击可为当前选中的工作排期");
+                    }
+                    slot = slot
+                        .aria_label(hint.clone())
+                        .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
+                        .child(
+                            caption(if col_width < 76. || shifted {
+                                label
+                            } else {
+                                format!("＋ {label} 新建")
+                            })
+                            .text_size(px(12.))
+                            .line_height(px(15.))
+                            .truncate()
+                            .pl_1()
+                            .text_color(rgb(colors().accent))
+                            .invisible()
+                            .group_hover("calendar-slot", |s| s.visible()),
+                        );
                 }
                 col = col.child(slot);
             }
+            if day_axis.minutes < length {
+                col = col.child(div().flex_1().bg(rgb(colors().soft)));
+            }
             let mut overflow = Vec::new();
-            for event in &day.events {
+            let mut previous = 0;
+            for (i, event) in day.events.iter().enumerate() {
                 let lanes = Lanes::for_column(col_width, event.width);
                 if event.lane < lanes.visible {
-                    col = col.child(self.week_event(date, event, col_width, lanes, cx));
+                    let next = day
+                        .events
+                        .get(i + 1)
+                        .map_or(day_axis.minutes, |next| next.start);
+                    let limits = event_limits(event, previous, next, day_axis.minutes, unit);
+                    col = col.child(self.week_event(date, event, col_width, lanes, limits, cx));
                 } else {
                     More::push(&mut overflow, event);
                 }
+                previous = previous.max(event.visual_end());
             }
             for group in overflow {
                 col = col.child(self.more_events(date, group, cx));
             }
             if date == now.date_naive() {
-                let minute = now.num_seconds_from_midnight() as f32 / 60.;
+                let y = day_axis.minute(now.to_utc()) as f32 * unit / 60.;
                 col = col.child(
                     div()
                         .absolute()
-                        .top(px(minute * unit / 60.))
+                        .top(px(y))
+                        .left_0()
                         .w_full()
                         .h(px(1.))
-                        .bg(rgb(colors().red))
+                        .bg(rgb(colors().accent))
                         .child(
                             div()
                                 .absolute()
-                                .left(px(-3.))
-                                .top(px(-3.))
-                                .size(px(7.))
+                                .top(px(-2.))
+                                .left_0()
+                                .size(px(5.))
                                 .rounded_full()
-                                .bg(rgb(colors().red)),
+                                .bg(rgb(colors().accent)),
                         ),
                 );
             }
@@ -589,10 +801,10 @@ impl Workbench {
             .track_scroll(scroll)
             .on_drop(cx.listener(|app, item: &DragBlock, w, cx| {
                 if let Some(slot) = app.slot_at(w.mouse_position()) {
-                    app.drop_slot(Some(item), slot.date, Some(slot.minute), w, cx)
+                    app.drop_slot(item, slot.date, Some(slot.drop_minute(item)), w, cx)
                 }
             }))
-            .child(timeline)
+            .child(timeline.child(ruler))
     }
 
     pub(super) fn to_schedule(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
@@ -619,25 +831,43 @@ impl Workbench {
             .border_color(rgb(colors().border))
             .child(caption("待安排").w(px(38.)).flex_none().text_size(px(12.)));
         for item in work.into_iter().take(count) {
-            let tone = overview::scope_tone(desk, item.item.home);
             let due = item.item.due;
             let urgent = due.is_some_and(|date| date <= desk.view.date);
             let mut hint = self.appointment_note(item);
             if self.can_place(item) {
-                hint.push_str("\n可拖到周历");
+                hint.push_str(if self.nav.mode == Mode::Month {
+                    "\n点击查看详情，可在周历中拖动排期"
+                } else {
+                    "\n可拖到周历"
+                });
             }
             tray = tray.child(
-                self.event_button(item, desk.view.date, "pending", cx)
+                self.event_button(item, desk.view.date, EventKind::Pending, cx)
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
                     .max_w(px(tag_width))
                     .flex_none()
                     .h(px(24.))
                     .justify_center()
                     .px_2()
                     .rounded_md()
-                    .bg(rgb(tone.fill))
+                    .bg(rgb(colors().panel))
                     .hover(|s| s.bg(rgb(colors().hover)))
                     .text_size(px(12.))
-                    .text_color(rgb(if urgent { colors().amber } else { tone.ink }))
+                    .text_color(rgb(if urgent {
+                        colors().amber
+                    } else {
+                        colors().subtle
+                    }))
+                    .child(
+                        div()
+                            .size(px(11.))
+                            .flex_none()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(colors().muted)),
+                    )
                     .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
                     .child(div().truncate().child(item.item.title.clone())),
             );
@@ -649,9 +879,9 @@ impl Workbench {
                 control("all-unscheduled")
                     .h(px(26.))
                     .text_size(px(12.))
-                    .text_color(rgb(colors().blue))
+                    .text_color(rgb(colors().accent))
                     .child(format!("全部 {total}"))
-                    .child(icon(Icon::Right, colors().blue))
+                    .child(icon(Icon::Right, colors().accent))
                     .on_click(cx.listener(|app, _, w, cx| {
                         app.set_mode(Mode::Items, w, cx);
                         if app.nav.mode == Mode::Items {
@@ -672,6 +902,29 @@ mod tests {
     const HOUR: f32 = 48.;
 
     #[test]
+    fn repeated_hour_slots_retain_their_own_offset_through_the_editor() {
+        let mut desk = crate::desk::tests::desk();
+        desk.zone = chrono_tz::America::New_York;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let axis = DayAxis::new(date, desk.zone).unwrap();
+        let blocks = [90, 150].map(|minute| {
+            let local = axis.local(minute);
+            assert_eq!(local.format("%H:%M").to_string(), "01:30");
+            let block = selected_block(local, None).unwrap();
+            assert_eq!(block.end - block.start, TimeDelta::hours(1));
+            let FormValue::Time(start, end) = FormValue::schedule(&desk, Some(block)) else {
+                panic!("expected time fields")
+            };
+            assert_eq!(
+                schedule_value(&start, &end, date, desk.zone).unwrap(),
+                block
+            );
+            block
+        });
+        assert_eq!(blocks[0].end, blocks[1].start);
+    }
+
+    #[test]
     fn parallel_and_outside_hours_are_advisory_on_drop() {
         for hint in [
             PlacementHint::Normal,
@@ -689,7 +942,7 @@ mod tests {
     fn first_event_and_empty_week_use_the_same_measured_grid_as_drop_targets() {
         let date = "2026-12-21".parse().unwrap();
         for height in [420., 589., 1280.] {
-            let unit = week_unit(height, 8);
+            let unit = week_unit(height, Some(8));
             let bounds = Bounds::new(point(px(0.), px(80.)), size(px(890.), px(height)));
             for (first, minute) in [(Some(420), 420), (None, 510)] {
                 let offset = initial_offset(first, 510, unit);
@@ -701,11 +954,13 @@ mod tests {
                         px(-offset),
                         point(px(116.), px(y)),
                         unit,
+                        chrono_tz::UTC,
                     )
                 };
-                assert_eq!(at(89.).unwrap().minute, minute - 30);
-                assert_eq!(at(90.).unwrap().minute, minute);
-                assert_eq!(at(90. + unit / 2.).unwrap().minute, minute + 30);
+                let top = 80. + if first.is_some() { unit } else { 10. };
+                assert_eq!(at(top - 1.).unwrap().minute, minute - 30);
+                assert_eq!(at(top).unwrap().minute, minute);
+                assert_eq!(at(top + unit / 2.).unwrap().minute, minute + 30);
             }
             assert_eq!(initial_offset(Some(0), 510, unit), 0.);
         }
@@ -716,29 +971,44 @@ mod tests {
         let date = "2026-12-16".parse().unwrap();
         let bounds = Bounds::new(point(px(30.), px(90.)), size(px(764.), px(200.)));
         let scroll = px(-HOUR * 8.);
-        let at = |mode, x, y| hit(mode, date, bounds, scroll, point(px(x), px(y)), HOUR);
-        assert_eq!(at(Mode::Week, 94., 89.), None);
-        assert_eq!(at(Mode::Week, 94., 90.).unwrap().minute, 8 * 60);
-        assert_eq!(at(Mode::Week, 175., 113.).unwrap().minute, 8 * 60);
-        assert_eq!(at(Mode::Week, 175., 114.).unwrap().minute, 8 * 60 + 30);
-        assert_eq!(at(Mode::Week, 93., 110.), None);
-        assert_eq!(at(Mode::Week, 94., 110.).unwrap().date, monday(date));
-        assert_eq!(at(Mode::Week, 294., 114.).unwrap().date, date);
+        let at = |mode, x, y| {
+            hit(
+                mode,
+                date,
+                bounds,
+                scroll,
+                point(px(x), px(y)),
+                HOUR,
+                chrono_tz::UTC,
+            )
+        };
+        // Column edges follow the same gutter as the day header.
+        let col = (764. - axis(764.)) / 7.;
+        let x0 = 30. + axis(764.);
+        let mid = |i| x0 + (i as f32 + 0.5) * col;
+        assert_eq!(at(Mode::Week, mid(0), 89.), None);
+        assert_eq!(at(Mode::Week, mid(0), 90.).unwrap().minute, 8 * 60);
+        assert_eq!(at(Mode::Week, mid(1), 113.).unwrap().minute, 8 * 60);
+        assert_eq!(at(Mode::Week, mid(1), 114.).unwrap().minute, 8 * 60 + 30);
+        assert_eq!(at(Mode::Week, x0 - 1., 110.), None);
+        assert_eq!(at(Mode::Week, x0, 110.).unwrap().date, monday(date));
+        assert_eq!(at(Mode::Week, mid(2), 114.).unwrap().date, date);
         assert_eq!(
             at(Mode::Week, 793., 111.).unwrap().date,
             monday(date) + TimeDelta::days(6)
         );
         assert_eq!(at(Mode::Week, 794., 111.), None);
-        assert_eq!(at(Mode::Week, 293., 291.), None);
-        assert_eq!(at(Mode::Month, 293., 111.), None);
+        assert_eq!(at(Mode::Week, mid(0), 291.), None);
+        assert_eq!(at(Mode::Month, mid(0), 111.), None);
         let compact = |y| {
             hit(
                 Mode::Week,
                 date,
                 bounds,
                 px(-MIN_HOUR * 7.),
-                point(px(94.), px(y)),
+                point(px(mid(0)), px(y)),
                 MIN_HOUR,
+                chrono_tz::UTC,
             )
             .unwrap()
         };
@@ -763,6 +1033,7 @@ mod tests {
                     px(-7. * MIN_HOUR),
                     point(px(x), px(42. + 15.5 * MIN_HOUR)),
                     MIN_HOUR,
+                    chrono_tz::UTC,
                 )
                 .unwrap();
                 assert_eq!(slot.date, first + TimeDelta::days(i));
@@ -773,6 +1044,98 @@ mod tests {
     }
 
     #[test]
+    fn zoom_dpi_and_scrolling_keep_hit_test_in_day_and_half_hour() {
+        let date = "2026-12-21".parse().unwrap();
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let width = 935. / dpi;
+            let height = 489. / dpi;
+            let x = 63. / dpi;
+            let y = 127. / dpi;
+            let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+            for choice in [None, Some(6), Some(7), Some(8), Some(10), Some(12)] {
+                let unit = week_unit(height, choice);
+                let col = (width - axis(width)) / 7.;
+                for half in [0, 17, 47] {
+                    let top = half as f32 * unit / 2.;
+                    let scroll = (top - height / 2.).clamp(0., unit * 24. - height);
+                    for day in 0..7 {
+                        let left = x + axis(width) + day as f32 * col;
+                        let pointer = point(px(left + col / 2.), px(y + top - scroll + unit / 4.));
+                        let slot = hit(
+                            Mode::Week,
+                            date,
+                            bounds,
+                            px(-scroll),
+                            pointer,
+                            unit,
+                            chrono_tz::UTC,
+                        )
+                        .unwrap();
+                        assert_eq!(slot.date, date + TimeDelta::days(day));
+                        assert_eq!(slot.minute, half * 30);
+                        assert!((f32::from(slot.origin.y) - (y + top - scroll)).abs() < 0.001);
+                        assert!((f32::from(slot.origin.x) - left).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dst_hit_targets_skip_missing_clocks_and_include_the_twenty_fifth_hour() {
+        let zone = chrono_tz::America::New_York;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(904.), px(26. * HOUR)));
+        let at = |date, hour: f32| {
+            hit(
+                Mode::Week,
+                date,
+                bounds,
+                px(0.),
+                point(px(860.), px(hour * HOUR)),
+                HOUR,
+                zone,
+            )
+            .map(|slot| slot.minute)
+        };
+        let autumn = "2026-11-01".parse().unwrap();
+        assert_eq!(at(autumn, 1.5), Some(90));
+        assert_eq!(at(autumn, 2.5), Some(90));
+        assert_eq!(at(autumn, 24.5), Some(1410));
+        assert_eq!(at(autumn, 25.), None);
+        let spring = "2026-03-08".parse().unwrap();
+        assert_eq!(at(spring, 1.5), Some(90));
+        assert_eq!(at(spring, 2.), Some(180));
+        assert_eq!(at(spring, 22.5), Some(1410));
+        assert_eq!(at(spring, 23.), None);
+    }
+
+    #[test]
+    fn moving_a_continuation_preserves_the_grabbed_day_and_off_grid_minutes() {
+        let at = |day, h, m| {
+            NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap()
+        };
+        let start = at(19, 23, 15);
+        let grab = at(20, 0, 37);
+        assert_eq!(shifted_start(start, grab, grab), Some(start));
+        assert_eq!(shifted_start(start, grab, at(20, 0, 39)), Some(start));
+        assert_eq!(
+            shifted_start(start, grab, at(21, 0, 37)),
+            Some(at(20, 23, 15))
+        );
+        assert_eq!(
+            shifted_start(start, grab, at(20, 1, 10)),
+            Some(at(19, 23, 45))
+        );
+        assert_eq!(
+            shifted_start(start, grab, at(19, 23, 34)),
+            Some(at(19, 22, 15))
+        );
+    }
+
+    #[test]
     fn month_drops_preserve_local_clock_and_duration_but_week_sets_a_new_time() {
         let zone = chrono_tz::America::New_York;
         let source = TimeBlock {
@@ -780,6 +1143,9 @@ mod tests {
             end: "2026-10-31T12:45:00Z".parse().unwrap(),
         };
         let target = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let placement = |date, minute, previous, zone| {
+            place_block(civil_start(date, minute, previous, zone)?, previous, zone)
+        };
         let month = placement(target, None, Some(source), zone).unwrap();
         assert_eq!(
             month.start,
@@ -791,5 +1157,15 @@ mod tests {
         assert_eq!(clock(week.start, target, zone), 510);
         assert_eq!(week.end - week.start, source.end - source.start);
         assert_eq!(placement(target, Some(90), Some(source), zone), None);
+        assert_eq!(
+            civil_start(target, Some(90), Some(source), zone),
+            target.and_hms_opt(1, 30, 0)
+        );
+        let gap = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        assert_eq!(placement(gap, Some(150), None, zone), None);
+        assert_eq!(
+            civil_start(gap, Some(150), None, zone),
+            gap.and_hms_opt(2, 30, 0)
+        );
     }
 }

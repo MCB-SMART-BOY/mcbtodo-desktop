@@ -206,9 +206,15 @@ pub fn build(root: &Path, out: &Path) -> Result<()> {
     })
 }
 
-fn runtime(root: &Path, dir: &Path, ipc: u16, cpu: &str, local: Option<&Path>) -> Result<()> {
+fn runtime(
+    fixture: crate::CoreFixture,
+    dir: &Path,
+    ipc: u16,
+    cpu: &str,
+    local: Option<&Path>,
+) -> Result<()> {
     let name = format!("mcbtodo-linux-{cpu}.tar.gz");
-    let fixture = crate::CoreFixture::read(root)?;
+    fs::create_dir_all(dir)?;
     let file = fixture.fetch(dir, &name, local)?;
     let bin = dir.join("usr/bin/mcbtodo");
     fs::create_dir_all(bin.parent().unwrap())?;
@@ -231,6 +237,7 @@ pub fn gui(
     root: &Path,
     archive: Option<&Path>,
     core_archive: Option<&Path>,
+    previous_core_archive: Option<&Path>,
     runtime_dir: Option<&Path>,
 ) -> Result<()> {
     let cpu = arch()?;
@@ -263,11 +270,27 @@ pub fn gui(
         crate::check_core(&dir.join("mcbtodo"), info.workspace_ipc, None)?;
         dir
     } else {
-        runtime(root, work.path(), info.workspace_ipc, cpu, core_archive)
-            .context("fetching the test core")?;
+        runtime(
+            crate::CoreFixture::read(root)?,
+            work.path(),
+            info.workspace_ipc,
+            cpu,
+            core_archive,
+        )
+        .context("fetching the test core")?;
         work.path().join("usr/bin")
     };
+    let previous = work.path().join("previous");
+    runtime(
+        crate::CoreFixture::read_file(&root.join("tests/previous-core.json"))?,
+        &previous,
+        5,
+        cpu,
+        previous_core_archive,
+    )
+    .context("checking the previous core for offline migration")?;
     run(cmd
+        .env("MCB_PREVIOUS_RUNTIME_DIR", previous.join("usr/bin"))
         .env("MCB_RUNTIME_DIR", dir)
         .env("MCB_TEST_DESKTOP_BINARY", desktop))
 }
@@ -374,7 +397,14 @@ mod tests {
         )?;
         let local = dir.join("input");
         fs::write(&local, "not a release")?;
-        let err = runtime(dir, dir, 5, "aarch64", Some(&local)).unwrap_err();
+        let err = runtime(
+            crate::CoreFixture::read(dir)?,
+            dir,
+            5,
+            "aarch64",
+            Some(&local),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("checksum"));
         assert!(!dir.join("usr").exists());
         Ok(())

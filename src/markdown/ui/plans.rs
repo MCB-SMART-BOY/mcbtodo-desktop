@@ -130,7 +130,7 @@ impl WorkspaceApp {
             .gap_3()
             .p_5()
             .rounded_xl()
-            .shadow_lg()
+            .shadow(crate::components::flyout_shadow())
             .bg(rgb(colors().panel))
             .border_1()
             .border_color(rgb(colors().border));
@@ -144,11 +144,6 @@ impl WorkspaceApp {
             .pt_3()
             .border_t_1()
             .border_color(rgb(colors().border));
-        let primary = |b: gpui_kit::Stateful<Div>| {
-            b.bg(p.accent.gpui())
-                .text_color(rgb(colors().bg))
-                .font_weight(FontWeight::SEMIBOLD)
-        };
         if !panel.busy {
             footer = footer.child(
                 button(
@@ -189,7 +184,7 @@ impl WorkspaceApp {
                                 .disabled(panel.busy)
                                 .w_full()
                                 .h(px(38.))
-                                .bg(rgb(colors().bg))
+                                .bg(rgb(colors().field))
                                 .text_size(px(15.)),
                         ),
                 );
@@ -198,11 +193,11 @@ impl WorkspaceApp {
                 if form.fields.len() >= 2 {
                     body = body.child(self.shift_controls(cx).flex_none());
                 }
-                footer = footer.child(div().flex_1()).child(primary(button(
+                footer = footer.child(div().flex_1()).child(primary_action(
                     "update-preview",
                     "保存草稿  Enter",
                     PlanConfirm,
-                )));
+                ));
             }
         } else if let Some(plan) = &panel.plan {
             let draft = plan.status == PlanStatus::Draft;
@@ -300,7 +295,7 @@ impl WorkspaceApp {
             }
             if !panel.busy {
                 if panel.confirming {
-                    footer = footer.child(div().flex_1()).child(primary(button(
+                    footer = footer.child(div().flex_1()).child(primary_action(
                         "commit",
                         if undo {
                             "确认撤回   Ctrl-Enter"
@@ -308,7 +303,7 @@ impl WorkspaceApp {
                             "确认提交   Ctrl-Enter"
                         },
                         PlanCommit,
-                    )));
+                    ));
                 } else {
                     if draft && !panel.stale {
                         if !small {
@@ -328,11 +323,11 @@ impl WorkspaceApp {
                     footer = footer.child(div().flex_1());
                     if panel.can_submit() {
                         footer = if draft {
-                            footer.child(primary(button(
+                            footer.child(primary_action(
                                 "to-confirm",
                                 "核对提交  Enter",
                                 PlanConfirm,
-                            )))
+                            ))
                         } else {
                             footer.child(
                                 button("to-undo", "核对撤回  U", PlanUndo)

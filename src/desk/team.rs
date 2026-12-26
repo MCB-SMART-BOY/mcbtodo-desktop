@@ -3,7 +3,7 @@
 //! the window's serial Desk writer can publish starts, results and reviews.
 use super::{Desk, Id, Row, WriteStatus};
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
+use chrono::{DateTime, LocalResult, Offset, TimeZone, Utc};
 use gpui_kit::AppContext as _;
 use mcbtodo_client::desk::{Performer, RunStatus, RunUpdate, ScopeMember, environment::new_id};
 use std::{
@@ -11,6 +11,54 @@ use std::{
     thread,
     time::Instant,
 };
+
+/// Local clock labels alone can reverse a timeline at a daylight saving
+/// boundary. Include offsets on both sides of a change or repeated hour.
+pub(super) fn local_span(
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+    zone: chrono_tz::Tz,
+    clock: &str,
+) -> (String, Option<String>) {
+    let start = start.with_timezone(&zone);
+    let end = end.map(|t| t.with_timezone(&zone));
+    let repeated = |time: &DateTime<chrono_tz::Tz>| {
+        matches!(
+            zone.from_local_datetime(&time.naive_local()),
+            LocalResult::Ambiguous(..)
+        )
+    };
+    let offsets = repeated(&start)
+        || end
+            .as_ref()
+            .is_some_and(|t| repeated(t) || start.offset().fix() != t.offset().fix());
+    let render = |t: DateTime<chrono_tz::Tz>, date| {
+        let mut label = t.format(clock).to_string();
+        if date {
+            label = format!("{} {label}", t.format("%m/%d"));
+        }
+        if offsets {
+            label.push_str(&t.format(" %:z").to_string());
+        }
+        label
+    };
+    (
+        render(start, true),
+        end.map(|t| render(t, t.date_naive() != start.date_naive())),
+    )
+}
+
+#[test]
+fn repeated_hours_show_their_distinct_offsets() {
+    let zone = chrono_tz::America::New_York;
+    let start = "2026-11-01T05:55:00Z".parse().unwrap();
+    let end = "2026-11-01T06:05:00Z".parse().unwrap();
+    assert_eq!(
+        local_span(start, Some(end), zone, "%R"),
+        ("11/01 01:55 -04:00".into(), Some("01:05 -05:00".into()))
+    );
+    assert_eq!(local_span(end, None, zone, "%T").0, "11/01 01:05:00 -05:00");
+}
 
 pub(super) const SCHEDULE: &str = "排期分析";
 pub(super) const DEPENDENCIES: &str = "依赖分析";
@@ -52,6 +100,7 @@ pub(super) fn label(person: &Performer) -> String {
 /// alone doesn't invalidate a directory at the same workspace revision.
 #[derive(Default)]
 pub(super) struct Members {
+    request: Option<Id>,
     at: Option<(super::Observation, mcbtodo_client::model::workspace::Cursor)>,
     rows: Vec<ScopeMember>,
     names: HashMap<Id, String>,
@@ -86,6 +135,7 @@ impl Members {
             }
         }
         *self = Self {
+            request: None,
             at: Some((super::Observation::capture(desk), desk.view.cursor.clone())),
             rows,
             names,
@@ -117,7 +167,7 @@ impl Members {
                 Some(rows) => match rows.iter().find(|m| m.id == *id) {
                     Some(m) => format!(
                         "{} · {} · {id}",
-                        if m.owner { "所有者" } else { "账号" },
+                        if m.owner { "管理资格" } else { "账号" },
                         m.name
                     ),
                     None => self.names.get(id).map_or_else(
@@ -152,7 +202,16 @@ pub(super) fn has_status(row: &Row, state: RunStatus) -> bool {
 
 impl super::Workbench {
     pub(super) fn sync_members(&mut self, cx: &mut super::Context<Self>) {
-        self.members = Members::default();
+        if self.read_denied || self.offline.is_some() {
+            return;
+        }
+        // A second login can see the same cursor. Do not accept a late
+        // directory read from before the old grant was withdrawn.
+        let request = Id::new_v4();
+        self.members = Members {
+            request: Some(request),
+            ..Default::default()
+        };
         let desk = self.shown.clone();
         let seen = super::Observation::capture(&desk);
         cx.spawn(async move |this, cx| {
@@ -171,7 +230,8 @@ impl super::Workbench {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if !app.read_denied
+                if app.members.request == Some(request)
+                    && !app.read_denied
                     && app.offline.is_none()
                     && seen == super::Observation::capture(&app.shown)
                 {
@@ -341,12 +401,65 @@ fn finish(desk: &mut Desk, changes: Vec<RunUpdate>) -> Result<()> {
     Ok(())
 }
 
-// An explicit, separate send gesture. No prompt, tool parameters or private
-// reply are copied from the conversation to the shared work item.
+/// Evidence from one window only. Pending receipts are intentionally not
+/// associated with a work or run unless we observe the exact execution.
+pub(super) struct Timing {
+    pub scope: Id,
+    pub item: Id,
+    pub run: Id,
+    pub stage: Stage,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub(super) enum Stage {
+    CheckingStart,
+    StartSaved,
+    Started,
+    CheckingFinish,
+    FinishSaved,
+    Review,
+}
+
+impl Timing {
+    pub fn label(&self) -> &'static str {
+        match self.stage {
+            Stage::CheckingStart => "共享开始未确认 · 请查回执和工作",
+            Stage::StartSaved => "共享开始已保存 · 刷新后核对执行",
+            Stage::FinishSaved => "共享结束已保存 · 刷新后核对执行",
+            Stage::Started => "共享开始已确认 · 待人工核对结束",
+            Stage::CheckingFinish => "共享开始已确认 · 结束待核对",
+            Stage::Review => "共享开始与结束已确认 · 当时进入待复核",
+        }
+    }
+}
+
+fn expected_start(before: &Row, after: &Row, run: Id, user: Id) -> bool {
+    let mut current = after.clone();
+    let Some(started) = current.item.execution.runs.pop() else {
+        return false;
+    };
+    if started.id != run
+        || started.started_by != user
+        || started.status != RunStatus::Running
+        || started.assigned_by != user
+        || started.planned != before.item.block
+        || started.assignment != before.item.execution.assignment
+        || Some(&started.executor) != before.item.execution.assignment.executor.as_ref()
+        || before.item.rev.checked_add(1) != Some(current.item.rev)
+    {
+        return false;
+    }
+    current.item.rev = before.item.rev;
+    current == *before
+}
+
+// The SDK holds the final cross-process conversation lock within send().
+// Never duplicate that lock or infer a model failure from its refusal.
 pub(super) fn timed_turn(
     desk: &mut Desk,
     item: Id,
     agent: &str,
+    turn: &mut super::TurnState,
     send: impl FnOnce(&mut Desk) -> Result<()>,
 ) -> Result<()> {
     let row = desk
@@ -363,23 +476,94 @@ pub(super) fn timed_turn(
             && can_time(row, agent),
         "请重新核对工作、执行者和就绪状态。"
     );
-    let job = Job::new(row)?;
+    let row = row.clone();
+    let job = Job::new(&row)?;
     let chat = desk.conversation_id();
-    begin(desk, std::slice::from_ref(&job))?;
-    let reply =
-        if desk.focus == Some(item) && desk.conversation_id() == chat && desk.agent_name() == agent
-        {
-            send(desk)
-        } else {
-            Err(anyhow::anyhow!("对话或工作已变化，本轮未发送"))
-        };
-    let summary = if reply.is_ok() {
-        Ok("已收到 Agent 回复。请在原会话核对产出。".to_owned())
-    } else {
-        Err(anyhow::anyhow!("本轮未确认完成，请在原会话核对。"))
-    };
-    finish(desk, vec![job.finish(summary)])?;
-    reply
+    let prior = super::DraftContext::new(desk);
+    let date = desk.view.date;
+    let zone = desk.zone;
+    let seq = desk.view.cursor.seq;
+    turn.check_cancel()?;
+    turn.timing = Some(Timing {
+        scope: desk.scope,
+        item,
+        run: job.run,
+        stage: Stage::CheckingStart,
+    });
+    ensure!(
+        desk.write_status() == WriteStatus::Ready && desk.can_write_work(),
+        "当前无法记录执行，本窗口未发起提问。"
+    );
+    if let Err(error) = begin(desk, std::slice::from_ref(&job)) {
+        if desk.write_status() == WriteStatus::SavedAwaitingRefresh {
+            turn.timing.as_mut().expect("start attempted").stage = Stage::StartSaved;
+            anyhow::bail!("共享开始已保存，尚未读回执行。请刷新核对，本窗口未发起提问。")
+        }
+        return Err(error).context("没有确认共享开始，本窗口未调用提问。请先核对工作和回执");
+    }
+    turn.timing.as_mut().expect("started").stage = Stage::Started;
+    // Start advances the target revision once. Rebuild the normal input
+    // from the new observation only when every other material fact matches.
+    let mut current = super::DraftContext::new(desk);
+    current.seen = prior.seen.clone();
+    ensure!(
+        prior.seen.same_scope(desk)
+            && current == prior
+            && desk.view.date == date
+            && desk.zone == zone
+            && seq.checked_add(1) == Some(desk.view.cursor.seq)
+            && desk.conversation_id() == chat
+            && desk
+                .view
+                .rows
+                .iter()
+                .find(|r| r.item.id == item)
+                .is_some_and(|now| expected_start(&row, now, job.run, desk.user_id()))
+            && !desk.refresh_agent_access()
+            && desk.agent_access().blocked(true).is_none(),
+        "工作、排期、对话或权限已变化。已开始计时，未发送，请核对这次执行。"
+    );
+    desk.validate_active_service()?;
+    let reply = turn.dispatch(desk, send);
+    // A generic error can happen either before or after dispatch. Never
+    // turn it into a false shared failure or automatically retry delivery.
+    if !turn.received {
+        return reply;
+    }
+    let timing = turn.timing.as_mut().expect("started");
+    let finished = finish_timed(desk, &job, timing);
+    combine_turn(reply, finished)
+}
+
+fn finish_timed(desk: &mut Desk, job: &Job, timing: &mut Timing) -> Result<()> {
+    timing.stage = Stage::CheckingFinish;
+    let summary =
+        "已收到 Agent 返回。这里只记录收件，原回复未随执行共享，请向发起人核对成果。".to_owned();
+    let ready = desk.write_status() == WriteStatus::Ready;
+    if let Err(error) = finish(desk, vec![job.finish(Ok(summary))]) {
+        if ready && desk.write_status() == WriteStatus::SavedAwaitingRefresh {
+            timing.stage = Stage::FinishSaved;
+            anyhow::bail!("已收到返回，共享结束已保存。请刷新核对，不要重复发送。")
+        }
+        return Err(error)
+            .context("已收到返回，结束记录未确认。请核对执行与共享计划，不要重复发送");
+    }
+    ensure!(desk.view.rows.iter().find(|r| r.item.id == job.item && r.item.home == desk.scope)
+        .and_then(|r| r.item.execution.runs.iter().find(|r|r.id == job.run))
+        .is_some_and(|r| r.started_by == desk.user_id() && r.status == RunStatus::PendingReview),
+        "已收到返回，请核对原执行的最新复核状态。");
+    timing.stage = Stage::Review;
+    Ok(())
+}
+
+fn combine_turn(reply: Result<()>, finished: Result<()>) -> Result<()> {
+    match (reply, finished) {
+        (Ok(()), result) | (result, Ok(())) => result,
+        (Err(error), Err(end)) => {
+            let details = format!("{error:#}　{end:#}");
+            Err(error.context(details))
+        }
+    }
 }
 
 pub(super) fn execute(desk: &mut Desk, ids: &[Id]) -> Result<()> {
@@ -556,6 +740,62 @@ mod tests {
         };
         row.item.execution.assignment.executor = Some(Performer::Agent(name.to_string()));
         row
+    }
+
+    #[test]
+    fn the_timed_start_accepts_only_the_expected_change_to_the_same_work() {
+        let user = Id::new_v4();
+        let run = Id::new_v4();
+        let mut old = task(1, 10, "writer", 60, 120);
+        old.item.execution.assigned_by = Some(user);
+        let mut new = old.clone();
+        new.item.rev += 1;
+        new.item.execution.runs.push(mcbtodo_client::desk::Run {
+            id: run,
+            executor: Performer::Agent("writer".into()),
+            planned: old.item.block,
+            assignment: old.item.execution.assignment.clone(),
+            assigned_by: user,
+            started: Utc::now(),
+            started_by: user,
+            ended: None,
+            ended_by: None,
+            status: RunStatus::Running,
+            result: String::new(),
+            feedback: String::new(),
+            reviewed_by: None,
+            reviewed_with: None,
+            review_assigned_by: None,
+        });
+        assert!(expected_start(&old, &new, run, user));
+        assert!(!expected_start(&old, &new, Id::new_v4(), user));
+        assert!(!expected_start(&old, &new, run, Id::new_v4()));
+        for edit in 0..6 {
+            let mut changed = new.clone();
+            match edit {
+                0 => changed.item.rev += 1,
+                1 => changed.item.title = "对方刚修改的标题".into(),
+                2 => changed.item.block = None,
+                3 => changed.item.execution.assignment.reviewer = Some(Performer::Me),
+                4 => changed.ready = false,
+                _ => changed.item.execution.runs[0].status = RunStatus::Stopped,
+            }
+            assert!(!expected_start(&old, &changed, run, user));
+        }
+    }
+
+    #[test]
+    fn a_finish_error_never_hides_an_uncertain_plan_receipt() {
+        let plan = mcbtodo_client::desk::UnconfirmedPlan { id: None };
+        let error =
+            combine_turn(Err(plan.into()), Err(anyhow::anyhow!("结束回执未确认"))).unwrap_err();
+        assert!(error.is::<mcbtodo_client::desk::UnconfirmedPlan>());
+        assert!(
+            error.to_string().contains("计划变更结果") && error.to_string().contains("结束回执")
+        );
+        assert!(combine_turn(Ok(()), Ok(())).is_ok());
+        assert!(combine_turn(Err(plan.into()), Ok(())).is_err());
+        assert!(combine_turn(Ok(()), Err(anyhow::anyhow!("结束回执未确认"))).is_err());
     }
 
     #[test]

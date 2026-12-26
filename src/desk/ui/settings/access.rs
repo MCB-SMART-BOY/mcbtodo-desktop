@@ -22,6 +22,7 @@ fn name(right: ScopeRight) -> &'static str {
         ScopeRight::Write => "直接编辑工作",
         ScopeRight::Delegate => "委托已有权限",
         ScopeRight::Tool => "批准原生命令工具",
+        ScopeRight::Manage => "管理工作区",
     }
 }
 
@@ -127,10 +128,12 @@ impl Workbench {
             "无访问权限"
         } else if !online {
             "离线 · 待核实"
+        } else if desk.is_owner() && desk.session_id().is_none() {
+            "本机管理凭据"
         } else if desk.is_owner() {
-            "工作区所有者"
+            "管理会话"
         } else {
-            "具名会话 · 范围授权"
+            "普通会话 · 范围授权"
         };
         let mut content = column()
             .gap_2()
@@ -161,7 +164,7 @@ impl Workbench {
             return vec![content.child(caption("无法发送消息、附上工作、起草计划或批准工具。"))];
         }
         content = content.child(section("本机 Agent 限制")).child(
-            caption("应用于你在此范围的所有会话。切换程序或模型不会增加权限。")
+            caption("保存在本机，适用于你在本范围内的所有会话。更换程序或模型不会增加权限。")
                 .line_height(px(21.)),
         );
         if let Some(error) = &page.error {
@@ -197,7 +200,9 @@ impl Workbench {
                     .on_change(cx.listener(move |app, next: &bool, w, cx| {
                         app.update_capability(cap, *next, w, cx)
                     }));
-                line = line.child(switch);
+                line = line
+                    .child(caption(if value { "已开启" } else { "已关闭" }).flex_none())
+                    .child(switch);
             }
             content = content.child(line);
         }

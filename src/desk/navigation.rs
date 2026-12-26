@@ -34,6 +34,7 @@ impl Scale {
 pub(super) enum Filter {
     #[default]
     All,
+    Active,
     Review,
     Unscheduled,
     Ready,
@@ -62,6 +63,15 @@ pub(super) enum CalendarDetails {
     Project(Id),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum ItemSort {
+    #[default]
+    Group,
+    Deadline,
+    Start,
+    Title,
+}
+
 #[derive(Default)]
 pub(super) struct Navigation {
     pub mode: Mode,
@@ -69,15 +79,25 @@ pub(super) struct Navigation {
     pub canvas: ui::canvas::Lens,
     pub calendar_details: CalendarDetails,
     pub filter: Filter,
+    pub item_sort: ItemSort,
     pub query: String,
     pub finding: bool,
+    pub search_origin: Option<(Filter, String, Option<Id>)>,
     pub hide_details: bool,
+    pub detail_expanded: bool,
+    pub plan_items: bool,
+    pub review_board: bool,
+    #[cfg(feature = "inbox")]
+    pub inbox_focus: Option<Id>,
+    #[cfg(feature = "inbox")]
+    pub inbox_list: UniformListScrollHandle,
     pub detail_width: Option<f32>,
     pub compact_details: bool,
     pub retain_selection: bool,
     pub list: UniformListScrollHandle,
     pub month_scroll: ScrollHandle,
     pub graph_viewport: ScrollHandle,
+    pub graph_list: UniformListScrollHandle,
     pub week_unit: f32,
     pub week_expanded: bool,
     #[cfg(feature = "team")]
@@ -107,6 +127,27 @@ pub(super) fn on_day(row: &Row, desk: &Desk) -> bool {
 }
 
 impl Navigation {
+    pub(super) fn in_inbox(&self) -> bool {
+        #[cfg(feature = "inbox")]
+        {
+            self.mode == Mode::Items && self.filter == Filter::Inbox
+        }
+        #[cfg(not(feature = "inbox"))]
+        {
+            false
+        }
+    }
+
+    // The inbox is a separate page built on the item list. Its UUID filter
+    // must never be applied to work rows alongside a plan. History captures
+    // it before switching and can restore the exact note on Back.
+    #[cfg(feature = "inbox")]
+    pub(super) fn review_schedule(&mut self, desk: &mut Desk) {
+        if self.in_inbox() {
+            self.switch_view(self.calendar.tab().0, desk);
+        }
+    }
+
     pub fn matches_query(&self, item: &mcbtodo_client::model::workspace::WorkItem) -> bool {
         self.query.is_empty()
             || item.title.to_lowercase().contains(&self.query)
@@ -142,6 +183,7 @@ impl Navigation {
                 self.matches_query(&r.item)
                     && match self.filter {
                         Filter::All => true,
+                        Filter::Active => r.item.status.is_active() && !r.item.inbox,
                         #[cfg(feature = "team")]
                         Filter::Agents => matches!(
                             &r.item.execution.assignment.executor,
@@ -166,16 +208,32 @@ impl Navigation {
             })
             .collect();
         if self.mode == Mode::Items {
-            ids.sort_by_key(|&i| {
-                (
-                    !rows[i].item.status.is_active(),
-                    rows[i].item.home != desk.scope,
-                    rows[i].item.home,
-                    self.item_group(&rows[i]),
-                    rows[i].item.block.map(|b| b.start),
-                    i,
-                )
-            });
+            // Navigation, shift ranges and % use the same visual order.
+            // A new sort must never change the user's existing batch order.
+            match self.item_sort {
+                ItemSort::Group => ids.sort_by_key(|&i| {
+                    (
+                        !rows[i].item.status.is_active(),
+                        rows[i].item.home != desk.scope,
+                        rows[i].item.home,
+                        self.item_group(&rows[i]),
+                        rows[i].item.block.map(|b| b.start),
+                        i,
+                    )
+                }),
+                ItemSort::Deadline => ids.sort_by_key(|&i| {
+                    let r = &rows[i].item;
+                    (r.due.is_none(), r.due, r.id)
+                }),
+                ItemSort::Start => ids.sort_by_key(|&i| {
+                    let r = &rows[i].item;
+                    (r.block.is_none(), r.block.map(|b| b.start), r.id)
+                }),
+                ItemSort::Title => ids.sort_by_key(|&i| {
+                    let r = &rows[i].item;
+                    (r.title.as_str(), r.id)
+                }),
+            }
             return ids;
         }
         ids.sort_by_key(|&i| {
@@ -203,22 +261,22 @@ impl Navigation {
         });
         ids
     }
-    pub fn scroll_to(&self, desk: &Desk, indices: &[usize], n: usize) {
-        let headers = if self.mode == Mode::Items && !self.multi {
-            1 + indices
-                .iter()
-                .take(n + 1)
-                .map(|&i| self.item_section(&desk.view.rows[i]))
-                .collect::<Vec<_>>()
-                .windows(2)
-                .filter(|w| w[0] != w[1])
-                .count()
-        } else {
-            0
-        };
-        self.list
-            .scroll_to_item(n + headers, ScrollStrategy::Nearest);
+    pub fn scroll_to(&self, n: usize) {
+        self.list.scroll_to_item(n, ScrollStrategy::Nearest);
     }
+    pub fn reveal_cursor(&self, desk: &Desk) {
+        if self.mode != Mode::Items || self.in_inbox() {
+            return;
+        }
+        let visible = self.indices(desk);
+        if let Some(i) = visible
+            .iter()
+            .position(|&i| Some(desk.view.rows[i].item.id) == desk.focus)
+        {
+            self.scroll_to(i);
+        }
+    }
+
     pub fn reset_focus(&mut self, desk: &mut Desk) {
         self.reset_calendar();
         let indices = self.indices(desk);
@@ -232,6 +290,41 @@ impl Navigation {
         self.list.scroll_to_item(0, ScrollStrategy::Top);
         self.clear_marks();
     }
+    // Filtering changes only the visible projection. Keep the ordered batch
+    // (including temporarily hidden rows) and restore the cursor by identity.
+    pub fn refilter(&mut self, desk: &mut Desk, origin: Option<Id>) {
+        self.repeat = 0;
+        let visible = self.indices(desk);
+        let position = |id| {
+            visible
+                .iter()
+                .position(|&i| desk.view.rows[i].item.id == id)
+        };
+        let current = origin
+            .and_then(position)
+            .or_else(|| desk.focus.and_then(position));
+        let n = current.unwrap_or(0);
+        desk.focus = visible.get(n).map(|&i| desk.view.rows[i].item.id);
+        if desk.focus.is_some() {
+            self.scroll_to(n);
+        }
+    }
+
+    pub fn cancel_search(&mut self, desk: &mut Desk) {
+        let mut anchor = None;
+        if self.finding
+            && let Some((filter, query, focus)) = self.search_origin.take()
+        {
+            self.filter = filter;
+            self.query = query;
+            anchor = focus;
+        } else {
+            self.query.clear();
+        }
+        self.finding = false;
+        self.refilter(desk, anchor);
+    }
+
     pub fn clear_marks(&mut self) {
         self.marked.clear();
         self.shift = None;
@@ -267,6 +360,11 @@ impl Navigation {
     /// list is local to that list. Never let it silently retarget an edit
     /// after following a dependency, or discard a deliberate multi-selection.
     pub(super) fn switch_view(&mut self, mode: Mode, desk: &mut Desk) -> Option<String> {
+        #[cfg(feature = "inbox")]
+        if self.filter == Filter::Inbox {
+            self.filter = Filter::All;
+            self.query.clear();
+        }
         #[cfg(feature = "team")]
         if mode != Mode::Week {
             self.week_executor = None;
@@ -308,7 +406,7 @@ impl Navigation {
             .iter()
             .position(|&i| Some(rows[i].item.id) == desk.focus)
         {
-            self.scroll_to(desk, &visible, n);
+            self.scroll_to(n);
         } else if desk.focus.is_none() && !self.multi {
             self.reset_focus(desk);
         }
@@ -332,8 +430,16 @@ impl Workbench {
             self.navigate(Page::Board, w, cx);
             return;
         }
+        let review = self.page == Page::Review;
+        let compact = review && self.panes(w.viewport_size().width.to_f64() as f32).center <= 0.;
+        if compact && self.shown.confirm {
+            self.notice = Some("请先按 Esc 退出提交确认，再切换视图。".into());
+            cx.notify();
+            return;
+        }
         self.remember();
-        let page = if self.page == Page::Review {
+        let return_to_review = review || (self.page == Page::Board && self.nav.review_board);
+        let page = if review && !compact {
             Page::Review
         } else {
             Page::Board
@@ -343,6 +449,11 @@ impl Workbench {
             return;
         }
         let was_loading = self.needs_inventory();
+        self.nav.review_board = return_to_review;
+        if compact {
+            self.nav.hide_details = true;
+            self.nav.compact_details = false;
+        }
         self.notice = self.nav.switch_view(mode, Arc::make_mut(&mut self.shown));
         if !was_loading && self.needs_inventory() {
             self.refresh_room(w, cx);
@@ -358,6 +469,7 @@ impl Workbench {
             return;
         }
         self.remember();
+        self.nav.search_origin = Some((self.nav.filter, self.nav.query.clone(), self.shown.focus));
         self.nav.filter = Filter::All;
         self.set_mode(Mode::Items, w, cx);
         self.nav.finding = true;
@@ -432,7 +544,7 @@ impl Workbench {
         self.select(id, cx);
         self.nav.calendar_details = CalendarDetails::Work;
         self.nav.hide_details = false;
-        self.nav.compact_details = w.viewport_size().width < gpui_kit::px(layout::SPLIT);
+        self.nav.compact_details = self.needs_detail_sheet(w);
         if date != self.shown.view.date {
             self.nav.retain_selection = true;
             self.set_date(date, w, cx);
@@ -479,7 +591,11 @@ impl Workbench {
         );
     }
     pub(super) fn toggle_selection(&mut self, cx: &mut Context<Self>) {
-        if self.sending || self.form.is_some() || !self.shown.can_write_work() {
+        if self.sending
+            || self.form.is_some()
+            || !self.shown.can_write_work()
+            || self.nav.in_inbox()
+        {
             return;
         }
         let enable = !self.nav.multi;
@@ -488,6 +604,9 @@ impl Workbench {
         if enable && let Some(id) = self.shown.focus {
             self.mark(id, cx);
         }
+        // Toggling batch mode removes or inserts section headings. Reproject
+        // the cursor into the new virtual row sequence before the next input.
+        self.nav.reveal_cursor(&self.shown);
         cx.notify();
     }
     pub(super) fn extend_selection(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -510,7 +629,7 @@ impl Workbench {
             }
         }
         self.select(self.shown.view.rows[indices[i]].item.id, cx);
-        self.nav.scroll_to(&self.shown, &indices, i);
+        self.nav.scroll_to(i);
     }
 
     pub(super) fn mark(&mut self, id: Id, cx: &mut Context<Self>) {
@@ -545,7 +664,7 @@ impl Workbench {
                 i.saturating_add_signed(offset).min(indices.len() - 1)
             });
         self.select(self.shown.view.rows[indices[i]].item.id, cx);
-        self.nav.scroll_to(&self.shown, &indices, i);
+        self.nav.scroll_to(i);
     }
     pub(super) fn details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -560,12 +679,15 @@ impl Workbench {
                 self.field.update(cx, |s, cx| s.focus(w, cx));
             }
         } else if self.page == Page::Scopes {
+            if self.panels.journal_work.is_none() && self.toggle_resource_details(cx) {
+                return;
+            }
             self.panels.journal_work = if self.panels.journal_work.is_none() {
                 self.shown.focus
             } else {
                 None
             };
-        } else if w.viewport_size().width < gpui_kit::px(layout::SPLIT) {
+        } else if self.needs_detail_sheet(w) {
             self.nav.compact_details = !self.nav.compact_details;
         } else {
             self.nav.hide_details = !self.nav.hide_details;

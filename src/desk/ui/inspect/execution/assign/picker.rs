@@ -111,7 +111,7 @@ impl Workbench {
                 .min_w_0()
                 .id(format!("picked-{}", role.title()))
                 .text_size(px(13.))
-                .text_color(rgb(colors().blue))
+                .text_color(rgb(colors().accent))
                 .truncate()
                 .child(self.members.label(&self.shown, &member))
                 .tooltip(move |w, cx| {
@@ -197,7 +197,7 @@ impl Workbench {
                 } else if id == desk.user_id() {
                     "本人"
                 } else if member.owner {
-                    "所有者"
+                    "管理资格"
                 } else {
                     "选择"
                 };
@@ -223,7 +223,7 @@ impl Workbench {
                             ),
                     )
                     .child(caption(badge).flex_none().text_color(rgb(if enabled {
-                        colors().blue
+                        colors().accent
                     } else {
                         colors().muted
                     })))

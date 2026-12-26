@@ -16,7 +16,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
         // The room can paint its controls before the requested page arrives.
         thread::sleep(Duration::from_millis(150));
         win.title(if key == "ctrl+s" {
-            "选择范围"
+            "目录与集合"
         } else {
             "手账"
         })
@@ -119,6 +119,20 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
         read(id)? == revised && second_id != id && second_page["home"] == child,
         "another entry replaced the edited note"
     );
+    // Open the latest entry as a document. Reading, viewing references and
+    // discarding an unsaved edit must leave both same-title records untouched.
+    select("o")?;
+    for key in ["F4", "F4", "g", "g", "e"] {
+        win.key(key)?;
+    }
+    win.paste("# 未保存的修改")?;
+    win.key("Escape")?;
+    win.key("Escape")?;
+    win.key("x")?;
+    ensure!(
+        snapshot()? == after_second && read(second_id)? == second && read(id)? == revised,
+        "document navigation or draft dismissal published a revision"
+    );
     select("bracketright")?;
     select("bracketleft")?;
     select("Up")?;
@@ -129,7 +143,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     // entry must preserve the first entry and its source link.
     let reopened = Window::open(ws, binary, &["--timezone", "UTC"])?;
     reopened.key("ctrl+s")?;
-    reopened.title("选择范围")?;
+    reopened.title("目录与集合")?;
     reopened.key("b")?;
     reopened.title("手账")?;
     reopened.key("Down")?;

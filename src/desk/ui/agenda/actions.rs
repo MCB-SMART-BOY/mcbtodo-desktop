@@ -187,7 +187,7 @@ impl Workbench {
             .tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
             })
-            .hover(|s| s.text_color(rgb(colors().blue)).bg(rgb(colors().hover)))
+            .hover(|s| s.text_color(rgb(colors().accent)).bg(rgb(colors().hover)))
             .on_click(
                 cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
                     if event.modifiers().control || event.modifiers().shift {

@@ -72,7 +72,7 @@ pub(super) fn reservation(item: &WorkItem, target: Id) -> Option<TimeBlock> {
 #[derive(Clone, Copy)]
 pub(super) struct CalendarItems<'a> {
     visible: &'a [Row],
-    workspace: Option<&'a [WorkItem]>,
+    pub(super) workspace: Option<&'a [WorkItem]>,
     pub waiting: bool,
 }
 
@@ -127,9 +127,10 @@ fn submit_label(kind: FormKind) -> &'static str {
     match kind {
         #[cfg(feature = "inbox")]
         FormKind::ScheduleInbox(_) => "保存并转换",
-        FormKind::Add => "创建",
+        FormKind::Add => "创建工作",
+        FormKind::AddAt(_) => "创建后排期",
         FormKind::SetTitle(_) | FormKind::SetDue(_) | FormKind::SetSchedule(_) => "保存草案",
-        FormKind::Slots => "预览",
+        FormKind::Slots => "创建共享草案",
         FormKind::Rename | FormKind::Due | FormKind::Schedule => "保存",
     }
 }
@@ -310,7 +311,7 @@ impl Workbench {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(colors().hover)))
                         .child(div().flex_1().text_size(px(13.)).child(label))
-                        .child(caption("选用").text_color(rgb(colors().blue)))
+                        .child(caption("选用").text_color(rgb(colors().accent)))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.choose_time(Choice::Slot(slot), w, cx)
                         })),
@@ -371,7 +372,7 @@ impl Workbench {
         let today = Utc::now().with_timezone(&zone).date_naive();
         let arrow = |offset: i64, kind, cx: &mut Context<Self>| {
             control(format!("move-date-{offset}"))
-                .child(icon(kind, colors().sky))
+                .child(icon(kind, colors().info))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     if let Some(d) = day.checked_add_signed(TimeDelta::days(offset)) {
                         app.choose_time(Choice::Date(d), w, cx);
@@ -391,7 +392,7 @@ impl Workbench {
                     cx.listener(move |app, _, w, cx| app.choose_time(Choice::Date(d), w, cx)),
                 );
             if d == day {
-                pick = pick.bg(rgb(colors().select)).text_color(rgb(colors().sky));
+                pick = pick.bg(rgb(colors().select)).text_color(rgb(colors().info));
             }
             shortcuts = shortcuts.child(pick);
         }
@@ -431,7 +432,7 @@ impl Workbench {
                 .child(label)
                 .on_click(cx.listener(move |app, _, w, cx| app.choose_time(choice, w, cx)));
             if selected {
-                b = b.bg(rgb(colors().select)).text_color(rgb(colors().sky));
+                b = b.bg(rgb(colors().select)).text_color(rgb(colors().info));
             }
             b
         };
@@ -489,33 +490,105 @@ impl Workbench {
             .child(length)
     }
 
+    pub(super) fn create_dialog(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let heading = row()
+            .flex_none()
+            .child(title("新建工作").text_size(px(15.)).flex_1())
+            .child(
+                control("close-create")
+                    .aria_label("取消新建工作")
+                    .child(icon(Icon::Close, colors().muted))
+                    .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
+            );
+        let mut panel = crate::components::dialog_surface("create-work")
+            .child(heading)
+            .child(
+                column()
+                    .gap(px(6.))
+                    .flex_none()
+                    .child(caption("工作标题"))
+                    .child(self.edit_input(&self.field, "工作标题".into(), 0)),
+            )
+            .child(
+                column()
+                    .gap(px(6.))
+                    .flex_none()
+                    .child(caption("当前范围"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child(agenda::scope_name(&self.shown, self.shown.scope)),
+                    ),
+            );
+        if self.shown.scope != self.shown.view.cursor.root
+            && self.shown.is_owner()
+            && self.shown.session_id().is_none()
+        {
+            panel = panel.child(caption("创建后可在详情中收录到根范围，共用同一条日程。"));
+        }
+        if let FormKind::AddAt(at) = form.kind {
+            panel = panel
+                .child(caption(format!(
+                    "拟安排 {} · {}",
+                    at.start
+                        .with_timezone(&self.shown.zone)
+                        .format("%F %H:%M %:z"),
+                    self.shown.zone
+                )))
+                .child(caption(
+                    "先创建工作，再确认时段。取消第二步会保留未排期的工作。",
+                ));
+        }
+        if let Some(error) = &self.error {
+            panel = panel.child(
+                caption(error.clone())
+                    .text_color(rgb(colors().red))
+                    .flex_none(),
+            );
+        }
+        crate::components::dialog_overlay(
+            panel.child(
+                row()
+                    .flex_none()
+                    .mt_2()
+                    .justify_end()
+                    .child(
+                        control("cancel-create")
+                            .child("取消")
+                            .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
+                    )
+                    .child(
+                        primary_button("save-create", submit_label(form.kind))
+                            .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
+                    ),
+            ),
+        )
+    }
+
+    fn edit_input(&self, state: &Entity<InputState>, label: String, i: isize) -> impl IntoElement {
+        Input::new(state)
+            .aria_label(label)
+            .tab_index(i)
+            .disabled(!self.can_write())
+            .w_full()
+            .h(px(38.))
+            .bg(rgb(colors().field))
+    }
+
     pub(super) fn edit_form(&self, form: &Form, width: f32, cx: &mut Context<Self>) -> Div {
-        let add = form.kind == FormKind::Add;
         let quick = form.kind.schedule() || form.kind.due();
         let entry = |state: &Entity<InputState>, label: String, i| {
-            div().flex_1().min_w_0().child(
-                Input::new(state)
-                    .aria_label(label)
-                    .tab_index(i)
-                    .disabled(!self.can_write())
-                    .w_full()
-                    .h(px(38.))
-                    .bg(rgb(colors().bg)),
-            )
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(self.edit_input(state, label, i))
         };
         let mut panel = column().flex_none().gap_3();
         let wide = width >= 520.;
-        if !quick && !add && form.kind != FormKind::Rename {
+        if !quick && form.kind != FormKind::Rename {
             panel = panel.p_3().bg(rgb(colors().card)).rounded_lg();
         }
-        let mut heading = row().child(
-            title(if add {
-                "工作名称".into()
-            } else {
-                form.caption.clone()
-            })
-            .text_size(px(15.)),
-        );
+        let mut heading = row().child(title(form.caption.clone()).text_size(px(15.)));
         if form.kind.schedule() {
             heading = heading.child(caption(self.shown.zone.to_string()).truncate());
         }
@@ -524,7 +597,10 @@ impl Workbench {
             panel = panel.child(self.date_choices(form, cx));
         }
         if form.kind == FormKind::Slots {
-            panel = panel.child(caption("给第一项安排时间，其余工作按选择顺序等长排列。"));
+            panel = panel.child(
+                caption("按选择顺序等长排列。草案会写入共享工作区，采纳后才改变日程。")
+                    .whitespace_normal(),
+            );
         }
         let inputs = if form.kind.schedule() && !wide {
             column()
@@ -552,13 +628,13 @@ impl Workbench {
         let alternatives = self.time_options(form, cx);
         let buttons = row()
             .child(
-                button("cancel-edit", "取消")
+                button("cancel-edit", "取消  Esc")
                     .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
             )
-            .child(primary(
-                button("save-edit", submit_label(form.kind))
+            .child(
+                primary_button("save-edit", submit_label(form.kind))
                     .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
-            ));
+            );
         if wide && !quick {
             return panel.child(inputs.child(buttons));
         }
@@ -647,9 +723,37 @@ mod tests {
     }
 
     #[test]
-    fn single_schedule_never_promises_a_preview() {
+    fn week_creation_sends_only_the_title_until_a_new_object_is_acknowledged() {
+        let desk = crate::desk::tests::desk();
+        let at = place_block(
+            desk.view.date.and_hms_opt(10, 30, 0).unwrap(),
+            None,
+            desk.zone,
+        )
+        .unwrap();
+        let form = Form {
+            caption: String::new(),
+            day: desk.view.date,
+            kind: FormKind::AddAt(at),
+            context: DraftContext::new(&desk),
+            slots: Vec::new(),
+            page: Page::Board,
+        };
+        assert!(form.kind.adding());
+        assert!(!form.kind.schedule());
+        assert_eq!(submit_label(form.kind), "创建后排期");
+        let Source::Form(action) = form.submission(" 同名 ", "12:00", desk.zone).unwrap() else {
+            panic!("a week slot may only ask to create the item");
+        };
+        assert_eq!(action, DeskAction::Add("同名".into()));
+        assert!(form.submission("", "", desk.zone).is_err());
+        assert_eq!(form.created_slot(&desk, &desk), None);
+    }
+
+    #[test]
+    fn schedule_labels_distinguish_direct_changes_from_shared_drafts() {
         assert_eq!(submit_label(FormKind::Schedule), "保存");
-        assert_eq!(submit_label(FormKind::Slots), "预览");
+        assert_eq!(submit_label(FormKind::Slots), "创建共享草案");
         assert_eq!(submit_label(FormKind::SetSchedule(0)), "保存草案");
     }
 

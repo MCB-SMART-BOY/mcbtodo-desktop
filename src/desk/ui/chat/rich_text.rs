@@ -82,9 +82,9 @@ fn style(palette: &Colors) -> TextViewStyle {
         .with_dark(std::ptr::eq(palette, &DARK))
         .with_foreground(rgb(palette.text).into())
         .with_muted_foreground(rgb(palette.muted).into())
-        .with_link(rgb(palette.blue).into())
+        .with_link(rgb(palette.accent).into())
         .with_border(rgb(palette.border).into())
-        .with_selection(rgb(palette.blue).opacity(0.25).into())
+        .with_selection(rgb(palette.accent).opacity(0.25).into())
         .with_paragraph_gap(rems(0.5))
         .with_heading(|level| {
             StyleRefinement::default()
@@ -123,8 +123,8 @@ pub(super) fn render(id: impl Into<ElementId>, text: &str) -> TextView {
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .text_size(px(15.))
-        .line_height(px(24.))
+        .text_size(px(14.))
+        .line_height(px(26.6))
 }
 
 #[cfg(test)]

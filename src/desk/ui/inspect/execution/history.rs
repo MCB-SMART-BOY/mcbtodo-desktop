@@ -14,12 +14,11 @@ fn duration(elapsed: TimeDelta) -> String {
     if sec < 60 {
         return format!("{sec} 秒");
     }
-    minutes(elapsed.num_minutes())
+    crate::desk::ui::chrome::minutes(elapsed.num_minutes())
 }
 
 // Always use the immutable recorded plan, not the current calendar block.
 fn interval(start: DateTime<Utc>, end: Option<DateTime<Utc>>, zone: Tz, actual: bool) -> String {
-    let at = start.with_timezone(&zone);
     let clock = if !actual {
         "%R"
     } else if end.is_some_and(|t| t - start < TimeDelta::seconds(1)) {
@@ -27,16 +26,11 @@ fn interval(start: DateTime<Utc>, end: Option<DateTime<Utc>>, zone: Tz, actual: 
     } else {
         "%T"
     };
-    let Some(end) = end else {
-        return format!("{} {} 起", at.format("%m/%d"), at.format(clock));
-    };
-    let until = end.with_timezone(&zone);
-    let tail = if until.date_naive() == at.date_naive() {
-        until.format(clock).to_string()
-    } else {
-        format!("{} {}", until.format("%m/%d"), until.format(clock))
-    };
-    format!("{} {}–{}", at.format("%m/%d"), at.format(clock), tail)
+    let (at, until) = team::local_span(start, end, zone, clock);
+    match until {
+        None => format!("{at} 起"),
+        Some(until) => format!("{at}–{until}"),
+    }
 }
 
 fn line(label: &'static str, value: impl Into<String>) -> Div {
@@ -45,7 +39,7 @@ fn line(label: &'static str, value: impl Into<String>) -> Div {
         .items_start()
         .min_h(px(22.))
         .gap_1()
-        .child(caption(label).flex_none().w(px(48.)))
+        .child(caption(label).flex_none().w(px(60.)))
         .child(
             div()
                 .flex_1()
@@ -57,13 +51,11 @@ fn line(label: &'static str, value: impl Into<String>) -> Div {
 }
 
 fn phase(status: RunStatus) -> Div {
-    let tone = match status {
-        RunStatus::Running | RunStatus::PendingReview => colors().blue,
-        RunStatus::Approved => colors().mint,
-        RunStatus::Stopped | RunStatus::Returned => colors().amber,
-        RunStatus::Failed => colors().red,
-    };
-    chip(team::status(status), rgb(tone))
+    let tone = crate::desk::ui::run_ink(status);
+    row()
+        .gap_1()
+        .child(icon(crate::desk::ui::run_icon(status), tone))
+        .child(caption(team::status(status)).text_color(rgb(tone)))
 }
 
 fn recorder(user: Id, app: &Workbench) -> String {
@@ -75,7 +67,7 @@ fn recorder(user: Id, app: &Workbench) -> String {
     }
 }
 
-fn record(run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workbench>) -> Div {
+fn record(item: Id, run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workbench>) -> Div {
     let desk = &app.shown;
     let actor = team::actor(&run.executor, Some(run.assigned_by), desk.user_id());
     let executor = app.members.label(desk, &actor);
@@ -136,7 +128,7 @@ fn record(run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workbench>) -> 
             if matches!(run.status, RunStatus::Stopped | RunStatus::Failed) {
                 "原因"
             } else {
-                "结果"
+                "共享记录"
             },
             if run.result.chars().count() > 78 {
                 format!(
@@ -155,15 +147,21 @@ fn record(run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workbench>) -> 
             let id = run.id;
             card = card.child(
                 control(format!("read-{id}"))
-                    .text_color(rgb(colors().blue))
-                    .child("阅读全文")
+                    .text_color(rgb(colors().accent))
+                    .child("查看共享记录")
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        app.team_panel.reading = Some(id);
+                        if app.shown.focus != Some(item) || app.read_denied {
+                            return;
+                        }
+                        app.team_panel.reading = Some((item, id));
                         w.focus(&app.focus, cx);
                         cx.notify();
                     })),
             );
         }
+    }
+    if agent && run.status == RunStatus::PendingReview {
+        card = card.child(caption("共享记录可能仅为收件说明或节选，未关联可核实的原回复。材料不足时可暂缓或退回补充。").line_height(px(19.)).whitespace_normal());
     }
     if let Some(by) = run.reviewed_by {
         if let Some(reviewer) = run.reviewed_with.as_ref().and_then(|a| a.reviewer.as_ref())
@@ -218,7 +216,7 @@ impl Workbench {
         let item = r.item.id;
         let e = &r.item.execution;
         let a = &e.assignment;
-        let editable = self.team_writable();
+        let editable = self.team_writable() && !self.team_panel.editing();
         let draft = self
             .team_panel
             .editor
@@ -226,6 +224,7 @@ impl Workbench {
             .filter(|edit| edit.item == item && edit.seen.same_scope(&self.shown));
         let mut heading = row().flex_none().min_h(px(30.)).child(
             caption("执行与复核")
+                .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex_1()
                 .text_color(rgb(colors().text)),
@@ -233,14 +232,47 @@ impl Workbench {
         let mut body = column()
             .flex_none()
             .mb_3()
-            .px_3()
             .py_2()
-            .rounded_xl()
-            .border_1()
+            .border_t_1()
             .border_color(rgb(colors().rule))
-            .bg(rgb(colors().bg))
             .gap_1();
-        if editable && may_assign(r, &self.shown) && draft.is_none() {
+        if let Some(other) = self.team_panel.editor.as_ref().filter(|_| draft.is_none())
+            && other.seen.same_scope(&self.shown)
+            && self.shown.view.rows.iter().any(|r| r.item.id == other.item)
+        {
+            let (target, token) = (other.item, other.token);
+            body = body.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        caption("另一项工作有未保存的执行编辑")
+                            .text_color(rgb(colors().amber))
+                            .flex_1()
+                            .min_w(px(128.)),
+                    )
+                    .child(
+                        button("return-team-editor", "返回编辑").on_click(cx.listener(
+                            move |app, _, w, cx| {
+                                if !app.sending
+                                    && app.form.is_none()
+                                    && app.team_panel.editor.as_ref().is_some_and(|e| {
+                                        e.token == token && e.seen.same_scope(&app.shown)
+                                    })
+                                    && app.shown.view.rows.iter().any(|r| r.item.id == target)
+                                {
+                                    app.select(target, cx);
+                                    app.nav.detail_expanded = true;
+                                    w.focus(&app.focus, cx);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            );
+        }
+        let selected = self.team_panel.selected_run(&self.shown);
+        let historical = selected.is_some_and(|id| e.runs.last().is_none_or(|last| last.id != id));
+        if editable && !historical && may_assign(r, &self.shown) && draft.is_none() {
             let name = if a.executor.is_none() {
                 "指派"
             } else {
@@ -249,6 +281,35 @@ impl Workbench {
             heading = heading.child(self.team_button(name, Command::Assign, false, cx));
         }
         body = body.child(heading);
+        if let Some(back) = self.return_center_button(item, cx) {
+            body = body.child(back);
+        }
+        if historical {
+            if let Some(edit) = draft {
+                // A newer attempt arrived while this editor was open. Keep
+                // the unsent text available to copy until its owner cancels.
+                return body.child(self.execution_editor(edit, r.item.rev, cx));
+            }
+            body = body.child(caption("已定位历史执行 · 只读").text_color(rgb(colors().amber)));
+            if let Some((i, run)) = e
+                .runs
+                .iter()
+                .enumerate()
+                .find(|(_, run)| Some(run.id) == selected)
+            {
+                body = body.child(record(item, run, i + 1, self, cx));
+            } else {
+                body = body.child(caption("指定执行已不可见，未打开其他记录。"));
+            }
+            return body.child(button("latest-run", "查看最新执行").on_click(cx.listener(
+                move |app, _, _, cx| {
+                    if app.shown.focus == Some(item) {
+                        app.team_panel.select_run(item, None);
+                        cx.notify();
+                    }
+                },
+            )));
+        }
         if let Some(edit) = draft.filter(|edit| matches!(edit.draft, Draft::Assign(_))) {
             return body.child(self.execution_editor(edit, r.item.rev, cx));
         }
@@ -262,6 +323,12 @@ impl Workbench {
         } else if a.executor.is_some() || current_run(e).is_some() {
             body = body.child(line("复核人", "由指派者核对"));
         }
+        if let Some(id) = TeamPanel::reviewer(e)
+            && (current_run(e).is_some() || a.executor.is_some())
+            && !matches!(a.reviewer, Some(Performer::Member(_) | Performer::Me))
+        {
+            body = body.child(line("复核记录", recorder(id, self)));
+        }
         if !a.observers.is_empty() {
             body = body.child(self.role_line("旁观", &a.observers, e.assigned_by));
         }
@@ -274,7 +341,11 @@ impl Workbench {
         if r.item.home != self.shown.scope {
             body = body.child(caption("请从上方「归属」进入原范围，再指派、执行或复核。"));
         } else if !self.shown.can_write_work() {
-            body = body.child(caption("当前范围只读。"));
+            body = body.child(caption("当前范围没有工作写入权限。"));
+        } else if let Some(reason) = self.center_blocker()
+            && !self.team_panel.editing()
+        {
+            body = body.child(caption(reason).text_color(rgb(colors().amber)));
         }
         // Keep the focused form and its confirmation together. A lengthy result
         // or expanded history should not push the confirmation below the fold.
@@ -282,7 +353,7 @@ impl Workbench {
             body = body.child(self.execution_editor(edit, r.item.rev, cx));
         }
         if let Some(run) = e.runs.last() {
-            body = body.child(record(run, e.runs.len(), self, cx));
+            body = body.child(record(item, run, e.runs.len(), self, cx));
         }
         if draft.is_none() && editable {
             body = body.child(self.execution_actions(r, cx));
@@ -294,7 +365,7 @@ impl Workbench {
                     .justify_start()
                     .child(icon(
                         if open { Icon::Down } else { Icon::Right },
-                        colors().blue,
+                        colors().accent,
                     ))
                     .child(
                         caption(if open {
@@ -302,7 +373,7 @@ impl Workbench {
                         } else {
                             format!("更早的执行 · {} 次", e.runs.len() - 1)
                         })
-                        .text_color(rgb(colors().blue)),
+                        .text_color(rgb(colors().accent)),
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if app.shown.focus == Some(item) {
@@ -313,7 +384,7 @@ impl Workbench {
             );
             if open {
                 for (i, run) in e.runs.iter().enumerate().rev().skip(1) {
-                    body = body.child(record(run, i + 1, self, cx));
+                    body = body.child(record(item, run, i + 1, self, cx));
                 }
             }
         }
@@ -327,7 +398,7 @@ impl Workbench {
         if let Some(run) = current_run(e) {
             let command = |outcome| Command::Record(outcome, run.id);
             if run.status == RunStatus::PendingReview {
-                if !self.may_record(e, run, Outcome::Approve) {
+                if !self.may_record(r, run, Outcome::Approve) {
                     return caption(
                         if matches!(e.assignment.reviewer, Some(Performer::Member(_))) {
                             "等待指定账号复核。"
@@ -354,26 +425,35 @@ impl Workbench {
                         cx,
                     ));
             }
-            if !self.may_record(e, run, Outcome::Failure) {
-                return caption("请由启动账号结束本次执行。");
-            }
-            if run.started_by != me {
-                return actions
-                    .child(caption("启动账号已失去权限，库主可登记中止。"))
-                    .child(self.team_button("记录中止", command(Outcome::Failure), false, cx));
-            }
             // A profile may disappear while its process is still running.
             // The recorded local run governs stop and recovery, never launch.
             #[cfg(target_os = "linux")]
-            if matches!(&run.executor, Performer::Agent(program) if program != "local" && !builtin(program))
-                && !self.background.untracked(run.id)
+            if run.started_by == me
+                && matches!(&run.executor, Performer::Agent(program) if program != "local" && !builtin(program))
+                && !self.background.untracked(&self.shown, r.item.id, run.id)
             {
                 return self.background_controls(r.item.id, run.id, cx);
             }
+            if !self.may_record(r, run, Outcome::Failure) {
+                return caption(
+                    if self.shown.is_owner() && self.members.rows(&self.shown).is_none() {
+                        "尚未核实启动账号的有效写权，暂不能代记失败。"
+                    } else {
+                        "请由启动账号结束本次执行。"
+                    },
+                );
+            }
+            if run.started_by != me {
+                return actions
+                    .child(caption("启动账号已失去写权。库主核实后可登记失败或中止。"))
+                    .child(self.team_button("记录失败", command(Outcome::Failure), false, cx))
+                    .child(self.team_button("登记中止", command(Outcome::Stop), false, cx));
+            }
             if matches!(run.executor, Performer::Agent(_)) {
                 return actions
-                    .child(self.team_button("记录中止", command(Outcome::Failure), false, cx))
-                    .child(caption("仅在 Agent 已中断时使用。"));
+                    .child(self.team_button("记录失败", command(Outcome::Failure), false, cx))
+                    .child(self.team_button("登记中止", command(Outcome::Stop), false, cx))
+                    .child(caption("本机未跟踪。请先核实外部状态，登记不会停止程序。"));
             }
             let delegated = team::actor(&run.executor, Some(run.assigned_by), me) != Performer::Me;
             return actions
@@ -395,7 +475,11 @@ impl Workbench {
             return div();
         };
         if !r.ready {
-            return div();
+            return caption(if r.item.status.is_active() {
+                "前置未完成，尚不能开始。"
+            } else {
+                "工作已结束，保留执行记录。"
+            });
         }
         if !responsible(Some(executor), e.assigned_by, me) {
             return caption(
@@ -428,7 +512,7 @@ impl Workbench {
                     .child(
                         control("execution-chat")
                             .child("前往会话")
-                            .text_color(rgb(colors().blue))
+                            .text_color(rgb(colors().accent))
                             .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Chat, w, cx))),
                     );
             }
@@ -441,7 +525,7 @@ impl Workbench {
                 actions = actions.child(
                     control("execution-chat")
                         .child("前往会话")
-                        .text_color(rgb(colors().blue))
+                        .text_color(rgb(colors().accent))
                         .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Chat, w, cx))),
                 );
             }

@@ -13,7 +13,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     let cursor = head()?;
     let win = Window::open(ws, binary, &[])?;
     let first = win.window.as_str();
-    let windows = || visible_windows(ws, &win.display, win.client.0.id());
+    let windows = || visible_windows(&win.display, win.client.0.id());
     let key = |id: &str, key: &str| win.xdo(&["windowfocus", id, "key", "--delay", "30", key]);
     let title = |id: &str, state: &str| win.window_title(id, state, Some("工作室 / 设计"));
 
@@ -41,7 +41,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     title(&second, "会话")?;
     title(first, "工作台")?;
     key(first, "ctrl+s")?;
-    title(first, "选择范围")?;
+    title(first, "目录与集合")?;
     title(&second, "会话")?;
     key(first, "Escape")?;
     title(first, "工作台")?;
@@ -58,7 +58,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     key(first, "ctrl+p")?;
     title(first, "共享计划 · 草案")?;
     key(first, "Return")?;
-    title(first, "共享计划 · 待提交")?;
+    title(first, "共享计划 · 待采纳")?;
     title(&second, "会话 · 草案")?;
     // Even a new window opened during confirmation sees the existing draft.
     // It must not inherit the first window's permission to finish this review.
@@ -76,11 +76,11 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     title(&late, "工作台 · 草案")?;
     key(&late, "ctrl+w")?;
     poll("additional window closed", || Ok(windows()?.len() == 2))?;
-    title(first, "共享计划 · 待提交")?;
+    title(first, "共享计划 · 待采纳")?;
     ensure!(head()? == draft, "preview committed work");
     key(first, "ctrl+Return")?;
-    title(first, "工作台 · 已提交")?;
-    title(&second, "会话 · 已提交")?;
+    title(first, "工作台 · 已采纳")?;
+    title(&second, "会话 · 已采纳")?;
     ensure!(
         ws.json(&["--scope", scope, "plan", "show", plan.trim()])?["status"] == "applied"
             && ws.json(&["--scope", scope, "show", work])?["rows"][0]["item"]["due"] == DATE,
@@ -93,9 +93,9 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     poll("only the second desktop window remains", || {
         Ok(windows()? == [second.as_str()])
     })?;
-    title(&second, "会话 · 已提交")?;
+    title(&second, "会话 · 已采纳")?;
     key(&second, "Escape")?;
-    title(&second, "工作台 · 已提交")?;
+    title(&second, "工作台 · 已采纳")?;
     ensure!(
         head()? == committed,
         "closing the first window or navigating the second committed work"
@@ -117,6 +117,29 @@ pub(super) fn completion(
     let a = ws.cli(&["add", "撰写报告", "--ids"])?;
     let a = a.trim();
     let restricted = grant.is_some();
+    // The local manager also acts through a concrete grant in IPC 9. Check
+    // its identity independently of the completion receipt, just as for
+    // the member's explicitly issued read/write grant.
+    let grants = query(&["grants"])?;
+    let expected_rights = if restricted {
+        serde_json::json!(["read", "write"])
+    } else {
+        serde_json::json!(["manage"])
+    };
+    let mut eligible = list(&grants)?.iter().filter(|row| {
+        row["revoked"] == false
+            && row["user"] == identity["user"]["id"]
+            && row["scope"] == identity["scope"]
+            && row["rights"] == expected_rights
+    });
+    let expected = text(&eligible.next().context("missing fixture grant")?["id"])?;
+    ensure!(
+        eligible.next().is_none()
+            && grant.is_none_or(|id| id == expected)
+            && identity["user"]["owner"] == !restricted
+            && identity["session"].is_string() == restricted,
+        "unexpected fixture identity or grant"
+    );
     let b = if restricted {
         let child = query(&["workspace", "scope", "私有"])?;
         ws.cli(&[
@@ -144,7 +167,7 @@ pub(super) fn completion(
     );
     win.xdo(&["key", "ctrl+shift+n"])?;
     let mut second = String::new();
-    let windows = || visible_windows(viewer, &win.display, win.client.0.id());
+    let windows = || visible_windows(&win.display, win.client.0.id());
     poll("second workbench", || {
         let ids = windows()?;
         if let Some(id) = ids.into_iter().find(|id| id != &win.window) {
@@ -265,7 +288,7 @@ pub(super) fn completion(
             && receipt["actor"]["user"] == identity["user"]["id"]
             && receipt["actor"]["session"] == identity["session"]
             && receipt["actor"]["scope"] == identity["scope"]
-            && receipt["actor"]["grant"] == serde_json::json!(grant)
+            && receipt["actor"]["grant"] == expected
             && receipt["actor"]["input"] == "sdk",
         "expected one SDK completion with the original identity, got {receipt}"
     );

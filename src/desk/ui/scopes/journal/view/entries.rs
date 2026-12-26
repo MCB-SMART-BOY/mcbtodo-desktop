@@ -1,7 +1,7 @@
 use super::*;
 
 impl Workbench {
-    fn entry_card(
+    fn journal_record(
         &self,
         source: Operation,
         stamp: String,
@@ -18,15 +18,21 @@ impl Workbench {
             _ => unreachable!(),
         };
         let mut bar = row()
+            .flex_wrap()
             .flex_none()
             .child(icon(Icon::Clock, colors().muted))
             .child(caption(stamp).font_weight(FontWeight::MEDIUM))
             .child(div().flex_1());
+        if let Some(revision) = revision
+            && !self.room.editing()
+        {
+            bar = bar.child(self.open_sheet_source(id, revision, cx));
+        }
         if editable && let Some(revision) = revision {
             bar = bar
                 .child(
                     control(format!("extract-note-{id}"))
-                        .text_size(px(13.))
+                        .text_size(px(12.))
                         .h(px(28.))
                         .child("提取工作")
                         .on_click(cx.listener(move |a, _, w, cx| {
@@ -39,8 +45,8 @@ impl Workbench {
                 .child(
                     control(format!("edit-note-{id}"))
                         .h(px(28.))
-                        .text_color(rgb(colors().blue))
-                        .child(icon(Icon::Edit, colors().blue))
+                        .text_size(px(12.))
+                        .child(icon(Icon::Edit, colors().muted))
                         .child("编辑")
                         .on_click(cx.listener(move |a, _, w, cx| {
                             if !a.room.is_journal() || a.source_text(id, revision).is_none() {
@@ -54,7 +60,10 @@ impl Workbench {
                         })),
                 );
         }
-        section().gap_1p5().child(bar).child(markdown(body, true))
+        section()
+            .gap(px(10.))
+            .child(bar)
+            .child(markdown(body, true))
     }
 
     pub(super) fn daily_entries(
@@ -82,7 +91,7 @@ impl Workbench {
                             row()
                                 .flex_none()
                                 .flex_wrap()
-                                .child(title(heading).text_size(px(16.)))
+                                .child(title(heading).text_size(px(18.)))
                                 .child(caption(
                                     entry
                                         .created
@@ -98,7 +107,8 @@ impl Workbench {
                                 .aria_label("手账正文")
                                 .appearance(false)
                                 .disabled(!self.can_write())
-                                .text_size(px(16.))
+                                .text_size(px(14.))
+                                .line_height(px(28.))
                                 .w_full()
                                 .h(px((height * 0.43).clamp(108., 360.))),
                         );
@@ -124,9 +134,13 @@ impl Workbench {
             let number = reading.entries.len() - i + usize::from(legacy.is_some());
             let stamp = format!("{stamp}   ·   第 {number} 篇");
             list = match body {
-                Ok(body) => {
-                    list.child(self.entry_card(Operation::Entry(*entry), stamp, body, writable, cx))
-                }
+                Ok(body) => list.child(self.journal_record(
+                    Operation::Entry(*entry),
+                    stamp,
+                    body,
+                    writable,
+                    cx,
+                )),
                 Err(error) => list.child(
                     caption(format!("{stamp}   {error}"))
                         .text_color(rgb(colors().amber))
@@ -136,7 +150,7 @@ impl Workbench {
         }
         if let Some(legacy) = legacy {
             list = match &legacy.text {
-                Ok(body) if !body.is_empty() => list.child(self.entry_card(
+                Ok(body) if !body.is_empty() => list.child(self.journal_record(
                     Operation::Write(period, Sheet::Note),
                     "原有记录".into(),
                     body,

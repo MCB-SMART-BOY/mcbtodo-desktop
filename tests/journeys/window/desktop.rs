@@ -28,9 +28,9 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
         initial["seq"] == 0 && ws.paths.socket_path().exists(),
         "expected an empty live workspace"
     );
-    win.click("790", "516")?;
+    win.click("790", "493")?;
     win.paste("准备首次评审")?;
-    win.click("958", "573")?;
+    win.click("836", "521")?;
     win.title("工作台")?;
     let id = ws.cli(&["show", "准备首次评审", "--ids"])?;
     let id = id.trim();
@@ -45,16 +45,21 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     let date = text(&added["date"])?;
     // Keep the inspector docked while exercising the time presets.
     win.key("F8")?;
-    win.click("1152", "192")?;
+    win.click("1180", if cfg!(feature = "team") { "288" } else { "256" })?;
     // Presets edit locally. Cancel must not consume a workspace version.
-    win.click("1238", "406")?;
-    win.click("1307", "468")?;
+    win.click("1217", "396")?; // 14:00
+    win.click("1296", "459")?; // 90 分
     // The bottom controls only change the layout. Reopening the editor
     // restores its local time and duration until the user cancels.
-    for x in ["1338", "22", "22", "1338"] {
-        win.click(x, "840")?;
+    for (x, y) in [
+        ("1335", "835"),
+        ("170", "826"),
+        ("25", "834"),
+        ("1335", "835"),
+    ] {
+        win.click(x, y)?;
     }
-    win.click("1250", "514")?;
+    win.click("1247", "504")?;
     ensure!(
         head()?["seq"] == 1,
         "cancelled a draft but wrote a time block"
@@ -90,7 +95,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.viewport("1360", "860")?;
     win.key("ctrl+comma")?;
     win.title("设置 · 重连中")?;
-    win.click("70", "210")?;
+    win.click("551", "564")?;
     win.xdo(&["key", "F5"])?;
     win.title("设置")?;
     win.key("Escape")?;
@@ -171,6 +176,9 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.title("恢复工作区")?;
     ensure!(head()? == *cursor, "switched before confirming restore");
     win.key("Return")?;
+    win.title("核对新工作区")?;
+    ensure!(head()? == *cursor, "restore selected a copy before review");
+    win.key("Return")?;
     win.title("工作台")?;
     let restored = head()?;
     ensure!(
@@ -248,7 +256,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.paste("完成评审")?;
     // Interrupt an in-progress title edit. Enter should save the name,
     // with the unfinished multiline note still in the composer.
-    win.click("453", "83")?;
+    win.click("334", "66")?;
     win.paste("评审记录")?;
     win.key("ctrl+comma")?;
     win.title("设置")?;
@@ -358,10 +366,10 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     }
     ensure!(both_empty()?, "draft leaked into the schedule");
     win.key("Return")?;
-    win.title("共享计划 · 待提交")?;
+    win.title("共享计划 · 待采纳")?;
     ensure!(both_empty()?, "review leaked into the schedule");
     win.key("ctrl+Return")?;
-    win.title("工作台 · 已提交")?;
+    win.title("工作台 · 已采纳")?;
     ensure!(
         item(&b)?["block"]["start"] == format!("{}T09:00:00Z", DATE)
             && item(&a)?["block"]["start"] == format!("{}T10:00:00Z", DATE),
@@ -398,8 +406,8 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     // A local date preview is disposable. Moving and undoing the entire group
     // must never depend on which row happens to be focused the next morning.
     select("Alpha")?;
-    // Search now stays in the work list. Clear its one-row filter before
-    // extending the selection to the other reservation.
+    // Dismissing the independent lookup preserves the current selection
+    // without limiting the list to a one-row result.
     for key in [
         "ctrl+k", "Escape", "v", "j", "m", "Right", "Escape", "m", "Return",
     ] {
@@ -413,7 +421,7 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     );
     win.key("Return")?;
     win.key("ctrl+Return")?;
-    win.title("工作台 · 已提交")?;
+    win.title("工作台 · 已采纳")?;
     let moved = item(&a)?["block"].clone();
     let next = chrono::NaiveDate::parse_from_str(DATE, "%F")?
         .succ_opt()
@@ -442,7 +450,7 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
     win.key("ctrl+shift+z")?;
     win.title("共享计划 · 待重做")?;
     win.key("ctrl+Return")?;
-    win.title("工作台 · 已提交")?;
+    win.title("工作台 · 已采纳")?;
     ensure!(
         item(&a)?["block"] == moved && item(&b)?["block"] == moved,
         "incomplete redo"
@@ -461,5 +469,172 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
         Ok(item(&a)?["block"]["start"] == format!("{target}T12:00:00Z"))
     })?;
     ensure!(item(&b)?["block"] == moved, "command changed another row");
+    win.quit_with("ctrl+q")
+}
+
+#[test]
+#[ignore = "needs current and previous cores plus Xvfb (cargo xtask gui)"]
+fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -> Result<()> {
+    let scratch = private_dir()?;
+    let previous = PathBuf::from(
+        std::env::var_os("MCB_PREVIOUS_RUNTIME_DIR")
+            .context("set MCB_PREVIOUS_RUNTIME_DIR to the verified IPC 5 core directory")?,
+    );
+    let old = Workspace::new(&previous, scratch.path())?;
+    let ws = Workspace::new(&runtime_dir()?, scratch.path())?;
+    let gui = desktop_binary()?;
+    let open = |args: &[&str]| Window::launch_with_runtime(&ws, &gui, args, Some(&ws.bin));
+    let read = |owner: &Workspace, args: &[&str]| -> Result<Value> {
+        Ok(serde_json::from_str(&owner.cli(args)?)?)
+    };
+    old.cli(&["workspace", "init", "交接"])?;
+    old.cli(&["workspace", "use"])?;
+    let first = old.cli(&["add", "起草", "--ids"])?;
+    let final_id = old.cli(&["add", "定稿", "--after", first.trim(), "--ids"])?;
+    let show = ["show", final_id.trim()];
+    let item = &old.json(&show)?["rows"][0];
+    ensure!(item["blocked_by"][0] == first.trim());
+    let member = read(&old, &["user", "add", "甲"])?;
+    let user = text(&member["id"])?;
+    let grant = read(&old, &["grant", user, "--rights", "read,write"])?;
+    old.cli(&["session", "open", user, "--out", "previous.ticket"])?;
+    let body = "# 评审资料\n请核对中文原文。\n";
+    let resource: Value =
+        serde_json::from_str(&old.input(&["workspace", "resource", "put"], Some(body))?)?;
+    let document = text(&resource["created"][0])?;
+    let proposal = old.cli(&[
+        "plan",
+        "draft",
+        "--due",
+        first.trim(),
+        "2027-04-05",
+        "--ids",
+    ])?;
+    let preview = ["plan", "show", proposal.trim()];
+    let pending = old.cli(&["workspace", "add", "核对未决提交", "--prepare"])?;
+    let request: Value = serde_json::from_str(&pending)?;
+    // The old caller lost its reply. Only receipt lookup can settle it.
+    drop(old.input(&["workspace", "apply"], Some(&pending))?);
+    let receipt = read(
+        &old,
+        &["workspace", "receipt", text(&request["request_id"])?],
+    )?;
+    let previous_plan = old.json(&preview)?;
+    let before = read(&old, &["workspace", "head"])?;
+    let selection = ws.paths.state_dir().join("workspace.json");
+    let initial = fs::read(&selection)?;
+    let source = old.paths.vault_root();
+    let manifest = source.join(".mcb/manifest.toml");
+    let untouched = fs::read(&manifest)?;
+    let win = open(&["--vault", source.to_str().context("source path")?])?;
+    win.title("升级工作区")?;
+    win.quit_with("ctrl+w")?;
+    ensure!(fs::read(&selection)? == initial && fs::read(&manifest)? == untouched);
+    let win = open(&["--week"])?;
+    win.title("升级工作区")?;
+    win.key("Return")?;
+    win.title("核对新工作区")?;
+    ensure!(
+        fs::read(&selection)? == initial && fs::read(&manifest)? == untouched,
+        "conversion selected the new epoch before confirmation"
+    );
+    // Cancelling review releases the source owner and keeps both copies.
+    win.quit_with("ctrl+w")?;
+    ensure!(read(&old, &["workspace", "head"])? == before);
+    let backup = old.paths.data_dir().join("pre-upgrade-workspace");
+    ensure!(
+        read(
+            &old,
+            &[
+                "--vault",
+                backup.to_str().context("backup path")?,
+                "workspace",
+                "head"
+            ]
+        )? == before,
+        "the original executable could not read the cold copy"
+    );
+    let first_copy = old
+        .paths
+        .data_dir()
+        .join("upgraded-workspace/.mcb/manifest.toml");
+    let first_manifest = fs::read(&first_copy)?;
+    let win = open(&["--setup"])?;
+    win.title("升级工作区")?;
+    win.key("Return")?;
+    win.title("核对新工作区")?;
+    ensure!(fs::read(&selection)? == initial && fs::read(&first_copy)? == first_manifest);
+    win.key("Return")?;
+    win.title("工作台 · 草案")?;
+    let head = read(&ws, &["workspace", "head"])?;
+    ensure!(
+        head["root"] == before["root"]
+            && head["epoch"] != before["epoch"]
+            && head["seq"] == before["seq"].as_u64().context("source seq")? + 1
+            && ws.json(&show)?["rows"][0] == *item
+            && fs::read(&selection)? != initial
+    );
+    let retained = read(
+        &ws,
+        &["workspace", "receipt", text(&receipt["request_id"])?],
+    )?;
+    ensure!(retained["commit"] == receipt["commit"] && retained["created"] == receipt["created"]);
+    ensure!(ws.cli(&["workspace", "resource", "read", document])? == body);
+    let draft = ws.json(&preview)?;
+    ensure!(
+        draft["status"] == "draft"
+            && draft["id"] == previous_plan["id"]
+            && draft["rows"] == previous_plan["rows"]
+            && draft["proof"] != previous_plan["proof"]
+    );
+    ensure!(ws.input(&["workspace", "apply"], Some(&pending)).is_err());
+    ensure!(read(&ws, &["workspace", "head"])? == head);
+    // Before the first new write it is still safe to stop the new core and
+    // reselect the untouched directory with its original program.
+    win.quit_with("ctrl+q")?;
+    poll("release converted service before rollback", || {
+        Ok(!ws.paths.socket_path().try_exists()?)
+    })?;
+    let selected: Value = serde_json::from_slice(&fs::read(&selection)?)?;
+    old.cli(&[
+        "--vault",
+        source.to_str().context("source path")?,
+        "workspace",
+        "use",
+    ])?;
+    ensure!(read(&old, &["workspace", "head"])? == before && old.json(&show)?["rows"][0] == *item);
+    ws.cli(&["--vault", text(&selected["path"])?, "workspace", "use"])?;
+    let win = open(&["--setup"])?;
+    win.title("工作台 · 草案")?;
+    ensure!(read(&ws, &["workspace", "head"])? == head);
+    let grants = read(&ws, &["grants"])?;
+    ensure!(
+        list(&grants)?
+            .iter()
+            .any(|g| g["id"] == grant["id"] && g["revoked"] == true)
+    );
+    let sessions = read(&ws, &["session", "list"])?;
+    ensure!(
+        list(&sessions)?
+            .iter()
+            .any(|s| s["user"] == user && s["closed"] == true)
+    );
+    let former = ws.authenticated(scratch.path().join("previous.ticket"));
+    ensure!(former.cli(&show).is_err() && read(&ws, &["workspace", "head"])? == head);
+    ws.cli(&["grant", user, "--rights", "read,write"])?;
+    ws.cli(&["session", "open", user, "--out", "current.ticket"])?;
+    let active = ws.authenticated(scratch.path().join("current.ticket"));
+    ensure!(active.json(&show)?["rows"][0] == *item && former.cli(&show).is_err());
+    win.quit_with("ctrl+q")?;
+    poll("converted service exit", || {
+        Ok(!ws.paths.socket_path().try_exists()?)
+    })?;
+    let win = open(&["--setup"])?;
+    win.title("工作台 · 草案")?;
+    ensure!(
+        read(&ws, &["workspace", "head"])?["epoch"] == head["epoch"]
+            && active.json(&show)?["rows"][0] == *item
+            && fs::read(&manifest)? == untouched
+    );
     win.quit_with("ctrl+q")
 }

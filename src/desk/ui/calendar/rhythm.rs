@@ -85,7 +85,7 @@ impl Actor {
         if self == &Self::default() {
             colors().muted
         } else {
-            colors().blue
+            colors().accent
         }
     }
 
@@ -142,7 +142,7 @@ impl Pulse {
             } else {
                 with_elapsed(format!("{} 执行中", self.running))
             };
-            return (label, colors().mint);
+            return (label, colors().positive);
         }
         if self.review > 0 {
             return (
@@ -166,7 +166,7 @@ impl Pulse {
             } else {
                 format!("实 {}", duration_text(self.elapsed))
             };
-            return (label, colors().mint);
+            return (label, colors().positive);
         }
         let count = self.planned.len();
         let label = if count == 0 {
@@ -222,14 +222,7 @@ impl Rhythm {
                 let pulse = &mut track.days[day];
                 pulse.planned.push((event.start, event.visual_end()));
                 pulse.done += usize::from(!event.row.item.status.is_active());
-                if let Some(block) = event
-                    .row
-                    .item
-                    .block
-                    .and_then(|b| clipped(b, data.date, desk.zone))
-                {
-                    pulse.budget += block.end - block.start;
-                }
+                pulse.budget += event.interval.end - event.interval.start;
             }
         }
         #[cfg(feature = "team")]
@@ -248,14 +241,15 @@ impl Rhythm {
                 for run in &row.item.execution.runs {
                     let block = actual(run, now);
                     for (day, data) in days.iter().enumerate() {
-                        let Some(part) = clipped(block, data.date, desk.zone) else {
+                        let Some(axis) = data.axis else { continue };
+                        let Some(part) = axis.clip(block) else {
                             continue;
                         };
                         let pulse = &mut week
                             .for_actor(&mut positions, Actor::for_run(desk, run))
                             .days[day];
-                        let start = clock(part.start, data.date, desk.zone);
-                        let end = clock(part.end, data.date, desk.zone).max(start + 1);
+                        let start = axis.minute(part.start);
+                        let end = axis.minute(part.end).max(start + 1);
                         pulse.actual.push((start, end));
                         pulse.elapsed += part.end - part.start;
                         // A run spanning several days has a single outcome.
@@ -344,6 +338,33 @@ impl Actual {
     }
 }
 
+#[cfg(feature = "team")]
+pub(super) struct EventExecutor {
+    pub label: String,
+    ink: u32,
+    icon: Option<Icon>,
+}
+
+#[cfg(feature = "team")]
+impl EventExecutor {
+    pub fn caption(&self) -> Div {
+        row()
+            .gap(px(4.))
+            .min_w_0()
+            .flex_none()
+            .h(px(14.))
+            .children(self.icon.map(|mark| icons::icon_at(mark, self.ink, 11.)))
+            .child(
+                caption(self.label.clone())
+                    .truncate()
+                    .min_w_0()
+                    .line_height(px(14.))
+                    .text_size(px(11.))
+                    .text_color(rgb(self.ink)),
+            )
+    }
+}
+
 impl Workbench {
     pub(super) fn week_actor(&self) -> Option<Actor> {
         #[cfg(feature = "team")]
@@ -360,18 +381,6 @@ impl Workbench {
     pub(in crate::desk::ui) fn week_matches(&self, r: &Row) -> bool {
         self.week_actor()
             .is_none_or(|actor| actor == Actor::for_row(&self.shown, r))
-    }
-
-    pub(in crate::desk::ui) fn week_actor_name(&self) -> Option<String> {
-        self.week_actor().map(|a| a.name(self))
-    }
-
-    pub(in crate::desk::ui) fn week_actor_hint(&self) -> Option<String> {
-        self.week_actor().map(|a| a.full_name(self))
-    }
-
-    pub(in crate::desk::ui) fn clear_week_actor(&mut self, cx: &mut Context<Self>) {
-        self.pick_actor(None, cx);
     }
 
     pub(in crate::desk::ui) fn actual_summary(
@@ -438,46 +447,63 @@ impl Workbench {
     pub(super) fn run_description(&self, run: &Run) -> String {
         let desk = &self.shown;
         let start = run.started.with_timezone(&desk.zone);
+        let interval = actual(run, Utc::now());
+        let offset = agenda::ambiguous(interval, desk.zone)
+            || transition_minutes(interval, desk.zone).is_some();
         let end = run.ended.map_or_else(
             || "现在".to_owned(),
             |t| {
                 let t = t.with_timezone(&desk.zone);
                 if t.date_naive() == start.date_naive() {
-                    t.format("%H:%M").to_string()
+                    t.format(if offset { "%R %:z" } else { "%R" }).to_string()
                 } else {
-                    t.format("%m/%d %H:%M").to_string()
+                    t.format(if offset { "%m/%d %R %:z" } else { "%m/%d %R" })
+                        .to_string()
                 }
             },
         );
         format!(
             "{}   实际 {}–{}   {}   {}",
             team::status(run.status),
-            start.format("%m/%d %H:%M"),
+            start.format(if offset { "%m/%d %R %:z" } else { "%m/%d %R" }),
             end,
-            duration_text(actual(run, Utc::now()).end - run.started),
+            duration_text(interval.end - run.started),
             Actor::for_run(desk, run).name(self)
         )
     }
 
     #[cfg(feature = "team")]
-    pub(super) fn event_executor(&self, row: &Row) -> Option<(String, u32)> {
+    pub(super) fn event_executor(&self, row: &Row) -> Option<EventExecutor> {
         let actor = Actor::for_row(&self.shown, row);
         actor.who.as_ref()?;
         if let Some(run) = row.item.execution.runs.last()
             && Actor::for_run(&self.shown, run) == actor
         {
-            let ink = match run.status {
-                RunStatus::Running | RunStatus::Approved => colors().mint,
-                RunStatus::PendingReview => colors().amber,
-                RunStatus::Stopped => colors().muted,
-                RunStatus::Failed | RunStatus::Returned => colors().red,
+            let ink = run_ink(run.status);
+            let label = if !self.sending
+                && !self.read_denied
+                && self.offline.is_none()
+                && inspect::TeamPanel::my_review(
+                    row,
+                    self.shown.user_id(),
+                    self.shown.scope,
+                    self.shown.can_write_work(),
+                ) {
+                "待我复核".to_owned()
+            } else {
+                format!("{} · {}", team::status(run.status), actor.short_name(self))
             };
-            return Some((
-                format!("{}  {}", team::status(run.status), actor.short_name(self)),
+            return Some(EventExecutor {
+                label,
                 ink,
-            ));
+                icon: Some(run_icon(run.status)),
+            });
         }
-        Some((actor.name(self), actor.color()))
+        Some(EventExecutor {
+            label: actor.name(self),
+            ink: actor.color(),
+            icon: None,
+        })
     }
 }
 
@@ -528,14 +554,23 @@ fn visible_tracks(height: f32) -> usize {
 
 // Small runs get a marker centered on their clock position. Clamp both
 // ends so a few seconds before midnight remain as visible as at noon.
-fn marker(a: u32, b: u32, width: f32, actual: bool) -> (f32, f32) {
+fn marker(a: u32, b: u32, width: f32, actual: bool, minutes: u32) -> (f32, f32) {
     let min = if actual { 6. } else { 4. };
-    let span = ((b - a) as f32 / 1440.).max(min / width.max(1.)).min(1.);
-    let left = ((a + b) as f32 / 2880. - span / 2.).clamp(0., 1. - span);
+    let span = ((b - a) as f32 / minutes as f32)
+        .max(min / width.max(1.))
+        .min(1.);
+    let left = ((a + b) as f32 / (2. * minutes as f32) - span / 2.).clamp(0., 1. - span);
     (left, span)
 }
 
-fn ribbon(spans: &[(u32, u32)], color: u32, height: f32, width: f32, actual: bool) -> Div {
+fn ribbon(
+    spans: &[(u32, u32)],
+    color: u32,
+    height: f32,
+    width: f32,
+    actual: bool,
+    minutes: u32,
+) -> Div {
     let mut band = div()
         .relative()
         .overflow_hidden()
@@ -546,7 +581,7 @@ fn ribbon(spans: &[(u32, u32)], color: u32, height: f32, width: f32, actual: boo
             colors().muted << 8 | if spans.is_empty() { 0x00 } else { 0x12 },
         ));
     for (a, b, parallel) in segments(spans) {
-        let (left, span) = marker(a, b, width, actual);
+        let (left, span) = marker(a, b, width, actual, minutes);
         band = band.child(
             div()
                 .absolute()
@@ -578,38 +613,44 @@ impl Rhythm {
             .items_center()
             .justify_center()
             .gap_0p5();
-        if self.aggregate() && !selected {
-            return legend
-                .child(
-                    caption("本周")
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(caption("已排").text_size(px(11.)));
-        }
-        legend = legend.child(self.picker(app, width, selected, cx));
         let expanded = app.nav.week_expanded;
         let extra = self.len().saturating_sub(visible_tracks(height));
+        let personal = self.aggregate() && !selected;
+        if !personal {
+            legend = legend.child(self.picker(app, selected, cx));
+        }
+        let zone = app.shown.zone;
         let label = if selected {
-            if width < 540. {
-                "全部"
-            } else {
-                "显示全部"
-            }
-            .to_owned()
+            "全部".into()
         } else if expanded {
-            if extra > 0 && width >= 825. {
-                format!("收起 · ↕ {extra}")
+            "收起".into()
+        } else if personal {
+            let offset = app
+                .shown
+                .view
+                .date
+                .and_hms_opt(12, 0, 0)
+                .and_then(|d| d.and_local_timezone(zone).earliest())
+                .map(|dt| dt.format("%:z").to_string())
+                .unwrap_or_default();
+            if offset == "+00:00" {
+                "UTC".to_owned()
+            } else if let Some(short) = offset.strip_suffix(":00") {
+                format!("GMT{short}")
             } else {
-                "收起".into()
+                offset
             }
-        } else if width >= 825. || (width >= 540. && self.len() < 100) {
-            format!("展开 {}", self.len())
         } else {
             "展开".into()
         };
         let tip = if selected {
             "清除执行者筛选".to_owned()
+        } else if personal {
+            format!(
+                "{} · {}每日计划与实际",
+                zone,
+                if expanded { "收起" } else { "展开" }
+            )
         } else if expanded {
             if extra > 0 {
                 format!("收起执行者明细 · 滚动可查看其余 {extra} 行")
@@ -622,21 +663,14 @@ impl Rhythm {
         legend.child(
             control("week-expand")
                 .h(px(20.))
-                .px_1()
-                .text_size(px(11.))
+                .px(px(1.))
+                .text_size(px(if personal { 10. } else { 11. }))
                 .text_color(rgb(if selected {
-                    colors().blue
+                    colors().accent
                 } else {
-                    colors().subtle
+                    colors().muted
                 }))
-                .gap_0p5()
-                .children((!selected && width >= 825.).then(|| {
-                    icon(
-                        if expanded { Icon::Down } else { Icon::Right },
-                        colors().muted,
-                    )
-                }))
-                .child(div().min_w_0().truncate().child(label))
+                .child(label)
                 .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if selected {
@@ -649,22 +683,20 @@ impl Rhythm {
         )
     }
 
-    // The picker and daily totals remain available without allocating one
-    // timeline row per performer. A selection pins exactly one row. Personal
-    // calendars keep their single progress ribbon when there is a plan.
+    // Only a requested breakdown or an explicit performer filter adds rows.
     fn band_count(&self, selected: bool, expanded: bool) -> usize {
         if selected {
             self.len().min(1)
+        } else if !expanded {
+            0
         } else if self.aggregate() {
             usize::from(
                 self.tracks
                     .iter()
                     .any(|t| t.days.iter().any(|d| !d.planned.is_empty())),
             )
-        } else if expanded {
-            self.len()
         } else {
-            0
+            self.len()
         }
     }
 
@@ -783,7 +815,7 @@ impl Band {
             actor.full_name(app)
         };
         let color = if aggregate {
-            colors().blue
+            colors().accent
         } else {
             actor.color()
         };
@@ -797,7 +829,9 @@ impl Band {
             actor.short_name(app)
         };
         let mut line = row()
+            .relative()
             .gap_0()
+            .child(div().w(px(axis)).flex_none())
             .w_full()
             .flex_none()
             .items_stretch()
@@ -805,7 +839,7 @@ impl Band {
             .border_b_1()
             .border_color(rgb(colors().rule));
         if picked {
-            line = line.bg(rgb(colors().blue_fill));
+            line = line.bg(rgb(colors().selected_tint));
         }
         let mut name_line = row()
             .min_w_0()
@@ -826,13 +860,22 @@ impl Band {
                 .text_size(px(if width < 540. { 11. } else { 12. }))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(if picked {
-                    colors().blue
+                    colors().accent
                 } else {
                     colors().subtle
                 }))
                 .child(name),
         );
         let mut heading = column()
+            .absolute()
+            .left(-app.panels.week_strip.offset().x)
+            .top_0()
+            .occlude()
+            .bg(rgb(if picked {
+                colors().selected_tint
+            } else {
+                colors().panel
+            }))
             .w(px(axis))
             .h_full()
             .px_1()
@@ -849,9 +892,9 @@ impl Band {
                 .iter()
                 .fold(TimeDelta::zero(), |sum, d| sum + d.elapsed);
             let summary = if elapsed > TimeDelta::zero() {
-                format!("实际 {}", duration_text(elapsed))
+                format!("实 {}", duration_text(elapsed))
             } else {
-                format!("本周 {}", duration_text(budget))
+                duration_text(budget)
             };
             heading = heading.child(
                 caption(summary)
@@ -861,27 +904,9 @@ impl Band {
                     .text_size(px(10.5)),
             );
         }
-        if aggregate {
-            line = line.child(heading);
-        } else {
-            let hint = if picked {
-                format!("{identity}  ·  取消筛选")
-            } else {
-                format!("只看 {identity}")
-            };
-            line = line.child(
-                heading
-                    .id(("executor", i))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.pick_actor((!picked).then(|| actor.clone()), cx)
-                    })),
-            );
-        }
         for (n, day) in track.days.iter().enumerate() {
             let date = first + TimeDelta::days(n as i64);
+            let minutes = DayAxis::new(date, app.shown.zone).map_or(1440, |axis| axis.minutes);
             let actor = (!aggregate).then(|| track.actor.clone());
             let (label, ink) = day.label(aggregate, cell < 104.);
             let hint = format!(
@@ -932,6 +957,7 @@ impl Band {
                     },
                     cell,
                     false,
+                    minutes,
                 ));
             if !picked && (!day.actual.is_empty() || !day.planned.is_empty()) {
                 detail = detail.bg(gpui_kit::rgba(color << 8 | 0x0b));
@@ -939,13 +965,33 @@ impl Band {
             if has_actual {
                 detail = detail.child(ribbon(
                     &day.actual,
-                    colors().mint,
+                    colors().positive,
                     if dense { 4. } else { 5. },
                     cell,
                     true,
+                    minutes,
                 ));
             }
             line = line.child(detail);
+        }
+        if aggregate {
+            line = line.child(heading);
+        } else {
+            let hint = if picked {
+                format!("{identity}  ·  取消筛选")
+            } else {
+                format!("只看 {identity}")
+            };
+            line = line.child(
+                heading
+                    .id(("executor", i))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.pick_actor((!picked).then(|| actor.clone()), cx)
+                    })),
+            );
         }
         line
     }
@@ -960,7 +1006,7 @@ mod tests {
     fn keep_short_runs_visible_inside_their_date_and_fit_five_rows_on_a_laptop() {
         for width in [48., 94., 162., 300.] {
             for start in [0, 710, 1439] {
-                let (x, span) = marker(start, start + 1, width, true);
+                let (x, span) = marker(start, start + 1, width, true, 1440);
                 assert!(x >= 0. && x + span <= 1.0001);
                 assert!(span * width >= 5.99);
             }
@@ -1071,7 +1117,8 @@ mod tests {
         let week = Rhythm::new(&desk, &days, None);
         assert!(week.aggregate());
         assert_eq!(week.len(), 1);
-        assert_eq!(week.band_count(false, false), 1);
+        assert_eq!(week.band_count(false, false), 0);
+        assert_eq!(week.band_count(false, true), 1);
         assert_eq!(Rhythm::default().band_count(false, true), 0);
         let week = &week.tracks[0].days;
         assert_eq!(week[0].planned.len(), 5);
@@ -1079,6 +1126,52 @@ mod tests {
         assert_eq!(week[0].budget, TimeDelta::minutes(205));
         assert_eq!(week[1].budget, TimeDelta::minutes(60));
         assert!(week.iter().all(|d| d.actual.is_empty()));
+    }
+
+    #[cfg(feature = "team")]
+    #[test]
+    fn autumn_ribbon_preserves_one_hour_for_both_plan_and_actual() {
+        let mut desk = calendar_fixture();
+        desk.zone = chrono_tz::America::New_York;
+        let user = desk.user_id();
+        let day = "2026-11-01".parse().unwrap();
+        let interval = TimeBlock {
+            start: "2026-11-01T05:30:00Z".parse().unwrap(),
+            end: "2026-11-01T06:30:00Z".parse().unwrap(),
+        };
+        let view = Arc::make_mut(&mut desk.view);
+        view.date = day;
+        view.rows.truncate(1);
+        let item = &mut view.rows[0].item;
+        item.block = Some(interval);
+        let worker = Performer::Person("秋季".into());
+        item.execution.assignment.executor = Some(worker.clone());
+        item.execution.assigned_by = Some(user);
+        item.execution.runs = vec![Run {
+            id: Id::from_u128(90),
+            executor: worker,
+            planned: Some(interval),
+            assignment: item.execution.assignment.clone(),
+            assigned_by: user,
+            started: interval.start,
+            started_by: user,
+            ended: Some(interval.end),
+            ended_by: Some(user),
+            status: RunStatus::Approved,
+            result: String::new(),
+            feedback: String::new(),
+            reviewed_by: None,
+            reviewed_with: None,
+            review_assigned_by: None,
+        }];
+        let days = days_from(&desk, day);
+        let week = Rhythm::new(&desk, &days, None);
+        let pulse = &week.tracks[0].days[0];
+        assert_eq!(pulse.planned, [(90, 150)]);
+        assert_eq!(pulse.actual, pulse.planned);
+        assert_eq!(pulse.budget, TimeDelta::hours(1));
+        assert_eq!(pulse.elapsed, pulse.budget);
+        assert_eq!(marker(90, 150, 240., true, 1500).1, 1. / 25.);
     }
 
     #[cfg(feature = "team")]

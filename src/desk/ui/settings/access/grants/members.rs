@@ -45,7 +45,7 @@ impl Workbench {
         let Some(page) = self.settings.as_mut().map(|s| &mut s.access.grants) else {
             return;
         };
-        if page.pending.is_some() || page.caller != Some(self.shown.user_id()) {
+        if page.pending.is_some() || !page.current(&self.shown) {
             return;
         }
         let Some(list) = page.snapshot.clone() else {
@@ -97,6 +97,11 @@ impl Workbench {
                 if let Some(page) = app.settings.as_mut().map(|s| &mut s.access.grants)
                     && page.pending == Some(token)
                 {
+                    if !page.same_caller(&app.shown) {
+                        *page = Grants::default();
+                        cx.notify();
+                        return;
+                    }
                     page.pending = None;
                     page.snapshot = None;
                     page.sessions = None;
@@ -138,7 +143,10 @@ impl Workbench {
             return body.child(caption("有效会话尚未同步，请刷新。"));
         };
         if !sessions.is_empty() {
-            body = body.child(caption(format!("本范围有效会话 · {} 个", sessions.len())));
+            body = body.child(caption(format!(
+                "本范围有效普通会话 · {} 个",
+                sessions.len()
+            )));
         }
         for session in sessions {
             let id = session.id;
@@ -177,12 +185,17 @@ impl Workbench {
             Review::Add(field) => {
                 content = content
                     .child(section("创建工作区账号"))
-                    .child(Input::new(field).aria_label("账号名称").w_full())
+                    .child(
+                        Input::new(field)
+                            .bg(gpui_kit::rgb(crate::appearance::colors().field))
+                            .aria_label("账号名称")
+                            .w_full(),
+                    )
                     .child(caption("账号在整个库中可用。创建后没有权限，需另行授权。"));
                 "确认创建"
             }
             Review::Open(user) | Review::Close(user, _) => {
-                let Some(person) = list.users.iter().find(|u| u.id == *user && !u.owner) else {
+                let Some(person) = list.users.iter().find(|u| u.id == *user) else {
                     return caption("请选择现有账号。");
                 };
                 content = content
@@ -195,13 +208,7 @@ impl Workbench {
                         .child(mono(id.to_string()));
                     "确认撤销会话"
                 } else {
-                    let rights = list
-                        .grants
-                        .iter()
-                        .filter(|g| g.user == *user)
-                        .flat_map(|g| g.rights.iter().copied())
-                        .collect();
-                    content=content.child(caption(rights_label(&rights)))
+                    content=content.child(caption(Workbench::ordinary_summary(list, *user)))
                         .child(caption("用此成员的现有授权打开独立窗口。窗口内操作将记在此成员名下。"))
                         .child(caption("请先关闭成员窗口，以便自动撤销会话。若先退出库主程序，可重新打开此页手动撤销。"));
                     "确认打开"
@@ -222,7 +229,7 @@ impl Workbench {
                     },
                 )))
                 .child(
-                    primary(button("member-confirm", title)).on_click(cx.listener(
+                    primary_button("member-confirm", title).on_click(cx.listener(
                         |app, event: &gpui_kit::ClickEvent, w, cx| {
                             if event.click_count() == 1 {
                                 app.submit_member(w, cx)

@@ -134,10 +134,18 @@ pub(super) fn restore_day(
     let mut iter = indices.iter().map(|&i| &rows[i]);
     let row = previous
         .and_then(|key| {
-            iter.clone().find(|&r| Slot::from(r) == key).or_else(|| {
-                iter.clone()
-                    .find(|r| r.id == key.0 && Some(r.kind) == key.1.map(|k| k.0))
-            })
+            let mut same_work = iter.clone().filter(|r| r.id == key.0);
+            if let Some((kind, _)) = key.1 {
+                same_work
+                    .clone()
+                    .find(|&r| Slot::from(r) == key)
+                    .or_else(|| same_work.find(|r| r.kind == kind))
+            } else {
+                same_work
+                    .clone()
+                    .find(|r| r.kind == CalendarKind::TimeBlock)
+                    .or_else(|| same_work.next())
+            }
         })
         .or_else(|| iter.clone().find(|r| r.kind == CalendarKind::TimeBlock))
         .or_else(|| iter.next());
@@ -178,6 +186,19 @@ mod tests {
             Some(Slot::from(&rows[0]))
         );
         assert_eq!(restore_day(&[], &rows, Some(key)), None);
+    }
+
+    #[test]
+    fn returning_to_the_calendar_keeps_the_selected_work_and_prefers_its_block() {
+        let mut deadline = row(2, 3);
+        deadline.kind = CalendarKind::Deadline;
+        let rows = [row(1, 3), deadline, row(2, 3)];
+        let key = Some(Slot::work(rows[1].id));
+        assert_eq!(
+            restore_day(&[0, 1, 2], &rows, key),
+            Some(Slot::from(&rows[2]))
+        );
+        assert_eq!(restore_day(&[0, 1], &rows, key), Some(Slot::from(&rows[1])));
     }
 
     #[test]

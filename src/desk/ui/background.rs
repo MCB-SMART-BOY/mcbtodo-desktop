@@ -1,422 +1,178 @@
-//! Review the exact payload destinations before handing work to independent
-//! processes. Refresh the list without issuing an operation from render.
-mod center;
+//! The current scope comes from the active board. Agent history, device evidence
+//! and live approvals have independent lifetimes and never imply one another.
 use super::*;
-use gpui_kit::component::input::Textarea;
-use mcbtodo_client::desk::{BackgroundJob, BackgroundState, RunStatus};
-use std::collections::HashMap;
+use chrono::{DateTime, Utc};
+use mcbtodo_client::desk::{Performer, Run, RunStatus};
 
-pub(in crate::desk) enum BackgroundAction {
-    Start(Observation, Vec<BackgroundJob>),
-    Stop(Id, Id),
-    Recover(Id, Id, BackgroundState),
-}
+mod center;
+#[cfg(target_os = "linux")]
+mod launch;
+mod queue;
+#[cfg(target_os = "linux")]
+pub(in crate::desk) use launch::BackgroundAction;
+#[cfg(target_os = "linux")]
+use mcbtodo_client::desk::{BackgroundJob, BackgroundState};
 
-impl BackgroundAction {
-    pub(in crate::desk) fn apply(&self, desk: &mut Desk) -> anyhow::Result<()> {
-        match self {
-            Self::Start(seen, jobs) => {
-                anyhow::ensure!(
-                    seen.same_scope(desk) && jobs.iter().all(|j| j.matches_preview(desk)),
-                    "工作区已变化，请重新核对"
-                );
-                desk.start_background(jobs)
-            }
-            Self::Stop(item, run) => desk.stop_background(*item, *run),
-            Self::Recover(item, run, state) => desk.recover_background(*item, *run, *state),
-        }
-    }
-    pub(in crate::desk) fn message(&self) -> String {
-        match self {
-            Self::Start(_, jobs) => {
-                format!("已启动 {} 项后台工作，关闭窗口后继续运行。", jobs.len())
-            }
-            Self::Stop(..) => "已请求停止，请核对最终状态。".into(),
-            Self::Recover(_, _, BackgroundState::ResultSaved) => {
-                "已补记原结果，没有再次发送。".into()
-            }
-            Self::Recover(..) => "已登记中断，未重新发送。".into(),
-        }
-    }
+type RunKey = (Id, Id);
+
+#[cfg(target_os = "linux")]
+struct LaunchSheet {
+    seen: Observation,
+    jobs: Vec<BackgroundJob>,
+    prompt: Entity<TextareaState>,
+    discarding: bool,
 }
 
 #[derive(Default)]
 pub(in crate::desk) struct Background {
-    sheet: Option<(Observation, Vec<BackgroundJob>, Entity<TextareaState>)>,
     center: Option<center::Center>,
-    locate: Option<(Id, Id)>,
-    preparing: bool,
-    polling: bool,
-    states: HashMap<Id, BackgroundState>,
-    untracked: std::collections::HashSet<Id>,
+    returning: Option<center::ReturnTo>,
+    locate: Option<(Observation, Id, RunKey)>,
+    observed: Option<(Observation, DateTime<Utc>, usize)>,
+    #[cfg(target_os = "linux")]
+    sheet: Option<LaunchSheet>,
+    #[cfg(target_os = "linux")]
+    preparing: Option<Id>,
+    #[cfg(target_os = "linux")]
+    polling: Option<Id>,
+    #[cfg(target_os = "linux")]
+    device: Option<DeviceSnapshot>,
+    #[cfg(target_os = "linux")]
+    recovery: Option<RecoveryCheck>,
 }
+
 impl Background {
+    pub(in crate::desk) fn has_review_draft(&self, cx: &App) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.sheet.as_ref().is_some_and(|sheet| {
+            let state = sheet.prompt.read(cx);
+            !state.value().is_empty() || state.is_composing()
+        }) {
+            return true;
+        }
+        self.center.as_ref().is_some_and(|p| p.editing_review(cx))
+    }
+
+    pub(super) fn observed_time(&self, desk: &Desk) -> Option<String> {
+        self.observed
+            .as_ref()
+            .filter(|(seen, _, _)| *seen == Observation::capture(desk))
+            .map(|(_, at, _)| at.with_timezone(&desk.zone).format("%H:%M").to_string())
+    }
     pub(super) fn viewing(&self) -> bool {
         self.center.is_some()
     }
-    pub(in crate::desk) fn untracked(&self, run: Id) -> bool {
-        self.untracked.contains(&run)
+    pub(in crate::desk) fn observed(&mut self, desk: &Desk) {
+        let seen = Observation::capture(desk);
+        if let Some((previous, at, _)) = &mut self.observed
+            && *previous == seen
+        {
+            *at = Utc::now();
+            return;
+        }
+        self.observed = Some((
+            seen,
+            Utc::now(),
+            queue::Viewer::at(desk).count(&desk.view.rows),
+        ));
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn reviewing(&self) -> bool {
         self.sheet.is_some()
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Evidence {
+    Known(BackgroundState),
+    Untracked,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+struct DeviceSnapshot {
+    seen: Observation,
+    at: DateTime<Utc>,
+    entries: HashMap<RunKey, Evidence>,
+}
+
+#[cfg(target_os = "linux")]
+impl DeviceSnapshot {
+    fn for_board(&self, desk: &Desk) -> bool {
+        self.seen == Observation::capture(desk)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Background {
+    fn snapshot(&self, desk: &Desk) -> Option<&DeviceSnapshot> {
+        self.device.as_ref().filter(|d| d.for_board(desk))
+    }
+    fn evidence(&self, desk: &Desk, key: RunKey) -> Option<Evidence> {
+        self.snapshot(desk)?.entries.get(&key).copied()
+    }
+    pub(in crate::desk::ui) fn untracked(&self, desk: &Desk, item: Id, run: Id) -> bool {
+        self.evidence(desk, (item, run)) == Some(Evidence::Untracked)
+    }
+}
+
 impl Workbench {
-    pub(in crate::desk) fn request_background(
-        &mut self,
-        ids: Vec<Id>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.background.preparing || self.background.reviewing() || !self.can_write() {
-            return;
-        }
-        if ids.is_empty()
-            || !ids.iter().all(|id| {
-                self.shown
-                    .view
-                    .rows
-                    .iter()
-                    .any(|r| r.item.id == *id && team::can_background(r, self))
-            })
-        {
-            self.error = Some("分工、状态或可用程序已变化，请核对所选工作。".into());
-            cx.notify();
-            return;
-        }
-        let seen = Observation::capture(&self.shown);
-        let desk = self.shown.clone();
-        self.background.preparing = true;
-        self.error = None;
-        cx.spawn_in(w, async move |this, cx| {
-            let jobs = cx
-                .background_spawn(async move {
-                    ids.into_iter()
-                        .map(|id| desk.prepare_background(id))
-                        .collect::<anyhow::Result<Vec<_>>>()
-                })
-                .await;
-            let _ = this.update_in(cx, |app, w, cx| {
-                app.background.preparing = false;
-                if app.page != Page::Board
-                    || app.form.is_some()
-                    || app.settings.is_some()
-                    || app.lost_access()
-                    || !app.can_write()
-                    || app.offline.is_some()
-                    || !seen.same_scope(&app.shown)
-                    || jobs.as_ref().is_ok_and(|entries| {
-                        entries.iter().any(|job| !job.matches_preview(&app.shown))
-                    })
-                {
-                    app.error = Some("工作区已变化，请核对后重试。".into());
-                } else {
-                    match jobs {
-                        Ok(jobs) => {
-                            let prompt = cx.new(|cx| {
-                                TextareaState::new(w, cx)
-                                    .rows(3)
-                                    .placeholder("本次交付要求（可选） · 每项单独发送")
-                            });
-                            app.agents.jobs.clear();
-                            app.background.sheet = Some((seen, jobs, prompt));
-                            w.focus(&app.focus, cx);
-                        }
-                        Err(e) => app.error = Some(format!("{e:#}")),
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(in crate::desk) fn poll_background(&mut self, cx: &mut Context<Self>) {
-        self.sync_center(cx);
-        if self.background.polling || self.read_denied || self.offline.is_some() {
-            return;
-        }
-        let desk = self.shown.clone();
-        let running: Vec<_> = desk.view.rows.iter().filter_map(|r| {
-            let run=r.item.execution.runs.last()?;
-            (run.status==RunStatus::Running && run.started_by==desk.user_id()
-                && matches!(&run.executor, mcbtodo_client::desk::Performer::Agent(name) if !matches!(name.as_str(),"local"|team::SCHEDULE|team::DEPENDENCIES)))
-                .then_some((r.item.id,run.id))
-        }).collect();
-        if running.is_empty() {
-            self.background.states.clear();
-            self.background.untracked.clear();
-            return;
-        }
-        self.background.polling = true;
-        let seen = Observation::capture(&desk);
-        cx.spawn(async move |this, cx| {
-            let (states, untracked) = cx
-                .background_spawn(async move {
-                    let mut states = HashMap::new();
-                    let mut untracked = std::collections::HashSet::new();
-                    for (item, run) in running {
-                        match desk.background_state(item, run) {
-                            Ok(Some(status)) => {
-                                states.insert(run, status);
-                            }
-                            Ok(None) => {
-                                untracked.insert(run);
-                            }
-                            Err(_) => {}
-                        }
-                    }
-                    (states, untracked)
-                })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                app.background.polling = false;
-                if seen == Observation::capture(&app.shown) && !app.read_denied {
-                    app.background.states = states;
-                    app.background.untracked = untracked;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(in crate::desk) fn background_controls(
-        &self,
-        item: Id,
-        run: Id,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let Some(&state) = self.background.states.get(&run) else {
-            return div();
-        };
-        let (message, action) = match state {
-            BackgroundState::Running => ("后台执行中 · 关窗后继续", "停止"),
-            BackgroundState::Stopping => return caption("正在停止…"),
-            BackgroundState::Finishing => return caption("正在保存结果…"),
-            BackgroundState::Interrupted => ("进程中断 · 结果未知", "登记中断"),
-            BackgroundState::ResultSaved => ("结果已保存在本机", "补记结果"),
-        };
-        column().gap_1().child(caption(message)).child(
-            button("job-control", action)
-                .text_color(rgb(if state == BackgroundState::Running {
-                    colors().red
-                } else {
-                    colors().blue
-                }))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    let action = if state == BackgroundState::Running {
-                        BackgroundAction::Stop(item, run)
-                    } else {
-                        BackgroundAction::Recover(item, run, state)
-                    };
-                    app.submit(Source::Background(action), w, cx);
-                })),
-        )
-    }
-
-    pub(super) fn background_sheet(
-        &self,
-        body: Div,
-        width: f32,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (seen, jobs, prompt) = self.background.sheet.as_ref().expect("review");
-        let stale = !seen.same_scope(&self.shown)
-            || self.offline.is_some()
-            || !self.can_write()
-            || jobs.iter().any(|job| !job.matches_preview(&self.shown));
-        let long = prompt.read(cx).value().len() > 4096;
-        let mut list = column()
-            .gap_2()
-            .id("jobs")
-            .overflow_y_scroll()
-            .max_h(px((height - 452.).max(120.)));
-        let mut personal = false;
-        for (index, job) in jobs.iter().enumerate() {
-            let Some(r) = self
-                .shown
-                .view
-                .rows
-                .iter()
-                .find(|r| r.item.id == job.item())
-            else {
-                continue;
-            };
-            let program = chat::agent_label(job.agent()).to_owned();
-            personal |= job.destination().starts_with("已有设置");
-            let block = r
-                .item
-                .block
-                .map(|b| {
-                    format!(
-                        "{} {}",
-                        b.start.with_timezone(&self.shown.zone).format("%m/%d"),
-                        agenda::time_label(&self.shown, b)
-                    )
-                })
-                .unwrap_or_else(|| "未排期".into());
-            let due = r
-                .item
-                .due
-                .map(|d| format!(" · {d} 截止"))
-                .unwrap_or_default();
-            let mut card = column()
-                .p_3()
-                .gap_1()
-                .rounded_lg()
-                .bg(rgb(colors().bg))
-                .flex_none()
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .text_color(rgb(colors().blue))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(program),
-                        )
-                        .child(caption(job.destination())),
-                )
-                .child(div().text_size(px(16.)).child(r.item.title.clone()))
-                .child(caption(format!("计划　{block}{due}")));
-            if let Some((result, feedback)) = job.returned_result(&self.shown) {
-                let selected = job.revising();
-                let mut toggle = button(
-                    ("retry-source", index),
-                    if selected {
-                        "已附上 · 移除"
-                    } else {
-                        "附上原文与意见"
-                    },
-                );
-                if selected {
-                    toggle = primary(toggle);
-                }
-                card = card
-                    .child(div().h(px(1.)).my_1().bg(rgb(colors().rule)))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(caption("上次退回 · 仅供本项修订"))
-                            .child(toggle.on_click(cx.listener(move |app, _, _, cx| {
-                                if let Some((_, jobs, _)) = app.background.sheet.as_mut()
-                                    && let Some(job) = jobs.get_mut(index)
-                                {
-                                    if let Err(e) = job.set_revising(&app.shown, !selected) {
-                                        app.error = Some(e.to_string());
-                                    }
-                                    cx.notify();
-                                }
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(22.))
-                            .child(format!("复核意见　{feedback}")),
-                    )
-                    .child(caption(result).line_height(px(20.)));
-            }
-            list = list.child(card);
-        }
-        let mut buttons = row()
-            .justify_end()
-            .child(
-                button("cancel-launch", "取消").on_click(cx.listener(|app, _, w, cx| {
-                    w.focus(&app.focus, cx);
-                    app.background.sheet = None;
-                    cx.notify();
-                })),
-            );
-        if !stale && !long {
-            buttons = buttons.child(
-                primary(button(
-                    "launch-background",
-                    if jobs.len() > 1 {
-                        "并行启动"
-                    } else {
-                        "启动"
-                    },
-                ))
-                .on_click(cx.listener(|app, _, w, cx| {
-                    if let Some((seen, mut jobs, prompt)) = app.background.sheet.take() {
-                        let text = prompt.read(cx).value();
-                        for j in &mut jobs {
-                            j.set_instruction(&text);
-                            j.set_skills(&app.agents.jobs);
-                        }
-                        app.agents.jobs.clear();
-                        w.focus(&app.focus, cx);
-                        app.submit(
-                            Source::Background(BackgroundAction::Start(seen, jobs)),
-                            w,
-                            cx,
-                        );
-                    }
-                })),
-            );
-        }
-        let mut panel = dialog(width).p_5().gap_3().max_h(px(height-20.)).id("agent-review-sheet").overflow_y_scroll()
-            .child(title(format!("在后台运行 {} 项工作",jobs.len())))
-            .child(caption(format!("{} · {}　每项单独发送标题、计划、截止日和就绪状态。实际执行单独计时。",self.shown.view.date,self.shown.zone)))
-            .child(list)
-            .child(self.skill_button(true,cx))
-            .child(Textarea::new(prompt).aria_label("本次交付要求").w_full().h(px(82.)))
-            .child(caption("默认不发聊天、历史结果或复核意见。技能按批次附上，修订材料仅发给对应工作。结果将写入共享工作。关窗后继续运行，时限由程序配置决定。"));
-        if long {
-            panel = panel.child(
-                caption("要求已超过 4096 字节，请缩短后再发送。").text_color(rgb(colors().red)),
-            );
-        }
-        if personal {
-            panel = panel.child(
-                caption("已有设置可能连接外部服务并产生费用。").text_color(rgb(colors().amber)),
-            );
-        }
-        if stale {
-            panel = panel
-                .child(caption("工作已变化，请取消后重新核对。").text_color(rgb(colors().red)));
-        }
+    fn background_root(&self, cx: &mut Context<Self>) -> Div {
         window_content()
             .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|app, e: &gpui_kit::KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" {
-                    w.focus(&app.focus, cx);
-                    app.background.sheet = None;
-                    cx.notify();
+            .key_context("DailyBackground")
+            .on_action(cx.listener(|app, _: &Exit, w, cx| {
+                if app.can_close(w, cx) {
+                    w.remove_window();
                 }
-                cx.stop_propagation();
             }))
-            .child(self.header(width, cx))
-            .child(body)
-            .child(
-                row()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(gpui_kit::rgba(colors().scrim))
-                    .justify_center()
-                    .child(panel.child(buttons)),
-            )
     }
 
-    pub(super) fn activity_strip(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::desk) fn poll_background(&mut self, cx: &mut Context<Self>) {
+        if self.read_denied {
+            self.background = Background::default();
+            return;
+        }
+        self.sync_center(cx);
+        #[cfg(target_os = "linux")]
+        self.poll_device(cx);
+    }
+
+    pub(in crate::desk::ui) fn activity_strip(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let rows = &self.shown.view.rows;
-        let count = |s| rows.iter().filter(|r| team::has_status(r, s)).count();
+        let count = |s| {
+            rows.iter()
+                .filter(|r| !r.item.inbox && team::has_status(r, s))
+                .map(|r| r.item.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        };
         let active = count(RunStatus::Running);
         let review = count(RunStatus::PendingReview);
         if active == 0 && review == 0 {
             return None;
         }
-        let mut strip = row().flex_none().h(px(42.)).px_3().gap_2();
+        let mut strip = row().flex_none().h(px(38.)).px_3().gap_1();
         if width > 535. {
-            strip = strip.child(caption("当前范围"));
+            strip = strip.child(caption(if self.sending || self.offline.is_some() {
+                "范围快照"
+            } else {
+                "当前范围"
+            }));
         }
         for (label, filter, n, color) in [
-            ("执行中", Filter::Running, active, colors().mint),
+            (
+                "执行中",
+                Filter::Running,
+                active,
+                crate::desk::ui::run_ink(RunStatus::Running),
+            ),
             ("待复核", Filter::PendingReview, review, colors().amber),
         ] {
             if n == 0 && self.nav.filter != filter {
@@ -424,14 +180,22 @@ impl Workbench {
             }
             let current = self.nav.filter == filter;
             let mut tab = control(label)
-                .rounded_full()
-                .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+                .child(icon(
+                    if filter == Filter::Running {
+                        Icon::Progress
+                    } else {
+                        Icon::Clock
+                    },
+                    color,
+                ))
                 .child(format!("{label}  {n}"));
             if current {
-                tab = tab.bg(rgb(colors().select)).text_color(rgb(colors().blue));
+                tab = tab
+                    .bg(rgb(colors().select))
+                    .text_color(rgb(colors().accent));
             }
             strip = strip.child(tab.on_click(cx.listener(move |app, _, w, cx| {
-                if app.form.is_none() && !app.sending {
+                if app.form.is_none() && !app.sending && !app.nav.multi && app.nav.shift.is_none() {
                     app.nav.filter = if current { Filter::All } else { filter };
                     app.clear_search(w, cx);
                     app.nav.reset_focus(Arc::make_mut(&mut app.shown));
@@ -439,36 +203,468 @@ impl Workbench {
                 }
             })));
         }
-        if !self.background.states.is_empty() && width > 475. {
-            let local = self
-                .background
-                .states
-                .values()
-                .filter(|s| {
-                    matches!(
-                        s,
-                        BackgroundState::Running
-                            | BackgroundState::Stopping
-                            | BackgroundState::Finishing
-                    )
-                })
-                .count();
-            let issues = self.background.states.len() - local;
-            let note = if issues > 0 {
-                format!("{issues} 项需核对")
-            } else {
-                format!("本机后台  {local}")
-            };
+        if width > 395. {
+            let mine = self
+                .review_count()
+                .map_or_else(|| "—".into(), |n| n.to_string());
             strip = strip.child(div().flex_1()).child(
-                button("ongoing-jobs", note)
-                    .text_color(rgb(if issues > 0 {
-                        colors().amber
-                    } else {
-                        colors().blue
-                    }))
-                    .on_click(cx.listener(|app, _, w, cx| app.open_center(w, cx))),
+                control("ongoing-jobs")
+                    .child(format!("本人复核  {mine}"))
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(|app, _, w, cx| app.open_my_reviews(w, cx))),
             );
         }
         Some(strip)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, PartialEq, Eq)]
+struct RecoveryCheck {
+    seen: Observation,
+    key: RunKey,
+    state: BackgroundState,
+}
+#[cfg(target_os = "linux")]
+impl Background {
+    /// A first click can only arm a second, explicitly labelled action. This
+    /// binds the visible observation and the pair, never an unseen file body.
+    fn confirm_recovery(&mut self, expected: &RecoveryCheck, confirming: bool) -> bool {
+        if !matches!(
+            expected.state,
+            BackgroundState::ResultSaved | BackgroundState::Interrupted
+        ) {
+            self.recovery = None;
+            return false;
+        }
+        if !confirming {
+            self.recovery = Some(expected.clone());
+            return false;
+        }
+        self.recovery.take().as_ref() == Some(expected)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn external(run: &Run) -> bool {
+    matches!(&run.executor, Performer::Agent(name)
+        if !matches!(name.as_str(),"local"|team::SCHEDULE|team::DEPENDENCIES))
+}
+
+#[cfg(target_os = "linux")]
+impl Workbench {
+    /// Confirmation belongs to the visible surface. A return to the very same
+    /// job after hiding it must still start with a fresh first click.
+    pub(super) fn invalidate_stale_recovery(&mut self, width: f32) {
+        let Some(check) = self.background.recovery.as_ref() else {
+            return;
+        };
+        let visible = if let Some(panel) = &self.background.center {
+            panel.shows_recovery(check.key)
+        } else {
+            self.team_writable()
+                && self.shown.focus == Some(check.key.0)
+                && self.panes(width).inspector
+                && (self.nav.detail_expanded || self.team_panel.selected_run(&self.shown).is_some())
+                && !self.panels.drawer
+                && !self.scope_picker
+                && self.palette.is_none()
+                && self.lookup.is_none()
+                && self.activity_focus.is_none()
+                && !self.background.reviewing()
+        };
+        if !visible
+            || self.settings.is_some()
+            || self.account.is_some()
+            || self.agents.showing()
+            || self.close_focus.is_some()
+            || self.team_panel.reading.is_some()
+            || self.center_blocker().is_some()
+            || !self.shown.can_write_work()
+            || check.seen != Observation::capture(&self.shown)
+            || self.background.evidence(&self.shown, check.key)
+                != Some(Evidence::Known(check.state))
+        {
+            self.background.recovery = None;
+        }
+    }
+
+    pub(in crate::desk::ui) fn device_attention_pending(&self) -> bool {
+        self.background
+            .snapshot(&self.shown)
+            .is_some_and(|snapshot| {
+                snapshot.entries.values().any(|e| {
+                    matches!(
+                        e,
+                        Evidence::Known(
+                            BackgroundState::Interrupted | BackgroundState::ResultSaved
+                        ) | Evidence::Unavailable
+                    )
+                })
+            })
+    }
+
+    pub(in crate::desk::ui) fn device_attention(&self) -> Vec<(Id, Id, bool, String)> {
+        let Some(snapshot) = self.background.snapshot(&self.shown) else {
+            return vec![];
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.shown
+            .view
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let run = r.item.execution.runs.last()?;
+                let key = (r.item.id, run.id);
+                if !seen.insert(key) {
+                    return None;
+                }
+                let evidence = snapshot.entries.get(&key)?;
+                let label = match evidence {
+                    Evidence::Known(BackgroundState::ResultSaved) => {
+                        "发现暂存，内容与共享状态尚未核验"
+                    }
+                    Evidence::Known(BackgroundState::Interrupted) => {
+                        "未发现暂存，可能写入失败或超限。外部结果未知"
+                    }
+                    Evidence::Unavailable => "本机记录读取失败，等待重新核对",
+                    _ => return None,
+                };
+                Some((
+                    key.0,
+                    key.1,
+                    matches!(evidence, Evidence::Unavailable),
+                    format!(
+                        "{} · 第 {} 次执行\n{label} · 核对于 {}",
+                        r.item.title,
+                        r.item.execution.runs.len(),
+                        snapshot
+                            .at
+                            .with_timezone(&self.shown.zone)
+                            .format("%m/%d %H:%M %:z")
+                    ),
+                ))
+            })
+            .collect()
+    }
+    fn poll_device(&mut self, cx: &mut Context<Self>) {
+        if self.offline.is_some() || !self.shown.can_write_work() {
+            self.background.recovery = None;
+            self.background.device = None;
+            self.background.polling = None;
+            return;
+        }
+        if self.background.polling.is_some() {
+            return;
+        }
+        let desk = self.shown.clone();
+        let running: Vec<_> = desk
+            .view
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let run = r.item.execution.runs.last()?;
+                (r.item.home == desk.scope
+                    && !r.item.inbox
+                    && run.status == RunStatus::Running
+                    && run.started_by == desk.user_id()
+                    && external(run))
+                .then_some((r.item.id, run.id))
+            })
+            .collect();
+        if running.is_empty() {
+            self.background.recovery = None;
+            self.background.device = None;
+            return;
+        }
+        let token = Id::new_v4();
+        self.background.polling = Some(token);
+        let seen = Observation::capture(&desk);
+        cx.spawn(async move |this, cx| {
+            let entries: HashMap<RunKey, Evidence> = cx
+                .background_spawn(async move {
+                    running
+                        .into_iter()
+                        .map(|key @ (item, run)| {
+                            let evidence = match desk.background_state(item, run) {
+                                Ok(Some(status)) => Evidence::Known(status),
+                                Ok(None) => Evidence::Untracked,
+                                Err(_) => Evidence::Unavailable,
+                            };
+                            (key, evidence)
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.background.polling != Some(token) {
+                    return;
+                }
+                app.background.polling = None;
+                if seen == Observation::capture(&app.shown)
+                    && !app.read_denied
+                    && app.offline.is_none()
+                    && app.shown.can_write_work()
+                {
+                    if let Some(check) = &app.background.recovery
+                        && (check.seen != seen
+                            || entries.get(&check.key) != Some(&Evidence::Known(check.state)))
+                    {
+                        app.background.recovery = None;
+                    }
+                    app.background.device = Some(DeviceSnapshot {
+                        seen,
+                        entries,
+                        at: Utc::now(),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::desk::ui) fn background_controls(
+        &self,
+        item: Id,
+        run: Id,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = match self.background.evidence(&self.shown, (item, run)) {
+            Some(Evidence::Known(state)) => state,
+            Some(Evidence::Untracked) => return caption("本机未跟踪，不能判断进程状态。"),
+            Some(Evidence::Unavailable) => {
+                return caption("未能读取本机状态，将重试核对。").text_color(rgb(colors().amber));
+            }
+            None => return caption("正在核对本机状态…"),
+        };
+        let (message, action) = match state {
+            BackgroundState::Running => ("本机进程运行中 · 已发出的内容无法撤回", "请求停止"),
+            BackgroundState::Stopping => return caption("已请求停止，等待实际终态。"),
+            BackgroundState::Finishing => return caption("正在收尾，等待共享记录。"),
+            BackgroundState::Interrupted => (
+                "本机未发现可补记的结果。可能是进程中断、写入失败或完整记录超过 4,096 字节。外部结果未知，请先核对原程序。",
+                "登记中断…",
+            ),
+            BackgroundState::ResultSaved => (
+                "发现暂存，内容和原提交状态尚未核验。补记会尝试共享其中的结果，不重新派发。",
+                "按暂存补记…",
+            ),
+        };
+        let mut controls = column()
+            .gap_1()
+            .child(caption(message).whitespace_normal().line_height(px(20.)));
+        if let Some(reason) = self.center_blocker() {
+            return controls.child(caption(reason).text_color(rgb(colors().amber)));
+        }
+        let seen = Observation::capture(&self.shown);
+        let expected = RecoveryCheck {
+            seen: seen.clone(),
+            key: (item, run),
+            state,
+        };
+        let confirming = self.background.recovery.as_ref() == Some(&expected);
+        let action = if confirming {
+            let Some(work) = self
+                .shown
+                .view
+                .rows
+                .iter()
+                .map(|r| &r.item)
+                .find(|work| work.id == item && work.home == self.shown.scope)
+            else {
+                return controls.child(caption("工作已变更，请重新核对。"));
+            };
+            let (note, confirm) = match state {
+                BackgroundState::ResultSaved => (
+                    "当前版本无法预览或锁定暂存正文、时间和结果。确认后会尝试读取提交时的文件，写入共享执行。可查看该工作的人可能读到文件内容。请先核对原程序和回执。不会重新调用程序。",
+                    "确认补记到共享执行",
+                ),
+                BackgroundState::Interrupted => (
+                    "将以人工确认时刻登记为停止。此操作不会停止外部程序，也不会恢复原始正文。请先核实外部程序结果。",
+                    "确认登记中断",
+                ),
+                _ => return controls,
+            };
+            controls = controls
+                .child(chat::rule())
+                .child(title("核对共享变更").text_size(px(14.)))
+                .child(
+                    caption(format!(
+                        "{} / {} · 第 {} 次 · 我发起\n工作编号 {item}\n执行编号 {run}",
+                        self.shown.scope_label(),
+                        work.title,
+                        work.execution.runs.len()
+                    ))
+                    .whitespace_normal()
+                    .line_height(px(20.)),
+                )
+                .child(
+                    caption(note)
+                        .whitespace_normal()
+                        .line_height(px(20.))
+                        .text_color(rgb(colors().amber)),
+                )
+                .child(button("cancel-job-control", "取消").on_click(cx.listener(
+                    |app, _, _, cx| {
+                        app.background.recovery = None;
+                        cx.notify();
+                    },
+                )));
+            confirm
+        } else {
+            action
+        };
+        controls = controls.child(
+            button("job-control", action)
+                .text_color(rgb(if state == BackgroundState::Running {
+                    colors().red
+                } else {
+                    colors().accent
+                }))
+                .on_click(
+                    cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                        if event.click_count() > 1 {
+                            return;
+                        }
+                        if seen != Observation::capture(&app.shown)
+                            || app.background.evidence(&app.shown, (item, run))
+                                != Some(Evidence::Known(state))
+                            || app.center_blocker().is_some()
+                            || !app.shown.can_write_work()
+                        {
+                            app.background.recovery = None;
+                            app.error = Some("运行或权限已变化，请重新核对。".into());
+                            cx.notify();
+                            return;
+                        }
+                        if state != BackgroundState::Running
+                            && !app.background.confirm_recovery(&expected, confirming)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                        let action = if state == BackgroundState::Running {
+                            BackgroundAction::Stop(seen.clone(), item, run)
+                        } else {
+                            BackgroundAction::Recover(seen.clone(), item, run, state)
+                        };
+                        app.background.recovery = None;
+                        app.background.center = None;
+                        app.submit(Source::Background(action), w, cx);
+                    }),
+                ),
+        );
+        controls
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcbtodo_client::model::workspace::{Cursor, View};
+
+    fn desk() -> Desk {
+        let view = View {
+            cursor: Cursor {
+                root: Id::from_u128(1),
+                epoch: Id::from_u128(2),
+                seq: 3,
+                digest: String::new(),
+            },
+            timezone: "UTC".into(),
+            date: "2026-12-18".parse().unwrap(),
+            rows: vec![],
+        };
+        Desk::from_view(
+            "socket".into(),
+            "vault".into(),
+            chrono_tz::UTC,
+            Some(view.date),
+            view,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn device_errors_are_not_untracked_and_cannot_cross_work_or_observation() {
+        let mut desk = desk();
+        let [a, b, c, run] = [10, 11, 12, 13].map(Id::from_u128);
+        let background = Background {
+            device: Some(DeviceSnapshot {
+                seen: Observation::capture(&desk),
+                at: Utc::now(),
+                entries: HashMap::from([
+                    ((a, run), Evidence::Known(BackgroundState::ResultSaved)),
+                    ((b, run), Evidence::Unavailable),
+                    ((c, run), Evidence::Untracked),
+                ]),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            background.evidence(&desk, (a, run)),
+            Some(Evidence::Known(BackgroundState::ResultSaved))
+        );
+        assert!(!background.untracked(&desk, b, run));
+        assert!(background.untracked(&desk, c, run));
+        Arc::make_mut(&mut desk.view).cursor.seq += 1;
+        assert_eq!(background.evidence(&desk, (a, run)), None);
+        assert!(!background.untracked(&desk, c, run));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_requires_one_explicit_confirmation_for_the_same_record_and_observation() {
+        let mut desk = desk();
+        let mut bg = Background::default();
+        let check = RecoveryCheck {
+            seen: Observation::capture(&desk),
+            key: (Id::from_u128(11), Id::from_u128(12)),
+            state: BackgroundState::ResultSaved,
+        };
+        assert!(!bg.confirm_recovery(&check, true));
+        assert!(!bg.confirm_recovery(&check, false));
+        assert!(!bg.confirm_recovery(
+            &RecoveryCheck {
+                key: (Id::from_u128(13), check.key.1),
+                ..check.clone()
+            },
+            true
+        ));
+        assert!(!bg.confirm_recovery(&check, true));
+        assert!(!bg.confirm_recovery(&check, false));
+        let interrupted = RecoveryCheck {
+            state: BackgroundState::Interrupted,
+            ..check.clone()
+        };
+        assert!(!bg.confirm_recovery(&interrupted, true));
+        assert!(!bg.confirm_recovery(&interrupted, false));
+        Arc::make_mut(&mut desk.view).cursor.seq += 1;
+        let next = RecoveryCheck {
+            seen: Observation::capture(&desk),
+            ..interrupted
+        };
+        assert!(!bg.confirm_recovery(&next, true));
+        assert!(!bg.confirm_recovery(&next, false));
+        assert!(bg.confirm_recovery(&next, true));
+        assert!(!bg.confirm_recovery(&next, true));
+    }
+
+    #[test]
+    fn historical_run_follows_its_own_work_only() {
+        let mut desk = desk();
+        let mut panel = inspect::TeamPanel::default();
+        let [a, b, run] = [10, 11, 12].map(Id::from_u128);
+        panel.reading = Some((b, run));
+        panel.select_run(a, Some(run));
+        assert!(panel.reading.is_none());
+        desk.focus = Some(a);
+        assert_eq!(panel.selected_run(&desk), Some(run));
+        desk.focus = Some(b);
+        assert_eq!(panel.selected_run(&desk), None);
+        panel.select_run(b, None);
+        desk.focus = Some(a);
+        assert_eq!(panel.selected_run(&desk), None);
     }
 }

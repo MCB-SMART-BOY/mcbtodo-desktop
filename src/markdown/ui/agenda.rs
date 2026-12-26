@@ -1,321 +1,166 @@
 use super::*;
+
+// The row background tracks selection. The circle only tracks progress.
+pub(super) fn progress_mark(status: Option<WorkUnitStatus>, blocked: bool) -> Div {
+    crate::components::progress_mark(match status {
+        Some(WorkUnitStatus::Completed) => ProgressMark::Completed,
+        Some(WorkUnitStatus::Cancelled) => ProgressMark::Cancelled,
+        Some(WorkUnitStatus::WaitingReview) => ProgressMark::Review,
+        Some(WorkUnitStatus::InProgress) => ProgressMark::Started,
+        Some(WorkUnitStatus::Todo) if blocked => ProgressMark::Blocked,
+        _ => ProgressMark::Open,
+    })
+}
+
 impl WorkspaceApp {
-    pub(super) fn calendar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list_row(&self, i: usize, room: gpui_kit::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let start = self.grid_start();
-        let today = chrono::Utc::now()
-            .with_timezone(&self.timezone)
-            .date_naive();
-        let mut pane = column()
-            .id("calendar")
-            .overflow_y_scroll()
-            .flex_none()
-            .w(px(288.))
-            .h_full()
-            .px_4()
-            .py_5()
-            .gap_2()
-            .bg(rgb(colors().panel))
-            .border_r_1()
-            .border_color(rgb(colors().border))
-            .child(
-                row()
-                    .flex_none()
-                    .child(title(self.day.format("%Y 年 %-m 月").to_string()).text_size(px(17.)))
-                    .child(div().flex_1())
-                    .child(button("prev-month", "‹", PrevMonth).text_size(px(23.)))
-                    .child(button("next-month", "›", NextMonth).text_size(px(23.))),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .mt_2()
-                    .gap_0()
-                    .children(WEEK.map(|s| self.muted(s).flex_1().text_center())),
-            );
-        for week in 0..6 {
-            let cells = (0..7).map(|weekday| {
-                let index = week * 7 + weekday;
-                let day = start + chrono::Duration::days(index as i64);
-                let tint = if self.day == day {
-                    p.accent.gpui()
+        let day = matches!(self.location, Location::Day(_));
+        let compact = room < px(440.);
+        let (id, label, detail, tag, status, blocked, selected) = match self.location {
+            Location::Work(current) => {
+                let node = &self.cache.graph()[i];
+                let tag = if node.blocked {
+                    ("受阻", p.warning.gpui())
                 } else {
-                    rgb(colors().panel)
+                    (self.state_label(node.status, false).0, p.muted.gpui())
                 };
-                let ink = if self.day == day {
-                    rgb(colors().bg)
-                } else if day.month() != self.day.month() {
-                    p.muted.gpui()
-                } else {
-                    rgb(colors().text)
-                };
-                let items = self.schedule.day(day);
-                let dots = items
-                    .iter()
-                    .filter_map(|&i| {
-                        let kind = self.cache.calendar()[i].kind;
-                        (kind != CalendarKind::ActivePeriod).then_some(kind)
-                    })
-                    .take(3)
-                    .map(|kind| {
-                        let color = if self.day == day {
-                            ink
-                        } else {
-                            self.kind(kind).1
-                        };
-                        div().size_1().rounded_full().bg(color)
-                    });
-                column()
-                    .id(ElementId::named_usize("day", index))
-                    .flex_1()
-                    .h(px(35.))
-                    .justify_center()
-                    .items_center()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(tint)
-                    .border_1()
-                    .border_color(if day == today { p.accent.gpui() } else { tint })
-                    .hover(move |s| s.border_color(p.accent.gpui()))
-                    .text_color(ink)
-                    .child(mono(day.day().to_string()).text_size(px(14.)))
-                    .child(row().gap_0p5().h(px(5.)).children(dots))
-                    .on_click(cx.listener(move |app, _, _, cx| app.select_day(day, cx)))
-            });
-            pane = pane.child(row().flex_none().gap_0().children(cells));
-        }
-        let monday =
-            self.day - chrono::Duration::days(self.day.weekday().num_days_from_monday().into());
-
-        let counts: Vec<_> = WEEK
-            .iter()
-            .enumerate()
-            .map(|(n, _)| {
-                let day = monday + chrono::Duration::days(n as i64);
-                self.schedule
-                    .day(day)
-                    .iter()
-                    .filter(|&&i| self.cache.calendar()[i].kind == CalendarKind::TimeBlock)
-                    .count()
-            })
-            .collect();
-        let max = counts.iter().copied().max().unwrap_or(0).max(1);
-        pane = pane.child(
-            row()
-                .flex_none()
-                .border_t_1()
-                .border_color(rgb(colors().border))
-                .mt_4()
-                .pt_4()
-                .child(self.muted("本周时间块"))
-                .child(div().flex_1())
-                .child(self.muted("按天统计")),
-        );
-        for (n, count) in counts.into_iter().enumerate() {
-            let day = monday + chrono::Duration::days(n as i64);
-            let color = if day == self.day {
-                p.accent.gpui()
-            } else {
-                p.muted.gpui()
-            };
-            pane = pane.child(
-                row()
-                    .id(ElementId::named_usize("week", n))
-                    .flex_none()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(
-                        self.muted(format!("周{}", WEEK[n]))
-                            .text_color(color)
-                            .w(px(34.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(5.))
-                            .rounded_full()
-                            .bg(rgb(colors().border))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(color)
-                                    .w(gpui_kit::relative(count as f32 / max as f32)),
-                            ),
-                    )
-                    .child(
-                        mono(count.to_string())
-                            .w(px(34.))
-                            .text_right()
-                            .text_color(color),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| app.select_day(day, cx))),
-            );
-        }
-        pane.into_any_element()
-    }
-
-    fn list_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let selected = match self.location {
-            Location::Day(key) => key == Some(Slot::from(self.agenda_row(i))),
-            Location::Work(id) => id == Some(self.cache.graph()[i].id),
-            Location::Inbox(id) => id == Some(self.inbox[i].id),
-            Location::Review(id) => id == Some(self.review[i].item.id),
-            Location::Board(..) | Location::Graph { .. } => false,
-        };
-        let (id, label, subtitle, tag, color) = if matches!(self.location, Location::Work(_)) {
-            let node = &self.cache.graph()[i];
-            let (label, color) = self.state_label(node.status, node.blocked);
-            (
-                node.id,
-                &node.title,
-                format!(
-                    "前置 {}    后续 {}    {}",
-                    node.prerequisites.len(),
-                    node.dependents.len(),
-                    abbreviated(node.id)
-                ),
-                if node.blocked { "受阻" } else { label },
-                if node.blocked {
-                    p.warning.gpui()
-                } else {
-                    color
-                },
-            )
-        } else if matches!(self.location, Location::Review(_)) {
-            let entry = &self.review[i];
-            let reason = if entry.overdue {
-                ("已过期", p.error.gpui())
-            } else if entry.yesterday {
-                ("昨日未完成", p.warning.gpui())
-            } else {
-                ("未排期", p.muted.gpui())
-            };
-            let mut info = vec![];
-            if let Some(due) = entry
-                .item
-                .deadline
-                .and_then(|d| d.local_date(self.workspace_zone))
-            {
-                info.push(format!("截止 {}", due.format("%m-%d")));
+                (
+                    node.id,
+                    &node.title,
+                    format!(
+                        "前置 {}  后续 {}",
+                        node.prerequisites.len(),
+                        node.dependents.len()
+                    ),
+                    tag,
+                    Some(node.status),
+                    node.blocked,
+                    current == Some(node.id),
+                )
             }
-            if entry.yesterday {
-                info.push(entry.previous.map_or_else(
-                    || "昨日未完成".into(),
-                    |span| {
-                        format!(
+            Location::Review(current) => {
+                let entry = &self.review[i];
+                let reason = if entry.overdue {
+                    ("已过期", p.error.gpui())
+                } else if entry.yesterday {
+                    ("昨日未完成", p.warning.gpui())
+                } else {
+                    ("未排期", p.muted.gpui())
+                };
+                let mut info = vec![];
+                if let Some(due) = entry
+                    .item
+                    .deadline
+                    .and_then(|d| d.local_date(self.workspace_zone))
+                {
+                    info.push(format!("截止 {}", due.format("%m-%d")));
+                }
+                if entry.yesterday {
+                    if let Some(span) = entry.previous {
+                        info.push(format!(
                             "昨日 {}",
                             span.start()
                                 .with_timezone(&self.workspace_zone)
                                 .format("%H:%M")
-                        )
-                    },
-                ));
-            }
-            if entry.unscheduled && (entry.overdue || entry.yesterday) {
-                info.push("未排期".into());
-            }
-            if self.viewport.width >= px(985.) || info.is_empty() {
-                info.push(entry.item.task.clone());
-            }
-            (
-                entry.item.id,
-                &entry.item.title,
-                info.join(" · "),
-                reason.0,
-                reason.1,
-            )
-        } else if matches!(self.location, Location::Inbox(_)) {
-            let row = &self.inbox[i];
-            (
-                row.id,
-                &row.title,
-                format!(
-                    "{}   {}",
-                    row.captured_at
-                        .with_timezone(&self.timezone)
-                        .format("%Y-%m-%d %H:%M"),
-                    abbreviated(row.id)
-                ),
-                "待整理",
-                p.warning.gpui(),
-            )
-        } else {
-            let item = self.agenda_row(i);
-            let (tag, color) = self.kind(item.kind);
-            (
-                item.id,
-                &item.title,
-                time_text(item, self.timezone),
-                tag,
-                color,
-            )
-        };
-        let mut body = row()
-            .id(ElementId::named_usize("list-row", i))
-            .h(px(68.))
-            .w_full()
-            .gap_3()
-            .rounded_md()
-            .cursor_pointer()
-            .border_l_3()
-            .pl_3()
-            .pr_3()
-            .border_color(if selected {
-                p.accent.gpui()
-            } else {
-                rgb(colors().bg)
-            })
-            .bg(if selected {
-                p.accent.gpui_alpha(0.15)
-            } else {
-                rgb(colors().bg)
-            })
-            .hover(move |s| {
-                if selected {
-                    s
-                } else {
-                    s.bg(rgb(colors().card))
+                        ));
+                    } else if entry.overdue {
+                        info.push("昨日未完成".into());
+                    }
                 }
-            })
-            .child(div().size_2().rounded_full().bg(color))
-            .child(
-                column()
-                    .flex_1()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(label.clone()),
-                    )
-                    .child(mono(subtitle).text_color(if selected {
-                        p.accent.gpui()
-                    } else {
-                        p.muted.gpui()
-                    })),
-            );
-        if matches!(self.location, Location::Review(_)) && self.review[i].item.blocked {
-            body = body.child(chip("受阻", p.warning.gpui()));
-        }
-        if matches!(self.location, Location::Day(_))
-            && let Some(&idx) = self.schedule.work.get(&id)
-        {
-            let node = &self.cache.graph()[idx];
-            if node.status == WorkUnitStatus::Completed || node.status == WorkUnitStatus::Cancelled
-            {
-                let (label, tint) = self.state_label(node.status, node.blocked);
-                body = body.child(chip(label, tint));
-            } else if node.blocked {
-                body = body.child(chip("受阻", p.warning.gpui()));
+                if entry.unscheduled && (entry.overdue || entry.yesterday) {
+                    info.push("未排期".into());
+                }
+                if !compact || info.is_empty() {
+                    info.push(entry.item.task.clone());
+                }
+                (
+                    entry.item.id,
+                    &entry.item.title,
+                    info.join(" · "),
+                    reason,
+                    Some(entry.item.status),
+                    entry.item.blocked,
+                    current == Some(entry.item.id),
+                )
             }
+            Location::Inbox(current) => {
+                let entry = &self.inbox[i];
+                (
+                    entry.id,
+                    &entry.title,
+                    entry
+                        .captured_at
+                        .with_timezone(&self.timezone)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string(),
+                    ("待整理", p.muted.gpui()),
+                    None,
+                    false,
+                    current == Some(entry.id),
+                )
+            }
+            Location::Day(current) => {
+                let item = self.agenda_row(i);
+                let node = self
+                    .schedule
+                    .work
+                    .get(&item.id)
+                    .map(|&idx| &self.cache.graph()[idx]);
+                (
+                    item.id,
+                    &item.title,
+                    time_text(item, self.timezone),
+                    self.kind(item.kind),
+                    node.map(|n| n.status),
+                    node.is_some_and(|n| n.blocked),
+                    current == Some(Slot::from(item)),
+                )
+            }
+            Location::Board(..) | Location::Graph { .. } => return div().into_any_element(),
+        };
+        let meta = |s| self.muted(s).text_size(px(11.)).line_height(px(17.));
+        let mut body = work_line(ElementId::named_usize("list-row", i), selected)
+            .when(compact, |line| line.gap(px(7.)).px(px(10.)))
+            .child(progress_mark(status, blocked));
+        if room >= px(520.) || matches!(self.location, Location::Work(_) | Location::Inbox(_)) {
+            body = body.child(
+                mono(abbreviated(id))
+                    .text_size(px(11.))
+                    .text_color(p.muted.gpui())
+                    .flex_none(),
+            );
         }
-        div()
-            .h(px(73.))
-            .child(body.child(chip(tag, color)).on_click(cx.listener(
-                move |app, event: &gpui_kit::ClickEvent, window, cx| {
+        body = body
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .line_height(px(18.6))
+                    .truncate()
+                    .child(label.clone()),
+            )
+            .child(meta(detail).flex_none().max_w(gpui_kit::relative(if day {
+                0.46
+            } else {
+                0.36
+            })));
+        let extra = match status {
+            Some(s @ (WorkUnitStatus::Completed | WorkUnitStatus::Cancelled)) if day => {
+                Some(self.state_label(s, blocked))
+            }
+            _ if blocked && !matches!(self.location, Location::Work(_)) => {
+                Some(("受阻", p.warning.gpui()))
+            }
+            _ => None,
+        };
+        if let Some((label, tint)) = extra {
+            body = body.child(meta(label.into()).flex_none().text_color(tint));
+        }
+        body.child(meta(tag.0.into()).flex_none().text_color(tag.1))
+            .on_click(
+                cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                     if app.index() != Some(i) {
                         app.select_index(i, cx);
                     }
@@ -325,8 +170,8 @@ impl WorkspaceApp {
                     {
                         app.file_item(window, cx);
                     }
-                },
-            )))
+                }),
+            )
             .into_any_element()
     }
 
@@ -334,91 +179,48 @@ impl WorkspaceApp {
         let work = matches!(self.location, Location::Work(_));
         let inbox = matches!(self.location, Location::Inbox(_));
         let review = matches!(self.location, Location::Review(_));
-        let narrow = self.viewport.width < px(660.);
-        let (label, n) = if review {
-            (format!("继续工作    {}", self.day), self.review.len())
-        } else if work {
-            ("全部工作项".into(), self.cache.graph().len())
+        let n = self.len();
+        let mut list = column().flex_1().h_full().overflow_hidden();
+        let error = if review {
+            self.review_error.as_ref()
         } else if inbox {
-            ("收件箱".into(), self.inbox.len())
+            self.inbox_error.as_ref()
         } else {
-            (
-                format!(
-                    "{}   周{}",
-                    self.day.format("%-m 月 %-d 日"),
-                    WEEK[self.day.weekday().num_days_from_monday() as usize]
-                ),
-                self.rows().len(),
-            )
+            None
         };
-        let mut head = row()
-            .flex_none()
-            .h(px(if narrow { 48. } else { 78. }))
-            .child(title(label))
-            .child(div().flex_1());
-        if !work && !inbox {
-            head = head
-                .child(button("prev-day", "‹", PrevDay).text_size(px(22.)))
-                .child(
-                    button("today", "今天", Today)
-                        .border_1()
-                        .border_color(rgb(colors().border)),
-                )
-                .child(button("next-day", "›", NextDay).text_size(px(22.)));
-        }
-        let mut list = column()
-            .flex_1()
-            .h_full()
-            .px_4()
-            .overflow_hidden()
-            .child(head)
-            .child(
-                row()
-                    .flex_none()
-                    .pb_3()
-                    .child(self.muted(format!("{n} 项")))
-                    .child(div().flex_1())
-                    .child(self.muted(if review {
-                        self.workspace_zone.name()
-                    } else if work {
-                        "包含未排期工作项"
-                    } else if inbox {
-                        "转为工作项后可以排期"
-                    } else {
-                        self.timezone.name()
-                    })),
-            );
-        if review {
-            if let Some(error) = &self.review_error {
-                list = list.child(
-                    div()
-                        .text_color(self.palette.error.gpui())
-                        .child(format!("读取失败 · {error}")),
-                );
-            } else if n > 0 && !narrow {
-                let [overdue, yesterday, unscheduled] = self.review_counts;
-                list = list.child(self.muted(format!(
-                    "过期 {overdue}    昨日未完成 {yesterday}    未排期 {unscheduled}    ·    可同时符合多项"
-                )).pb_3().flex_none());
-            }
-        }
-        if inbox && let Some(error) = &self.inbox_error {
+        if let Some(error) = error {
+            let label = if inbox {
+                "收件箱读取失败"
+            } else {
+                "读取失败"
+            };
             list = list.child(
                 div()
+                    .flex_none()
+                    .px(px(17.))
+                    .py_1()
+                    .text_size(px(12.))
                     .text_color(self.palette.error.gpui())
-                    .child(format!("收件箱读取失败 · {error}")),
+                    .child(format!("{label} · {error}")),
             );
         }
         if n > 0 {
+            // The list can have less space after a wider window adds a pane.
+            let width = self.content_width();
+            let mut room = width;
+            if self.inspector_visible() && self.can_dock() {
+                room -= px(shell::INSPECTOR);
+            }
             list = list.child(
                 uniform_list(
                     "entries",
                     n,
-                    cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|i| app.list_row(i, cx)).collect()
+                    cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|i| app.list_row(i, room, cx)).collect()
                     }),
                 )
                 .flex_1()
+                .min_h_0()
                 .track_scroll(&self.list_scroll),
             );
         } else {
@@ -447,9 +249,9 @@ impl WorkspaceApp {
                 .items_center()
                 .justify_center()
                 .flex_1()
-                .gap_4()
-                .pb_16()
-                .child(title(prompt));
+                .min_h_0()
+                .gap_2()
+                .child(title(prompt).text_size(px(14.)));
             if self.load_error.is_none() && !self.pending {
                 if review {
                     empty = empty.child(
@@ -475,12 +277,7 @@ impl WorkspaceApp {
                         );
                     }
                     empty = empty
-                        .child(
-                            button("first-add", "＋  新建工作项    A", Add)
-                                .bg(self.palette.accent.gpui())
-                                .text_color(rgb(colors().bg))
-                                .h(px(40.)),
-                        )
+                        .child(primary_action("first-add", "＋  新建工作项    A", Add).h(px(36.)))
                         .child(
                             button("quick-capture", "先记到收件箱    C", Capture)
                                 .text_color(self.palette.muted.gpui()),
@@ -489,6 +286,35 @@ impl WorkspaceApp {
             }
             list = list.child(empty);
         }
-        list.into_any_element()
+        let note = if review && error.is_none() && n > 0 {
+            let [overdue, yesterday, unscheduled] = self.review_counts;
+            format!(
+                "{}    过期 {overdue}    昨日未完成 {yesterday}    未排期 {unscheduled}    ·    可同时符合多项",
+                self.workspace_zone.name()
+            )
+        } else if review {
+            self.workspace_zone.name().to_owned()
+        } else if inbox {
+            format!("{}    转为工作项后可以排期", self.timezone.name())
+        } else if work {
+            "包含未排期工作项".to_owned()
+        } else {
+            self.timezone.name().to_owned()
+        };
+        list.child(
+            row()
+                .flex_none()
+                .px(px(12.))
+                .h(px(39.))
+                .child(
+                    self.muted(note)
+                        .flex_1()
+                        .min_w_0()
+                        .pl(px(5.))
+                        .text_size(px(11.)),
+                )
+                .when(!self.inspector_visible(), |r| r.child(self.pane_button())),
+        )
+        .into_any_element()
     }
 }

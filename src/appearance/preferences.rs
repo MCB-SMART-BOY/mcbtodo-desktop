@@ -9,7 +9,7 @@ pub(crate) mod layers;
 
 const FILE: &str = "desktop-preferences";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Preferences {
     pub(super) appearance: Appearance,
     pub ctrl_enter: bool,
@@ -18,16 +18,34 @@ pub(crate) struct Preferences {
     pub(super) visible_hours: Option<u8>,
 }
 
-impl Preferences {
-    pub(crate) const WEEK_HOURS: [u8; 5] = [6, 7, 8, 10, 12];
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::System,
+            ctrl_enter: false,
+            expand_tools: false,
+            show_context: true,
+            visible_hours: None,
+        }
+    }
+}
 
-    pub(crate) fn week_hours(self) -> u8 {
-        self.visible_hours.unwrap_or(8)
+impl Preferences {
+    pub(crate) const WEEK_HOURS: [Option<u8>; 6] =
+        [None, Some(6), Some(7), Some(8), Some(10), Some(12)];
+
+    /// None uses a fixed 56 logical pixels per hour, independent of window height.
+    pub(crate) fn week_hours(self) -> Option<u8> {
+        self.visible_hours
     }
 
-    pub(crate) fn with_week_hours(mut self, hours: u8) -> Self {
+    pub(crate) fn week_label(choice: Option<u8>) -> String {
+        choice.map_or_else(|| "标准 · 56px".into(), |hours| format!("约 {hours} 小时"))
+    }
+
+    pub(crate) fn with_week_hours(mut self, hours: Option<u8>) -> Self {
         debug_assert!(Self::WEEK_HOURS.contains(&hours));
-        self.visible_hours = (hours != 8).then_some(hours);
+        self.visible_hours = hours;
         self
     }
 
@@ -39,8 +57,11 @@ impl Preferences {
             self.expand_tools,
             self.show_context,
         );
-        if let Some(hours) = self.visible_hours {
-            output.push_str(&format!("week_hours={hours}\n"));
+        match self.visible_hours {
+            // The previous Desktop omitted the field for its eight-hour default.
+            Some(8) => {}
+            Some(hours) => output.push_str(&format!("week_hours={hours}\n")),
+            None => output.push_str("week_hours=standard\n"),
         }
         output
     }
@@ -54,10 +75,11 @@ impl Preferences {
             expand_tools: next("expand_tools=")?.parse().ok()?,
             show_context: next("show_context=")?.parse().ok()?,
             visible_hours: match lines.next() {
-                None => None,
+                None => Some(8),
+                Some("week_hours=standard") => None,
                 Some(line) => {
                     let hours = line.strip_prefix("week_hours=")?.parse().ok()?;
-                    if !Self::WEEK_HOURS.contains(&hours) {
+                    if !Self::WEEK_HOURS.contains(&Some(hours)) {
                         return None;
                     }
                     Some(hours)
@@ -162,17 +184,43 @@ mod tests {
     fn old_preferences_default_to_eight_hours_and_zoom_round_trips() {
         let old = "appearance=dark\nctrl_enter=true\nexpand_tools=true\nshow_context=false\n";
         let settings = Preferences::decode(old).unwrap();
-        assert_eq!(settings.week_hours(), 8);
+        assert_eq!(settings.week_hours(), Some(8));
         assert_eq!(settings.encode(), old);
+        assert_eq!(Preferences::default().week_hours(), None);
+        assert_eq!(Preferences::week_label(None), "标准 · 56px");
+        assert_eq!(Preferences::week_label(Some(8)), "约 8 小时");
+        assert_eq!(
+            Preferences::decode(&format!("{old}week_hours=8\n")),
+            Some(settings)
+        );
         for h in Preferences::WEEK_HOURS {
             let zoomed = settings.with_week_hours(h);
             let saved = Preferences::decode(&zoomed.encode()).unwrap();
             assert_eq!(saved.week_hours(), h);
-            assert_eq!(saved.with_week_hours(8), settings);
+            assert_eq!(saved.with_week_hours(Some(8)), settings);
         }
-        for invalid in ["week_hours=0", "week_hours=25", "week_hours=7\nunknown=0"] {
+        for invalid in [
+            "week_hours=0",
+            "week_hours=25",
+            "week_hours=7\nunknown=0",
+            "week_hours=standard\nweek_hours=8",
+        ] {
             assert!(Preferences::decode(&format!("{old}{invalid}")).is_none());
         }
+    }
+
+    #[test]
+    fn fresh_zoom_and_every_adaptive_choice_survive_full_reload() {
+        let paths = temporary_home();
+        Appearance::initialize(&paths, None);
+        assert_eq!(preferences().week_hours(), None);
+        for choice in Preferences::WEEK_HOURS.into_iter().chain([None]) {
+            save_preferences(preferences().with_week_hours(choice)).unwrap();
+            Appearance::initialize(&paths, None);
+            assert_eq!(preferences_error(), None);
+            assert_eq!(preferences().week_hours(), choice);
+        }
+        std::fs::remove_dir_all(paths.home_dir()).unwrap();
     }
 
     #[test]
@@ -191,7 +239,7 @@ mod tests {
         assert_eq!(Appearance::preference(), Appearance::System);
         settings.ctrl_enter = true;
         settings.expand_tools = true;
-        settings.show_context = true;
+        settings.show_context = false;
         save_preferences(settings).unwrap();
         assert_eq!(Appearance::preference(), Appearance::System);
         Appearance::initialize(&paths, None);

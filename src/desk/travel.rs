@@ -8,9 +8,15 @@ use navigation::CalendarDetails;
 #[derive(Clone, PartialEq)]
 pub(super) struct Location {
     scope: Id,
+    #[cfg(feature = "team")]
+    run: Option<Id>,
     conversation: Option<Id>,
     page: Page,
     plan: Option<Id>,
+    review_picker: bool,
+    review_y: Option<(u64, Point<Pixels>, Point<Pixels>)>,
+    week_strip: Option<(NaiveDate, u32, Point<Pixels>)>,
+    journal_work: Option<Id>,
     date: Option<NaiveDate>,
     board: BoardPosition,
     chat_y: Option<Point<Pixels>>,
@@ -26,10 +32,16 @@ struct BoardPosition {
     canvas: ui::canvas::Lens,
     item: Option<Id>,
     filter: Filter,
+    item_sort: navigation::ItemSort,
     query: String,
     details: CalendarDetails,
     compact: bool,
     hide: bool,
+    detail_expanded: bool,
+    plan_items: bool,
+    review_board: bool,
+    #[cfg(feature = "inbox")]
+    inbox: Option<(Option<Id>, Point<Pixels>)>,
     multi: bool,
     marked: Vec<Id>,
     list_y: Point<Pixels>,
@@ -46,13 +58,29 @@ impl BoardPosition {
         Self {
             mode: nav.mode,
             calendar: nav.calendar,
-            canvas: nav.canvas.clone(),
+            canvas: {
+                // Local trials must never be reinstated by a bookmark.
+                let mut lens = nav.canvas.clone();
+                lens.forget_trial();
+                lens
+            },
             item: desk.focus,
             filter: nav.filter,
+            item_sort: nav.item_sort,
             query: nav.query.clone(),
             details: nav.calendar_details,
             compact: nav.compact_details,
             hide: nav.hide_details,
+            detail_expanded: nav.detail_expanded,
+            plan_items: nav.plan_items,
+            review_board: nav.review_board,
+            #[cfg(feature = "inbox")]
+            inbox: nav.in_inbox().then(|| {
+                (
+                    nav.inbox_focus,
+                    nav.inbox_list.0.borrow().base_handle.offset(),
+                )
+            }),
             multi: nav.multi,
             marked: nav.marked.clone(),
             list_y: nav.list.0.borrow().base_handle.offset(),
@@ -75,7 +103,18 @@ impl BoardPosition {
         nav.canvas = self.canvas;
         nav.query = self.query;
         nav.filter = self.filter;
+        nav.item_sort = self.item_sort;
         nav.hide_details = self.hide;
+        nav.detail_expanded = self.detail_expanded;
+        nav.plan_items = self.plan_items;
+        nav.review_board = self.review_board;
+        #[cfg(feature = "inbox")]
+        {
+            let (focus, offset) = self.inbox.unwrap_or_default();
+            nav.inbox_focus = focus;
+            nav.inbox_list = UniformListScrollHandle::new();
+            nav.inbox_list.0.borrow().base_handle.set_offset(offset);
+        }
         nav.compact_details = self.compact;
         nav.calendar_details = self.details;
         if let CalendarDetails::Project(id) = self.details
@@ -103,7 +142,14 @@ impl BoardPosition {
             .filter(|&id| desk.view.rows.iter().any(|r| r.item.id == id));
         if self.item != desk.focus {
             nav.compact_details = false;
+            nav.detail_expanded = false;
             Some("原工作已不在当前范围，请重新选择。".into())
+        } else if nav.mode == Mode::Items
+            && !nav.multi
+            && !nav.in_inbox()
+            && nav.clear_filtered_focus(desk, &nav.indices(desk))
+        {
+            Some("原工作已不符合当前筛选，请重新选择。".into())
         } else if lost_marks {
             Some("部分工作已不可排期，请核对选区。".into())
         } else {
@@ -113,12 +159,23 @@ impl BoardPosition {
 }
 
 impl Location {
+    pub(super) fn changes_scope(&self, desk: &Desk) -> bool {
+        self.scope != desk.scope
+    }
+
+    pub(super) fn changes_chat(&self, desk: &Desk) -> bool {
+        self.changes_scope(desk)
+            || self
+                .conversation
+                .is_some_and(|id| id != desk.conversation_id())
+    }
+
     // Resolve against the resident before changing either stack. Failure
     // leaves both the live Desk and the visible selection unchanged.
     pub(super) fn load(&self, desk: &mut Desk) -> anyhow::Result<bool> {
-        // Confirmation is transient. Keep it only while inspecting this plan
-        // (possibly via its chat). It is never revived by Forward.
-        let dismiss = desk.confirm && !matches!(self.page, Page::Review | Page::Chat);
+        // A bookmark identifies content, never a pending decision, even
+        // when returning to the very same plan or its conversation.
+        let dismiss = desk.confirm;
         if desk.scope == self.scope
             && !dismiss
             && self
@@ -187,6 +244,23 @@ impl Trail {
 }
 
 impl Navigation {
+    // A work can remain writable in the workspace after disappearing from
+    // this list. Polling and restoring history must not pick a substitute.
+    pub(super) fn item_focus_visible(&self, desk: &Desk, indices: &[usize]) -> bool {
+        desk.focus
+            .is_some_and(|id| indices.iter().any(|&i| desk.view.rows[i].item.id == id))
+    }
+
+    fn clear_filtered_focus(&mut self, desk: &mut Desk, indices: &[usize]) -> bool {
+        if desk.focus.is_none() || self.item_focus_visible(desk, indices) {
+            return false;
+        }
+        desk.focus = None;
+        self.compact_details = false;
+        self.detail_expanded = false;
+        true
+    }
+
     fn reset_for_new_day(&mut self, previous: NaiveDate, desk: &mut Desk) -> bool {
         if previous == desk.view.date {
             return false;
@@ -216,6 +290,8 @@ impl Workbench {
         Location {
             page: self.page,
             scope: self.shown.scope,
+            #[cfg(feature = "team")]
+            run: self.team_panel.selected_run(&self.shown),
             conversation: (self.page == Page::Chat).then(|| self.shown.conversation_id()),
             date: self.shown.pinned_date(),
             board: BoardPosition::capture(&self.nav, &self.shown, &self.week_scroll),
@@ -225,12 +301,47 @@ impl Workbench {
                 None
             },
             room: (self.page == Page::Scopes).then(|| self.room.position()),
+            journal_work: self.panels.journal_work.filter(|id| {
+                self.page == Page::Scopes && self.room.is_journal() && Some(*id) == self.shown.focus
+            }),
+            week_strip: self
+                .panels
+                .week_anchor
+                .get()
+                .map(|(day, width)| (day, width, self.panels.week_strip.offset())),
+            review_picker: self.page == Page::Review && self.review_picker,
+            review_y: (self.page == Page::Review && !self.shown.confirm && !self.review_picker)
+                .then(|| {
+                    (
+                        self.shown.view.cursor.seq,
+                        self.review_scroll.offset(),
+                        self.comparison_scroll.offset(),
+                    )
+                }),
             chat_y: (!self.follow_latest).then(|| self.history.offset()),
         }
     }
 
     pub(super) fn reconcile_navigation(&mut self, desk: &mut Desk, traveling: bool, refresh: bool) {
+        if self.shown.scope != desk.scope
+            || self.shown.confirm != desk.confirm
+            || self.shown.plan.as_ref().map(|p| p.id) != desk.plan.as_ref().map(|p| p.id)
+        {
+            self.review_scroll = ScrollHandle::new();
+            self.comparison_scroll = ScrollHandle::new();
+            self.nav.plan_items = false;
+            self.nav.review_board = false;
+        }
+        if self.shown.focus != desk.focus {
+            self.nav.detail_expanded = false;
+        }
         let retain = std::mem::take(&mut self.nav.retain_selection);
+        if desk.scope != self.shown.scope
+            || desk.view.cursor != self.shown.view.cursor
+            || desk.view.date != self.shown.view.date
+        {
+            self.nav.canvas.forget_trial();
+        }
         if self.shown.scope != desk.scope {
             let old = BoardPosition::capture(&self.nav, &self.shown, &self.week_scroll);
             self.trail.scopes.insert(self.shown.scope, old);
@@ -292,8 +403,14 @@ impl Workbench {
                 .position(|&i| Some(desk.view.rows[i].item.id) == desk.focus)
             {
                 if retain || self.shown.focus != desk.focus {
-                    self.nav.scroll_to(desk, &visible, i);
+                    self.nav.scroll_to(i);
                 }
+            } else if refresh
+                && !self.nav.in_inbox()
+                && self.nav.clear_filtered_focus(desk, &visible)
+            {
+                self.completing = None;
+                self.notice = Some("原工作已不符合当前筛选，请重新选择。".into());
             } else if !refresh && !self.nav.multi && !self.nav.finding {
                 self.nav.reset_focus(desk);
             }
@@ -387,7 +504,7 @@ impl Workbench {
         target.board.marked.clear();
         target.board.details = CalendarDetails::Work;
         target.board.hide = false;
-        target.board.compact = w.viewport_size().width < gpui_kit::px(layout::SPLIT);
+        target.board.compact = self.needs_detail_sheet(w);
         self.submit(Source::Travel(Direction::Follow, Box::new(target)), w, cx);
     }
 
@@ -425,10 +542,47 @@ impl Workbench {
                 .iter()
                 .position(|&i| Some(self.shown.view.rows[i].item.id) == self.shown.focus)
             {
-                self.nav.scroll_to(&self.shown, &visible, i);
+                self.nav.scroll_to(i);
             }
         }
+        #[cfg(feature = "team")]
+        if let Some(row) = self.selected() {
+            let id = row.item.id;
+            let run = to
+                .run
+                .filter(|key| row.item.execution.runs.iter().any(|r| r.id == *key));
+            if run != to.run {
+                self.notice = Some("原执行记录已无法查看，请重新核对。".into());
+            }
+            self.team_panel.select_run(id, run);
+        }
+        let review_board = self.nav.review_board;
         self.activate(to.page, w, cx);
+        self.nav.review_board = review_board;
+        self.panels.journal_work = to
+            .journal_work
+            .filter(|id| Some(*id) == self.shown.focus && self.selected().is_some());
+        if let Some((day, width, offset)) = to.week_strip {
+            self.panels.week_strip.set_offset(offset);
+            self.panels.week_anchor.set(Some((day, width)));
+        } else {
+            self.panels.week_anchor.set(None);
+        }
+        if self.page == Page::Review {
+            self.review_picker = to.review_picker && !self.shown.confirm;
+            self.review_scroll = ScrollHandle::new();
+            self.comparison_scroll = ScrollHandle::new();
+            if let Some((seq, offset, comparison)) = to.review_y {
+                if seq == self.shown.view.cursor.seq && !self.shown.confirm {
+                    self.review_scroll.set_offset(offset);
+                    self.comparison_scroll.set_offset(comparison);
+                } else {
+                    self.nav.plan_items = false;
+                    self.nav.review_board = false;
+                    self.notice = Some("工作区已变化，请从头核对计划。".into());
+                }
+            }
+        }
         if self.page == Page::Chat {
             self.follow_latest = to.chat_y.is_none();
             self.history.set_offset(to.chat_y.unwrap_or_default());
@@ -541,6 +695,71 @@ mod tests {
     }
 
     #[test]
+    fn typing_and_cancelling_search_preserve_batch_order_and_restore_the_anchor() {
+        let mut desk = board();
+        desk.focus = Some(B);
+        let mut nav = Navigation {
+            mode: Mode::Items,
+            finding: true,
+            multi: true,
+            marked: vec![C, B, A],
+            search_origin: Some((Filter::All, String::new(), desk.focus)),
+            ..Default::default()
+        };
+        nav.query = "alpha".into();
+        nav.refilter(&mut desk, Some(B));
+        assert_ne!(desk.focus, Some(B));
+        assert_eq!(nav.marked, [C, B, A]);
+        nav.query = "missing".into();
+        nav.refilter(&mut desk, Some(B));
+        assert_eq!(desk.focus, None);
+        nav.cancel_search(&mut desk);
+        assert_eq!(desk.focus, Some(B));
+        assert!(nav.multi && !nav.finding && nav.query.is_empty());
+        assert_eq!(nav.marked, [C, B, A]);
+    }
+
+    #[test]
+    fn filtered_refresh_and_history_never_complete_a_hidden_work_or_its_neighbour() {
+        let mut desk = board();
+        let mut nav = Navigation {
+            mode: Mode::Items,
+            filter: Filter::Unscheduled,
+            compact_details: true,
+            detail_expanded: true,
+            ..Default::default()
+        };
+        nav.reset_focus(&mut desk);
+        assert_eq!(desk.focus, Some(A));
+        let week = ScrollHandle::new();
+        let saved = BoardPosition::capture(&nav, &desk, &week);
+        let visible = nav.indices(&desk);
+        assert!(nav.item_focus_visible(&desk, &visible));
+        assert!(!nav.clear_filtered_focus(&mut desk, &visible));
+        assert!(Submission::completion(&desk).is_some());
+
+        // Another window scheduled A. It is still ready, still in the
+        // workspace, and B would be valid if we implicitly reset focus.
+        let view = Arc::make_mut(&mut desk.view);
+        view.cursor.seq += 1;
+        view.rows[0].item.block = view.rows[2].item.block;
+        view.rows[0].unscheduled = false;
+        let visible = nav.indices(&desk);
+        assert_eq!(visible, [1]);
+        assert!(!nav.item_focus_visible(&desk, &visible));
+        assert!(nav.clear_filtered_focus(&mut desk, &visible));
+        assert!(!nav.compact_details && !nav.detail_expanded);
+        assert!(Submission::completion(&desk).is_none());
+
+        assert!(saved.restore(&mut nav, &mut desk, &week).is_some());
+        assert_eq!(desk.focus, None);
+        assert!(Submission::completion(&desk).is_none());
+        desk.focus = Some(B);
+        assert!(nav.item_focus_visible(&desk, &visible));
+        assert!(Submission::completion(&desk).is_some());
+    }
+
+    #[test]
     fn parallel_sheet_follows_its_date_and_reopens_from_the_history() {
         let mut nav = Navigation::default();
         let mut desk = board();
@@ -615,6 +834,27 @@ mod tests {
         assert!(nav.mode == Mode::Graph && nav.calendar.tab().0 == Mode::Month);
     }
 
+    #[cfg(feature = "inbox")]
+    #[test]
+    fn review_from_inbox_uses_last_schedule_and_back_restores_the_note() {
+        let mut desk = board();
+        let week = ScrollHandle::new();
+        for previous in [Mode::Week, Mode::Month, Mode::Items] {
+            let mut nav = Navigation::default();
+            nav.switch_view(previous, &mut desk);
+            nav.mode = Mode::Items;
+            nav.filter = Filter::Inbox;
+            nav.query = B.to_string();
+            let inbox = BoardPosition::capture(&nav, &desk, &week);
+            nav.review_schedule(&mut desk);
+            assert!(nav.mode == previous && nav.filter == Filter::All && nav.query.is_empty());
+            assert!(!nav.indices(&desk).is_empty());
+            inbox.restore(&mut nav, &mut desk, &week);
+            assert!(nav.in_inbox() && nav.query == B.to_string());
+            assert!(nav.calendar.tab().0 == previous);
+        }
+    }
+
     #[test]
     fn views_keep_selection_order_and_never_replace_an_off_day_focus() {
         let mut desk = board();
@@ -686,16 +926,22 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_review_drops_confirmation_without_touching_chat_or_workspace() {
+    fn history_never_restores_confirmation_even_on_same_review_or_chat() {
         let mut desk = board();
         desk.send_ephemeral("讨论记录").unwrap();
         let messages = desk.messages.clone();
         let cursor = desk.view.cursor.clone();
         let mut location = Location {
             scope: desk.scope,
+            #[cfg(feature = "team")]
+            run: None,
             conversation: None,
             page: Page::Review,
             plan: None,
+            review_picker: false,
+            review_y: None,
+            journal_work: None,
+            week_strip: None,
             date: desk.pinned_date(),
             board: BoardPosition::capture(&Navigation::default(), &desk, &ScrollHandle::new()),
             chat_y: Default::default(),
@@ -703,7 +949,11 @@ mod tests {
         };
         desk.confirm = true;
         location.load(&mut desk).unwrap();
-        assert!(desk.confirm);
+        assert!(!desk.confirm);
+        desk.confirm = true;
+        location.page = Page::Chat;
+        location.load(&mut desk).unwrap();
+        assert!(!desk.confirm);
         location.page = Page::Board;
         location.load(&mut desk).unwrap();
         assert!(!desk.confirm);

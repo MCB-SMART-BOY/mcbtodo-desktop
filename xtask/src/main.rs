@@ -46,6 +46,9 @@ enum Task {
         /// Use a local copy of the pinned release instead of downloading it.
         #[arg(long)]
         core_archive: Option<PathBuf>,
+        /// Use a local copy of the previous IPC release for the upgrade journey.
+        #[arg(long)]
+        previous_core_archive: Option<PathBuf>,
         /// Test a local core with the same workspace IPC instead of the CI fixture.
         #[arg(long, conflicts_with = "core_archive")]
         runtime_dir: Option<PathBuf>,
@@ -114,11 +117,13 @@ fn main() -> Result<()> {
         Task::Gui {
             archive,
             core_archive,
+            previous_core_archive,
             runtime_dir,
         } => package::gui(
             &root,
             archive.as_deref(),
             core_archive.as_deref(),
+            previous_core_archive.as_deref(),
             runtime_dir.as_deref(),
         ),
         #[cfg(target_os = "linux")]

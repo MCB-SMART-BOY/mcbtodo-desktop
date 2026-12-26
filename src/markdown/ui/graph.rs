@@ -1,9 +1,10 @@
-//! Only the selected item's direct neighborhood. Each side is independently
-//! scrollable, so a large fan-in never pushes the current item off screen.
+//! Direct dependencies, with a scrollable layout for large neighborhoods.
 use super::*;
-use gpui_kit::{PathBuilder, canvas, point};
+use gpui_kit::{PathBuilder, canvas, component::tooltip::Tooltip, point, relative};
 
-const STEP: f32 = 118.;
+use graph_paper::{NODE_H, NODE_W};
+const STEP: f32 = NODE_H + 14.;
+use graph_paper::{BOX_H, BOX_W, RING_LIMIT, RING_MIN_W, connectors, position};
 
 impl WorkspaceApp {
     fn block_label(&self, id: Id) -> String {
@@ -43,73 +44,111 @@ impl WorkspaceApp {
         "本期未排时间块".into()
     }
 
-    fn edge_row(&self, side: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let d = self.details.as_ref().unwrap();
-        let item = if side == 0 {
-            &d.prerequisites[index]
-        } else {
-            &d.dependents[index]
-        };
+    fn graph_node(&self, item: &WorkSummary, root: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = colors();
         let id = item.id;
-        let focused = matches!(self.location,Location::Graph{edge:Some(current),..} if current==id);
-        let (status, color) = self.status(item);
-        let mut top = row().child(chip(status, color));
-        if item.blocked {
-            top = top.child(chip("受阻", p.warning.gpui()));
-        }
-        top = top.child(div().flex_1()).child(
-            mono(abbreviated(id))
-                .text_size(px(12.))
-                .text_color(p.muted.gpui()),
-        );
-        let block = if self.schedule.blocks.contains_key(&id) {
-            p.muted.gpui()
+        let focused = !root
+            && matches!(self.location, Location::Graph { edge: Some(edge), .. } if edge == id);
+        let (status, ink) = if item.blocked {
+            ("受阻", self.palette.warning.gpui())
         } else {
-            p.warning.gpui()
+            self.status(item)
         };
+        let block = self.block_label(id);
+        let tip = format!(
+            "{} · {} · {}{}",
+            item.title,
+            abbreviated(id),
+            block,
+            if item.blocked { " · 受阻" } else { "" }
+        );
         let card = column()
-            .id(ElementId::named_usize(
-                if side == 0 { "prereq" } else { "dependent" },
-                index,
-            ))
-            .justify_center()
-            .px_4()
-            .h(px(STEP - 14.))
+            .id(format!("graph-node-{id}"))
             .w_full()
-            .gap_2()
-            .rounded_lg()
-            .bg(rgb(colors().card))
-            .cursor_pointer()
+            .h(px(NODE_H))
+            .flex_none()
+            .px(px(11.))
+            .justify_center()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(if root { c.soft } else { c.card }))
+            .shadow(graph_paper::node_shadow(1.))
             .border_1()
-            .border_color(if focused {
-                p.accent.gpui()
+            .border_color(rgb(if root {
+                c.text
+            } else if focused {
+                c.focus
             } else {
-                rgb(colors().border)
-            })
-            .hover(move |s| s.bg(rgb(colors().hover)).border_color(p.accent.gpui()))
-            .child(top)
+                c.border
+            }))
+            .aria_label(tip.clone())
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(
+                row()
+                    .child(icon(Icon::Calendar, c.text))
+                    .child(div().flex_1())
+                    .child(caption(status).text_size(px(11.)).text_color(ink)),
+            )
             .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(item.title.clone()),
             )
-            .child(
-                div()
-                    .text_color(block)
-                    .text_size(px(13.))
-                    .truncate()
-                    .child(self.block_label(id)),
+            .child(caption(block).text_size(px(11.)).truncate());
+        if root {
+            return card
+                .cursor_pointer()
+                .on_click(|event, w, cx| {
+                    if event.click_count() == 2 {
+                        w.dispatch_action(Work.boxed_clone(), cx);
+                    }
+                })
+                .into_any_element();
+        }
+        card.cursor_pointer()
+            .hover(|s| s.bg(rgb(colors().hover)).border_color(rgb(colors().accent)))
+            .on_click(
+                cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
+                    if let Location::Graph { edge, .. } = &mut app.location {
+                        *edge = Some(id);
+                        if event.click_count() == 2 {
+                            app.show_graph(id, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                }),
             )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                if let Location::Graph { edge, .. } = &mut app.location {
-                    *edge = Some(id);
-                    app.show_graph(id, cx);
-                }
-            }));
-        div().h(px(STEP)).py(px(7.)).child(card).into_any_element()
+            .into_any_element()
+    }
+
+    fn graph_ring(&self, d: &DependencyDetails, cx: &mut Context<Self>) -> Div {
+        let count = d.prerequisites.len() + d.dependents.len();
+        let mut frame = div()
+            .relative()
+            .flex_1()
+            .w_full()
+            .max_w(px(BOX_W))
+            .max_h(px(BOX_H))
+            .child(connectors(count, d.prerequisites.len(), self.index(), 1.));
+        for (i, item) in std::iter::once(&d.item).chain(neighbors(d)).enumerate() {
+            let (x, y) = position(i, count);
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .left(relative(x))
+                    .top(relative(y))
+                    .ml(px(-NODE_W / 2.))
+                    .mt(px(-NODE_H / 2.))
+                    .w(px(NODE_W))
+                    .h(px(NODE_H))
+                    .child(self.graph_node(item, i == 0, cx)),
+            );
+        }
+        frame
     }
 
     fn edges(&self, side: usize, len: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -119,23 +158,30 @@ impl WorkspaceApp {
             .justify_center()
             .overflow_hidden();
         if len == 0 {
-            return list
-                .child(
-                    self.muted(if side == 0 {
-                        "没有直接前置"
-                    } else {
-                        "没有直接后续"
-                    })
-                    .text_center(),
-                )
-                .into_any_element();
+            return list.into_any_element();
         }
         list.child(
             uniform_list(
                 if side == 0 { "incoming" } else { "outgoing" },
                 len,
                 cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|i| app.edge_row(side, i, cx)).collect()
+                    let Some(d) = app.details.as_ref() else {
+                        return Vec::new();
+                    };
+                    let items = if side == 0 {
+                        &d.prerequisites
+                    } else {
+                        &d.dependents
+                    };
+                    range
+                        .filter_map(|i| items.get(i))
+                        .map(|item| {
+                            div()
+                                .h(px(STEP))
+                                .py(px(7.))
+                                .child(app.graph_node(item, false, cx))
+                        })
+                        .collect()
                 }),
             )
             .h(px(STEP * len as f32))
@@ -145,7 +191,7 @@ impl WorkspaceApp {
         .into_any_element()
     }
 
-    fn lines(&self, side: usize, len: usize) -> impl IntoElement + use<> {
+    fn lines(&self, side: usize, len: usize, gap: f32) -> impl IntoElement + use<> {
         let scroll = self.edges_scroll[side].clone();
         let p = self.palette;
         let focus = self.index().and_then(|i| {
@@ -176,7 +222,7 @@ impl WorkspaceApp {
                     }
                     let (from, to) = if side == 0 { (y, mid) } else { (mid, y) };
                     let selected = focus == Some(i);
-                    let mut line = PathBuilder::stroke(px(if selected { 2. } else { 1.4 }));
+                    let mut line = PathBuilder::stroke(px(if selected { 1.4 } else { 1. }));
                     line.move_to(point(x, from));
                     line.cubic_bezier_to(
                         point(right - px(3.), to),
@@ -199,166 +245,105 @@ impl WorkspaceApp {
                 }
             },
         )
-        .w(px(60.))
+        .w(px(gap))
         .flex_none()
         .h_full()
     }
 
-    pub(super) fn graph(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let mut pane = column().flex_1().overflow_hidden();
+    pub(super) fn graph(&self, docked: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut pane = column()
+            .relative()
+            .flex_1()
+            .items_center()
+            .overflow_hidden()
+            .child(graph_paper::dots());
         let Some(d) = self.details.as_ref() else {
             return pane
-                .items_center()
                 .justify_center()
-                .gap_5()
+                .gap_3()
                 .child(
-                    self.detail_error
-                        .clone()
-                        .unwrap_or_else(|| "正在读取工作项依赖…".into()),
+                    self.muted(
+                        self.detail_error
+                            .clone()
+                            .unwrap_or_else(|| "正在读取工作项依赖…".into()),
+                    ),
                 )
-                .child(button("graph-back", "返回  Esc", Back).bg(rgb(colors().card)))
+                .child(button("graph-back", "返回  Esc", Back))
                 .into_any_element();
         };
         let n = d.prerequisites.len();
         let m = d.dependents.len();
-        let mut head = row()
-            .h(px(69.))
-            .flex_none()
-            .px_5()
-            .child(title("工作依赖"))
-            .child(self.muted(format!("   {}  /  {}", d.item.project, d.item.task)))
-            .child(div().flex_1());
-        if !compact {
-            let start = self.grid_start();
-            let end = start + chrono::Duration::days(41);
-            head = head.child(self.muted(format!(
-                "排期范围   {}  –  {}",
-                start.format("%Y-%m-%d"),
-                end.format("%Y-%m-%d")
-            )));
-        }
-        head = head.child(button("due-current", "截止  D", Due).bg(rgb(colors().card)));
-        if matches!(
-            d.item.status,
-            WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
-        ) {
-            head = head.child(button("reopen", "重开  O", Reopen).bg(rgb(colors().card)));
+        let width = f32::from(self.content_width()) - if docked { shell::INSPECTOR } else { 0. };
+        // Reserve the hint row, footer and feedback area before placing a ring.
+        if n + m <= RING_LIMIT && width >= RING_MIN_W && self.viewport.height >= px(595.) {
+            pane = pane.child(self.graph_ring(d, cx));
         } else {
-            head = head.child(button("link", "＋ 前置  B", Link).bg(rgb(colors().card)));
-            if n > 0 {
-                head = head.child(button("unlink", "移除前置", Unlink).bg(rgb(colors().card)));
-            }
-            head = head
-                .child(button("schedule-current", "安排  S", ScheduleBlock).bg(rgb(colors().card)));
-            if !d.item.blocked {
-                head = head.child(
-                    button("done-current", "完成  X", Done)
-                        .bg(p.success.gpui_alpha(0.14))
-                        .text_color(p.success.gpui()),
-                );
-            }
+            let gap = (width * 0.075).clamp(18., 60.);
+            let node = ((width - 2. * gap - 16.) / 3.).clamp(82., NODE_W);
+            let body = row()
+                .w_full()
+                .max_w(px(NODE_W * 3. + 2. * gap + 16.))
+                .px(px(8.))
+                .flex_1()
+                .min_h_0()
+                .gap_0()
+                .overflow_hidden()
+                .child(self.edges(0, n, cx))
+                .child(self.lines(0, n, gap))
+                .child(
+                    div()
+                        .w(px(node))
+                        .flex_none()
+                        .child(self.graph_node(&d.item, true, cx)),
+                )
+                .child(self.lines(1, m, gap))
+                .child(self.edges(1, m, cx));
+            pane = pane.child(body);
         }
-        let mut band = row()
-            .h(px(48.))
-            .flex_none()
-            .bg(rgb(colors().panel))
-            .px_5()
-            .gap_3()
-            .border_t_1()
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(self.muted(format!("前置   {n}")))
-            .child(self.muted("→"))
-            .child(
-                div()
-                    .text_color(p.accent.gpui())
-                    .truncate()
-                    .child(d.item.title.clone()),
-            )
-            .child(self.muted("→"))
-            .child(self.muted(format!("后续   {m}")))
-            .child(div().flex_1());
-        if n != 0 {
-            band = band.child(chip(
-                format!("前置已完成  {} / {n}", n - d.blockers()),
-                if d.blockers() > 0 {
-                    p.warning.gpui()
+        let start = self.grid_start();
+        let end = start + chrono::Duration::days(41);
+        let range = format!(
+            "排期范围  {} – {} · {} / {}",
+            start, end, d.item.project, d.item.task
+        );
+        let mut hint = row().w_full().flex_none().h(px(40.)).px_2().gap_1().child(
+            div()
+                .id("graph-scope")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(rgb(colors().muted))
+                .child(if n + m == 0 {
+                    "暂无直接依赖 · 双击打开工作项".into()
                 } else {
-                    p.success.gpui()
-                },
-            ));
-        }
-        if compact {
-            let (state, color) = self.status(&d.item);
-            band = band.child(chip(state, color));
-        }
-        pane = pane.child(head).child(band);
-        let mut body = row().flex_1().overflow_hidden().gap_0().px_6().py_3();
-        if compact {
-            pane = pane.child(
-                row()
-                    .px_5()
-                    .pt_3()
-                    .child(self.muted("直接前置").flex_1())
-                    .child(self.muted("直接后续").flex_1()),
+                    format!("单击选择 · 双击打开 · {} 个对象", n + m + 1)
+                })
+                .tooltip(move |w, cx| Tooltip::new(range.clone()).build(w, cx)),
+        );
+        if n > 0 {
+            hint = hint.child(
+                button("first", "前置", Prerequisite)
+                    .px_1()
+                    .text_size(px(12.))
+                    .child(caption(format!("{}/{}", n.saturating_sub(d.blockers()), n)))
+                    .tooltip(|w, cx| {
+                        Tooltip::new("已完成前置 / 全部前置 · 查看首项  gd").build(w, cx)
+                    }),
             );
-            body = body
-                .gap_3()
-                .child(self.edges(0, n, cx))
-                .child(self.edges(1, m, cx));
-        } else {
-            let current = column()
-                .w(px(318.))
-                .flex_none()
-                .gap_3()
-                .rounded_lg()
-                .bg(p.accent.gpui_alpha(0.14))
-                .border_2()
-                .border_color(p.accent.gpui())
-                .p_5()
-                .child(self.summary(d))
-                .child(
-                    self.muted(self.block_label(d.item.id))
-                        .text_color(p.accent.gpui()),
-                );
-            body = body
-                .child(self.edges(0, n, cx))
-                .child(self.lines(0, n))
-                .child(current)
-                .child(self.lines(1, m))
-                .child(self.edges(1, m, cx));
         }
-        let mut foot = row()
-            .flex_none()
-            .bg(rgb(colors().panel))
-            .px_5()
-            .h(px(60.))
-            .border_t_1()
-            .border_color(rgb(colors().border));
-        if let Some(item) = d.prerequisites.first()
-            && d.blockers() > 0
-        {
-            foot = foot
-                .child(div().text_color(p.warning.gpui()).truncate().child(format!(
-                    "尚有 {} 项前置未完成，按 gd 查看「{}」",
-                    d.blockers(),
-                    item.title
-                )))
-                .child(div().flex_1())
-                .child(
-                    button("first", "查看首项    gd", Prerequisite)
-                        .bg(p.warning.gpui_alpha(0.12))
-                        .text_color(p.warning.gpui()),
-                );
-        } else {
-            foot = foot.child(self.muted("前置条件已满足"));
-            if m != 0 {
-                foot = foot.child(div().flex_1()).child(
-                    button("first-child", "跳到后续    gr", Dependent).text_color(p.accent.gpui()),
-                );
-            }
+        if m > 0 {
+            hint = hint.child(
+                button("first-child", "后续", Dependent)
+                    .px_1()
+                    .text_size(px(12.))
+                    .child(caption(m.to_string()))
+                    .tooltip(|w, cx| Tooltip::new("查看后续  gr").build(w, cx)),
+            );
         }
-        pane.child(body).child(foot).into_any_element()
+        if !self.inspector_visible() {
+            hint = hint.child(self.pane_button());
+        }
+        pane.child(hint).into_any_element()
     }
 }

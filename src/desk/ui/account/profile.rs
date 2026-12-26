@@ -96,17 +96,22 @@ impl Profile {
 
 fn badge(id: Id, name: &str, size: f32, color: Option<usize>, image: Option<&Arc<Image>>) -> Div {
     let index = color.unwrap_or(usize::from(id.as_bytes()[0])) % TONES.len();
+    let (background, foreground) = if color.is_none() {
+        (colors().event_fill, colors().accent)
+    } else {
+        (TONES[index], if index == 0 { 0x0b1014 } else { 0xffffff })
+    };
     let base = row()
         .size(px(size))
         .flex_none()
         .rounded_full()
         .overflow_hidden()
         .justify_center()
-        .bg(rgb(TONES[index]));
+        .bg(rgb(background));
     if let Some(photo) = image {
         base.child(img(photo.clone()).size(px(size)).rounded_full())
     } else {
-        base.text_color(rgb(0xffffff))
+        base.text_color(rgb(foreground))
             .text_size(px(size * 0.49))
             .font_weight(FontWeight::SEMIBOLD)
             .child(initial(name))
@@ -330,9 +335,13 @@ impl Workbench {
             ("职位或角色", &fields.role),
             ("个人简介", &fields.bio),
         ] {
-            panel = panel
-                .child(caption(text))
-                .child(Input::new(field).aria_label(text).w_full().h(px(34.)));
+            panel = panel.child(caption(text)).child(
+                Input::new(field)
+                    .bg(gpui_kit::rgb(crate::appearance::colors().field))
+                    .aria_label(text)
+                    .w_full()
+                    .h(px(34.)),
+            );
         }
         panel
             .child(caption("仅保存在本机。选择颜色可换回文字头像。"))
@@ -350,24 +359,22 @@ impl Workbench {
                             cx.notify();
                         })),
                     )
-                    .child(
-                        primary(button("save-profile", "保存")).on_click(cx.listener(
-                            |app, _, w, cx| {
-                                let saved = app.save_profile(cx);
-                                if let Some(menu) = app.account.as_mut() {
-                                    match saved {
-                                        Ok(()) => {
-                                            menu.editor = None;
-                                            menu.error = None;
-                                            w.focus(&app.focus, cx);
-                                        }
-                                        Err(e) => menu.error = Some(e.to_string()),
+                    .child(primary_button("save-profile", "保存").on_click(cx.listener(
+                        |app, _, w, cx| {
+                            let saved = app.save_profile(cx);
+                            if let Some(menu) = app.account.as_mut() {
+                                match saved {
+                                    Ok(()) => {
+                                        menu.editor = None;
+                                        menu.error = None;
+                                        w.focus(&app.focus, cx);
                                     }
+                                    Err(e) => menu.error = Some(e.to_string()),
                                 }
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                            }
+                            cx.notify();
+                        },
+                    ))),
             )
     }
 }

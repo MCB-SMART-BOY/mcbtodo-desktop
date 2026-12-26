@@ -4,7 +4,7 @@ use super::*;
 pub(super) mod camera;
 use camera::Frame;
 use chrono::NaiveDate;
-use graph::{HEIGHT, INSET, Layout, Node};
+use graph::{HEIGHT, Layout, Node};
 use mcbtodo_client::model::workspace::Member;
 use scopes::{boundary::outlines, sets::reachable};
 use std::collections::{BTreeMap, HashSet};
@@ -21,6 +21,7 @@ enum Group {
 #[derive(Clone, Default, PartialEq)]
 pub(in crate::desk) struct Lens {
     pub(in crate::desk) camera: camera::Camera,
+    pub(in crate::desk) list_origin: Option<Id>,
     overlay: bool,
     pair: Vec<Group>,
     operation: usize,
@@ -30,12 +31,24 @@ pub(in crate::desk) struct Lens {
 }
 
 impl Lens {
+    pub(in crate::desk) fn forget_trial(&mut self) {
+        self.trial = None;
+    }
+
+    fn references_changed(&mut self) {
+        self.references = !self.references;
+        self.forget_trial();
+    }
+
     fn trial_for(&self, row: &Row, day: NaiveDate) -> bool {
         self.overlay
             && row.item.status.is_active()
             && self.trial == Some((row.item.id, row.item.rev, day))
     }
     pub(in crate::desk) fn clear(&mut self) -> bool {
+        if self.list_origin.take().is_some() {
+            return true;
+        }
         if !self.overlay {
             return false;
         }
@@ -89,7 +102,7 @@ impl Layout {
         let stride = self.columns * 2;
         let mut bits = vec![0; stride * 2 * (self.height / ch).round() as usize];
         for n in &self.nodes {
-            let x = ((n.x - INSET) * 2. / cw).round() as usize;
+            let x = ((n.x - (cw - self.card) / 2.) * 2. / cw).round() as usize;
             let y = ((n.y - (ch - HEIGHT) / 2.) * 2. / ch).round() as usize;
             let i = y * stride + x;
             for (j, key) in painted.iter().enumerate() {
@@ -244,7 +257,7 @@ impl Drawing {
             .take(rank)
             .filter(|g| **g != Group::Today)
             .count();
-        [colors().violet, colors().sky, colors().jade][non_date]
+        [colors().violet, colors().info, colors().jade][non_date]
     }
 }
 
@@ -258,7 +271,13 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn graph(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn graph(
+        &self,
+        width: f32,
+        height: f32,
+        inspector_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let rows = &self.shown.view.rows;
         let Some(focus) = self.selected().or_else(|| {
             rows.iter()
@@ -275,7 +294,7 @@ impl Workbench {
                 .child(caption("在此范围创建工作，或收录已有工作。"));
             if self.page == Page::Board && self.shown.can_write_work() {
                 blank = blank.child(
-                    primary(button("canvas-add", "新建工作"))
+                    primary_button("canvas-add", "新建工作")
                         .on_click(cx.listener(|app, _, w, cx| app.new_work(w, cx))),
                 );
             }
@@ -285,7 +304,12 @@ impl Workbench {
                 .child(blank);
         };
         let mut lens = self.nav.canvas.clone();
-        let layout = Layout::new(rows, focus, width);
+        let direct = if lens.overlay || lens.list_origin.is_some() {
+            None
+        } else {
+            Layout::direct(rows, focus, width, height - PAGE_BAR - 2.)
+        };
+        let layout = direct.unwrap_or_else(|| Layout::new(rows, focus, width));
         let frame = Frame::new(self, &layout, focus.item.id);
         let (groups, keys, painted) = if lens.overlay {
             let members = self
@@ -308,6 +332,15 @@ impl Workbench {
             painted,
         };
         let layout = &view.layout;
+        let controls = self.graph_controls(&view, focus, width, cx);
+        let panel =
+            column()
+                .flex_1()
+                .overflow_hidden()
+                .child(self.toolbar(width, Some(controls), cx));
+        if let Some(origin) = view.lens.list_origin {
+            return panel.child(self.graph_list(origin, width, cx));
+        }
         let mut plane = div()
             .relative()
             .w(px(layout.width * frame.scale()))
@@ -315,28 +348,78 @@ impl Workbench {
         if view.lens.overlay {
             plane = plane.child(self.collection_regions(&view, cx));
         }
-        plane = plane.child(graph::links(layout, rows, focus.item.id, frame.scale()));
+        if let Some(incoming) = layout.ring_incoming {
+            let count = layout.nodes.len() - 1;
+            plane = plane
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(graph_paper::BOX_H * frame.scale()))
+                        .child(graph_paper::connectors(
+                            count,
+                            incoming,
+                            None,
+                            frame.scale(),
+                        )),
+                )
+                .child(
+                    caption(format!("单击选择 · 双击打开 · {} 个对象", count + 1))
+                        .absolute()
+                        .top(px((graph_paper::BOX_H + 8.) * frame.scale()))
+                        .left(px(4.))
+                        .text_size(px(11.)),
+                );
+        } else {
+            plane = plane.child(graph::links(layout, rows, focus.item.id, frame.scale()));
+        }
         for n in &layout.nodes {
             plane = plane.child(self.graph_card(&view, n, cx));
         }
-        let panel = column()
-            .flex_1()
-            .overflow_hidden()
-            .child(self.toolbar(width, Some(frame), cx))
-            .child(self.graph_controls(&view, focus, width, cx))
-            .child(frame.viewport(self, plane, cx));
-        // Keep the centre of the graph fixed while switching the footer.
-        let footer = column()
-            .flex_none()
-            .h(px(80.))
-            .justify_center()
-            .border_t_1()
-            .border_color(rgb(colors().rule));
+        // The paper belongs to the viewport. Only the contents pan and zoom.
+        let panel = panel.child(
+            column()
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .group("dependency-canvas")
+                .child(graph_paper::dots())
+                .child(frame.viewport(self, plane, cx))
+                .child(
+                    frame
+                        .controls(cx)
+                        .absolute()
+                        .bottom(px(12.))
+                        .right(px(50.))
+                        .invisible()
+                        .occlude()
+                        .group_hover("dependency-canvas", |v| v.visible())
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(colors().rule))
+                        .bg(rgb(colors().panel)),
+                ),
+        );
         if view.lens.overlay {
             let (tags, actions) = self.collection_legend(&view, &keys, cx);
-            panel.child(footer.child(tags).children(actions))
-        } else if layout.nodes.len() > 1 {
-            panel.child(footer.child(self.graph_order(layout, focus.item.id, cx)))
+            panel.child(
+                column()
+                    .flex_none()
+                    .h(px(80.))
+                    .justify_center()
+                    .border_t_1()
+                    .border_color(rgb(colors().rule))
+                    .child(tags)
+                    .children(actions),
+            )
+        } else if !inspector_visible
+            && height >= 485.
+            && self.page == Page::Board
+            && !self.nav.multi
+        {
+            panel.child(self.graph_details(focus, width, cx))
         } else {
             panel
         }
@@ -353,75 +436,125 @@ impl Workbench {
         let lens = &view.lens;
         let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
         let trial = visible().find(|r| lens.trial_for(r, self.shown.view.date));
-        let count = layout.nodes.len();
-        let outside = focus.outside_blockers.unwrap_or_default();
-        let total = focus.requires.len() + outside;
-        let done = total.saturating_sub(agenda::waiting(focus));
-        let direction = if layout.vertical {
+        let showing_list = lens.list_origin.is_some();
+        let displayed = layout.nodes.len();
+        let total = self
+            .shown
+            .view
+            .rows
+            .iter()
+            .filter(|r| !r.item.inbox)
+            .count();
+        let omitted = total.saturating_sub(displayed);
+        let compact = width < 760.;
+        let tab = if compact { 38. } else { 44. };
+        let direction = if layout.ring_incoming.is_some() {
+            "中心为所选工作，箭头由前置工作指向后续工作"
+        } else if layout.vertical {
             "前置 ↓ 后续"
         } else {
             "前置 → 后续"
         };
-        let context = if layout.lone {
-            if layout.local {
-                "部分独立工作"
-            } else {
-                "独立工作"
-            }
+        let mut modes = chrome::segments().child(
+            chrome::segment("依赖", !lens.overlay && !showing_list, tab)
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(direction).build(w, cx)
+                })
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.nav.canvas.list_origin = None;
+                    a.nav.canvas.overlay = false;
+                    a.nav.canvas.forget_trial();
+                    cx.notify();
+                })),
+        );
+        if self.page == Page::Board {
+            modes = modes.child(
+                chrome::segment("资料引用", false, tab + 24.)
+                    .on_click(cx.listener(|a, _, w, cx| a.open_resource_map(w, cx))),
+            );
+        }
+        modes = modes.child(
+            chrome::segment("集合", lens.overlay && !showing_list, tab).on_click(cx.listener(
+                |a, _, _, cx| {
+                    a.canvas_change(
+                        |lens| {
+                            lens.overlay = lens.list_origin.take().is_some() || !lens.overlay;
+                            if !lens.overlay {
+                                lens.forget_trial();
+                            }
+                        },
+                        cx,
+                    )
+                },
+            )),
+        );
+        let list_tip = if showing_list {
+            "收起列表 · I".to_owned()
+        } else if omitted > 0 {
+            format!("范围内全部可见工作 · 另有 {omitted} 项未在图中显示 · I")
         } else {
-            direction
+            "范围内全部可见工作 · I".to_owned()
         };
-        let note = if outside > 0 {
-            format!("另有 {outside} 项范围外前置")
-        } else if layout.lone {
-            format!("{count} 项")
-        } else if layout.local && count - 1 < focus.requires.len() + focus.dependents.len() {
-            format!(
-                "直接关联 {}/{}",
-                count - 1,
-                focus.requires.len() + focus.dependents.len()
-            )
-        } else if total > 0 {
-            format!("前置已完成 {done}/{total}")
-        } else {
-            format!("后续 {} 项", focus.dependents.len())
-        };
+        modes = modes.child(
+            chrome::segment("列表", showing_list, tab)
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(list_tip.clone()).build(w, cx)
+                })
+                .on_click(cx.listener(|a, _, _, cx| a.toggle_graph_list(cx))),
+        );
+        // Scroll only the controls on small windows. The title and create
+        // action remain anchored at the sides of the shared page bar.
+        let slot = row().flex_1().min_w_0();
         let mut bar = row()
-            .h(px(42.))
-            .flex_none()
-            .px(px(if width < 500. { 12. } else { 22. }))
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(colors().rule))
-            .child(
-                caption(context)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(colors().text)),
-            );
-        if width >= 480. {
-            bar = bar.child(caption(note).truncate().min_w_0());
+            .id("graph-controls")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap(px(if compact { 4. } else { 8. }))
+            .child(div().flex_1())
+            .child(modes);
+        if showing_list {
+            return slot.child(bar);
         }
-        if width >= 815. {
-            let blocked = visible()
-                .filter(|r| r.item.status.is_active() && !r.ready)
-                .count();
-            let unscheduled = visible()
-                .filter(|r| r.item.status.is_active() && r.item.block.is_none())
-                .count();
-            bar = bar.child(
-                caption(format!("·  {blocked} 项受阻   ·  {unscheduled} 项未排期")).truncate(),
-            );
+        if width >= 930. {
+            let mut label = if focus.outside_blockers.unwrap_or(0) > 0 {
+                format!("此图 {displayed} 项 · 另有范围外前置")
+            } else if layout.lone {
+                format!("此图 {displayed} 项 · 独立工作")
+            } else {
+                let ids = visible().map(|r| r.item.id).collect::<HashSet<_>>();
+                let edges: usize = visible()
+                    .map(|r| {
+                        r.requires
+                            .iter()
+                            .filter(|id| {
+                                ids.contains(id)
+                                    && (!layout.local
+                                        || **id == focus.item.id
+                                        || r.item.id == focus.item.id)
+                            })
+                            .count()
+                    })
+                    .sum();
+                format!("此图 {displayed} 项 · {edges} 条依赖")
+            };
+            if omitted > 0 {
+                label.push_str(&format!(" · 另 {omitted} 项"));
+            }
+            bar = bar.child(caption(label).text_size(px(11.)).truncate().min_w_0());
         }
-        bar = bar.child(div().flex_1());
         // A trial is always tied to the indicated card, never a different
         // unscheduled work item chosen on the user's behalf.
         if let Some(r) = trial.or_else(|| {
             self.selected()
-                .filter(|r| r.item.status.is_active() && !r.today)
+                .filter(|r| r.item.status.is_active() && !r.item.inbox && !r.today)
         }) {
             let id = (r.item.id, r.item.rev, self.shown.view.date);
             let next = trial.is_none().then_some(id);
-            let tip = format!("仅预览「{}」进入当日待办，不改动日程或依赖", r.item.title);
+            let tip = format!(
+                "仅预览「{}」进入 {} 待办 · {}。不改动日程或依赖",
+                r.item.title, self.shown.view.date, self.shown.zone
+            );
             bar = bar.child(
                 control("graph-trial")
                     .h(px(29.))
@@ -450,31 +583,38 @@ impl Workbench {
                     })),
             );
         }
-        let mut toggle = control("graph-collections")
-            .h(px(29.))
-            .text_size(px(13.))
-            .child(icon(
-                Icon::Scope,
-                if lens.overlay {
-                    colors().blue
-                } else {
-                    colors().muted
-                },
-            ))
-            .child(if lens.overlay {
-                "隐藏集合"
-            } else {
-                "显示集合"
-            })
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.canvas_change(|lens| lens.overlay = !lens.overlay, cx)
-            }));
-        if lens.overlay {
-            toggle = toggle
-                .bg(rgb(colors().select))
-                .text_color(rgb(colors().blue));
+        if let Some(row) = trial
+            && self.page == Page::Board
+            && !self.nav.multi
+            && self.shown.can_write_work()
+        {
+            let item = row.item.id;
+            let seen = Observation::capture(&self.shown);
+            bar = bar.child(
+                control("graph-schedule")
+                    .child("安排时段")
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.sending
+                            || app.form.is_some()
+                            || app.offline.is_some()
+                            || app.nav.multi
+                            || app.shown.confirm
+                            || seen != Observation::capture(&app.shown)
+                            || !app.shown.view.rows.iter().any(|r| {
+                                r.item.id == item
+                                    && app.nav.canvas.trial_for(r, app.shown.view.date)
+                            })
+                        {
+                            app.notice = Some("试排已失效，请重新选择工作。".into());
+                            cx.notify();
+                            return;
+                        }
+                        app.select(item, cx);
+                        app.schedule_trial(w, cx);
+                    })),
+            );
         }
-        bar.child(toggle)
+        slot.child(bar)
     }
 
     fn collection_regions(&self, view: &Drawing, cx: &mut Context<Self>) -> Div {
@@ -576,34 +716,27 @@ impl Workbench {
         let selected = Some(id) == self.shown.focus;
         let marked = self.nav.marked.iter().position(|&v| v == id);
         let hit = lens.accepts(id, groups);
-        let (status, ink) = inspect::status(r);
+        let c = colors();
+        let (status, _) = inspect::status(r);
         let active = r.item.status.is_active();
-        let (label, fill) = if !active {
-            (status, colors().green_fill)
-        } else if r.ready {
-            (status, colors().blue_fill)
-        } else {
-            ("受阻", colors().amber_fill)
-        };
         let mut head = row()
             .min_w_0()
-            .gap(px(3. * z))
+            .gap(px(2. * z))
+            .child(icons::icon_at(Icon::Calendar, c.text, 16. * z))
             .child(
-                caption(label)
-                    .px(px(6. * z))
-                    .rounded_full()
-                    .bg(rgb(fill))
-                    .text_size(px(12. * z))
-                    .line_height(px(18. * z))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(ink)),
-            )
-            .child(div().flex_1());
+                caption(status)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .text_size(px(11. * z))
+                    .text_color(rgb(if active { c.muted } else { c.positive })),
+            );
         if let Some(i) = marked {
             head = head.child(
                 mono(format!("{}", i + 1))
-                    .text_size(px(13. * z))
-                    .text_color(rgb(colors().violet)),
+                    .text_size(px(11. * z))
+                    .text_color(rgb(c.violet)),
             );
         } else if lens.overlay {
             for (i, g) in painted.iter().enumerate() {
@@ -611,7 +744,7 @@ impl Workbench {
                     head = head.child(
                         caption(MARKS[i])
                             .text_color(rgb(view.ink(i)))
-                            .text_size(px(11. * z)),
+                            .text_size(px(10. * z)),
                     );
                 }
             }
@@ -635,14 +768,16 @@ impl Workbench {
         } else {
             "未排期".into()
         };
-        let border = if selected {
-            colors().blue
+        let border = if trial_here {
+            c.amber
+        } else if selected {
+            c.text
         } else if marked.is_some() {
-            colors().violet
+            c.violet
         } else if lens.overlay && hit && !lens.pair.is_empty() {
-            colors().sky
+            c.info
         } else {
-            colors().border
+            c.border
         };
         let tip = format!("{}  ·  {status}  ·  {time}", r.item.title);
         column()
@@ -652,46 +787,55 @@ impl Workbench {
             .top(px(n.y * z))
             .w(px(layout.card * z))
             .h(px(HEIGHT * z))
-            .p(px(12. * z))
+            .px(px(11. * z))
             .line_height(px(18. * z))
             .overflow_hidden()
-            .justify_between()
-            .rounded(px(13. * z))
-            .shadow_sm()
-            .border(px(if selected { 2. * z } else { z }))
+            .justify_center()
+            .gap(px(6. * z))
+            .rounded(px(8. * z))
+            .border(px(if selected { 1.5 * z } else { z }))
             .border_color(rgb(border))
-            .bg(rgb(if selected {
-                colors().select
-            } else {
-                colors().bg
-            }))
+            .bg(rgb(if selected { c.soft } else { c.card }))
+            .shadow(graph_paper::node_shadow(z))
             .opacity(if hit || selected || marked.is_some() {
                 1.
             } else {
                 0.52
             })
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(colors().hover)).border_color(rgb(colors().sky)))
+            .hover(move |s| {
+                s.bg(rgb(c.hover)).border_color(rgb(if border == c.border {
+                    c.muted
+                } else {
+                    border
+                }))
+            })
+            .aria_label(tip.clone())
             .tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
             })
             .child(head)
             .child(
                 div()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15. * z))
-                    .whitespace_normal()
-                    .line_clamp(2)
-                    .text_ellipsis()
+                    .text_size(px(12. * z))
+                    .line_height(px(19. * z))
+                    .text_color(rgb(c.text))
                     .child(r.item.title.clone()),
             )
-            .child(mono(time).truncate().text_size(px(12. * z)).text_color(rgb(
-                if trial_here || r.item.block.is_none() && active {
-                    colors().amber
-                } else {
-                    colors().muted
-                },
-            )))
+            .child(
+                caption(time)
+                    .truncate()
+                    .text_size(px(11. * z))
+                    .text_color(rgb(
+                        if trial_here || lens.overlay && r.item.block.is_none() && active {
+                            c.amber
+                        } else {
+                            c.muted
+                        },
+                    )),
+            )
             .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
                 if app.form.is_some() || app.sending {
                     return;
@@ -786,7 +930,7 @@ impl Workbench {
             for (i, name) in ["交集", "并集", "A − B", "B − A"].into_iter().enumerate() {
                 let mut b = control(("canvas-op", i)).child(name);
                 if i == lens.operation {
-                    b = b.bg(rgb(colors().select)).text_color(rgb(colors().sky))
+                    b = b.bg(rgb(colors().select)).text_color(rgb(colors().info))
                 }
                 bottom =
                     bottom.child(b.on_click(cx.listener(move |app, _, _, cx| {
@@ -795,24 +939,30 @@ impl Workbench {
             }
         }
         if lens.pair.iter().any(|g| matches!(g, Group::Collection(_))) {
-            bottom = bottom.child(
-                outline("canvas-reference")
-                    .child(if lens.references {
-                        "仅直接收录"
-                    } else {
-                        "沿引用展开"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.canvas_change(|s| s.references = !s.references, cx)
-                    })),
-            );
+            bottom =
+                bottom.child(
+                    outline("canvas-reference")
+                        .child(if lens.references {
+                            "仅直接收录"
+                        } else {
+                            "沿引用展开"
+                        })
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.canvas_change(Lens::references_changed, cx)
+                        })),
+                );
         }
         if lens.pair.is_empty() {
-            let hint = if visible().any(|r| lens.trial_for(r, self.shown.view.date)) {
-                "试排中，未改动日程或依赖"
-            } else {
+            if !visible().any(|r| lens.trial_for(r, self.shown.view.date)) {
                 return (tags, None);
-            };
+            }
+            let after = groups.get(&Group::Today).map_or(0, HashSet::len);
+            let hint = format!(
+                "{} · {}  此图当日 {} → {after} 项 · 仅试排",
+                self.shown.view.date,
+                self.shown.zone,
+                after.saturating_sub(1)
+            );
             bottom = bottom.child(caption(hint));
         } else {
             let matched = visible()

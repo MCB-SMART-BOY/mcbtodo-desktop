@@ -198,26 +198,6 @@ impl Frame {
                 self.step(app, cx, e.position, 1. + e.delta)
             }))
             .child(
-                gpui_kit::canvas(
-                    |_, _, _| {},
-                    |bounds, _, w, _| {
-                        let mut dots = gpui_kit::PathBuilder::stroke(px(1.5));
-                        for i in (10..f32::from(bounds.size.width) as usize).step_by(22) {
-                            for j in (10..f32::from(bounds.size.height) as usize).step_by(22) {
-                                let pos = bounds.origin + point(px(i as f32), px(j as f32));
-                                dots.move_to(pos);
-                                dots.line_to(pos + point(px(1.5), px(0.)));
-                            }
-                        }
-                        if let Ok(path) = dots.build() {
-                            w.paint_path(path, rgb(colors().rule));
-                        }
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(
                 div()
                     .absolute()
                     .top(gpui_kit::relative(0.5))

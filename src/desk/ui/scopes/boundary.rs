@@ -200,7 +200,7 @@ impl Workbench {
                 row()
                     .gap_1p5()
                     .child(mono(format!("#{}", tag(id))).text_color(rgb(if hit {
-                        colors().blue
+                        colors().accent
                     } else {
                         colors().muted
                     })));
@@ -230,20 +230,24 @@ impl Workbench {
                         .child(directory::label(e, id)),
                 )
                 .child(if trial {
-                    caption("今天  ·  试排").text_color(rgb(colors().amber))
+                    caption(format!("{} · 试排", e.date.format("%m-%d")))
+                        .text_color(rgb(colors().amber))
                 } else {
                     caption(sets::moment(&self.shown, e, id))
                 });
             if hit {
-                card = card.bg(rgb(colors().green_fill));
+                card = card.bg(rgb(colors().event_fill));
             }
-            if selected || hit {
-                card = card.border_1().border_color(rgb(if trial {
-                    colors().amber
-                } else if selected {
+            if trial {
+                card = card
+                    .border_1()
+                    .border_dashed()
+                    .border_color(rgb(colors().amber));
+            } else if selected || hit {
+                card = card.border_1().border_color(rgb(if selected {
                     colors().text
                 } else {
-                    colors().blue
+                    colors().accent
                 }));
             }
             let mut slot = row()

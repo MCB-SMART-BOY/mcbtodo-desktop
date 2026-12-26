@@ -7,7 +7,42 @@ use actions::RowTarget;
 use chrome::{control, minutes};
 #[cfg(feature = "inbox")]
 pub(super) use inbox::inbox_indices;
-use navigation::scheduled;
+// The SDK does not re-export the domain's MAX_PLAN_ROWS.
+// This is a local preflight. The service still validates the whole draft.
+const MAX_PLAN_ROWS: usize = 24;
+use gpui_kit::prelude::FluentBuilder as _;
+use navigation::{ItemSort, scheduled};
+
+fn selection_path(from: usize, to: usize) -> impl Iterator<Item = usize> {
+    (0..=from.abs_diff(to)).map(move |offset| {
+        if from <= to {
+            from + offset
+        } else {
+            from - offset
+        }
+    })
+}
+
+fn batch_error(desk: &Desk, ids: &[Id]) -> Option<String> {
+    if ids.len() > MAX_PLAN_ROWS {
+        return Some(format!(
+            "一次排期最多 {MAX_PLAN_ROWS} 项，已选 {} 项。请减少选区后重试。",
+            ids.len()
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if ids.iter().any(|&id| {
+        !seen.insert(id)
+            || !desk
+                .view
+                .rows
+                .iter()
+                .any(|r| r.item.id == id && r.item.status.is_active() && !r.item.inbox)
+    }) {
+        return Some("所选工作已变化，请核对选区后重新排期。".into());
+    }
+    None
+}
 
 pub(super) fn waiting(r: &Row) -> usize {
     r.blocked_by.len() + r.outside_blockers.unwrap_or_default()
@@ -20,36 +55,53 @@ pub(super) fn scope_name(desk: &Desk, id: Id) -> String {
         .unwrap_or_else(|| "关联范围".into())
 }
 pub(super) fn state(r: &Row) -> Div {
-    if !r.item.status.is_active() {
-        row()
-            .size(px(18.))
-            .justify_center()
-            .rounded_full()
-            .bg(rgb(colors().muted))
-            .child(icon(Icon::Check, colors().bg))
+    // Execution has its own history. This mark only expresses work readiness.
+    progress_mark(if !r.item.status.is_active() {
+        ProgressMark::Completed
     } else if !r.ready {
-        icon(Icon::Lock, colors().amber)
+        ProgressMark::Blocked
     } else {
-        div()
-            .size(px(18.))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(colors().muted))
-            .flex_none()
-    }
+        ProgressMark::Open
+    })
 }
+// Either endpoint can land in a repeated hour without the interval
+// crossing a transition. Preserve the offset even for those short blocks.
+pub(super) fn ambiguous(block: TimeBlock, zone: chrono_tz::Tz) -> bool {
+    use chrono::TimeZone as _;
+    [block.start, block.end].into_iter().any(|instant| {
+        matches!(
+            zone.from_local_datetime(&instant.with_timezone(&zone).naive_local()),
+            chrono::LocalResult::Ambiguous(..)
+        )
+    })
+}
+
 pub(super) fn time_label(desk: &Desk, b: TimeBlock) -> String {
     let start = b.start.with_timezone(&desk.zone);
     let end = b.end.with_timezone(&desk.zone);
+    use chrono::Offset as _;
     let span = (end.date_naive() - start.date_naive()).num_days();
+    if start.offset().fix() != end.offset().fix() {
+        return format!(
+            "{}–{} · 实长 {} 分",
+            start.format("%R %:z"),
+            end.format(if span == 0 { "%R %:z" } else { "%m/%d %R %:z" }),
+            (b.end - b.start).num_minutes()
+        );
+    }
     format!(
-        "{}–{}{}",
+        "{}–{}{}{}",
         start.format("%R"),
         end.format("%R"),
         if span == 0 {
             String::new()
         } else {
             format!("+{span}")
+        },
+        if ambiguous(b, desk.zone) {
+            start.format(" %:z").to_string()
+        } else {
+            String::new()
         }
     )
 }
@@ -119,7 +171,7 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
         }
     }
     let Some(b) = r.item.block else {
-        return ("安排时间".into(), colors().blue);
+        return ("未排期".into(), colors().muted);
     };
     let local = b.start.with_timezone(&desk.zone);
     if r.unscheduled {
@@ -139,31 +191,64 @@ fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
 }
 
 impl Workbench {
+    pub(in crate::desk::ui) fn validate_schedule_selection(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_write()
+            || !self.shown.can_write_work()
+            || self.offline.is_some()
+            || self.lost_access()
+            || self.shown.confirm
+            || self.form.is_some()
+            || self.page != Page::Board
+            || self.nav.marked.is_empty()
+        {
+            return false;
+        }
+        if let Some(error) = batch_error(&self.shown, &self.nav.marked) {
+            self.error = Some(error);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn mark_all(&mut self, cx: &mut Context<Self>) {
         if !self.enabled(Task::Multi) {
             return;
         }
         let visible = self.nav.indices(&self.shown);
-        self.nav.clear_marks();
-        self.nav.marked = visible
-            .into_iter()
-            .filter_map(|i| {
-                let item = &self.shown.view.rows[i].item;
-                item.status.is_active().then_some(item.id)
-            })
-            .collect();
+        let mut selected = self
+            .nav
+            .marked
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        let mut first = None;
+        for &i in &visible {
+            let item = &self.shown.view.rows[i].item;
+            if item.status.is_active() && !item.inbox {
+                first.get_or_insert(item.id);
+                if selected.insert(item.id) {
+                    self.nav.marked.push(item.id);
+                }
+            }
+        }
+        self.nav.repeat = 0;
         self.nav.multi = !self.nav.marked.is_empty();
-        if !self
-            .shown
-            .focus
-            .is_some_and(|id| self.nav.marked.contains(&id))
-            && let Some(&id) = self.nav.marked.first()
+        if !self.shown.focus.is_some_and(|id| selected.contains(&id))
+            && let Some(id) = first
         {
             self.select(id, cx);
         }
+        self.nav.reveal_cursor(&self.shown);
         cx.notify();
     }
     pub(super) fn shift_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.validate_schedule_selection(cx) {
+            return;
+        }
         if self.nav.marked.len() < 2 {
             self.schedule_selection(w, cx);
             return;
@@ -178,6 +263,9 @@ impl Workbench {
         cx.notify()
     }
     pub(super) fn schedule_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.validate_schedule_selection(cx) {
+            return;
+        }
         match self.nav.marked.as_slice() {
             [] => {}
             [one] => {
@@ -199,7 +287,7 @@ impl Workbench {
         r: &Row,
         n: usize,
         width: f32,
-        h: f32,
+        #[cfg(feature = "team")] people: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = r.item.id;
@@ -210,18 +298,17 @@ impl Workbench {
         let checked = self.nav.marked.iter().position(|&i| i == id);
         let compact = width < 510.;
 
-        let line = row()
-            .id(format!("work-{id}"))
-            .h(px(h))
-            .w_full()
-            .pl(px(if self.panels.sidebar && width >= 760. {
-                20.
-            } else {
-                46.
-            }))
-            .pr(px(46.))
+        // Centre a 13px mark in a 32px target at the same inset as a
+        // non-interactive Markdown row. Selection never changes row geometry.
+        let line = work_line(format!("work-{id}"), focused)
+            .pl(px(if compact { 2. } else { 8. }))
+            .pr(px(if compact { 6. } else { 12. }))
+            .relative()
             .gap_0()
-            .cursor_pointer()
+            .when(checked.is_some(), |s| s.bg(rgb(colors().selected_tint)))
+            .when(focused && self.nav.multi, |s| {
+                s.border_1().border_color(rgb(colors().focus))
+            })
             .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
                 if app.form.is_some() || app.sending {
                     return;
@@ -243,13 +330,17 @@ impl Workbench {
                         };
                         if let (Some(from), Some(to)) = (pos(app.shown.focus), pos(Some(id))) {
                             app.nav.multi = true;
-                            for &i in &visible[from.min(to)..=from.max(to)] {
-                                let item = &app.shown.view.rows[i].item;
-                                if item.status.is_active() && !app.nav.marked.contains(&item.id) {
+                            for position in selection_path(from, to) {
+                                let item = &app.shown.view.rows[visible[position]].item;
+                                if item.status.is_active()
+                                    && !item.inbox
+                                    && !app.nav.marked.contains(&item.id)
+                                {
                                     app.nav.marked.push(item.id);
                                 }
                             }
                             app.select(id, cx);
+                            app.nav.scroll_to(to);
                             return;
                         }
                     }
@@ -258,6 +349,7 @@ impl Workbench {
                     }
                     app.nav.multi = true;
                     app.mark(id, cx);
+                    app.nav.reveal_cursor(&app.shown);
                     return;
                 }
                 if app.nav.multi {
@@ -275,34 +367,31 @@ impl Workbench {
                 }
             }));
         let mut inside = row()
-            .h(px(h - 2.))
+            .h_full()
             .flex_1()
             .min_w_0()
-            .px_2()
-            .gap_2()
-            .rounded_md()
-            .hover(|s| s.bg(rgb(colors().hover)));
-        if focused || checked.is_some() {
-            inside = inside.bg(rgb(colors().select));
-        }
+            .gap(px(if compact { 4. } else { 8. }));
         if self.nav.multi {
             let tick = row()
                 .justify_center()
                 .flex_none()
-                .size(px(21.))
+                .h(px(20.))
+                .min_w(px(20.))
+                .px_1()
+                .text_size(px(11.))
                 .border_1()
                 .border_color(rgb(if checked.is_some() {
-                    colors().blue
+                    colors().ink
                 } else {
-                    colors().border
+                    colors().muted
                 }))
                 .bg(rgb(if checked.is_some() {
-                    colors().blue
+                    colors().ink
                 } else {
-                    colors().bg
+                    colors().panel
                 }))
-                .rounded_sm()
-                .text_color(rgb(colors().bg))
+                .rounded(px(4.))
+                .text_color(rgb(colors().inverse))
                 .child(checked.map_or_else(String::new, |i| (i + 1).to_string()));
             inside = if active {
                 inside.child(tick)
@@ -340,66 +429,146 @@ impl Workbench {
                 inside.child(check)
             };
         }
-        let mut label = div()
-            .min_w_0()
-            .flex_1()
-            .truncate()
-            .text_size(px(15.))
-            .child(r.item.title.clone());
-        if !active {
-            label = label.line_through().text_color(rgb(colors().muted))
-        } else if focused {
-            label = label.text_color(rgb(colors().blue))
-        }
-        let full_title = r.item.title.clone();
-        inside = inside.child(label.id(ElementId::named_usize("work-title", n)).tooltip(
-            move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(full_title.clone()).build(w, cx)
-            },
-        ));
-        #[cfg(feature = "team")]
-        if !compact && let Some(person) = r.item.execution.assignment.executor.as_ref() {
-            let performer = team::actor(person, r.item.execution.assigned_by, self.shown.user_id());
-            let mut hint = self.members.label(&self.shown, &performer);
-            if let Some(last) = r.item.execution.runs.last() {
-                hint.push_str(" · ");
-                hint.push_str(team::status(last.status));
-            }
-            inside = inside.child(
-                caption(hint)
+        let (home, group) = self.nav.item_section(r);
+        let scope = scope_name(&self.shown, home);
+        let dates = self.shown.project_dates(home);
+        let full_title = format!(
+            "{}\n{}  ·  {}  ·  {}  {}\n#{id}",
+            r.item.title,
+            scope,
+            group,
+            inspect::status(r).0,
+            dates
+        );
+        inside = inside
+            .child(
+                mono(format!("#{}", &id.to_string()[..8]))
+                    .id(format!("item-code-{id}"))
+                    .text_size(px(11.))
+                    .flex_none()
+                    .text_color(rgb(colors().muted))
+                    .tooltip(move |w, cx| calendar::hover_note(&id.to_string()).build(w, cx)),
+            )
+            .child(
+                div()
+                    .id(ElementId::named_usize("work-title", n))
+                    .min_w_0()
+                    .flex_1()
                     .truncate()
-                    .max_w(px((width * 0.29).min(265.)))
-                    .text_color(rgb(colors().sky)),
+                    .text_size(px(12.))
+                    .line_height(px(18.6))
+                    .when(!active, |b| b.text_color(rgb(colors().muted)))
+                    .child(r.item.title.clone())
+                    .tooltip(move |w, cx| calendar::hover_note(&full_title).build(w, cx)),
             );
-        }
-        if !compact && active && !r.ready && waiting(r) > 0 {
+        #[cfg(feature = "team")]
+        if width >= 530.
+            && let Some(run) = r.item.execution.runs.last()
+        {
             inside = inside.child(
-                caption(format!("等 {} 项前置", waiting(r))).text_color(rgb(colors().amber)),
+                caption(team::status(run.status))
+                    .text_size(px(11.))
+                    .flex_none()
+                    .text_color(rgb(run_ink(run.status))),
             );
         }
-        let (mut label, ink) = slot_label(r, &self.shown);
-        let can_schedule = controls && self.enabled_for(Task::Schedule, Some(r));
-        if !can_schedule && label == "安排时间" {
-            label = "待安排".into();
+        if width >= 510. && active && !r.ready {
+            inside = inside.child(caption("等前置").text_size(px(11.)).flex_none());
         }
-        if !label.is_empty() {
-            let clock = row()
-                .justify_end()
-                .px_1()
-                .h(px(32.))
-                .rounded_md()
-                .text_size(px(if compact { 13. } else { 14. }))
-                .text_color(rgb(if !controls && ink == colors().blue {
-                    colors().muted
-                } else {
-                    ink
-                }))
-                .child(label);
-            inside = if can_schedule {
-                inside.child(self.row_shortcut(clock, &target, Task::Schedule, cx))
+        if width >= 585. {
+            inside = inside.child(
+                caption(scope)
+                    .w(px(82.))
+                    .text_right()
+                    .text_size(px(11.))
+                    .truncate()
+                    .flex_none(),
+            );
+        }
+        let (mut label, mut ink) = slot_label(r, &self.shown);
+        if self.nav.item_sort == ItemSort::Deadline {
+            label = r
+                .item
+                .due
+                .map_or_else(|| "无截止日".into(), |d| format!("{d} 截止"));
+            ink = if r.overdue {
+                colors().red
             } else {
-                inside.child(clock)
+                colors().muted
             };
+        }
+        let can_schedule = controls && self.enabled_for(Task::Schedule, Some(r));
+        if label.is_empty() {
+            label = "未排期".into();
+            ink = colors().muted;
+        }
+        let zone = self.shown.zone;
+        let transition = r.item.block.filter(|block| {
+            use chrono::Offset as _;
+            active
+                && self.nav.item_sort != ItemSort::Deadline
+                && !r.overdue
+                && (ambiguous(*block, zone)
+                    || block.start.with_timezone(&zone).offset().fix()
+                        != block.end.with_timezone(&zone).offset().fix())
+        });
+        let clock = row()
+            .h(px(if transition.is_some() { 38. } else { 28. }))
+            .w(px(if compact { 94. } else { 114. }))
+            .justify_end()
+            .flex_none()
+            .text_size(px(11.))
+            .text_color(rgb(ink));
+        let clock = if let Some(b) = transition {
+            let start = b.start.with_timezone(&zone);
+            let end = b.end.with_timezone(&zone);
+            let local = start.date_naive() == self.shown.view.date
+                && end.date_naive() == self.shown.view.date;
+            let first = if local {
+                start.format("%R %:z").to_string()
+            } else {
+                start.format("%m/%d %R").to_string()
+            };
+            let last = if local {
+                end.format("%R %:z").to_string()
+            } else {
+                start.format("%:z").to_string()
+            };
+            clock.child(
+                column()
+                    .gap_0()
+                    .line_height(px(16.))
+                    .child(first)
+                    .child(last),
+            )
+        } else {
+            clock.child(div().truncate().child(label))
+        };
+        inside = if self.nav.item_sort == ItemSort::Deadline
+            && controls
+            && self.enabled_for(Task::Due, Some(r))
+        {
+            inside.child(self.row_shortcut(clock, &target, Task::Due, cx))
+        } else if can_schedule {
+            inside.child(self.row_shortcut(clock, &target, Task::Schedule, cx))
+        } else {
+            inside.child(clock)
+        };
+        #[cfg(feature = "team")]
+        if people {
+            let name = r.item.execution.assignment.executor.as_ref().map(|person| {
+                let who = team::actor(person, r.item.execution.assigned_by, self.shown.user_id());
+                self.members.label(&self.shown, &who)
+            });
+            inside = inside.child(
+                caption(name.unwrap_or_default())
+                    .text_color(rgb(colors().text))
+                    .text_size(px(11.))
+                    .text_right()
+                    .w(px(70.))
+                    .truncate()
+                    .flex_none(),
+            );
         }
         self.row_menu(line.child(inside), target, cx)
     }
@@ -416,10 +585,22 @@ impl Workbench {
         );
         summary = summary
             .child(caption(if outside > 0 {
-                format!("已选 {n} 项 · 另日 {outside} 项")
+                format!("已选 {n} 项 · 隐藏 {outside} 项")
             } else {
                 format!("已选 {n} 项")
             }))
+            .when(!self.nav.finding && !self.nav.query.is_empty(), |bar| {
+                bar.child(
+                    control("clear-batch-query")
+                        .px_1()
+                        .child(icon(Icon::Close, colors().muted))
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("清除筛选，保留选区")
+                                .build(w, cx)
+                        })
+                        .on_click(cx.listener(|app, _, w, cx| app.clear_search(w, cx))),
+                )
+            })
             .child(div().flex_1());
         let scheduled: Vec<_> = rows
             .iter()
@@ -428,7 +609,7 @@ impl Workbench {
             .collect();
         if self.nav.repeat > 0 {
             summary = summary
-                .child(mono(format!("扩选 {}", self.nav.repeat)).text_color(rgb(colors().sky)));
+                .child(mono(format!("扩选 {}", self.nav.repeat)).text_color(rgb(colors().info)));
         } else if width >= 530. && !scheduled.is_empty() {
             let duration = scheduled
                 .iter()
@@ -456,22 +637,22 @@ impl Workbench {
             let seen = Observation::capture(&self.shown);
             let targets = self.nav.marked.clone();
             summary = summary.child(
-                control("parallel-agents")
-                    .bg(rgb(colors().blue))
-                    .text_color(rgb(colors().bg))
-                    .child(if n > 1 {
+                button(
+                    "parallel-agents",
+                    if n > 1 {
                         "并行运行"
                     } else {
                         "运行 Agent"
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if Observation::capture(&app.shown) == seen && app.nav.marked == targets {
-                            app.submit(Source::Agents(targets.clone()), w, cx);
-                        } else {
-                            app.error = Some("所选工作已变化，请核对后再运行。".into());
-                            cx.notify();
-                        }
-                    })),
+                    },
+                )
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if Observation::capture(&app.shown) == seen && app.nav.marked == targets {
+                        app.submit(Source::Agents(targets.clone()), w, cx);
+                    } else {
+                        app.error = Some("所选工作已变化，请核对后再运行。".into());
+                        cx.notify();
+                    }
+                })),
             );
             if width < 620. {
                 return summary;
@@ -491,14 +672,14 @@ impl Workbench {
         {
             let targets = self.nav.marked.clone();
             summary = summary.child(
-                primary(button(
+                primary_button(
                     "parallel-background",
                     if n > 1 {
                         "后台并行…"
                     } else {
                         "后台运行…"
                     },
-                ))
+                )
                 .on_click(cx.listener(move |app, _, w, cx| {
                     if app.nav.marked == targets {
                         app.request_background(targets.clone(), w, cx);
@@ -511,19 +692,13 @@ impl Workbench {
         }
         if self.page == Page::Board && n > 1 && n == scheduled.len() {
             summary = summary.child(
-                control("tomorrow")
-                    .bg(rgb(colors().blue))
-                    .text_color(rgb(colors().bg))
-                    .child("整体改期")
+                button("tomorrow", "整体改期")
                     .on_click(cx.listener(|app, _, w, cx| app.shift_selection(w, cx))),
             );
         }
         if self.page == Page::Board && n > 0 {
             summary = summary.child(
-                control("slots")
-                    .bg(rgb(colors().select))
-                    .text_color(rgb(colors().sky))
-                    .child(if n > 1 { "连续排期" } else { "排期" })
+                primary_button("slots", if n > 1 { "连续排期" } else { "排期" })
                     .on_click(cx.listener(|app, _, w, cx| app.schedule_selection(w, cx))),
             );
         }
@@ -538,6 +713,7 @@ impl Workbench {
         };
         const OPTIONS: &[(Filter, &str)] = &[
             (Filter::All, "全部"),
+            (Filter::Active, "未完成"),
             #[cfg(feature = "inbox")]
             (Filter::Inbox, "收件箱"),
             (Filter::Review, "待处理"),
@@ -553,8 +729,16 @@ impl Workbench {
             (Filter::PendingReview, "待复核"),
         ];
         let filter = self.nav.filter;
+        let sort = self.nav.item_sort;
         let selected = OPTIONS.iter().find(|(v, _)| *v == filter).unwrap().1;
+        let selected = match sort {
+            ItemSort::Group => selected.to_owned(),
+            ItemSort::Deadline => format!("{selected} · 截止"),
+            ItemSort::Start => format!("{selected} · 开始"),
+            ItemSort::Title => format!("{selected} · 标题"),
+        };
         let view = cx.weak_entity();
+        let can_select = self.shown.can_write_work() && !self.shown.view.rows.is_empty();
         div().flex_none().child(
             Button::new("work-filter")
                 .label(selected)
@@ -562,14 +746,22 @@ impl Workbench {
                 .small()
                 .ghost()
                 .tab_stop(false)
-                .tooltip("筛选工作项")
+                .tooltip("筛选与排序工作项 · J / K 选择    V 多选    F4 详情")
                 .dropdown_menu(move |mut menu, _, _| {
                     for &(value, label) in OPTIONS {
                         let view = view.clone();
                         menu =
                             menu.item(PopupMenuItem::new(label).checked(value == filter).on_click(
-                                move |_, _, cx| {
+                                move |_, w, cx| {
                                     let _ = view.update(cx, |app, cx| {
+                                        #[cfg(feature = "inbox")]
+                                        if value == Filter::Inbox {
+                                            app.open_inbox(None, w, cx);
+                                            return;
+                                        }
+                                        #[cfg(not(feature = "inbox"))]
+                                        let _ = w;
+
                                         if app.form.is_some()
                                             || app.sending
                                             || app.nav.multi
@@ -586,14 +778,54 @@ impl Workbench {
                                 },
                             ));
                     }
+                    menu = menu.separator();
+                    for (value, name) in [
+                        (ItemSort::Group, "按归属与状态"),
+                        (ItemSort::Deadline, "按截止日期"),
+                        (ItemSort::Start, "按开始时间"),
+                        (ItemSort::Title, "按工作标题"),
+                    ] {
+                        let owner = view.clone();
+                        menu = menu.item(PopupMenuItem::new(name).checked(sort == value).on_click(
+                            move |_, _, cx| {
+                                let _ = owner.update(cx, |app, cx| {
+                                    if app.page != Page::Board
+                                        || app.nav.mode != Mode::Items
+                                        || app.form.is_some()
+                                        || app.sending
+                                        || app.nav.multi
+                                        || app.nav.item_sort == value
+                                    {
+                                        return;
+                                    }
+                                    app.remember();
+                                    app.nav.item_sort = value;
+                                    app.nav.list.scroll_to_item(0, ScrollStrategy::Top);
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    if can_select {
+                        let owner = view.clone();
+                        menu =
+                            menu.separator()
+                                .item(PopupMenuItem::new("多选工作项    V").on_click(
+                                    move |_, _, cx| {
+                                        let _ = owner.update(cx, |app, cx| {
+                                            if app.page == Page::Board
+                                                && app.nav.mode == Mode::Items
+                                                && !app.nav.multi
+                                            {
+                                                app.toggle_selection(cx);
+                                            }
+                                        });
+                                    },
+                                ));
+                    }
                     menu
                 }),
         )
-    }
-
-    #[cfg(not(feature = "inbox"))]
-    pub(super) fn item_counts(&self, visible: usize) -> (usize, usize) {
-        (visible, self.shown.view.rows.len())
     }
 
     pub(super) fn agenda(
@@ -601,14 +833,17 @@ impl Workbench {
         indices: Vec<usize>,
         width: f32,
         height: f32,
+        inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        #[cfg(not(feature = "inbox"))]
-        let _ = height;
         let mut pane = column().flex_1();
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(feature = "team")]
         if !self.nav.multi
             && self.nav.mode == Mode::Items
+            && matches!(
+                self.nav.filter,
+                Filter::Running | Filter::PendingReview | Filter::Agents
+            )
             && let Some(status) = self.activity_strip(width, cx)
         {
             pane = pane.child(status);
@@ -633,9 +868,21 @@ impl Workbench {
         if self.has_inbox_panel() {
             let (inbox, matches) = self.inbox_panel(width, height, cx);
             pane = pane.child(inbox);
-            if indices.is_empty() && matches {
-                return pane;
+            if !matches && self.room.visible_env(&self.shown).is_some() {
+                let text = if self.nav.query.is_empty() {
+                    "收件箱已清空"
+                } else {
+                    "没有匹配的收件"
+                };
+                pane = pane.child(
+                    column()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(title(text)),
+                );
             }
+            return pane;
         }
         if indices.is_empty() {
             let mut empty = column()
@@ -643,7 +890,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(title(if self.item_counts(0).1 == 0 {
+                .child(title(if self.shown.view.rows.is_empty() {
                     "还没有工作"
                 } else {
                     "没有匹配的工作"
@@ -653,11 +900,12 @@ impl Workbench {
             {
                 empty = empty.child(
                     control("reset-filter")
-                        .text_color(rgb(colors().blue))
+                        .text_color(rgb(colors().accent))
                         .child("查看全部工作")
                         .on_click(cx.listener(|app, _, w, cx| {
                             if !app.sending && app.form.is_none() {
                                 app.nav.filter = Filter::All;
+                                app.nav.search_origin = None;
                                 app.clear_search(w, cx);
                             }
                         })),
@@ -667,56 +915,34 @@ impl Workbench {
             }
             return pane.child(empty);
         }
-        let mut entries = Vec::with_capacity(indices.len());
-        let mut previous = None;
-        for (n, i) in indices.into_iter().enumerate() {
-            if !self.nav.multi {
-                let section = self.nav.item_section(&self.shown.view.rows[i]);
-                if previous != Some(section) {
-                    entries.push((i, None));
-                    previous = Some(section);
-                }
-            }
-            entries.push((i, Some(n)));
-        }
-        pane.child(
+        let count = chrome::item_count(indices.len(), self.shown.view.rows.len());
+        // Reserve a single executor column only when this result has assignees.
+        #[cfg(feature = "team")]
+        let people = width >= 720.
+            && indices.iter().any(|&i| {
+                self.shown.view.rows[i]
+                    .item
+                    .execution
+                    .assignment
+                    .executor
+                    .is_some()
+            });
+        let table = column().flex_1().child(
             uniform_list(
                 "work-list",
-                entries.len(),
+                indices.len(),
                 cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|index| {
-                            let &(i, n) = entries.get(index)?;
-                            let r = app.shown.view.rows.get(i)?;
-                            if let Some(n) = n {
-                                return Some(app.agenda_row(r, n, width, 46., cx));
-                            }
-                            let (home, group) = app.nav.item_section(r);
-                            let heading = if home == app.shown.scope {
-                                group.to_owned()
-                            } else {
-                                format!("{} · {group}", scope_name(&app.shown, home))
-                            };
-                            let mut line = row()
-                                .px(px(if width < 510. { 20. } else { 36. }))
-                                .w_full()
-                                .h(px(46.))
-                                .pt_3()
-                                .child(
-                                    div()
-                                        .size(px(10.))
-                                        .flex_none()
-                                        .rounded_full()
-                                        .bg(rgb(overview::scope_tone(&app.shown, home).line)),
-                                )
-                                .child(title(heading).text_size(px(16.)));
-                            if width >= 600. {
-                                let dates = app.shown.project_dates(home);
-                                if !dates.is_empty() {
-                                    line = line.child(caption(dates).truncate())
-                                }
-                            }
-                            Some(line.into_any_element())
+                            let r = app.shown.view.rows.get(*indices.get(index)?)?;
+                            Some(app.agenda_row(
+                                r,
+                                index,
+                                width,
+                                #[cfg(feature = "team")]
+                                people,
+                                cx,
+                            ))
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -724,6 +950,89 @@ impl Workbench {
             .track_scroll(&self.nav.list)
             .flex_1()
             .w_full(),
-        )
+        );
+        if inspector_visible
+            && self.panels.sidebar
+            && !self.nav.multi
+            && self.nav.filter == Filter::All
+            && self.nav.query.is_empty()
+        {
+            return pane.child(table);
+        }
+        // Keep the scroll viewport clear of both floating corner controls.
+        // Otherwise the selected row's number or menu can be hidden at 480×380.
+        let hint = if self.nav.multi {
+            "J / K 扩选    空格增减    Esc 退出多选"
+        } else {
+            "J / K 选择    V 多选    F4 详情"
+        };
+        let footer = row()
+            .h(px(if height < 350. {
+                42.
+            } else {
+                shell::CORNER_INSET
+            }))
+            .flex_none()
+            .pl(px(if width < 560. { 36. } else { 26. }))
+            .pr(px(44.))
+            .child(caption(hint).text_size(px(11.)).flex_1().truncate())
+            .child(caption(count).text_size(px(11.)));
+        pane.child(table.child(footer))
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn mouse_ranges_are_numbered_in_the_direction_of_travel() {
+        assert_eq!(selection_path(3, 1).collect::<Vec<_>>(), [3, 2, 1]);
+        assert_eq!(selection_path(0, 2).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(selection_path(0, 0).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn local_time_labels_disambiguate_spring_gap_and_repeated_autumn_hour() {
+        let mut desk = crate::desk::tests::desk();
+        desk.zone = chrono_tz::America::New_York;
+        for (start, end, label) in [
+            (
+                "2026-03-08T06:30:00Z",
+                "2026-03-08T07:30:00Z",
+                "01:30 -05:00–03:30 -04:00 · 实长 60 分",
+            ),
+            (
+                "2026-11-01T05:30:00Z",
+                "2026-11-01T06:30:00Z",
+                "01:30 -04:00–01:30 -05:00 · 实长 60 分",
+            ),
+            (
+                "2026-11-02T04:30:00Z",
+                "2026-11-02T05:30:00Z",
+                "23:30–00:30+1",
+            ),
+        ] {
+            let block = TimeBlock {
+                start: start.parse().unwrap(),
+                end: end.parse().unwrap(),
+            };
+            assert_eq!(time_label(&desk, block), label);
+        }
+    }
+
+    #[test]
+    fn over_limit_or_missing_rows_require_review_without_deleting_or_splitting_selection() {
+        let desk = crate::desk::tests::desk();
+        let ids: Vec<_> = (1..=MAX_PLAN_ROWS + 1)
+            .map(|n| Id::from_u128(n as u128))
+            .collect();
+        assert!(
+            batch_error(&desk, &ids)
+                .unwrap()
+                .contains(&MAX_PLAN_ROWS.to_string())
+        );
+        assert!(batch_error(&desk, &ids[..1]).unwrap().contains("核对"));
+        assert_eq!(ids.len(), MAX_PLAN_ROWS + 1);
     }
 }

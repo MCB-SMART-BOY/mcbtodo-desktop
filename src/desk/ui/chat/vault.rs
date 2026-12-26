@@ -115,7 +115,7 @@ impl Workbench {
         Button::new("vault-permissions")
             .ghost()
             .accessibility_label("Vault 权限")
-            .tooltip("核对本机 Codex 和 OpenCode 的文件和 CLI 权限，仅根范围所有者可修改")
+            .tooltip("核对本机 Codex 和 OpenCode 的文件和 CLI 权限，仅本机库主在根范围可修改")
             .child(icon(Icon::Lock, colors().muted))
             .child(if compact { "权限" } else { "Vault 权限" })
             .child(icon(Icon::Down, colors().muted))
@@ -190,24 +190,21 @@ impl Workbench {
             }));
         let mut actions = row().flex_none().justify_end().child(dismiss);
         if pending {
-            let confirm = primary(button(
-                "grant-vault-access",
-                choice.label.trim_end_matches('…'),
-            ))
-            .on_click(cx.listener(move |app, _, w, cx| {
-                if app.vault_panel().is_some_and(|p| {
-                    p.choice.command == choice.command && p.choice.confirm.is_some()
-                }) {
-                    app.vault_command(
-                        Choice {
-                            confirm: None,
-                            ..choice
-                        },
-                        w,
-                        cx,
-                    );
-                }
-            }));
+            let confirm = primary_button("grant-vault-access", choice.label.trim_end_matches('…'))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.vault_panel().is_some_and(|p| {
+                        p.choice.command == choice.command && p.choice.confirm.is_some()
+                    }) {
+                        app.vault_command(
+                            Choice {
+                                confirm: None,
+                                ..choice
+                            },
+                            w,
+                            cx,
+                        );
+                    }
+                }));
             actions = actions.child(confirm);
         }
         // The status and risk disclosure share one scrollable region. Even on

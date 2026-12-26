@@ -1,0 +1,413 @@
+//! Explain the actual scope of one question. The public SDK exposes the
+//! applicable policy, not a final packet or a guarantee of provider history.
+use super::*;
+
+impl TurnReceipt {
+    pub(in crate::desk) fn needs_check(&self) -> bool {
+        self.only_here || self.plan_unknown
+    }
+
+    pub(in crate::desk) fn copy_for(prompt: &str, messages: &[Message]) -> Option<String> {
+        let start = messages.iter().rposition(|m| m.user)?;
+        let turn = &messages[start..];
+        if turn.len() < 2 || turn[0].text.trim() != prompt.trim() {
+            return None;
+        }
+        Some(
+            turn.iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        )
+    }
+
+    fn reply_status(&self) -> &'static str {
+        use std::sync::atomic::Ordering;
+        match (
+            self.state.invoked,
+            self.state.received,
+            self.state.cancel.load(Ordering::Acquire),
+        ) {
+            (_, true, true) => "已请求停止，仍收到程序返回",
+            (_, true, false) => "已收到程序返回",
+            (false, _, _) => "本窗口未发起提问",
+            (true, false, true) => "已请求停止 · 程序终态待核对",
+            _ => "程序派发或返回未确认",
+        }
+    }
+}
+
+impl Workbench {
+    pub(super) fn turn_receipt(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let receipt = self.last_turn.as_ref()?;
+        let key = receipt.id;
+        let mut status = vec![receipt.reply_status()];
+        if receipt.plan_unknown {
+            status.push("计划回执待核对 · 请勿重复提问");
+        }
+        if receipt.only_here {
+            status.push("本机留存未确认，请先复制可见内容");
+        }
+        #[cfg(feature = "team")]
+        if let Some(timing) = &receipt.state.timing {
+            status.push(timing.label());
+        }
+        let mut card = row()
+            .flex_none()
+            .flex_wrap()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .bg(rgb(colors().panel))
+            .child(
+                caption(status.join("　·　"))
+                    .text_color(rgb(if receipt.needs_check() {
+                        colors().amber
+                    } else {
+                        colors().muted
+                    }))
+                    .flex_1()
+                    .min_w(px(130.))
+                    .line_height(px(19.)),
+            );
+        #[cfg(feature = "team")]
+        if let Some(timing) = &receipt.state.timing
+            && !self.sending
+        {
+            let (scope, item, run) = (timing.scope, timing.item, timing.run);
+            let known = self.shown.view.rows.iter().any(|r| {
+                r.item.id == item
+                    && r.item.home == scope
+                    && r.item.execution.runs.iter().any(|r| r.id == run)
+            });
+            card = card.child(
+                control("timed-result")
+                    .child(if known {
+                        "查看执行"
+                    } else {
+                        "核对记录"
+                    })
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.last_turn.as_ref().is_some_and(|last| last.id == key) {
+                            if known {
+                                app.open_run(scope, item, run, w, cx);
+                            } else {
+                                app.open_center(w, cx);
+                            }
+                        }
+                    })),
+            );
+        }
+        if receipt.copy_text.is_some() {
+            card = card.child(
+                control("copy-turn")
+                    .child("复制本轮")
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(last) = app.last_turn.as_ref().filter(|last| last.id == key)
+                            && let Some(text) = &last.copy_text
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            app.notice = Some("已复制本轮可见内容。".into());
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if receipt.plan_unknown && !self.sending {
+            card = card.child(open_page(
+                "turn-plan",
+                "查计划",
+                Icon::Plan,
+                Page::Review,
+                cx,
+            ));
+        }
+        Some(
+            card.child(
+                control("clear-turn-receipt")
+                    .children(
+                        receipt
+                            .needs_check()
+                            .then(|| caption("已核对").text_color(rgb(colors().accent))),
+                    )
+                    .children((!receipt.needs_check()).then(|| icon(Icon::Close, colors().muted)))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.last_turn.as_ref().is_some_and(|last| last.id == key) {
+                            app.last_turn = None;
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
+    }
+
+    pub(super) fn turn_preview(&self, cx: &mut Context<Self>) -> Div {
+        let desk = &self.shown;
+        let agent = desk.agent_name();
+        let line = self.input.read(cx).value();
+        let local = agent == "local";
+        let slash = line.trim_start().starts_with('/');
+        let ask = line.split_whitespace().next() == Some("/ask");
+        let mut card = column()
+            .gap_2()
+            .flex_none()
+            .child(section(if self.live.is_some() {
+                "正在处理的提问"
+            } else if slash && !ask {
+                "工作台命令"
+            } else if local {
+                "本机记录"
+            } else {
+                "本轮发送范围"
+            }));
+        if self.live.is_none() && (local || slash && !ask) {
+            return card.child(
+                caption(if ask {
+                    "先选择接收提问的 Agent，当前不会发送。"
+                } else if slash {
+                    "命令由工作台解释，可能更改数据。请先核对命令和当前选择。"
+                } else if desk.conversation_warning().is_some() {
+                    "本机档案不可用。记录可能只在本窗口可见。"
+                } else {
+                    "普通文字记在本机会话。以 / 开头的命令按其操作处理。"
+                })
+                .line_height(px(20.)),
+            );
+        }
+        let attached = self.live.as_ref().map_or_else(
+            || {
+                if ask {
+                    Desk::shares_focus(&line)
+                } else {
+                    self.chat_share.is_some()
+                }
+            },
+            |live| live.attached,
+        );
+        let access = desk.agent_access();
+        let model = desk.active_model();
+        card = card
+            .child(rule())
+            .child(section("接收方"))
+            .child(caption(agent_label(agent)).text_color(rgb(colors().subtle)));
+        if let Some((name, _)) = model {
+            card = card.child(caption(picker::display_name(name).to_owned()).line_height(px(19.)));
+        }
+        let connection = match model {
+            Some((_, true)) => "已有配置 · 最终上游由外部配置决定，可能联网、计费。",
+            Some((_, false)) if desk.active_service_id().is_some() => {
+                "已选择本机服务 · 地址已隐藏。程序与模型匹配仍需核验。"
+            }
+            Some((_, false)) => "本机模型配置 · 实际连接由程序启动时核验。",
+            None => "由程序配置决定 · 未核验最终模型与上游。",
+        };
+        card = card.child(caption(connection).line_height(px(20.)));
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let protocol = self
+            .agents
+            .programs
+            .iter()
+            .find(|p| p.name == agent)
+            .map(|p| p.protocol.as_str());
+        #[cfg(not(all(feature = "team", target_os = "linux")))]
+        let protocol: Option<&str> = None;
+        let text_only = matches!(protocol, Some("pi" | "text"));
+        let protocol_status = match protocol {
+            Some("pi") => "已发现 Pi · 本轮仅文字",
+            Some("text") => "已发现文字程序 · 本轮仅文字",
+            Some("json") => "已发现自定义 JSON 程序",
+            Some("codex" | "opencode") => "已发现程序 · 握手与模型仍需核验",
+            _ if !cfg!(target_os = "linux") => "此平台不支持外部提问",
+            _ => "程序状态未核验 · 请查看连接设置",
+        };
+        card = card.child(caption(protocol_status).line_height(px(20.)));
+        if let Some(reason) = access.blocked(attached) {
+            card = card.child(caption(reason).text_color(rgb(colors().amber)));
+        }
+        card = card.child(rule()).child(section("将发送的材料")).child(
+            caption(if attached {
+                format!(
+                    "提问、{} · {}、工作标题、计划时段、截止日和就绪状态。",
+                    desk.view.date, desk.zone
+                )
+            } else {
+                "本轮提问，不主动附工作字段。".into()
+            })
+            .line_height(px(20.)),
+        );
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        {
+            let names = self.live.as_ref().map_or_else(
+                || {
+                    self.agents
+                        .chat
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                },
+                |l| l.skills.iter().map(String::as_str).collect(),
+            );
+            if !names.is_empty() {
+                card = card.child(
+                    caption(format!("附上所选技能全文 · {}", names.join("、")))
+                        .line_height(px(20.)),
+                );
+            }
+        }
+        let native = composer::NATIVE.contains(&agent);
+        let history = if native {
+            "程序可能附加说明、尝试复用历史。界面记录与程序历史独立，未确认是否恢复。"
+        } else {
+            "程序可能附加说明。外部历史与转发由程序决定。"
+        };
+        let tools = if !access.tools {
+            "当前程序、连接或权限未开放工作台工具。"
+        } else if !composer::cli_eligible(desk) {
+            "可请求工具审批，当前范围或身份不提供原生 CLI。"
+        } else if attached {
+            "可请求工具审批。若已授权原生 CLI，本轮仅可查询。"
+        } else {
+            "可请求工具审批。若已单独授权原生 CLI，也可能逐次请求写入。"
+        };
+        let draft = if !attached || text_only || !access.draft {
+            "本轮不提供附件转共享草案。"
+        } else {
+            "程序支持时，返回的修改建议可写入共享草案。"
+        };
+        card.child(caption(history).line_height(px(20.)))
+            .child(rule())
+            .child(section("还可能访问"))
+            .child(caption(tools).line_height(px(20.)))
+            .child(
+                caption(
+                    "目录与 CLI 需另核授权。独立 MCP 与自定义程序可能依照自身配置访问其他内容。",
+                )
+                .line_height(px(20.)),
+            )
+            .child(rule())
+            .child(section("记录去向"))
+            .child(caption(draft).line_height(px(20.)))
+            .child(
+                caption("会话在本机留存，可能只含差异摘要。计时会另写共享运行、状态和简短说明。")
+                    .line_height(px(20.)),
+            )
+    }
+}
+
+#[cfg(all(feature = "team", target_os = "linux"))]
+mod timing {
+    use super::*;
+    use mcbtodo_client::desk::VaultSkill;
+
+    #[derive(PartialEq, Eq)]
+    pub(in crate::desk::ui::chat) struct Confirmation {
+        at: DraftContext,
+        chat: Id,
+        version: u64,
+        skills: Vec<VaultSkill>,
+        prompt: String,
+    }
+
+    impl Confirmation {
+        fn current(&self, app: &Workbench, cx: &App) -> bool {
+            self.at == DraftContext::new(&app.shown)
+                && self.chat == app.shown.conversation_id()
+                && self.version == app.input_version
+                && self.skills == app.agents.chat
+                && self.prompt == app.input.read(cx).value().as_str()
+                && !app.attachment_is_stale()
+        }
+    }
+
+    impl Workbench {
+        pub(in crate::desk::ui::chat) fn time_choice(
+            &self,
+            item: Id,
+            cx: &mut Context<Self>,
+        ) -> Div {
+            let active = self
+                .chat_panels
+                .confirm_time
+                .as_ref()
+                .is_some_and(|c| c.current(self, cx));
+            let mut buttons = row().gap_2().flex_none().flex_wrap();
+            if active {
+                buttons = buttons.child(control("cancel-timing").child("取消").on_click(
+                    cx.listener(|app, _, _, cx| {
+                        app.chat_panels.confirm_time = None;
+                        cx.notify();
+                    }),
+                ));
+            }
+            buttons
+                .child(
+                    control(if active {
+                        "start-timed-turn"
+                    } else {
+                        "time-and-send"
+                    })
+                    .bg(rgb(colors().select))
+                    .text_color(rgb(colors().accent))
+                    .child(if active {
+                        "确认开始并发送"
+                    } else {
+                        "发送并计时"
+                    })
+                    .on_click(cx.listener(
+                        move |app, ev: &gpui_kit::ClickEvent, w, cx| {
+                            if ev.click_count() > 1
+                                || app.sending
+                                || app.shown.focus != Some(item)
+                                || app.input.read(cx).is_composing()
+                            {
+                                return;
+                            }
+                            if active {
+                                if app
+                                    .chat_panels
+                                    .confirm_time
+                                    .take()
+                                    .is_some_and(|c| c.current(app, cx))
+                                {
+                                    let text = app.input.read(cx).value().to_string();
+                                    app.submit_chat_as(
+                                        text,
+                                        Some((item, app.shown.agent_name().into())),
+                                        w,
+                                        cx,
+                                    );
+                                } else {
+                                    app.error = Some(
+                                        "工作、提问、技能或模型已变化，请重新核对后再计时。".into(),
+                                    );
+                                }
+                            } else {
+                                app.chat_panels.confirm_time = Some(Box::new(Confirmation {
+                                    at: DraftContext::new(&app.shown),
+                                    chat: app.shown.conversation_id(),
+                                    version: app.input_version,
+                                    skills: app.agents.chat.clone(),
+                                    prompt: app.input.read(cx).value().to_string(),
+                                }));
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    caption(if active {
+                        "先写共享开始，再尝试提问。档案占用或程序未响应时，可能需要人工核对结束。"
+                    } else {
+                        "计时会写入共享起止与短说明。普通发送不计时。"
+                    })
+                    .line_height(px(18.))
+                    .flex_1()
+                    .min_w(px(130.)),
+                )
+        }
+    }
+}
+#[cfg(all(feature = "team", target_os = "linux"))]
+pub(super) use timing::Confirmation;

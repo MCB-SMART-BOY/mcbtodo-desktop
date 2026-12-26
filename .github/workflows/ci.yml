@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install --yes libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libvulkan-dev libx11-dev desktop-file-utils xvfb xdotool fonts-noto-core \
             fonts-noto-cjk libgl1-mesa-dri mesa-vulkan-drivers x11-xserver-utils x11-xkb-utils \
-            xclip imagemagick dpkg-dev rpm rpm2cpio cpio binutils
+            xclip imagemagick bubblewrap dpkg-dev rpm rpm2cpio cpio binutils
       - name: Check desktop release tooling
         run: |
           cargo fmt --manifest-path xtask/Cargo.toml --check

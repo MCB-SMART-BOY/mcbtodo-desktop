@@ -6,6 +6,7 @@ use picker::{Role, validate_accounts};
 pub(super) struct Roles {
     executor: Performer,
     person: Entity<InputState>,
+    original_names: [String; 2],
     reviewer: Option<Performer>,
     reviewer_name: Entity<InputState>,
     observers: Vec<Performer>,
@@ -96,6 +97,10 @@ impl Roles {
             unassign: false,
             picker: None,
             query,
+            original_names: [Some(&executor), reviewer.as_ref()].map(|role| match role {
+                Some(Performer::Person(name)) => name.clone(),
+                _ => String::new(),
+            }),
             person: input(Some(&executor), "执行者姓名"),
             reviewer_name: input(reviewer.as_ref(), "复核人姓名"),
             additions: input(None, "姓名标签，用逗号分隔"),
@@ -105,6 +110,25 @@ impl Roles {
             other_author: execution.assigned_by.is_some_and(|id| id != desk.user_id())
                 && *assignment != Assignment::default(),
         }
+    }
+
+    // Recovery exports only text supplied in this editor. Do not include the
+    // original assignment, the account picker or any cached work metadata.
+    pub(super) fn unsent_text(&self, cx: &App) -> String {
+        [&self.person, &self.reviewer_name, &self.additions]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, field)| {
+                let value = field.read(cx).value();
+                (!value.is_empty()
+                    && self
+                        .original_names
+                        .get(i)
+                        .is_none_or(|initial| initial.as_str() != value.as_ref()))
+                .then(|| value.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub(super) fn picking(&self) -> bool {
@@ -154,10 +178,13 @@ impl Roles {
 }
 
 fn field(input: &Entity<InputState>, label: &'static str) -> Div {
-    div()
-        .min_w_0()
-        .flex_1()
-        .child(Input::new(input).aria_label(label).w_full().h(px(32.)))
+    div().min_w_0().flex_1().child(
+        Input::new(input)
+            .bg(gpui_kit::rgb(crate::appearance::colors().field))
+            .aria_label(label)
+            .w_full()
+            .h(px(32.)),
+    )
 }
 
 fn choice(
@@ -174,7 +201,7 @@ fn choice(
         .px_1()
         .text_size(px(13.))
         .bg(rgb(if on { colors().select } else { colors().card }))
-        .text_color(rgb(if on { colors().blue } else { colors().subtle }))
+        .text_color(rgb(if on { colors().accent } else { colors().subtle }))
         .child(div().min_w_0().truncate().child(label))
         .on_click(cx.listener(move |app, _, w, cx| {
             if !app.sending

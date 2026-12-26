@@ -663,6 +663,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.77"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1028,6 +1050,15 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "cmov"
@@ -4163,9 +4194,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.10.1"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c70a3a1f2430088c61c614990754283fa476987e984e16936d99f0bd9cf5e674"
+checksum = "8cd60d1e26d48a5d00410ded598367ee756676fb35005a717f81fff3d82023ac"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4186,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.10.1"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4200,13 +4231,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
+ "x11rb",
 ]
 
 [[package]]
 name = "mcbtodo-domain"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12a15d603d06c0ed95bbaf82e491d84c35880f242cce69df40001d95e23c6656"
+checksum = "52de357b95ed084d9879f9df61068c9ad1bd8c3890ec53ab0752a0eae807bf62"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4218,9 +4251,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-platform"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5174fbd7b2559e945981e800ff69ca4da72c1043cdad14e29b1390d89ef20af6"
+checksum = "5261daaffe633fb8751ce91d224286aef6ede5ee18bbe5d3b0db5c515ccf597d"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4239,9 +4272,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-ports"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43ea5bab280507eb940a66a2d681c05eda877800be485e78614120f55a578845"
+checksum = "5b0c9b9405e95fe049f2491a7f5a1a722db7892c6ea543113035842b61899bb1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4256,9 +4289,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-protocol"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "632e5818c2d5414b28e4347acc248fa5b6fde1fc84a69300df04d5d771db0427"
+checksum = "393827548816d49dcfac27cb4322ec6751fed115f23f5201a1f85f6f42711530"
 dependencies = [
  "chrono",
  "hex",
@@ -4267,6 +4300,7 @@ dependencies = [
  "mcbtodo-ports",
  "mcbtodo-workflow",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -4276,9 +4310,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-workflow"
-version = "0.9.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17d129be9b34de2952c8284551439a995ed090c9b4dcb76389f31e0b5ec748c"
+checksum = "5285e3f62ac48ea1e65d1fb5f801fa614783b04b1ef25bdcb6bf30f5414d8c2a"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -6188,6 +6222,7 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -6224,6 +6259,7 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -7379,6 +7415,15 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-properties"

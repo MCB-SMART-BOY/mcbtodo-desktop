@@ -25,12 +25,13 @@ enum Destination {
     Access,
     Rights,
     Grants,
+    Recovery,
     Keys,
 }
 use Destination::*;
 
 impl Destination {
-    const ITEMS: [Self; 14] = [
+    const ITEMS: [Self; 15] = [
         Appearance,
         Schedule,
         Send,
@@ -44,14 +45,15 @@ impl Destination {
         Access,
         Rights,
         Grants,
+        Recovery,
         Keys,
     ];
     fn entry(self) -> (Tab, &'static str, &'static str) {
         match self {
             Appearance => (
                 Tab::Appearance,
-                "主题与外观",
-                "深色 浅色 跟随系统 夜间 亮色 暗色 配色 theme dark light appearance",
+                "主题、外观与侧边栏",
+                "深色 浅色 跟随系统 夜间 亮色 暗色 配色 隐藏 紧凑 展开 theme dark light appearance sidebar",
             ),
             Schedule => (
                 Tab::Schedule,
@@ -109,6 +111,11 @@ impl Destination {
                 "范围授权与来源",
                 "管理本范围授权 授权管理 授权来源 查看授权来源 成员 委托 撤权 撤销授权 收回权限 grant revoke",
             ),
+            Recovery => (
+                Tab::Recovery,
+                "数据与恢复",
+                "存档 本机 档案 留存 备份 数据与恢复 回执 核对 待确认 断线 重连 个人记录 history receipts recovery",
+            ),
             Keys => (
                 Tab::Keys,
                 "键盘快捷键",
@@ -129,7 +136,7 @@ fn results(input: &str) -> Vec<Destination> {
         let label = title.to_lowercase();
         let haystack = format!("{} {label} {aliases}", tab.item().0);
         let keyboard = item == Keys
-            && palette::GUIDE.iter().any(|(a, b)| {
+            && palette::guide_keys().any(|(a, b)| {
                 let shortcut = format!("{a} {b}").to_lowercase();
                 words.iter().all(|w| shortcut.contains(w))
             });
@@ -317,7 +324,7 @@ impl Workbench {
                         .aria_label("搜索设置")
                         .flex_1()
                         .h(px(32.))
-                        .bg(rgb(colors().bg)),
+                        .bg(rgb(colors().field)),
                 )
                 .child(
                     control("end-search")
@@ -379,7 +386,7 @@ impl Workbench {
                                         .px_3()
                                         .gap_3()
                                         .when(q.selected == i, |b| b.bg(rgb(colors().select)))
-                                        .child(icon(kind, colors().blue))
+                                        .child(icon(kind, colors().accent))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -422,8 +429,11 @@ mod tests {
             ("换行", Send),
             ("vault", Inheritance),
             ("ctrl shift m", Keys),
+            ("当日并行", Keys),
             ("侧栏", Sidebar),
             ("深色", Appearance),
+            ("数据与恢复", Recovery),
+            ("回执", Recovery),
             ("偏好排期时段", Schedule),
             ("并行 空档", Schedule),
         ] {

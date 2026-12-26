@@ -158,7 +158,7 @@ impl Workbench {
             .join("、");
         let mut strip = row().flex_1().min_w_0().gap_1().child(
             control("add-skills")
-                .child(icon(Icon::Plus, colors().blue))
+                .child(icon(Icon::Plus, colors().accent))
                 .child("技能")
                 .on_click(cx.listener(move |app, _, w, cx| app.open_skills(jobs, w, cx))),
         );
@@ -168,7 +168,7 @@ impl Workbench {
                     caption(format!("本次附上 {} 项 · {names}", selected.len()))
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(colors().blue)),
+                        .text_color(rgb(colors().accent)),
                 )
                 .child(control("clear-skills").child("移除").on_click(cx.listener(
                     move |app, _, _, cx| {
@@ -196,11 +196,22 @@ impl Workbench {
                 .id(format!("use-agent-{name}"))
                 .gap_3()
                 .flex_none()
-                .rounded_lg()
-                .p_3()
+                .rounded_md()
+                .px_3()
+                .py_2()
                 .cursor_pointer()
-                .bg(rgb(colors().bg))
-                .hover(|s| s.bg(rgb(colors().hover)))
+                .bg(rgb(if chosen {
+                    colors().selected_tint
+                } else {
+                    colors().panel
+                }))
+                .hover(move |s| {
+                    s.bg(rgb(if chosen {
+                        colors().select
+                    } else {
+                        colors().hover
+                    }))
+                })
                 .child(
                     div()
                         .w(px(116.))
@@ -217,7 +228,13 @@ impl Workbench {
                         .child(caption(detail).truncate()),
                 )
                 .child(
-                    caption(if chosen { "使用中" } else { "选择" }).text_color(rgb(colors().blue)),
+                    caption(if chosen { "本会话在用" } else { "选择" }).text_color(rgb(
+                        if chosen {
+                            colors().accent
+                        } else {
+                            colors().muted
+                        },
+                    )),
                 )
                 .on_click(cx.listener(move |app, _, w, cx| {
                     app.agents.panel = None;
@@ -236,7 +253,7 @@ impl Workbench {
         } else if self.agents.programs.is_empty() {
             list = list.child(caption("尚未找到可用程序。请先打开连接设置。"));
         }
-        dialog(width).p_5().gap_3()
+        dialog(width).p_5().gap_3().max_h(px((height - 24.).max(170.)))
           .child(row().justify_between().child(title("选择 Agent")).child(self.close_kit(cx)))
           .child(caption("本机可用 · 选择接收方后，可在输入区预览并附上技能。"))
           .child(list)
@@ -268,6 +285,7 @@ impl Workbench {
         };
         let mut panel = dialog(width)
             .w(px((width - 24.).min(825.)))
+            .max_h(px((height - 24.).max(170.)))
             .p_5()
             .gap_3()
             .child(
@@ -314,10 +332,12 @@ impl Workbench {
                         .child(skill_name(&v.name).to_owned()),
                 );
             if selected {
-                item = item.child(icon(Icon::Check, colors().mint));
+                item = item.child(icon(Icon::Check, colors().positive));
             }
             if idx == s.preview {
-                item = item.bg(rgb(colors().bg)).text_color(rgb(colors().blue));
+                item = item
+                    .bg(rgb(colors().selected_tint))
+                    .text_color(rgb(colors().accent));
             }
             rail = rail.child(item.on_click(cx.listener(move |app, _, _, cx| {
                 if let Some(selection) = app.agents.selection() {
@@ -391,14 +411,14 @@ impl Workbench {
                 .justify_between()
                 .child(caption(format!("已选 {count} 项 · {bytes} 字节")))
                 .child(
-                    primary(button(
+                    primary_button(
                         "attach-skills",
                         if count == 0 {
                             "不附技能"
                         } else {
                             "本次附上"
                         },
-                    ))
+                    )
                     .on_click(cx.listener(|app, _, w, cx| {
                         if let Some(PanelState::Skills(s)) = app.agents.panel.take() {
                             *app.agents.attachments(s.jobs) = s.selected;

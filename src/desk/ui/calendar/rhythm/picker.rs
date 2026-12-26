@@ -128,7 +128,7 @@ impl Render for Picker {
                     )
                     .child(
                         control("clear-actor-picker")
-                            .text_color(rgb(colors().blue))
+                            .text_color(rgb(colors().accent))
                             .child("显示全部")
                             .on_click(cx.listener(|picker, _, w, cx| picker.select(None, w, cx))),
                     ),
@@ -138,7 +138,7 @@ impl Render for Picker {
                     .aria_label("搜索执行者")
                     .w_full()
                     .h(px(32.))
-                    .bg(rgb(colors().bg)),
+                    .bg(rgb(colors().field)),
             );
         if choices.is_empty() {
             return body.child(caption("没有匹配的执行者").p_2());
@@ -171,7 +171,7 @@ impl Render for Picker {
                                 .h(px(46.))
                                 .w_full()
                                 .bg(rgb(if choice.active {
-                                    colors().blue_fill
+                                    colors().select
                                 } else {
                                     colors().bg
                                 }))
@@ -183,7 +183,7 @@ impl Render for Picker {
                                         .bg(rgb(actor.color())),
                                 )
                                 .child(text)
-                                .children(choice.active.then(|| icon(Icon::Check, colors().blue)))
+                                .children(choice.active.then(|| icon(Icon::Check, colors().accent)))
                                 .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
                                 .on_click(cx.listener(move |picker, _, w, cx| {
                                     picker.select(Some(actor.clone()), w, cx)
@@ -208,7 +208,6 @@ impl Rhythm {
     pub(super) fn picker(
         &self,
         app: &Workbench,
-        width: f32,
         selected: bool,
         cx: &mut Context<Workbench>,
     ) -> Popover {
@@ -216,21 +215,18 @@ impl Rhythm {
         let seen = Observation::capture(&app.shown);
         let actors: Vec<_> = self.tracks.iter().map(|t| t.actor.clone()).collect();
         // Keep the purpose visible even in the narrowest time gutter.
-        let label = if selected { "切换" } else { "执行者" };
-        let mut trigger = Button::new("week-executors")
+        let label = if selected { "切换" } else { "人员" };
+        let trigger = Button::new("week-executors")
             .xsmall()
             .ghost()
             .tab_stop(false)
             .child(
                 caption(label)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(if width < 825. { 11. } else { 12. }))
-                    .text_color(rgb(colors().blue)),
+                    .text_size(px(11.))
+                    .text_color(rgb(colors().accent)),
             )
             .tooltip("搜索或切换执行者");
-        if width >= 825. {
-            trigger = trigger.child(icon(Icon::Down, colors().blue));
-        }
         let desk = &app.shown;
         let key = format!(
             "week-picker-{}-{}-{}-{}-{}",

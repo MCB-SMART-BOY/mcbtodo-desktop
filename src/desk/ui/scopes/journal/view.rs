@@ -13,19 +13,12 @@ fn heading(label: impl Into<String>) -> Div {
         .flex_none()
         .flex_wrap()
         .min_h(px(32.))
-        .child(title(label).text_size(px(16.)))
+        .mb(px(10.))
+        .child(title(label).text_size(px(18.)))
 }
 
 fn section() -> Div {
-    column()
-        .flex_none()
-        .mt_3()
-        .px_5()
-        .py_3()
-        .rounded(px(17.))
-        .border_1()
-        .bg(rgb(colors().bg))
-        .border_color(rgb(colors().rule))
+    column().flex_none().mt(px(27.))
 }
 
 fn period_heading(scale: Scale, current: bool) -> &'static str {
@@ -87,15 +80,16 @@ impl Workbench {
         &self,
         period: Period,
         today: NaiveDate,
-        compact: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let current = period.contains(today);
+        let compact = width < 620.;
         let mut head = row()
             .flex_none()
             .flex_wrap()
             .gap_2()
-            .child(title(period_heading(period.scale, current)).text_size(px(27.)));
+            .child(note_title(width).child(period_heading(period.scale, current)));
         if self.room.editing() || self.form.is_some() {
             return head.child(caption(date_label(period, today)));
         }
@@ -104,7 +98,7 @@ impl Workbench {
         let date = Button::new("journal-interval")
             .ghost()
             .tab_stop(false)
-            .child(caption(date_label(period, today)).text_size(px(14.)))
+            .child(caption(date_label(period, today)))
             .child(icon(Icon::Down, colors().muted))
             .tooltip("按日、周、月或年查看")
             .dropdown_menu(move |mut menu, _, _| {
@@ -161,6 +155,18 @@ impl Workbench {
         head
     }
 
+    fn open_sheet_source(&self, id: Id, revision: Id, cx: &mut Context<Self>) -> Stateful<Div> {
+        control(format!("sheet-original-{id}"))
+            .text_size(px(12.))
+            .h(px(27.))
+            .child("打开原文")
+            .child(icon(Icon::Right, colors().muted))
+            .on_click(cx.listener(move |a, _, w, cx| {
+                if a.room.is_journal() && a.source_text(id, revision).is_some() {
+                    a.open_resource(id, w, cx);
+                }
+            }))
+    }
     fn sheet_section(
         &self,
         page: Sheet,
@@ -170,13 +176,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let note = page == Sheet::Note;
-        let mut block = if note {
-            column().flex_none().mt_4()
-        } else if page == Sheet::Review {
-            section()
-        } else {
-            column().flex_none().mt_5()
-        };
+        let mut block = section();
         let book = &self.room.journal;
         let Some(leaf) = book.leaf(page) else {
             return block;
@@ -208,6 +208,9 @@ impl Workbench {
                 .child(
                     div().mt_2().child(
                         Textarea::new(&edit.field)
+                            .appearance(false)
+                            .text_size(px(14.))
+                            .line_height(px(28.))
                             .aria_label(page.label())
                             .disabled(!self.can_write())
                             .h(px(h)),
@@ -219,7 +222,16 @@ impl Workbench {
         }
         let can_write = editable && !self.room.editing() && leaf.text.is_ok();
         let text = leaf.text.as_deref();
-        if !note {
+        if let Some(revision) = leaf.revision
+            && !self.room.editing()
+            && text.is_ok_and(|s| !s.trim().is_empty())
+        {
+            block = block.child(bar.child(div().flex_1()).child(self.open_sheet_source(
+                period.id(self.shown.scope, page),
+                revision,
+                cx,
+            )));
+        } else if !note {
             block = block.child(bar);
         }
         let body = match text {
@@ -230,7 +242,7 @@ impl Workbench {
                 Sheet::Plan => "写下打算，或从下面添加工作…",
                 Sheet::Review => "有什么值得保留？下一次想换什么做法？",
             })
-            .text_size(px(16.))
+            .text_size(px(14.))
             .py_2(),
             Ok(_) => caption("暂无记录。").py_2(),
         };
@@ -243,7 +255,7 @@ impl Workbench {
             .rounded_md()
             .cursor_pointer()
             .aria_label(format!("编辑{}", page.label()))
-            .hover(|s| s.bg(rgb(colors().panel)))
+            .hover(|s| s.bg(rgb(colors().soft)))
             .on_click(cx.listener(move |a, _, w, cx| a.edit_sheet(page, w, cx)))
             .child(body);
         block.child(edit_area)
@@ -321,15 +333,14 @@ impl Workbench {
             && !self.shown.confirm
             && self.offline.is_none();
         let mut line = row()
-            .min_h(px(44.))
+            .min_h(px(34.))
             .flex_none()
-            .gap_1()
-            .border_b_1()
-            .border_color(rgb(colors().rule));
+            .gap(px(10.))
+            .text_size(px(12.));
         let available = writable && row_data.is_some_and(|r| r.ready) && self.can_write();
         let mut name = div()
             .truncate()
-            .text_size(px(15.))
+            .text_size(px(14.))
             .child(item.title.clone());
         if done {
             name = name.line_through().text_color(rgb(colors().muted))
@@ -377,10 +388,9 @@ impl Workbench {
                     .id(format!("work-title-{id}"))
                     .flex_1()
                     .min_w_0()
-                    .h(px(42.))
-                    .rounded_md()
+                    .h(px(34.))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(colors().blue)))
+                    .hover(|s| s.text_color(rgb(colors().accent)))
                     .child(name)
                     .on_click(cx.listener(move |a, _, w, cx| {
                         if a.room.is_journal() && a.shown.view.rows.iter().any(|r| r.item.id == id)
@@ -415,7 +425,7 @@ impl Workbench {
             let color = if date.is_some() {
                 colors().muted
             } else {
-                colors().blue
+                colors().accent
             };
             line = line.child(
                 control(format!("timing-{id}"))
@@ -429,25 +439,6 @@ impl Workbench {
         line
     }
 
-    pub(in crate::desk::ui::scopes) fn related_work(
-        &self,
-        env: &Environment,
-        resource: Id,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut group = column().flex_none();
-        for link in env
-            .relations
-            .iter()
-            .filter(|l| l.kind == RelationKind::Describes && l.target == resource)
-        {
-            if let Some(item) = env.items.iter().find(|item| item.id == link.source) {
-                group = group.child(self.journal_work_line(item, None, cx));
-            }
-        }
-        group
-    }
-
     fn journal_entry(
         &self,
         target: Id,
@@ -459,10 +450,9 @@ impl Workbench {
         control(format!("entry-{target}"))
             .px_1()
             .w_full()
-            .h(px(41.))
+            .h(px(34.))
+            .text_size(px(12.))
             .justify_start()
-            .border_b_1()
-            .border_color(rgb(colors().rule))
             .child(icon(kind, colors().muted))
             .child(div().flex_1().truncate().child(name))
             .child(caption(tag))
@@ -494,9 +484,9 @@ impl Workbench {
             if self.shown.can_write_work() && self.offline.is_none() {
                 bar = bar.child(
                     control("journal-add-work")
-                        .child(icon(Icon::Plus, colors().blue))
+                        .child(icon(Icon::Plus, colors().accent))
                         .child("添加工作")
-                        .text_color(rgb(colors().blue))
+                        .text_color(rgb(colors().accent))
                         .on_click(cx.listener(|a, _, w, cx| a.new_work(w, cx))),
                 );
             }
@@ -509,7 +499,7 @@ impl Workbench {
                 );
             }
         }
-        let mut group = column().flex_none().mt_4().child(bar);
+        let mut group = section().child(bar);
         for id in reading.scheduled.iter().take(limit) {
             if let Some(item) = env.items.iter().find(|i| i.id == *id) {
                 group = group.child(self.journal_work_line(item, Some(period), cx))
@@ -737,7 +727,7 @@ impl Workbench {
         let editable = env.editable && self.offline.is_none() && self.form.is_none();
         let expanded = book.expanded;
         let compact = width < 620.;
-        let mut header = self.journal_heading(period, today, compact, cx);
+        let mut header = self.journal_heading(period, today, width, cx);
         if editable
             && !self.room.editing()
             && !self.sending
@@ -752,15 +742,15 @@ impl Workbench {
                 "写记录"
             };
             header = header.child(div().flex_1()).child(
-                primary(button("new-entry", label))
-                    .rounded_full()
+                primary_button("new-entry", label)
+                    .text_size(px(12.))
                     .child(icon(
                         if period.scale == Scale::Day {
                             Icon::Plus
                         } else {
                             Icon::Edit
                         },
-                        colors().bg,
+                        colors().inverse,
                     ))
                     .on_click(cx.listener(|a, event: &gpui_kit::ClickEvent, w, cx| {
                         if event.click_count() == 1 {
@@ -769,9 +759,20 @@ impl Workbench {
                     })),
             );
         }
-        let mut mast = column().flex_none().gap_2().child(header);
+        let mut mast = column().flex_none().gap(px(18.)).child(header);
         if !self.room.editing() && self.form.is_none() {
-            let mut tabs = row().flex_none().flex_wrap();
+            let mut switch = chrome::segments();
+            for ((scale, key), name) in SCALES
+                .into_iter()
+                .zip(["4", "5", "6", "7"])
+                .zip(["日", "周", "月", "年"])
+            {
+                switch = switch.child(
+                    chrome::segment(name, scale == period.scale, if compact { 30. } else { 39. })
+                        .on_click(cx.listener(move |a, _, w, cx| a.scope_key(key, w, cx))),
+                );
+            }
+            let mut tabs = row().flex_none().flex_wrap().child(switch);
             for (page, glyph) in [(Sheet::Plan, Icon::Plan), (Sheet::Review, Icon::History)] {
                 if let Some(leaf) = book.leaf(page)
                     && leaf.text.is_ok()
@@ -783,9 +784,8 @@ impl Workbench {
                     let label = format!("{}{}", if empty { "写" } else { "查看" }, page.label());
                     tabs = tabs.child(
                         control(format!("journal-{}", page.label()))
-                            .rounded_full()
-                            .bg(rgb(colors().bg))
-                            .child(icon(glyph, colors().blue))
+                            .text_size(px(12.))
+                            .child(icon(glyph, colors().muted))
                             .child(label)
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 if a.room.editing()
@@ -811,13 +811,8 @@ impl Workbench {
         } else {
             self.sheet_section(Sheet::Note, period, editable, height, cx)
         };
-        let mut paper = column()
-            .flex_1()
+        let mut paper = note_sheet(width)
             .id("journal-paper")
-            .bg(rgb(colors().panel))
-            .px(px(page_inset(width)))
-            .pt(px(if compact { 18. } else { 30. }))
-            .pb(px(56.))
             .overflow_y_scroll()
             .track_scroll(&book.scroll)
             .child(mast)
@@ -837,7 +832,14 @@ impl Workbench {
                                 && env.items.iter().any(|i| i.id == e.id && !i.inbox)
                         })
             });
-            let mut group = row().flex_none().mt_3();
+            let mut group = row()
+                .flex_none()
+                .flex_wrap()
+                .mt(px(18.))
+                .pt(px(18.))
+                .border_t_1()
+                .border_color(rgb(colors().rule))
+                .text_size(px(12.));
             if work > 0
                 || related
                 || activity

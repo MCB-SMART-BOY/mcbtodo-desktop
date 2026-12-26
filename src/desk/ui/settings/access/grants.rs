@@ -3,24 +3,150 @@ use super::*;
 use mcbtodo_client::{
     GrantOutcome,
     desk::{GrantEdit, ScopeAccess},
+    workspace::{Grant, Subject},
 };
 use std::collections::BTreeSet;
 #[cfg(all(feature = "team", target_os = "linux"))]
 mod members;
+mod teams;
 
 #[derive(Default)]
 pub(super) struct Grants {
     open: bool,
-    caller: Option<Id>,
+    caller: Option<Observation>,
     pending: Option<Id>,
     message: Option<String>,
     snapshot: Option<ScopeAccess>,
-    edit: Option<GrantEdit>,
+    edit: Option<Change>,
+    teams_open: bool,
+    team: Option<teams::Team>,
     reviewing: bool,
     #[cfg(all(feature = "team", target_os = "linux"))]
     account: Option<members::Review>,
     #[cfg(all(feature = "team", target_os = "linux"))]
     sessions: Option<Vec<mcbtodo_client::workspace::SessionInfo>>,
+}
+
+enum Change {
+    Give {
+        subject: Subject,
+        rights: BTreeSet<ScopeRight>,
+    },
+    Revoke(Id),
+    Roster {
+        team: Id,
+        remove: Option<Id>,
+        add: Option<Id>,
+    },
+}
+
+impl Change {
+    fn apply(self, desk: &Desk, base: &ScopeAccess) -> anyhow::Result<()> {
+        let result = match self {
+            Self::Give {
+                subject: Subject::User(user),
+                rights,
+            } => desk.update_scope_access(base, GrantEdit::Give { user, rights })?,
+            Self::Give {
+                subject: Subject::Team(team),
+                rights,
+            } => desk.grant_team_at(base, team, rights)?,
+            Self::Revoke(id) => desk.update_scope_access(base, GrantEdit::Revoke(id))?,
+            Self::Roster { team, remove, add } => {
+                return desk.edit_team_at(base, team, remove, add);
+            }
+        };
+        match result {
+            GrantOutcome::Acknowledged(_) => Ok(()),
+            GrantOutcome::NotSent(e) | GrantOutcome::Rejected(e) => Err(e.into()),
+            _ => anyhow::bail!("授权结果未知，未重新提交，请核对授权和审计记录"),
+        }
+    }
+}
+
+impl Grants {
+    fn same_caller(&self, desk: &Desk) -> bool {
+        self.caller
+            .as_ref()
+            .is_some_and(|seen| seen.same_scope(desk))
+    }
+
+    fn current(&self, desk: &Desk) -> bool {
+        let head = &desk.view.cursor;
+        self.same_caller(desk)
+            && self.snapshot.as_ref().is_some_and(|list| {
+                list.scope == desk.scope
+                    && list.cursor.root == head.root
+                    && list.cursor.epoch == head.epoch
+                    && (list.cursor.seq > head.seq || list.cursor == *head)
+            })
+    }
+
+    fn give(&mut self, subject: Subject) {
+        self.edit = Some(Change::Give {
+            subject,
+            rights: [ScopeRight::Read].into(),
+        });
+        self.reviewing = false;
+        self.message = None;
+    }
+}
+
+fn select_right(rights: &mut BTreeSet<ScopeRight>, right: ScopeRight, checked: bool, root: bool) {
+    use ScopeRight::*;
+    match right {
+        Manage if root => *rights = [if checked { Manage } else { Read }].into(),
+        Read | Manage => {}
+        _ if rights.contains(&Manage) && right != Delegate => {}
+        _ if checked => {
+            rights.insert(right);
+        }
+        _ => {
+            rights.remove(&right);
+        }
+    }
+}
+
+// ScopeAccess contains active paths only. A separate grant to the same
+// person survives, including grants received through a second team.
+fn descendant_count(list: &ScopeAccess, id: Id) -> usize {
+    let mut children = std::collections::HashMap::<Id, Vec<Id>>::new();
+    for grant in &list.grants {
+        if let Some(parent) = grant.parent {
+            children.entry(parent).or_default().push(grant.id);
+        }
+    }
+    let mut pending = vec![id];
+    let mut count = 0;
+    while let Some(next) = pending.pop() {
+        if let Some(ids) = children.remove(&next) {
+            count += ids.len();
+            pending.extend(ids);
+        }
+    }
+    count
+}
+
+fn subject_label(desk: &Desk, list: &ScopeAccess, subject: Subject) -> String {
+    match subject {
+        Subject::User(user) => member(desk, list, user),
+        Subject::Team(team) => format!("团队 · {}", teams::label(desk, team)),
+    }
+}
+
+fn source(desk: &Desk, list: &ScopeAccess, grant: &Grant) -> String {
+    let from = member(desk, list, grant.issuer);
+    let to = subject_label(desk, list, grant.subject);
+    if grant.subject == Subject::User(grant.issuer)
+        && grant.parent.is_none()
+        && grant.rights.contains(&ScopeRight::Manage)
+    {
+        format!("{to} · 初始管理授权")
+    } else if let Some(parent) = grant.parent {
+        format!("{from} → {to} · 转授自 #{:.8}", parent.to_string())
+    } else {
+        format!("{from} → {to} · 直接授权")
+    }
 }
 
 fn rights_label(rights: &BTreeSet<ScopeRight>) -> String {
@@ -35,16 +161,28 @@ fn rights_label(rights: &BTreeSet<ScopeRight>) -> String {
 fn member(desk: &Desk, list: &ScopeAccess, id: Id) -> String {
     let short = &id.to_string()[..8];
     if desk.user_id() == id {
-        return "我".into();
+        return format!("我 · {short}");
     }
     list.users
         .iter()
         .find(|u| u.id == id)
-        .map(|u| format!("{} · {short}", u.name))
+        .map(|u| {
+            if u.owner {
+                format!("{} · {short} · 管理资格", u.name)
+            } else {
+                format!("{} · {short}", u.name)
+            }
+        })
         .unwrap_or_else(|| format!("成员 {short}"))
 }
 
 impl Workbench {
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    pub(in crate::desk::ui) fn ordinary_summary(list: &ScopeAccess, user: Id) -> String {
+        let rights = crate::desk::ui::account::ordinary_rights(list, user);
+        format!("普通会话 · {}", rights_label(&rights))
+    }
+
     pub(in crate::desk::ui::settings) fn show_grants(
         &mut self,
         w: &mut Window,
@@ -77,6 +215,9 @@ impl Workbench {
             return;
         }
         let request = if submit {
+            if !self.shown.is_owner() || !page.current(&self.shown) {
+                return;
+            }
             let (true, Some(base), Some(edit)) =
                 (page.reviewing, page.snapshot.take(), page.edit.take())
             else {
@@ -91,21 +232,17 @@ impl Workbench {
         *page = Grants {
             open: true,
             pending: Some(token),
-            caller: Some(desk.user_id()),
+            caller: Some(Observation::capture(&desk)),
             ..Default::default()
         };
         cx.spawn_in(w, async move |this, cx| {
             let (confirmed, result) = cx
                 .background_spawn(async move {
                     let confirmed = if let Some((base, edit)) = request {
-                        match desk.update_scope_access(&base, edit) {
-                            Ok(GrantOutcome::Acknowledged(_)) => true,
-                            Ok(GrantOutcome::NotSent(e) | GrantOutcome::Rejected(e)) => {
-                                return (false, Err(e.into()));
-                            }
-                            Err(e) => return (false, Err(e)),
-                            _ => return (false, Err(anyhow::anyhow!("授权结果未知，未重新提交"))),
+                        if let Err(e) = edit.apply(&desk, &base) {
+                            return (false, Err(e));
                         }
+                        true
                     } else {
                         false
                     };
@@ -128,6 +265,11 @@ impl Workbench {
                     && s.access.grants.pending == Some(token)
                 {
                     let page = &mut s.access.grants;
+                    if !page.same_caller(&app.shown) {
+                        *page = Grants::default();
+                        cx.notify();
+                        return;
+                    }
                     page.pending = None;
                     match result {
                         Ok((list, _sessions)) if list.scope == app.shown.scope => {
@@ -136,14 +278,14 @@ impl Workbench {
                                 page.sessions = _sessions;
                             }
                             page.snapshot = Some(list);
-                            page.message = confirmed.then(|| "授权已更新".into());
+                            page.message = confirmed.then(|| "授权信息已更新".into());
                         }
                         Ok(_) => *page = Default::default(),
                         Err(e) => {
                             let error = e.to_string();
                             let error = error.strip_prefix("workspace: ").unwrap_or(&error);
                             page.message = Some(if confirmed {
-                                format!("授权已更新，列表读取失败。请刷新授权列表。{error}")
+                                format!("授权信息已更新，列表读取失败。请刷新授权列表。{error}")
                             } else {
                                 format!("{error}。请刷新授权列表。")
                             });
@@ -188,14 +330,7 @@ impl Workbench {
         if !open {
             return panel.child(header);
         }
-        let head = &desk.view.cursor;
-        let stale = page.snapshot.as_ref().is_some_and(|list| {
-            page.caller != Some(desk.user_id())
-                || list.scope != desk.scope
-                || list.cursor.root != head.root
-                || list.cursor.epoch != head.epoch
-                || list.cursor.seq < head.seq
-        });
+        let stale = page.snapshot.is_some() && !page.current(desk);
         if page.edit.is_none() || stale {
             header = header.child(div().flex_1()).child(
                 control("reload-grants")
@@ -214,9 +349,12 @@ impl Workbench {
             return panel;
         };
         if owner && let Some(edit) = &page.edit {
-            return panel.child(self.grant_review(list, edit, page.reviewing, cx));
+            return panel.child(self.grant_review(list, edit, page, cx));
         }
         if owner {
+            if page.teams_open {
+                return panel.child(self.team_controls(list, page.team.as_ref(), cx));
+            }
             #[cfg(all(feature = "team", target_os = "linux"))]
             if desk.session_id().is_none() {
                 if let Some(review) = &page.account {
@@ -224,15 +362,38 @@ impl Workbench {
                 }
                 panel = panel.child(self.member_controls(page, list, cx));
             }
-            panel = panel.child(caption(
-                "工作区成员 · 仅授权到当前范围，同一工作区的所有会话生效。",
-            ));
-            if !list.users.iter().any(|u| !u.owner) {
-                return panel.child(caption(
-                    "目前只有你。添加其他工作区成员后，即可在这里授权。",
-                ));
+            panel = panel
+                .child(
+                    row()
+                        .child(section("团队授权与交接"))
+                        .child(div().flex_1())
+                        .child(button("manage-teams", "选择团队…").on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.change_grants(cx, |g| {
+                                    g.teams_open = true;
+                                    g.message = None;
+                                });
+                            },
+                        ))),
+                )
+                .child(
+                    caption(if list.scope == list.cursor.root {
+                        "根范围可另授管理资格。普通登录文件只使用工作权限。"
+                    } else {
+                        "仅授权当前范围。管理资格和管理团队名册请到根范围调整。"
+                    })
+                    .line_height(px(20.)),
+                );
+            panel = panel.child(section("个人授权"));
+            if !list.users.iter().any(|u| u.id != desk.user_id()) {
+                panel = panel.child(caption("还没有其他账号。创建账号后即可授权。"));
             }
-            for (i, u) in list.users.iter().filter(|u| !u.owner).enumerate() {
+            for (i, u) in list
+                .users
+                .iter()
+                .filter(|u| u.id != desk.user_id())
+                .enumerate()
+            {
                 let user = u.id;
                 let tip = format!("{} · {user}", u.name);
                 let account = row().gap_1().child(
@@ -248,15 +409,12 @@ impl Workbench {
                 );
                 #[cfg(all(feature = "team", target_os = "linux"))]
                 let account = if desk.session_id().is_none()
-                    && list
-                        .grants
-                        .iter()
-                        .any(|g| g.user == user && g.rights.contains(&ScopeRight::Read))
+                    && crate::desk::ui::account::eligible(list, user)
                 {
                     account.child(
                         control(("open-as", i))
                             .child("以此成员打开…")
-                            .text_color(rgb(colors().blue))
+                            .text_color(rgb(colors().accent))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.change_grants(cx, |g| {
                                     g.account = Some(members::Review::Open(user))
@@ -268,13 +426,7 @@ impl Workbench {
                 };
                 panel = panel.child(account.child(button(("give-access", i), "授权…").on_click(
                     cx.listener(move |app, _, _, cx| {
-                        app.change_grants(cx, |g| {
-                            g.edit = Some(GrantEdit::Give {
-                                user,
-                                rights: [ScopeRight::Read].into(),
-                            });
-                            g.message = None;
-                        });
+                        app.change_grants(cx, |g| g.give(Subject::User(user)));
                     }),
                 )));
             }
@@ -282,26 +434,31 @@ impl Workbench {
         panel = panel.child(caption(format!("生效中的授权 · {}", list.grants.len())));
         for (i, grant) in list.grants.iter().enumerate() {
             let id = grant.id;
-            let mut item = row().child(
-                column()
-                    .flex_1()
-                    .gap_1()
-                    .child(format!(
-                        "{} → {}",
-                        if !owner && grant.parent.is_none() {
-                            "工作区所有者".into()
-                        } else {
-                            member(desk, list, grant.issuer)
-                        },
-                        member(desk, list, grant.user)
+            let mut info = column()
+                .flex_1()
+                .gap_1()
+                .child(source(desk, list, grant))
+                .child(
+                    caption(format!(
+                        "#{:.8} · {}",
+                        id.to_string(),
+                        rights_label(&grant.rights)
                     ))
-                    .child(caption(rights_label(&grant.rights)).line_height(px(20.))),
-            );
+                    .line_height(px(20.)),
+                );
+            if let Subject::Team(team) = grant.subject {
+                if let Some(members) = list.rosters.get(&team) {
+                    info = info.child(teams::roster(desk, list, members.iter().copied()));
+                } else if !owner {
+                    info = info.child(caption("你通过该团队取得权限。仅管理者可查看名册。"));
+                }
+            }
+            let mut item = row().child(info);
             if owner {
                 item = item.child(button(("revoke-access", i), "撤销…").on_click(cx.listener(
                     move |app, _, _, cx| {
                         app.change_grants(cx, |g| {
-                            g.edit = Some(GrantEdit::Revoke(id));
+                            g.edit = Some(Change::Revoke(id));
                             g.reviewing = true;
                             g.message = None;
                         });
@@ -316,24 +473,56 @@ impl Workbench {
     fn grant_review(
         &self,
         list: &ScopeAccess,
-        edit: &GrantEdit,
-        reviewing: bool,
+        edit: &Change,
+        page: &Grants,
         cx: &mut Context<Self>,
     ) -> Div {
+        let reviewing = page.reviewing;
         let desk = &self.shown;
         let mut panel = column()
             .gap_2()
             .child(caption(scope_caption(desk, list.scope)));
         let label = match edit {
-            GrantEdit::Give { user, rights } => {
-                panel = panel.child(format!("授权给 {}", member(desk, list, *user)));
-                if reviewing {
-                    panel = panel.child(rights_label(rights)).child(caption(
-                        "该成员在此范围的所有会话将获得这些权限。已有授权保留。",
-                    ));
+            Change::Give { subject, rights } => {
+                panel = panel.child(format!("授权给 {}", subject_label(desk, list, *subject)));
+                if let Subject::Team(id) = *subject {
+                    let Some(team) = page.team.as_ref().filter(|t| t.id == id) else {
+                        return panel.child(caption("请刷新并重新核对团队。"));
+                    };
+                    panel = panel
+                        .child(teams::roster(desk, list, team.members.iter().copied()))
+                        .child(caption("本次授权覆盖团队现有成员和将来加入的成员。"));
+                }
+                let manage = rights.contains(&ScopeRight::Manage);
+                let root = list.scope == list.cursor.root;
+                if manage {
+                    #[cfg(target_os = "linux")]
+                    {
+                        panel = panel
+                            .child(caption("管理资格适用于整个工作区。普通会话保持原权限。请在根范围另行签发管理票据，再用 MCB_SESSION 登录并核对身份。").line_height(px(20.)))
+                            .child(caption("mcbtodo session open USER --management --out FILE"));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        panel = panel.child(caption("管理资格适用于整个工作区。普通会话保持原权限。本机核心由当前桌面进程托管，其他进程不能凭票据直接接入。").line_height(px(20.)));
+                    }
                 } else {
-                    panel = panel.child(caption("查看工作是必需权限，其余逐项选择。"));
+                    panel = panel.child(caption(
+                        "普通会话必须包含查看工作，可另选本范围的工作权限。",
+                    ));
+                }
+                if reviewing {
+                    panel = panel
+                        .child(rights_label(rights))
+                        .child(caption("保留已有的独立授权。"));
+                } else {
                     for (i, right) in ScopeRight::ALL.into_iter().enumerate().skip(1) {
+                        if (right == ScopeRight::Manage && !root)
+                            || (manage
+                                && !matches!(right, ScopeRight::Manage | ScopeRight::Delegate))
+                        {
+                            continue;
+                        }
                         panel = panel.child(
                             row().child(name(right)).child(div().flex_1()).child(
                                 Switch::new(("grant-right", i))
@@ -341,14 +530,8 @@ impl Workbench {
                                     .checked(rights.contains(&right))
                                     .on_change(cx.listener(move |app, checked: &bool, _, cx| {
                                         app.change_grants(cx, |g| {
-                                            if let Some(GrantEdit::Give { rights, .. }) =
-                                                &mut g.edit
-                                            {
-                                                if *checked {
-                                                    rights.insert(right);
-                                                } else {
-                                                    rights.remove(&right);
-                                                }
+                                            if let Some(Change::Give { rights, .. }) = &mut g.edit {
+                                                select_right(rights, right, *checked, root);
                                             }
                                         });
                                     })),
@@ -358,21 +541,36 @@ impl Workbench {
                 }
                 "确认授权"
             }
-            GrantEdit::Revoke(id) => {
+            Change::Revoke(id) => {
                 let Some(g) = list.grants.iter().find(|g| g.id == *id) else {
                     return panel;
                 };
                 panel = panel
-                    .child(format!(
-                        "撤销授权 · {} → {}",
-                        member(desk, list, g.issuer),
-                        member(desk, list, g.user)
+                    .child(format!("撤销授权 · {}", source(desk, list, g)))
+                    .child(rights_label(&g.rights));
+                if let Subject::Team(team) = g.subject
+                    && let Some(members) = list.rosters.get(&team)
+                {
+                    panel = panel.child(teams::roster(desk, list, members.iter().copied()));
+                }
+                if g.rights.contains(&ScopeRight::Manage) {
+                    panel = panel.child(caption(teams::MANAGEMENT_LOSS).line_height(px(20.)));
+                }
+                panel = panel.child(
+                    caption(format!(
+                        "依赖此项的 {} 条转授将一并失效。保留其他独立授权，已执行的操作无法撤回。",
+                        descendant_count(list, *id)
                     ))
-                    .child(rights_label(&g.rights))
-                    .child(caption(
-                        "通过此项转授的权限一并失效。其他独立授权保留，已执行的操作无法撤回。",
-                    ));
+                    .line_height(px(20.)),
+                );
                 "确认撤销"
+            }
+            Change::Roster { team, remove, add } => {
+                let Some(observed) = page.team.as_ref().filter(|t| t.id == *team) else {
+                    return panel.child(caption("请刷新并重新核对团队。"));
+                };
+                panel = panel.child(observed.review(desk, list, *remove, *add));
+                "确认变更名册"
             }
         };
         panel.child(
@@ -387,22 +585,135 @@ impl Workbench {
                     },
                 )))
                 .child(
-                    primary(button(
+                    primary_button(
                         if reviewing {
                             "commit-grant"
                         } else {
                             "review-grant"
                         },
                         if reviewing { label } else { "核对权限" },
-                    ))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if reviewing {
-                            app.load_grants(true, w, cx);
-                        } else {
-                            app.change_grants(cx, |g| g.reviewing = true);
-                        }
-                    })),
+                    )
+                    .on_click(cx.listener(
+                        move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                            // The review and commit controls can share a screen position.
+                            if event.click_count() != 1 {
+                                return;
+                            }
+                            if reviewing {
+                                app.load_grants(true, w, cx);
+                            } else {
+                                app.change_grants(cx, |g| g.reviewing = true);
+                            }
+                        },
+                    )),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcbtodo_client::workspace::{Cursor, Grant, Subject};
+
+    #[test]
+    fn review_rejects_stale_and_mismatched_snapshots() {
+        let mut desk = crate::desk::tests::desk();
+        let mut page = Grants {
+            caller: Some(Observation::capture(&desk)),
+            snapshot: Some(ScopeAccess {
+                cursor: desk.view.cursor.clone(),
+                scope: desk.scope,
+                users: vec![],
+                grants: vec![],
+                rosters: Default::default(),
+            }),
+            ..Default::default()
+        };
+        assert!(page.current(&desk));
+        Arc::make_mut(&mut desk.view).cursor.seq += 1;
+        assert!(!page.current(&desk));
+        let mut changed = desk.view.cursor.clone();
+        changed.digest.push_str("-wrong");
+        page.snapshot.as_mut().unwrap().cursor = changed;
+        assert!(!page.current(&desk));
+        page.snapshot.as_mut().unwrap().cursor = desk.view.cursor.clone();
+        desk.scope = Id::new_v4();
+        assert!(!page.current(&desk));
+    }
+
+    #[test]
+    fn initial_management_path_is_identified_explicitly() {
+        let desk = crate::desk::tests::desk();
+        let grant = Grant {
+            id: Id::new_v4(),
+            issuer: desk.user_id(),
+            subject: Subject::User(desk.user_id()),
+            scope: desk.scope,
+            rights: [ScopeRight::Manage].into(),
+            parent: None,
+            revoked: false,
+        };
+        let list = ScopeAccess {
+            cursor: desk.view.cursor.clone(),
+            scope: desk.scope,
+            users: vec![],
+            grants: vec![grant.clone()],
+            rosters: Default::default(),
+        };
+        assert!(source(&desk, &list, &grant).contains("初始管理授权"));
+    }
+
+    #[test]
+    fn management_is_separate_and_root_only_even_for_a_team() {
+        use ScopeRight::*;
+        let mut rights = [Read, Tool].into();
+        select_right(&mut rights, Manage, true, false);
+        assert_eq!(rights, [Read, Tool].into());
+        select_right(&mut rights, Manage, true, true);
+        assert_eq!(rights, [Manage].into());
+        select_right(&mut rights, Delegate, true, true);
+        select_right(&mut rights, Tool, true, true);
+        assert_eq!(rights, [Manage, Delegate].into());
+        select_right(&mut rights, Manage, false, true);
+        assert_eq!(rights, [Read].into());
+        select_right(&mut rights, Read, false, true);
+        assert_eq!(rights, [Read].into());
+    }
+
+    #[test]
+    fn revocation_counts_only_descendants_of_the_selected_path() {
+        let team = Id::new_v4();
+        let alice = Id::new_v4();
+        let bob = Id::new_v4();
+        let scope = Id::new_v4();
+        let grant = |subject, issuer, parent| Grant {
+            id: Id::new_v4(),
+            issuer,
+            subject,
+            scope,
+            rights: [ScopeRight::Read, ScopeRight::Delegate].into(),
+            parent,
+            revoked: false,
+        };
+        let a = grant(Subject::Team(team), Id::new_v4(), None);
+        let b = grant(Subject::User(bob), alice, Some(a.id));
+        let c = grant(Subject::User(alice), bob, Some(b.id));
+        let independent = grant(Subject::User(bob), Id::new_v4(), None);
+        let list = ScopeAccess {
+            cursor: Cursor {
+                root: scope,
+                epoch: Id::new_v4(),
+                seq: 10,
+                digest: "current".into(),
+            },
+            scope,
+            users: vec![],
+            rosters: [(team, [alice].into())].into(),
+            grants: vec![c, independent.clone(), b.clone(), a.clone()],
+        };
+        assert_eq!(descendant_count(&list, a.id), 2);
+        assert_eq!(descendant_count(&list, b.id), 1);
+        assert_eq!(descendant_count(&list, independent.id), 0);
     }
 }

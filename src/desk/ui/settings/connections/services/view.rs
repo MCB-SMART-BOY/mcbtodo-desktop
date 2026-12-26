@@ -20,7 +20,7 @@ impl Workbench {
         };
         outline("test-service")
             .h(px(36.))
-            .text_color(rgb(colors().sky))
+            .text_color(rgb(colors().info))
             .child(label)
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
             .on_click(cx.listener(|app, _, w, cx| app.test_connection(w, cx)))
@@ -41,7 +41,7 @@ impl Workbench {
         if selected.is_some() {
             heading = heading.child(
                 control("add-service")
-                    .child(icon(Icon::Plus, colors().sky))
+                    .child(icon(Icon::Plus, colors().info))
                     .child("新增")
                     .on_click(cx.listener(|app, _, w, cx| app.switch_service(None, w, cx))),
             );
@@ -66,7 +66,11 @@ impl Workbench {
                         })
                         .child(icon(
                             if chosen { Icon::Check } else { Icon::Model },
-                            if chosen { colors().sky } else { colors().muted },
+                            if chosen {
+                                colors().info
+                            } else {
+                                colors().muted
+                            },
                         ))
                         .child(div().max_w(px(160.)).truncate().child(service.name.clone()))
                         .child(caption(service.model.clone()).flex_1().truncate())
@@ -89,7 +93,7 @@ impl Workbench {
                 .tab_index(tab)
                 .w_full()
                 .h(px(38.))
-                .bg(rgb(colors().bg))
+                .bg(rgb(colors().field))
         };
         card = card
             .child(section(if selected.is_some() {
@@ -127,7 +131,15 @@ impl Workbench {
                     .text_color(rgb(colors().amber)),
             );
         }
-        let mut actions = row().child(caption("仅保存在本机。").flex_1().truncate());
+        let mut actions = row().child(
+            caption(if editor.dirty(cx) {
+                "尚未保存 · 仅保存在本机"
+            } else {
+                "仅保存在本机"
+            })
+            .flex_1()
+            .truncate(),
+        );
         if selected.is_some() {
             actions = actions.child(
                 control("delete-service")
@@ -199,7 +211,7 @@ impl Workbench {
         let (text, ink) = if let Some(message) = &form.problem {
             (message.as_str(), colors().red)
         } else if let Some(status) = &form.status {
-            (status.as_str(), colors().sky)
+            (status.as_str(), colors().info)
         } else if form.lookup.is_some() {
             ("正在读取模型信息…", colors().muted)
         } else if ready && !saved {
@@ -224,7 +236,7 @@ impl Workbench {
                     } else {
                         "设为默认"
                     })
-                    .text_color(rgb(colors().sky))
+                    .text_color(rgb(colors().info))
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_default_connection(cx))),
             );
         }
@@ -237,10 +249,10 @@ impl Workbench {
         );
         if ready {
             actions = actions.child(
-                primary(button(
+                primary_button(
                     "model-use",
                     format!("使用 {}", agent_label(form.provider.name)),
-                ))
+                )
                 .h(px(36.))
                 .on_click(cx.listener(|app, _, w, cx| app.use_model(w, cx))),
             );

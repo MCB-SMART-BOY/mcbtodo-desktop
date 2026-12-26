@@ -85,8 +85,8 @@ impl Palette {
             }
             color
         };
-        let accent = role(c.blue, c.text);
-        let success = role(c.mint, c.subtle);
+        let accent = role(c.accent, c.text);
+        let success = role(c.positive, c.subtle);
         Self {
             accent,
             success,

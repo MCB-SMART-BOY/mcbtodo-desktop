@@ -5,7 +5,11 @@ use std::{env, path::PathBuf, process::Command};
 use anyhow::{Context, Result, ensure};
 use chrono_tz::{Asia::Shanghai, UTC};
 #[cfg(feature = "team")]
-use mcbtodo_client::desk::{Assignment, Performer};
+use mcbtodo_client::{
+    Credentials, GrantOutcome,
+    desk::{Assignment, Performer, ScopeRight},
+    host,
+};
 use mcbtodo_client::{
     desk::{
         Desk, DeskAction, place_block,
@@ -119,5 +123,59 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     assert_eq!(row.item.block, Some(block));
     #[cfg(feature = "team")]
     assert_eq!(row.item.execution.assignment.executor, Some(Performer::Me));
+    #[cfg(feature = "team")]
+    reviewed_roster(&reopened, &paths)?;
+    Ok(())
+}
+
+// Both the extracted portable archive and the installed MSI run this same
+// test. Use the active owner connection, including on private-pipe hosts.
+#[cfg(feature = "team")]
+fn reviewed_roster(desk: &Desk, paths: &WorkspacePaths) -> Result<()> {
+    let core = host::connect(paths, None, Credentials::from_env()?)?;
+    let team = desk.scope;
+    let alice = desk.add_workspace_member(&desk.scope_access()?, "Alice")?;
+    let bob = desk.add_workspace_member(&desk.scope_access()?, "Bob")?;
+    let empty = desk.scope_access()?;
+    assert!(desk.team_access_at(&empty, team)?.0.is_empty());
+    let add = desk.edit_team_at(&empty, team, None, Some(alice));
+    // IPC 9 predates cursor-bound roster edits. Never retry a rejected
+    // operation as an unconditional edit on the first IPC 9 release.
+    if core.capabilities().build() == "0.10.0" {
+        let reason = add.unwrap_err().to_string();
+        assert!(
+            reason.contains("0.10.0") && reason.contains("mcbtodo team"),
+            "{reason}"
+        );
+        assert_eq!(desk.scope_access()?, empty);
+        assert!(desk.team_access_at(&empty, team)?.0.is_empty());
+        return Ok(());
+    }
+    add?;
+    let reviewed = desk.scope_access()?;
+    assert_eq!(desk.team_access_at(&reviewed, team)?.0, [alice]);
+
+    // The roster is unchanged, but handing it over now conveys a new
+    // grant. The earlier review must no longer authorize this operation.
+    let grant = desk.grant_team_at(&reviewed, team, [ScopeRight::Read].into())?;
+    assert!(matches!(grant, GrantOutcome::Acknowledged(_)));
+    let current = desk.scope_access()?;
+    assert!(
+        desk.edit_team_at(&reviewed, team, Some(alice), Some(bob))
+            .is_err()
+    );
+    assert_eq!(desk.scope_access()?, current);
+    assert_eq!(desk.team_access_at(&current, team)?.0, [alice]);
+
+    desk.edit_team_at(&current, team, Some(alice), Some(bob))?;
+    let changed = desk.scope_access()?;
+    assert_eq!(changed.cursor.seq, current.cursor.seq + 1);
+    assert_eq!(desk.team_access_at(&changed, team)?.0, [bob]);
+    desk.edit_team_at(&changed, team, Some(bob), None)?;
+    assert!(
+        desk.team_access_at(&desk.scope_access()?, team)?
+            .0
+            .is_empty()
+    );
     Ok(())
 }

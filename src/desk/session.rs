@@ -1,6 +1,18 @@
 //! Own the window's in-flight read, submit, cancellation and reconnect lifecycle.
 use super::*;
 
+fn draft_matches(current: u64, submitted: u64, text: &str, sent: &str, composing: bool) -> bool {
+    !composing && current == submitted && text == sent
+}
+
+#[test]
+fn matching_text_never_retires_a_newer_draft_or_an_ime_composition() {
+    assert!(draft_matches(1, 1, "重复", "重复", false));
+    assert!(!draft_matches(2, 1, "重复", "重复", false));
+    assert!(!draft_matches(1, 1, "重复", "重复", true));
+    assert!(!draft_matches(1, 1, "改写", "重复", false));
+}
+
 // A model ID may be served by multiple independent endpoints. Keep the
 // attachment decision bound to the recipient the user actually reviewed.
 #[cfg(all(feature = "team", target_os = "linux"))]
@@ -38,6 +50,47 @@ impl<'a> SkillRecipient<'a> {
 }
 
 impl Workbench {
+    // Keep user input for a possible reauthentication, but require all read
+    // projections and previews to be rebuilt after a successful new read.
+    fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_denied = true;
+        self.room.invalidate_access();
+        self.panels.journal_work = None;
+        self.panels.drawer = false;
+        self.panels.drawer_focus = None;
+        self.last_turn = None;
+        self.chat_share = None;
+        self.activity_focus = None;
+        self.lookup = None;
+        self.palette = None;
+        self.nav.finding = false;
+        self.nav.query.clear();
+        self.nav.clear_marks();
+        self.search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.trail = Default::default();
+        self.completing = None;
+        self.model_picker = None;
+        self.scope_picker = false;
+        self.review_picker = false;
+        self.notice = None;
+        self.error = None;
+        self.recent_edit = None;
+        self.checking = None;
+        #[cfg(feature = "team")]
+        {
+            self.members = Default::default();
+            self.background = Default::default();
+            self.team_panel = Default::default();
+            self.nav.week_executor = None;
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        {
+            self.account = None;
+            self.agents.reset_selection();
+        }
+    }
+
     pub(super) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.offline.is_some() && !self.sending {
             self.reconnect = true;
@@ -49,19 +102,120 @@ impl Workbench {
         if let Some(live) = &mut self.live {
             // The background worker may still be checking the selected identity.
             // Retry cancellation in the poller until the turn actually starts.
+            live.cancel
+                .store(true, std::sync::atomic::Ordering::Release);
             live.stopping = true;
             self.shown.cancel_agent();
             cx.notify();
         }
     }
 
-    pub(super) fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+    // Only collect counts. In particular a signed-out user's names, messages
+    // and draft bodies must not be exposed to the current account.
+    pub(super) fn unsaved_labels(&self, cx: &App) -> Vec<String> {
+        // Count by identity and destination first. Labels are generated only from
+        // the current visible scope tree, never from another account's snapshot.
+        let current = Some(self.shown.scope);
+        let mut counts = std::collections::BTreeMap::new();
+        let mut add = |scope: Option<Id>, label: &'static str, count: usize| {
+            if count > 0 {
+                *counts.entry((scope, label)).or_insert(0usize) += count;
+            }
+        };
+        for scope in self.room.draft_scopes(cx) {
+            add(Some(scope), "手账与资料", 1);
+        }
+        add(current, "工作与计划表单", usize::from(self.form.is_some()));
+        for (&scope, draft) in &self.unsent {
+            add(
+                Some(scope),
+                "工作与计划表单",
+                usize::from(draft.form.is_some()),
+            );
+        }
+        #[cfg(feature = "inbox")]
+        for (&scope, field) in &self.inbox_drafts {
+            let state = field.read(cx);
+            add(
+                Some(scope),
+                "收件",
+                usize::from(!state.value().is_empty() || state.is_composing()),
+            );
+        }
+        for &(scope, _) in self.drafts.0.keys() {
+            add(Some(scope), "会话输入", 1);
+        }
+        let state = self.input.read(cx);
+        add(
+            current,
+            "会话输入",
+            usize::from(!state.value().is_empty() || state.is_composing()),
+        );
+        add(current, "会话改名", usize::from(self.chat_rename.is_some()));
+        add(
+            None,
+            "设置 / 模型连接",
+            self.settings
+                .as_ref()
+                .map_or(0, |s| s.dirty_connections(cx)),
+        );
+        if let Some(receipt) = &self.last_turn {
+            add(
+                current,
+                "会话回复，请先复制",
+                usize::from(receipt.only_here),
+            );
+            add(current, "计划回执待核对", usize::from(receipt.plan_unknown));
+        }
+        #[cfg(feature = "team")]
+        {
+            add(
+                None,
+                "任务中心 / 复核与后台",
+                usize::from(self.background.has_review_draft(cx)),
+            );
+            if self.team_panel.has_record_draft(cx) {
+                add(self.team_panel.draft_scope(), "工作详情 / 分配与执行", 1);
+            }
+        }
+        #[allow(unused_mut)]
+        let mut labels = counts
+            .into_iter()
+            .map(|((scope, label), count)| {
+                let path = match scope {
+                    None => "本窗口".to_owned(),
+                    Some(id) if self.shown.scopes.iter().any(|s| s.id == id) => {
+                        ui::scope_caption(&self.shown, id)
+                    }
+                    _ => "范围暂不可见".to_owned(),
+                };
+                format!("{path}  ·  {label}  {count} 份")
+            })
+            .collect::<Vec<_>>();
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.identities.has_hidden_drafts() {
+            labels.push("其他身份也有草稿".to_owned());
+        }
+        labels
+    }
+
+    pub(super) fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.identities.busy() {
             return false;
         }
-        if self.room.unsaved(cx) || (self.room.editing() && self.sending) {
-            self.error = Some("有未保存的修改。请先按 Ctrl ↵ 保存，或按 Esc 取消编辑。".into());
+        if self.close_focus.is_some() {
+            return false;
+        }
+        if self.sending && self.live.is_none() {
+            self.error = Some("操作尚未结束，请稍后关闭窗口。".into());
+            cx.notify();
+            return false;
+        }
+        if !self.unsaved_labels(cx).is_empty() {
+            self.completing = None;
+            self.close_focus = Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
+            window.focus(&self.focus, cx);
             cx.notify();
             return false;
         }
@@ -70,19 +224,33 @@ impl Workbench {
             self.stop_reply(cx);
             return false;
         }
-        if self.sending {
-            self.error = Some("操作尚未结束，请稍后关闭窗口。".into());
-            cx.notify();
-            return false;
-        }
         true
     }
 
     // Only a routed /ask owns a live stream. Dropping the reply stops
     // sampling immediately, even if another invocation starts on the next frame.
-    pub(super) fn follow_reply(&mut self, prompt: String, cx: &mut Context<Self>) {
+    fn follow_reply(
+        &mut self,
+        input: &ComposerInput,
+        prompt: String,
+        turn: &TurnState,
+        cx: &mut Context<Self>,
+    ) {
         self.follow_latest = true;
+        self.last_turn = None;
+        self.unread_reply = false;
+        let id = Id::new_v4();
         self.live = Some(LiveReply {
+            id,
+            cancel: turn.cancel.clone(),
+            attached: input.shares_focus(),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            skills: match input {
+                ComposerInput::Question { skills, .. } => {
+                    skills.iter().map(|s| s.name.clone()).collect()
+                }
+                ComposerInput::Text(_) => Vec::new(),
+            },
             prompt,
             message: None,
             approval: None,
@@ -95,7 +263,10 @@ impl Workbench {
                         .await;
                     if this
                         .update(cx, |app, cx| {
-                            let Some(live) = &mut app.live else { return };
+                            let Some(live) = app.live.as_mut().filter(|reply| reply.id == id)
+                            else {
+                                return;
+                            };
                             if live.stopping {
                                 app.shown.cancel_agent();
                             }
@@ -109,6 +280,7 @@ impl Workbench {
                                 && live.message.as_ref() != Some(&part)
                             {
                                 live.message = Some(part);
+                                app.unread_reply = !app.follow_latest;
                                 cx.notify();
                             }
                         })
@@ -144,14 +316,24 @@ impl Workbench {
         };
         let focus = self.shown.focus;
         let mut desk = Arc::clone(&self.shown);
-        if let Some(prompt) = submission
-            .as_ref()
-            .and_then(|s| s.source.chat()?.prompt_label())
+        let mut turn = TurnState::default();
+        if let Some(input) = submission.as_ref().and_then(|s| s.source.chat())
+            && let Some(prompt) = input.prompt_label()
         {
-            // The input is replaced by progress and approval controls. Keep
-            // Escape, paging and quit bound to the visible conversation.
+            // The submitted question now belongs to the live turn. A fresh
+            // editor remains available but never queues another operation.
+            if self.input_version == self.submitted_version
+                && self.input.read(cx).value().as_str() == input.entered()
+                && !self.input.read(cx).is_composing()
+            {
+                self.input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.draft = None;
+            }
+            self.chat_share = None;
+            self.input
+                .update(cx, |s, cx| s.set_submit_on_enter(false, cx));
             window.focus(&self.focus, cx);
-            self.follow_reply(prompt, cx);
+            self.follow_reply(input, prompt, &turn, cx);
         }
         let follow_move = self.page == Page::Board
             && matches!(self.nav.mode, Mode::Week | Mode::Month)
@@ -164,14 +346,14 @@ impl Workbench {
             });
         let reconnect = submission.is_none() && std::mem::take(&mut self.reconnect);
         cx.spawn_in(window, async move |this, cx| {
-            let (mut desk, submission, result, feedback, move_error) = cx
+            let (mut desk, submission, result, feedback, move_error, turn) = cx
                 .background_spawn(async move {
                     let result = match &submission {
                         None if reconnect => {
                             Arc::make_mut(&mut desk).with_feedback(Desk::reconnect)
                         }
                         None => Desk::poll_snapshot(&mut desk),
-                        Some(cmd) => cmd.apply(Arc::make_mut(&mut desk)),
+                        Some(cmd) => cmd.apply_with(Arc::make_mut(&mut desk), &mut turn),
                     };
                     // Follow the date of the acknowledged block only. A failed
                     // read must never turn a successful save into a retry.
@@ -196,7 +378,7 @@ impl Workbench {
                         }
                     }
                     let feedback = Arc::get_mut(&mut desk).and_then(Desk::take_feedback);
-                    (desk, submission, result, feedback, move_error)
+                    (desk, submission, result, feedback, move_error, turn)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -207,7 +389,7 @@ impl Workbench {
                     app.sending = false;
                     app.queued = None;
                     app.live = None;
-                    app.read_denied = true;
+                    app.invalidate_reader(window, cx);
                     window.focus(&app.focus, cx);
                     app.offline = Some("工作区或身份已变化，请重新打开并核对操作结果。".into());
                     cx.notify();
@@ -215,10 +397,12 @@ impl Workbench {
                 }
                 let changed = matches!(result, Ok(true));
                 let live = app.live.take();
-                if live.as_ref().is_some_and(|reply| reply.quit_when_done) {
-                    window.remove_window();
-                    return;
+                if live.is_some() {
+                    app.input.update(cx, |s, cx| {
+                        s.set_submit_on_enter(!app.chat_options.ctrl_enter, cx)
+                    });
                 }
+                let close_requested = live.as_ref().is_some_and(|reply| reply.quit_when_done);
                 // A lookup can succeed even when a subsequent board read fails.
                 // Only a receipt matching this request may close its pending editor.
                 let recovered = app.shown.scope == desk.scope
@@ -227,7 +411,14 @@ impl Workbench {
                         .pending_write()
                         .is_some_and(|p| desk.last_acknowledged_write() == Some(p.id()));
                 let follow_creation =
-                    recovered && app.form.as_ref().is_some_and(|f| f.kind == FormKind::Add);
+                    recovered && app.form.as_ref().is_some_and(|f| f.kind.adding());
+                let created_slot = (follow_creation
+                    || (changed
+                        && submission.as_ref().is_some_and(|s| {
+                            matches!(s.source, Source::Form(DeskAction::Add(_)))
+                        })))
+                .then(|| app.form.as_ref()?.created_slot(&app.shown, &desk))
+                .flatten();
                 if recovered {
                     app.finish_editor(window, cx);
                 }
@@ -251,6 +442,9 @@ impl Workbench {
                 });
                 if let Some(sent) = submission {
                     app.sending = false;
+                    let plan_unknown = result
+                        .as_ref()
+                        .is_err_and(|e| e.is::<mcbtodo_client::desk::UnconfirmedPlan>());
                     app.error = match result {
                         Err(e) if e.is::<mcbtodo_client::desk::UnconfirmedPlan>() => {
                             app.notice = Some(e.to_string());
@@ -261,23 +455,40 @@ impl Workbench {
                     if selecting_agent {
                         app.finish_model_setup(window, cx);
                     }
-                    let interrupted = live.is_some()
-                        && desk.retry_prompt().as_deref()
-                            == sent
-                                .source
-                                .chat()
-                                .and_then(ComposerInput::prompt_label)
-                                .as_deref()
-                                .map(str::trim)
-                        && desk.messages != app.shown.messages;
-                    if interrupted {
-                        // The persisted reply already shows the failure and the
-                        // composer offers recovery. Avoid a second error banner.
-                        app.error = None;
-                    }
-                    if let Some(entered) = sent.source.chat().map(ComposerInput::entered)
-                        && (changed || interrupted)
-                        && app.input.read(cx).value().as_str() == entered
+                    if let Some(reply) = &live {
+                        // An error from a later phase must never erase the
+                        // known return, or be suppressed by a retry label.
+                        app.unread_reply = !app.follow_latest;
+                        let recover = !turn.received && !plan_unknown;
+                        let only_here = desk.conversation_warning().is_some();
+                        // Capture before later commands append to the transcript.
+                        // Never expose another turn under this receipt's copy action.
+                        let copy_text = if (only_here || plan_unknown)
+                            && (turn.received || desk.messages != app.shown.messages)
+                        {
+                            TurnReceipt::copy_for(&reply.prompt, &desk.messages)
+                        } else {
+                            None
+                        };
+                        app.last_turn = Some(TurnReceipt {
+                            id: reply.id,
+                            prompt: recover.then(|| reply.prompt.clone()),
+                            only_here,
+                            plan_unknown,
+                            copy_text,
+                            state: turn,
+                        });
+                    } else if changed
+                        && let Some(input) = sent.source.chat()
+                        // A local note can reach the transcript without reaching disk.
+                        && (!input.is_local_note() || desk.conversation_warning().is_none())
+                        && draft_matches(
+                            app.input_version,
+                            app.submitted_version,
+                            &app.input.read(cx).value(),
+                            input.entered(),
+                            app.input.read(cx).is_composing(),
+                        )
                     {
                         app.input.update(cx, |s, cx| s.set_value("", window, cx));
                         app.draft = None;
@@ -299,7 +510,17 @@ impl Workbench {
                             .active_model()
                             .map(|(id, personal)| (id.into(), personal));
                     }
-                    if live.is_some() && app.page == Page::Chat {
+                    if live.is_some()
+                        && app.page == Page::Chat
+                        && app.focus.is_focused(window)
+                        && app.chat_drawer(window).is_none()
+                        && app.activity_focus.is_none()
+                        && app.lookup.is_none()
+                        && app.palette.is_none()
+                        && app.settings.is_none()
+                        && app.close_focus.is_none()
+                        && !app.panels.drawer
+                    {
                         app.input.update(cx, |s, cx| s.focus(window, cx));
                     }
                     if changed
@@ -332,8 +553,7 @@ impl Workbench {
                         if matches!(sent.source, Source::Form(DeskAction::Add(_)))
                             && app.page == Page::Board
                         {
-                            app.nav.compact_details =
-                                window.viewport_size().width < gpui_kit::px(layout::SPLIT);
+                            app.nav.compact_details = app.needs_detail_sheet(window);
                         }
                         if let Source::Readjust { plan, proof, row } = &sent.source {
                             readjust = Some((*plan, proof.clone(), *row));
@@ -343,6 +563,8 @@ impl Workbench {
                         } else {
                             let before = app.location();
                             destination = app.after_submit(&sent, &desk, feedback.clone());
+                            #[cfg(feature = "team")]
+                            app.reconcile_center_review(&desk, window, cx);
                             app.recent_edit = app
                                 .notice
                                 .clone()
@@ -350,9 +572,7 @@ impl Workbench {
                                     desk.view.cursor != app.shown.view.cursor
                                         && sent.source.offers_undo()
                                 })
-                                .map(|text| {
-                                    (text, desk.view.cursor.seq, std::time::Instant::now())
-                                });
+                                .map(|text| RecentEdit::new(text, desk.view.cursor.seq));
                             // Keep the previous journal page intact until the
                             // selected date has been accepted by the resident.
                             if app.page == Page::Scopes && app.room.is_journal() {
@@ -381,25 +601,20 @@ impl Workbench {
                     }
                 } else {
                     let hide = crate::workspace_client::hide_after_read(app.read_denied, &result);
-                    if hide && !app.read_denied {
-                        #[cfg(feature = "team")]
-                        {
-                            app.members = Default::default();
-                        }
-                        #[cfg(all(feature = "team", target_os = "linux"))]
-                        {
-                            app.background = Default::default();
-                            app.account = None;
-                        }
-                        app.notice = None;
-                        app.recent_edit = None;
-                        app.checking = None;
+                    #[cfg(feature = "team")]
+                    if result.is_ok() {
+                        app.background.observed(&desk);
+                    }
+                    let access_changed = hide != app.read_denied;
+                    if hide && access_changed {
+                        app.invalidate_reader(window, cx);
                         window.focus(&app.focus, cx);
                     }
                     app.read_denied = hide;
                     let offline = result.err().map(|e| format!("{e:#}"));
                     let reconciled = app.shown.write_status() != desk.write_status();
                     if !reconnect
+                        && !access_changed
                         && !changed
                         && !reconciled
                         && offline == app.offline
@@ -415,18 +630,43 @@ impl Workbench {
                             .notice
                             .clone()
                             .filter(|_| desk.write_status() == WriteStatus::Ready)
-                            .map(|text| (text, desk.view.cursor.seq, std::time::Instant::now()));
+                            .map(|text| RecentEdit::new(text, desk.view.cursor.seq));
                     }
                     if let Some(queued) = app.queued.take() {
-                        if !changed && !reconciled && app.offline.is_none() {
+                        let stale_input = queued.source.chat().is_some_and(|input| {
+                            !draft_matches(
+                                app.input_version,
+                                app.submitted_version,
+                                &app.input.read(cx).value(),
+                                input.entered(),
+                                app.input.read(cx).is_composing(),
+                            ) || app
+                                .draft
+                                .as_ref()
+                                .is_some_and(|draft| draft.stale(&desk, input))
+                        });
+                        if !changed && !reconciled && app.offline.is_none() && !stale_input {
                             app.request(Some(queued), window, cx);
                             return;
                         }
                         app.sending = false;
                         app.trail.origin = None;
-                        app.error = Some("工作区已变化或离线，请核对后重新发送。".into());
+                        app.error = Some(
+                            if stale_input {
+                                "输入或接收方已更改。原请求未提交，请核对后重新选择附件和技能。"
+                            } else {
+                                "工作区已变化或离线，请核对后重新发送。"
+                            }
+                            .into(),
+                        );
                         if matches!(queued.source, Source::Button(DeskAction::Agent(_))) {
                             app.finish_model_setup(window, cx);
+                        }
+                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        if let Source::Background(ui::BackgroundAction::Start(seen, _, text)) =
+                            queued.source
+                        {
+                            app.restore_unlaunched(seen, text, &desk, window, cx);
                         }
                     }
                     if app.shown.focus != focus
@@ -435,6 +675,13 @@ impl Workbench {
                     {
                         Arc::make_mut(&mut desk).focus = Some(id);
                     }
+                }
+                if app.lookup.is_some()
+                    && (Observation::capture(&app.shown) != Observation::capture(&desk)
+                        || app.offline.is_some())
+                {
+                    app.close_lookup(window, cx);
+                    app.error = Some("工作区已变化，请重新查找。".into());
                 }
                 if app.palette.is_some()
                     && (app.shown.view.cursor != desk.view.cursor
@@ -547,15 +794,33 @@ impl Workbench {
                 if let Some((plan, proof, row)) = readjust {
                     app.resume_adjustment(plan, &proof, row, window, cx);
                 }
-                if (changed || reconnect) && load == app.room.load && app.needs_inventory() {
+                if !app.read_denied
+                    && (changed || reconnect || (was_offline && app.offline.is_none()))
+                    && load == app.room.load
+                    && app.needs_inventory()
+                {
                     app.refresh_room(window, cx);
                 }
                 #[cfg(feature = "inbox")]
-                if let Some(action) = inbox {
-                    app.finish_inbox(action, window, cx);
+                {
+                    // A failed or redirected scope switch must not replay the
+                    // moved note when the user navigates there independently.
+                    app.room.moved_inbox = None;
+                    if let Some(action) = inbox {
+                        app.finish_inbox(action, window, cx);
+                    }
                 }
-                #[cfg(all(feature = "team", target_os = "linux"))]
+                #[cfg(feature = "team")]
                 app.finish_job_jump(window, cx);
+                if let Some(slot) = created_slot {
+                    app.offer_created_slot(slot, window, cx);
+                }
+                // A second message can be typed while cancellation is in
+                // flight. Re-check the *current* editors after retirement.
+                if close_requested && app.can_close(window, cx) {
+                    window.remove_window();
+                    return;
+                }
                 cx.notify();
             });
         })

@@ -10,6 +10,7 @@ pub(super) struct Board {
     pub loading: Option<gpui_kit::Task<()>>,
     pub error: Option<String>,
     pub scroll: [UniformListScrollHandle; 3],
+    pub columns: gpui_kit::ScrollHandle,
     pub plans: Vec<PlanSummary>,
     pub plans_error: Option<String>,
     listing: Option<gpui_kit::Task<()>>,

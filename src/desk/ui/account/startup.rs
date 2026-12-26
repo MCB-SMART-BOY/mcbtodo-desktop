@@ -148,19 +148,18 @@ impl Workbench {
     }
 
     fn startup_confirmation(&self, choice: &Switch, cx: &mut Context<Self>) -> Div {
-        let profile = self
-            .account
-            .as_ref()
-            .and_then(|menu| menu.profiles.get(&choice.identity.0));
+        let Some(menu) = &self.account else {
+            return column();
+        };
         let hint = match choice.source {
-            Login::Issued(_) => "本次使用临时会话。可从右上角头像返回本机库主。",
+            Login::Issued(_) => "本次使用临时会话。可从账号菜单返回本机库主。",
             Login::File(_) => "使用所选文件登录。退出账号后，登录文件继续有效。",
             Login::IssueFile(_) => return caption("请返回账号列表重新选择。"),
         };
         column()
             .flex_none()
             .gap_2()
-            .child(confirmed_account(&self.shown, choice, profile))
+            .child(confirmed_account(&self.shown, choice, menu))
             .child(caption(hint).line_height(px(20.)))
             .child(
                 row()
@@ -171,7 +170,7 @@ impl Workbench {
                             .on_click(cx.listener(|app, _, _, cx| app.startup_back(cx))),
                     )
                     .child(
-                        primary(button("startup-enter", "登录"))
+                        primary_button("startup-enter", "登录")
                             .on_click(cx.listener(|app, _, w, cx| app.switch_account(w, cx))),
                     ),
             )
@@ -231,8 +230,8 @@ impl Workbench {
                                 .child(title(self.profile.name(name).to_owned()).text_size(px(16.)))
                                 .child(caption("本机库主").truncate()),
                         )
-                        .child(caption("继续").text_color(rgb(colors().blue)))
-                        .child(icon(Icon::Right, colors().blue))
+                        .child(caption("继续").text_color(rgb(colors().accent)))
+                        .child(icon(Icon::Right, colors().accent))
                         .on_click(cx.listener(|app, _, w, cx| app.continue_owner(w, cx))),
                 );
             }
@@ -244,7 +243,7 @@ impl Workbench {
                         control("startup-file")
                             .h(px(38.))
                             .justify_start()
-                            .child(icon(Icon::Plus, colors().blue))
+                            .child(icon(Icon::Plus, colors().accent))
                             .child("使用登录文件…")
                             .on_click(cx.listener(|app, _, _, cx| app.browse_account(cx))),
                     );

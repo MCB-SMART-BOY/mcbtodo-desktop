@@ -77,6 +77,10 @@ pub(super) fn run(scratch: &Path, bin_dir: &Path, gui: &Path) -> Result<()> {
     let old = obsolete.join("old");
     fs::create_dir(&backup)?;
     fs::write(backup.join(BACKUP_MANIFEST), "{}")?;
+    fs::set_permissions(
+        backup.join(BACKUP_MANIFEST),
+        fs::Permissions::from_mode(0o600),
+    )?;
     fs::create_dir_all(old.join(".mcb"))?;
     fs::write(
         old.join(".mcb/manifest.toml"),
@@ -252,4 +256,74 @@ fn old_service(ws: &Workspace, gui: &Path) -> Result<()> {
         );
         Ok(true)
     })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn restore_retries_damaged_backup_then_reconnects_to_the_reviewed_copy() -> Result<()> {
+    let scratch = private_dir()?;
+    let stage = stage(scratch.path(), &runtime_dir()?, &desktop_binary()?)?;
+    let ws = Workspace::new(&stage.core, &scratch.path().join("owner"))?;
+    ws.cli(&["workspace", "init", "原工作区"])?;
+    ws.cli(&["workspace", "use"])?;
+    ws.cli(&["workspace", "add", "保留历史"])?;
+    let selection = ws.paths.state_dir().join("workspace.json");
+    let initial = fs::read(&selection)?;
+    let archive = scratch.path().join("archive");
+    let path = archive.to_str().context("archive path")?;
+    ws.cli(&["backup", path])?;
+    let new = ws.paths.data_dir().join("restored-workspace");
+    let database = archive.join("workspace.sqlite3");
+    let saved = fs::read(&database)?;
+    fs::write(&database, b"truncated")?;
+    let win = Window::launch_with_runtime(
+        &ws,
+        &stage.desktop.join(DESKTOP),
+        &["--choose", "--vault", path],
+        Some(&stage.portable),
+    )?;
+    win.title("恢复工作区")?;
+    win.key("Return")?;
+    win.title("恢复工作区")?;
+    ensure!(!new.try_exists()? && fs::read(&selection)? == initial);
+
+    // Repair only the fixture payload. The reviewed manifest must still match.
+    fs::write(&database, &saved)?;
+    win.key("Return")?;
+    win.title("核对新工作区")?;
+    let observed = ws.cli(&[
+        "--vault",
+        new.to_str().context("restored path")?,
+        "workspace",
+        "head",
+    ])?;
+    ensure!(fs::read(&selection)? == initial);
+
+    // Replace only this private installation's directory entry. A protocol
+    // mismatch during acceptance must not select, mutate or re-import.
+    let core = stage.portable.join("mcbtodo");
+    fs::remove_file(&core)?;
+    build_fixture("probe.rs", &core)?;
+    win.key("Return")?;
+    poll("restore rechecks local core on acceptance", || {
+        Ok(stage.portable.join("probed").try_exists()?)
+    })?;
+    win.title("核对新工作区")?;
+    ensure!(!stage.portable.join("unexpected").try_exists()? && fs::read(&selection)? == initial);
+    fs::remove_file(&core)?;
+    fs::hard_link(stage.core.join("mcbtodo"), &core)?;
+    win.key("Return")?;
+    win.title("工作台")?;
+    ensure!(
+        ws.cli(&["workspace", "head"])? == observed
+            && fs::read(&selection)? != initial
+            && !ws
+                .paths
+                .data_dir()
+                .join("restored-workspace-2")
+                .try_exists()?
+            && fs::read(&database)? == saved,
+        "retry selected another copy or modified the archive"
+    );
+    win.quit_with("ctrl+q")
 }

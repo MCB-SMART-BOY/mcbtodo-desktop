@@ -41,7 +41,50 @@ fn parallel_rows(desk: &Desk, start: u32, end: u32, keep: impl Fn(&Row) -> bool)
         .collect()
 }
 
+// Keep inspector focus separate from the underlying board. Filtering or a
+// refresh can change row order, so remember the selected ID, not its index.
+fn parallel_index(rows: &[&Row], selected: Option<Id>) -> Option<usize> {
+    rows.iter()
+        .position(|r| Some(r.item.id) == selected)
+        .or_else(|| (!rows.is_empty()).then_some(0))
+}
+
 impl Workbench {
+    pub(in crate::desk::ui) fn parallel_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let CalendarDetails::Parallel { date, start, end } = self.nav.calendar_details else {
+            return false;
+        };
+        if !matches!(key, "j" | "k" | "down" | "up" | "enter")
+            || !matches!(self.nav.mode, Mode::Week | Mode::Month)
+            || date != self.shown.view.date
+            || !self.panes(f32::from(w.viewport_size().width)).inspector
+        {
+            return false;
+        }
+        let rows = parallel_rows(&self.shown, start, end, |r| self.week_matches(r));
+        let Some(index) = parallel_index(&rows, self.panels.parallel_focus) else {
+            return true;
+        };
+        if key == "enter" {
+            self.open_appointment(rows[index].item.id, date, w, cx);
+        } else {
+            let next = if matches!(key, "j" | "down") {
+                (index + 1).min(rows.len() - 1)
+            } else {
+                index.saturating_sub(1)
+            };
+            self.panels.parallel_focus = Some(rows[next].item.id);
+            self.panels.parallel_scroll.scroll_to_item(next);
+            cx.notify();
+        }
+        true
+    }
+
     pub(in crate::desk::ui) fn show_calendar_details(
         &mut self,
         details: CalendarDetails,
@@ -55,7 +98,7 @@ impl Workbench {
         self.remember();
         self.nav.calendar_details = details;
         self.nav.hide_details = false;
-        self.nav.compact_details = w.viewport_size().width < px(layout::SPLIT);
+        self.nav.compact_details = self.needs_detail_sheet(w);
         cx.notify();
     }
 
@@ -79,6 +122,8 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.panels.parallel_focus = None;
+        self.panels.parallel_scroll = ScrollHandle::new();
         self.show_calendar_details(CalendarDetails::Parallel { date, start, end }, w, cx);
         if self.shown.view.date != date {
             self.set_date(date, w, cx);
@@ -137,17 +182,20 @@ impl Workbench {
                 project.map(|p| p.id).unwrap_or(desk.scope)
             ))
             .flex_1()
-            .overflow_y_scroll()
+            .min_h_0()
             .px_3()
             .pb(px(shell::CORNER_INSET))
             .gap_0p5();
+        if parallel.is_none() {
+            content = content.overflow_y_scroll();
+        }
         if let Some(actor) = self.week_actor() {
             let hint = actor.full_name(self);
             content = content.child(
                 control("clear-week-actor")
                     .min_w_0()
                     .text_size(px(12.))
-                    .text_color(rgb(colors().blue))
+                    .text_color(rgb(colors().accent))
                     .child(div().truncate().child(actor.name(self)))
                     .child("显示全部")
                     .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
@@ -155,10 +203,9 @@ impl Workbench {
             );
         }
         if let Some((start, end)) = parallel {
-            let period = if (start, end) == (0, 1440) {
-                "全天".into()
-            } else {
-                format!("{}–{}", hhmm(start), hhmm(end))
+            let period = match DayAxis::new(date, desk.zone) {
+                Some(axis) if (start, end) != (0, axis.minutes) => axis.period(start, end),
+                _ => "全天".into(),
             };
             content = content
                 .child(title(format!(
@@ -169,18 +216,27 @@ impl Workbench {
                 )))
                 .child(
                     caption(format!("{period}   ·   {} 项", rows.len()))
-                        .text_color(rgb(colors().violet)),
+                        .text_color(rgb(colors().amber)),
                 )
                 .child(
-                    row().child(
-                        control("back-to-day")
-                            .px_1()
-                            .h(px(28.))
-                            .text_color(rgb(colors().blue))
-                            .child(icon(Icon::Left, colors().blue))
-                            .child("全天安排")
-                            .on_click(cx.listener(move |app, _, w, cx| app.show_date(date, w, cx))),
-                    ),
+                    row()
+                        .justify_between()
+                        .child(
+                            control("back-to-day")
+                                .px_1()
+                                .h(px(28.))
+                                .text_color(rgb(colors().accent))
+                                .child(icon(Icon::Left, colors().accent))
+                                .child("全天安排")
+                                .on_click(
+                                    cx.listener(move |app, _, w, cx| app.show_date(date, w, cx)),
+                                ),
+                        )
+                        .children((!rows.is_empty()).then(|| {
+                            caption("↑ ↓ 选择    Enter 打开")
+                                .text_size(px(11.))
+                                .truncate()
+                        })),
                 );
         } else if let Some(s) = project {
             let tip = scope_caption(desk, s.id);
@@ -206,7 +262,7 @@ impl Workbench {
                 .child(caption(format!("当前范围的相关工作 · {} 项", rows.len())).mt_3())
                 .child(
                     control("back-agenda")
-                        .child(icon(Icon::Left, colors().blue))
+                        .child(icon(Icon::Left, colors().accent))
                         .child("当日安排")
                         .on_click(cx.listener(|app, _, w, cx| {
                             app.show_calendar_details(CalendarDetails::Date, w, cx)
@@ -239,13 +295,11 @@ impl Workbench {
                         .h(px(26.))
                         .child(
                             caption(format!("并行 {}", minutes(stats.parallel)))
-                                .text_color(rgb(colors().violet)),
+                                .text_color(rgb(colors().amber)),
                         )
                         .child(caption(format!("计划累计 {}", minutes(stats.planned))).truncate())
-                        .child(icon(Icon::Right, colors().violet))
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            app.show_parallel(date, 0, 1440, w, cx)
-                        })),
+                        .child(icon(Icon::Right, colors().amber))
+                        .on_click(cx.listener(move |app, _, w, cx| app.open_day_parallel(w, cx))),
                 );
             }
             if stats.blocks > 0 {
@@ -262,7 +316,7 @@ impl Workbench {
                         record.count,
                         record.label()
                     ))
-                    .text_color(rgb(colors().mint))
+                    .text_color(rgb(colors().positive))
                     .font_weight(FontWeight::MEDIUM),
                 );
             }
@@ -270,8 +324,8 @@ impl Workbench {
                 content = content.child(
                     row().mt_1().child(
                         control("open-week")
-                            .text_color(rgb(colors().blue))
-                            .child(icon(Icon::Calendar, colors().blue))
+                            .text_color(rgb(colors().accent))
+                            .child(icon(Icon::Calendar, colors().accent))
                             .child("在周历中查看")
                             .on_click(cx.listener(|app, _, w, cx| {
                                 app.set_mode(Mode::Week, w, cx);
@@ -279,11 +333,7 @@ impl Workbench {
                                     app.nav.calendar_details = CalendarDetails::Date;
                                     // Show all seven days after leaving the month
                                     // sheet. Keep a true split inspector visible.
-                                    let width = w.viewport_size().width.to_f64() as f32;
                                     app.nav.compact_details = false;
-                                    if app.panes(width).floating {
-                                        app.nav.hide_details = true;
-                                    }
                                     app.week_scroll = ScrollHandle::new();
                                     cx.notify();
                                 }
@@ -316,10 +366,36 @@ impl Workbench {
         }
         content = content.child(div().h(px(1.)).flex_none().bg(rgb(colors().border)).my_2());
         if rows.is_empty() {
-            content = content.child(caption("暂无工作项"));
+            content = content.child(caption(if parallel.is_some() {
+                "此时段没有并行安排"
+            } else {
+                "暂无工作项"
+            }));
         }
-        for r in rows {
-            content = content.child(self.detail_row(r, project.is_some(), cx));
+        if parallel.is_some() {
+            let selected = parallel_index(&rows, self.panels.parallel_focus);
+            let mut list = column()
+                .id("parallel-rows")
+                .flex_1()
+                .min_h_0()
+                .gap_0p5()
+                .overflow_y_scroll()
+                .track_scroll(&self.panels.parallel_scroll);
+            for (i, row) in rows.into_iter().enumerate() {
+                let item = self.detail_row(row, false, cx).border_1();
+                list = list.child(if Some(i) == selected {
+                    item.bg(rgb(colors().selected_tint))
+                        .border_color(rgb(colors().focus))
+                        .hover(|s| s.bg(rgb(colors().selected_tint)))
+                } else {
+                    item.border_color(rgb(colors().panel))
+                });
+            }
+            content = content.child(list);
+        } else {
+            for r in rows {
+                content = content.child(self.detail_row(r, project.is_some(), cx));
+            }
         }
         Some(
             inspect::inspector_panel(
@@ -376,15 +452,28 @@ impl Workbench {
                 .block
                 .filter(|_| self.week_matches(r))
                 .and_then(|b| clipped(b, date, desk.zone));
+            let offset = visible.is_some_and(|b| {
+                agenda::ambiguous(b, desk.zone) || transition_minutes(b, desk.zone).is_some()
+            });
+            let display = |instant: DateTime<Utc>| {
+                if offset {
+                    instant
+                        .with_timezone(&desk.zone)
+                        .format("%R %:z")
+                        .to_string()
+                } else {
+                    hhmm(clock(instant, date, desk.zone))
+                }
+            };
             let times = if let Some(block) = visible {
                 column()
                     .child(
-                        mono(hhmm(clock(block.start, date, desk.zone)))
+                        mono(display(block.start))
                             .text_size(px(12.))
                             .line_height(px(16.)),
                     )
                     .child(
-                        mono(hhmm(clock(block.end, date, desk.zone)))
+                        mono(display(block.end))
                             .text_size(px(11.))
                             .line_height(px(15.))
                             .text_color(rgb(colors().muted)),
@@ -392,9 +481,9 @@ impl Workbench {
             } else if self.week_matches(r) && r.item.due == Some(date) {
                 caption("截止").text_color(rgb(colors().amber))
             } else {
-                caption("实际").text_color(rgb(colors().mint))
+                caption("实际").text_color(rgb(colors().positive))
             };
-            line = line.child(times.w(px(40.)).flex_none());
+            line = line.child(times.w(px(if offset { 90. } else { 40. })).flex_none());
             if r.item.due == Some(date) && active && visible.is_some() {
                 caption(format!("当日截止  ·  {status}")).text_color(rgb(colors().amber))
             } else if !active || !r.ready {
@@ -468,16 +557,10 @@ impl Workbench {
                         .text_size(px(11.))
                         .line_height(px(15.))
                         .truncate()
-                        .text_color(rgb(colors().mint)),
+                        .text_color(rgb(colors().positive)),
                 );
-            } else if let Some((actor, ink)) = self.event_executor(r) {
-                body = body.child(
-                    caption(actor)
-                        .text_size(px(11.))
-                        .line_height(px(15.))
-                        .truncate()
-                        .text_color(rgb(ink)),
-                );
+            } else if let Some(actor) = self.event_executor(r) {
+                body = body.child(actor.caption());
             }
             (body, tooltip)
         };
@@ -492,12 +575,12 @@ impl Workbench {
                 cx.stop_propagation();
                 app.open_appointment(id, target, w, cx)
             }));
-        // Historical execution is an observation; only a plan or a deadline
-        // can be dragged into the calendar.
-        if !project && !navigation::scheduled(r, desk) && r.item.due != Some(date) {
-            line
+        // A deadline or a historical execution is not a scheduled block.
+        if project || navigation::scheduled(r, desk) {
+            let day = (self.nav.mode == Mode::Month && !project).then_some(date);
+            self.draggable(line, r, day, cx)
         } else {
-            self.draggable(line, r, cx)
+            line
         }
     }
 }
@@ -521,6 +604,11 @@ mod tests {
         assert_eq!(ids(0, 30), [10, 11]);
         assert_eq!(ids(30, 55), [11, 12]);
         assert_eq!(ids(0, 1440), [10, 11, 12]);
+        let entries = parallel_rows(&desk, 0, 1440, |_| true);
+        assert_eq!(parallel_index(&entries, None), Some(0));
+        assert_eq!(parallel_index(&entries, Some(Id::from_u128(12))), Some(2));
+        assert_eq!(parallel_index(&entries, Some(Id::from_u128(99))), Some(0));
+        assert_eq!(parallel_index(&[], None), None);
         assert!(ids(60, 120).is_empty());
         assert!(parallel_rows(&desk, 0, 1440, |r| r.item.id.as_u128() != 11).is_empty());
     }

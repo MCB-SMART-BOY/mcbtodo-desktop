@@ -1,13 +1,20 @@
 //! The buttons dispatch the same workbench actions as their key bindings.
 mod agenda;
 mod board;
+pub(super) mod calendar;
 mod editor;
 mod graph;
 mod plans;
+mod reminders;
+pub(super) mod search;
+mod shell;
+use gpui_kit::prelude::FluentBuilder as _;
 
 use super::edit::Form;
 use super::*;
 use crate::components::*;
+use crate::icons::{Icon, icon};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Action, AnyElement, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement as _, Render, Rgba, StatefulInteractiveElement, Styled as _, div, px, rgb,
@@ -21,6 +28,16 @@ fn button(key: &'static str, label: &'static str, action: impl Action) -> gpui_k
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         .child(label)
 }
+fn primary_action(
+    key: &'static str,
+    label: &'static str,
+    action: impl Action,
+) -> gpui_kit::Stateful<Div> {
+    primary(clickable(key))
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        .child(label)
+}
+
 fn abbreviated(id: Id) -> String {
     format!("…{}", &id.simple().to_string()[24..])
 }
@@ -80,142 +97,55 @@ impl WorkspaceApp {
             WorkUnitStatus::Todo => ("可开始", p.success.gpui()),
         }
     }
-    fn header(&self, compact: bool) -> Div {
-        let p = self.palette;
-        let day = matches!(self.location, Location::Day(_));
-        let work = matches!(self.location, Location::Work(_));
-        let inbox = matches!(self.location, Location::Inbox(_));
-        let has_graph = self.selected_work().is_some();
-        let review = matches!(self.location, Location::Review(_));
-        let mut left = row()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .px_3()
-            .gap_1()
-            .bg(rgb(colors().panel))
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(
-                control("home")
-                    .px_1()
-                    .child(brand(self.viewport.width >= px(890.)))
-                    .mr_2()
-                    .on_click(|_, w, cx| w.dispatch_action(Agenda.boxed_clone(), cx)),
-            );
-        for (tab, active, enabled) in [
-            (button("agenda", "日程", Agenda), day, true),
-            (button("work", "工作项", Work), work, true),
-            (
-                button("graph", "关系图", Graph),
-                matches!(self.location, Location::Graph { .. }),
-                has_graph,
-            ),
-            (button("review", "继续  V", Review), review, true),
-            (button("inbox", "收件箱  I", Inbox), inbox, true),
-            (
-                button("board", "工作台  W", Board),
-                matches!(self.location, Location::Board(..)),
-                true,
-            ),
-        ] {
-            let tab = if self.viewport.width < px(760.) {
-                tab.px_1()
-            } else {
-                tab
-            };
-            let tab = tab.h(px(30.)).rounded_md().text_color(p.muted.gpui());
-            left = left.child(if active {
-                tab.bg(rgb(colors().bg))
-                    .text_color(p.accent.gpui())
-                    .font_weight(FontWeight::SEMIBOLD)
-            } else if !enabled {
-                tab.opacity(0.45).cursor_default()
-            } else {
-                tab
-            });
-        }
-        left = left.child(div().flex_1());
-        if !compact {
-            let (label, color) = if self.load_error.is_some()
-                || self.timer_error.is_some()
-                || (matches!(self.location, Location::Board(..)) && self.board.error.is_some())
-            {
-                ("连接异常", p.error.gpui())
-            } else if self.pending {
-                ("刷新中", p.warning.gpui())
-            } else if self.watch.is_none_or(|status| !status.watching) {
-                ("手动刷新", p.warning.gpui())
-            } else {
-                ("已连接", p.success.gpui())
-            };
-            left = left
-                .child(div().size_2().rounded_full().bg(color))
-                .child(self.muted(label).mr_4());
-        }
-        if self.viewport.width >= px(760.) {
-            left = left.child(
-                button("reload", "刷新   R", Reload)
-                    .border_1()
-                    .border_color(rgb(colors().border)),
-            );
-        }
-        if self.viewport.width < px(540.) {
-            return left
-                .child(
-                    button("small-capture", "收集", Capture)
-                        .px_2()
-                        .bg(rgb(colors().card)),
-                )
-                .child(
-                    button("small-add", "新建", Add)
-                        .px_2()
-                        .bg(p.accent.gpui())
-                        .text_color(rgb(colors().bg)),
-                );
-        }
-        left.child(button("capture", "收集  C", Capture).bg(rgb(colors().card)))
-            .child(
-                button("add", "＋ 新建  A", Add)
-                    .bg(p.accent.gpui())
-                    .text_color(rgb(colors().bg))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-    }
-
     fn summary(&self, d: &DependencyDetails) -> Div {
-        let p = self.palette;
         let (status, color) = self.status(&d.item);
+        let field = |name: &'static str| {
+            row()
+                .min_h(px(32.))
+                .flex_none()
+                .text_size(px(12.))
+                .child(caption(name).w(px(65.)).flex_none())
+        };
+        let uuid = d.item.id.to_string();
         let mut col = column()
             .flex_none()
-            .gap_3()
             .child(
-                self.muted(format!("{}  /  {}", d.item.project, d.item.task))
-                    .text_color(p.accent.gpui()),
+                mono(abbreviated(d.item.id))
+                    .id("work-number")
+                    .text_size(px(11.))
+                    .text_color(rgb(colors().muted))
+                    .mb_2()
+                    .tooltip(move |w, cx| Tooltip::new(uuid.clone()).build(w, cx)),
             )
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(19.))
+                    .text_size(px(18.))
+                    .line_height(px(26.))
+                    .mb_3()
                     .child(d.item.title.clone()),
             )
             .child(
-                mono(d.item.id.to_string())
-                    .text_size(px(11.))
-                    .text_color(p.muted.gpui()),
+                field("状态")
+                    .child(agenda::progress_mark(Some(d.item.status), d.item.blocked))
+                    .child(div().text_color(color).child(status)),
             )
-            .child(row().child(chip(status, color)).child(if d.item.blocked {
-                chip(
-                    format!("受阻  ·  等待 {} 项前置", d.blockers()),
-                    p.warning.gpui(),
-                )
-            } else {
-                chip("无阻塞", p.muted.gpui())
-            }));
+            .child(field("项目").child(div().flex_1().min_w_0().child(d.item.project.clone())))
+            .child(field("任务").child(div().flex_1().min_w_0().child(d.item.task.clone())));
+        if d.item.blocked {
+            col = col.child(
+                field("受阻").child(
+                    div()
+                        .text_color(self.palette.warning.gpui())
+                        .child(format!("等待 {} 项前置", d.blockers())),
+                ),
+            );
+        }
         if let Some(deadline) = d.item.deadline
             && let Some(day) = deadline.local_date(self.timezone)
         {
-            col = col.child(self.muted(format!(
-                    "截止    {} {}",
+            col = col.child(field("截止").child(format!(
+                    "{} {}",
                     day,
                     deadline
                         .datetime(self.timezone)
@@ -225,26 +155,53 @@ impl WorkspaceApp {
         col
     }
 
-    fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+    // Only the free space changes on resize. The same inspector and commands
+    // are used when docked or opened over a narrow list.
+    fn can_dock(&self) -> bool {
+        match self.location {
+            Location::Board(..) => false,
+            Location::Graph { .. } => self.content_width() >= px(985.),
+            Location::Day(_) if self.calendar.view != calendar::View::Day => {
+                self.content_width() >= px(time_grid::WEEK_MIN + shell::INSPECTOR)
+            }
+            _ => self.content_width() >= px(660.),
+        }
+    }
+
+    fn inspector_visible(&self) -> bool {
+        !matches!(self.location, Location::Board(..))
+            && self.details_open.unwrap_or_else(|| self.can_dock())
+    }
+
+    fn pane_button(&self) -> gpui_kit::Stateful<Div> {
+        let tip = if self.inspector_visible() {
+            "收起详情栏    F4"
+        } else {
+            "展开详情栏    F4"
+        };
+        control("toggle-markdown-inspector")
+            .px_1p5()
+            .aria_label(tip)
+            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+            .child(icon(Icon::Pane, colors().muted))
+            .on_click(|_, w, cx| w.dispatch_action(ToggleDetails.boxed_clone(), cx))
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let label = if matches!(self.location, Location::Inbox(_)) {
+            "收件箱详情"
+        } else if matches!(self.location, Location::Day(_)) && self.selected_work().is_none() {
+            "日程详情"
+        } else {
+            "工作详情"
+        };
         let mut pane = column()
             .id("inspector")
             .overflow_y_scroll()
-            .flex_none()
-            .w(px(320.))
-            .h_full()
-            .p_5()
-            .gap_4()
-            .bg(rgb(colors().panel))
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .child(self.muted(if matches!(self.location, Location::Inbox(_)) {
-                "收件箱详情"
-            } else if self.selected_work().is_some() {
-                "工作项详情"
-            } else {
-                "日程详情"
-            }));
+            .flex_1()
+            .p(px(17.))
+            .gap_3();
         if matches!(self.location, Location::Inbox(_)) {
             if let Some(i) = self.index() {
                 let row = &self.inbox[i];
@@ -256,35 +213,39 @@ impl WorkspaceApp {
                                 .with_timezone(&self.timezone)
                                 .format("%Y-%m-%d %H:%M")
                         )))
-                    .child(
-                        button("file-item", "转为工作项    Enter", FileItem)
-                            .bg(p.accent.gpui())
-                            .text_color(rgb(colors().bg)),
-                    );
+                    .child(primary_action("file-item", "转为工作项    Enter", FileItem));
             } else {
                 pane = pane.child(self.muted("先收集，想清楚再转为工作项。"));
             }
         } else if let Some(d) = &self.details {
-            pane = pane
-                .child(self.summary(d))
-                .child(self.edit_actions(d, cx))
-                .child(
-                    button("show-deps", "查看关系图     F9", Graph)
-                        .bg(p.accent.gpui_alpha(0.14))
-                        .text_color(p.accent.gpui())
-                        .h(px(37.)),
-                );
+            pane = pane.child(self.summary(d)).when(
+                !matches!(self.location, Location::Graph { .. }),
+                |b| {
+                    b.child(
+                        control("show-deps")
+                            .justify_start()
+                            .px_0()
+                            .text_size(px(12.))
+                            .child(icon(Icon::Graph, colors().muted))
+                            .child("查看关系图")
+                            .on_click(|_, w, cx| w.dispatch_action(Graph.boxed_clone(), cx)),
+                    )
+                },
+            );
             for (name, edges) in [("直接前置", &d.prerequisites), ("直接后续", &d.dependents)]
             {
+                if edges.is_empty() {
+                    continue;
+                }
                 pane = pane.child(
-                    self.muted(format!("{}    {}", name, edges.len()))
+                    title(format!("{name}工作   {}", edges.len()))
+                        .text_size(px(12.))
                         .flex_none()
+                        .pt_3()
                         .border_t_1()
-                        .border_color(rgb(colors().border))
-                        .pt_3(),
+                        .border_color(rgb(colors().rule)),
                 );
                 for item in edges.iter().take(4) {
-                    let (status, color) = self.status(item);
                     let id = item.id;
                     pane = pane.child(
                         row()
@@ -293,9 +254,11 @@ impl WorkspaceApp {
                             .rounded_md()
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(colors().hover)))
-                            .child(chip(status, color))
+                            .text_size(px(12.))
+                            .px_1()
+                            .min_h(px(30.))
+                            .child(agenda::progress_mark(Some(item.status), item.blocked))
                             .child(div().truncate().flex_1().child(item.title.clone()))
-                            .child(self.muted("›"))
                             .on_click(cx.listener(move |app, _, _, cx| app.show_graph(id, cx))),
                     );
                 }
@@ -305,6 +268,12 @@ impl WorkspaceApp {
                     );
                 }
             }
+            pane = pane.child(
+                self.edit_actions(d, cx)
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(colors().rule)),
+            );
         } else if self.selected_work().is_some() {
             pane = pane.child(
                 div().child(
@@ -330,70 +299,127 @@ impl WorkspaceApp {
                 .child(self.muted("选择工作项后可以排期、设置截止日期，"))
                 .child(self.muted("或添加有前置依赖的后续工作。"));
         }
-        pane.into_any_element()
+        column()
+            .w(px(shell::INSPECTOR))
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(rgb(colors().border))
+            .child(
+                shell::paper_bar()
+                    .px(px(15.))
+                    .child(title(label).text_size(px(12.))),
+            )
+            .child(pane)
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(42.))
+                    .justify_end()
+                    .px_3()
+                    .child(self.pane_button()),
+            )
+    }
+}
+
+impl WorkspaceApp {
+    fn write_pending(&self) -> bool {
+        self.pending
+            || self.editor.as_ref().is_some_and(|e| e.busy)
+            || self.timer_writing
+            || self.board.panel.as_ref().is_some_and(|p| p.busy)
+            || self
+                .reminders
+                .as_ref()
+                .is_some_and(|r| matches!(r.state, super::reminders::State::Sending(..)))
     }
 
-    fn footer(&self, compact: bool) -> Div {
-        let p = self.palette;
-        let graph = matches!(self.location, Location::Graph { .. });
-        let mut footer = row()
-            .flex_none()
-            .px_4()
-            .h(px(53.))
-            .bg(rgb(colors().panel))
-            .border_t_1()
-            .border_color(rgb(colors().border));
-        if !self.history.is_empty() {
-            footer = footer.child(
-                button("back", "‹  返回    Esc", Back)
-                    .bg(rgb(colors().card))
-                    .text_color(p.accent.gpui()),
-            );
+    pub(super) fn can_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.write_pending() || self.close_focus.is_some() {
+            return false;
         }
-        if !compact {
-            let keys = if matches!(self.location, Location::Board(..)) {
-                "Tab  切换分栏    j / k  选择    S  排期    Z  起草    P  计划"
-            } else if matches!(self.location, Location::Inbox(_)) {
-                "j / k  选择    Enter  转为工作项    C  收集"
-            } else if matches!(self.location, Location::Review(_)) {
-                "j / k  选择    M  调整时段    S  新增时段    D  截止    Enter  关系图"
-            } else if graph {
-                "j / k  选择    Enter  跳转    gd  前置    gr  后续"
-            } else {
-                "j / k  选择    Enter  关系图    F7  日程    F8  工作项"
-            };
-            footer = footer.child(self.muted(keys));
+        if self.editor.is_none()
+            && !self.board.panel.as_ref().is_some_and(|p| p.form.is_some())
+            && !self.reminders.as_ref().is_some_and(|r| r.needs_review())
+        {
+            return true;
         }
-        footer = footer.child(div().flex_1());
-        if let Some(status) = &self.timer {
-            let elapsed = status.session.as_ref().map_or(0, |s| s.elapsed_seconds);
-            let (state, op, color) = match status.state {
-                TimerState::Idle => ("专注", "开始", p.muted.gpui()),
-                TimerState::Running => ("专注中", "暂停", p.success.gpui()),
-                TimerState::Paused => ("已暂停", "继续", p.warning.gpui()),
-                TimerState::NeedsReview => ("待复核", "", p.warning.gpui()),
-            };
-            footer = footer
-                .child(div().size_2().rounded_full().bg(color))
-                .child(self.muted(state))
-                .child(mono(format!(
-                    "{:02}:{:02}:{:02}",
-                    elapsed / 3600,
-                    elapsed / 60 % 60,
-                    elapsed % 60
-                )));
-            if !op.is_empty() {
-                footer = footer.child(
-                    button("toggle", op, TimerToggle)
-                        .bg(rgb(colors().card))
-                        .text_color(p.accent.gpui()),
-                );
-            }
-            if matches!(status.state, TimerState::Running | TimerState::Paused) {
-                footer = footer.child(button("stop", "停止", TimerStop).text_color(p.error.gpui()));
-            }
-        }
-        footer
+        self.close_focus = Some(w.focused(cx).unwrap_or_else(|| self.focus_handle.clone()));
+        w.focus(&self.focus_handle, cx);
+        cx.notify();
+        false
+    }
+
+    fn check_window(&self, cx: &mut Context<Self>) -> Div {
+        let receipt = self.reminders.as_ref().is_some_and(|r| {
+            matches!(
+                r.state,
+                super::reminders::State::Receipt(
+                    _,
+                    Ok(false) | Err(mcbtodo_client::daemon_client::WriteFailure::Unknown),
+                    _
+                )
+            )
+        });
+        window_content()
+            .key_context(CHECK_WINDOW)
+            .track_focus(&self.focus_handle)
+            .capture_action(cx.listener(|app, _: &ResumeWindow, w, cx| {
+                cx.stop_propagation();
+                if let Some(focus) = app.close_focus.take() {
+                    w.focus(&focus, cx);
+                }
+                cx.notify()
+            }))
+            .capture_action(cx.listener(|app, _: &DiscardWindow, w, cx| {
+                cx.stop_propagation();
+                if app.close_focus.is_some() && !app.write_pending() {
+                    w.remove_window()
+                }
+            }))
+            .items_center()
+            .justify_center()
+            .child(
+                dialog(f32::from(self.viewport.width).min(496.))
+                    .p_4()
+                    .gap_3()
+                    .child(title(if receipt {
+                        "请先核对提醒回执"
+                    } else {
+                        "关闭窗口并放弃草稿？"
+                    }))
+                    .child(
+                        caption(if receipt {
+                            "关闭后无法在此查看请求编号。建议先返回复制详情，核对后再决定是否重试。"
+                        } else {
+                            "本次输入仅保留在窗口中。关闭会丢失草稿，不会提交。"
+                        })
+                        .whitespace_normal(),
+                    )
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "discard-window",
+                                    if receipt {
+                                        "仍然关闭  Ctrl D"
+                                    } else {
+                                        "放弃并关闭  Ctrl D"
+                                    },
+                                    DiscardWindow,
+                                )
+                                .text_color(rgb(colors().red)),
+                            )
+                            .child(primary_action(
+                                "resume-window",
+                                "返回核对  Esc",
+                                ResumeWindow,
+                            )),
+                    ),
+            )
     }
 }
 
@@ -402,6 +428,16 @@ impl Render for WorkspaceApp {
         // Do not expose item names in the window manager. A write finishing
         // and its new editable revision arriving are separate events.
         let title = match &self.editor {
+            _ if self.close_focus.is_some() => "mcbtodo · 关闭确认",
+            _ if self.search.is_some() => "mcbtodo · 搜索工作项",
+            _ if self
+                .reminders
+                .as_ref()
+                .is_some_and(|r| matches!(r.state, super::reminders::State::Review(..))) =>
+            {
+                "mcbtodo · 核对提醒"
+            }
+            _ if self.reminders.is_some() => "mcbtodo · 提醒",
             Some(e) if e.busy => "mcbtodo · 处理中",
             Some(e) if e.error.is_some() || e.locked => "mcbtodo · 请检查",
             Some(e) if e.undo.is_some() => "mcbtodo · 确认撤回",
@@ -412,286 +448,373 @@ impl Render for WorkspaceApp {
             None => "mcbtodo · 工作区",
         };
         if self.window_title != title {
-            window.set_window_title(title);
+            window.set_window_title(&format!("{title} — Markdown 独立模式"));
             self.window_title = title;
         }
         self.palette = Palette::for_choice(self.theme);
         if self.viewport != window.viewport_size() {
             self.viewport = window.viewport_size();
+            if self.viewport.width >= px(RAIL_DOCK) {
+                self.rail_open = false;
+            }
             self.reveal();
         }
-        let compact = self.viewport.width < px(985.);
-        let mut root = window_content()
-            .key_context(if let Some(panel) = &self.board.panel {
-                if panel.form.is_some() {
-                    PLAN_INPUT
-                } else if panel.confirming {
-                    PLAN_CONFIRM
+        if self.close_focus.is_some() {
+            return self.check_window(cx);
+        }
+        let mut root =
+            window_content()
+                .key_context(if self.rail_open {
+                    RAIL_CONTEXT
+                } else if self.search.is_some() {
+                    SEARCHING
+                } else if let Some(inbox) = &self.reminders {
+                    inbox.context()
+                } else if let Some(panel) = &self.board.panel {
+                    if panel.form.is_some() {
+                        PLAN_INPUT
+                    } else if panel.confirming {
+                        PLAN_CONFIRM
+                    } else {
+                        PLANNING
+                    }
+                } else if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| matches!(e.form, Form::Pick { .. }))
+                {
+                    CHOOSING
+                } else if self.editor.is_some() {
+                    EDITING
                 } else {
-                    PLANNING
-                }
-            } else if self
-                .editor
-                .as_ref()
-                .is_some_and(|e| matches!(e.form, Form::Pick { .. }))
-            {
-                CHOOSING
-            } else if self.editor.is_some() {
-                EDITING
-            } else {
-                CONTEXT
-            })
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
-            .on_action(cx.listener(|app, _: &Reload, _, cx| app.reload(cx)))
-            .on_action(cx.listener(|app, _: &Today, _, cx| app.go_to_today(app.today(), cx)))
-            .on_action(cx.listener(|app, _: &PrevDay, _, cx| app.horizontal(false, cx)))
-            .on_action(cx.listener(|app, _: &NextDay, _, cx| app.horizontal(true, cx)))
-            .on_action(cx.listener(|app, _: &PrevMonth, _, cx| {
-                app.select_day(app.day - chrono::Months::new(1), cx)
-            }))
-            .on_action(cx.listener(|app, _: &NextMonth, _, cx| {
-                app.select_day(app.day + chrono::Months::new(1), cx)
-            }))
-            .on_action(cx.listener(|app, _: &Board, _, cx| {
-                if !matches!(app.location, Location::Board(..)) {
-                    app.jump(
-                        app.day,
-                        Location::Board(0, app.selected_work().map(Slot::work)),
-                        cx,
-                    )
-                }
-            }))
-            .on_action(cx.listener(|app, _: &NextLane, _, cx| {
-                if let Location::Board(lane, _) = app.location {
-                    for n in 1..=3 {
-                        let next = (lane + n) % 3;
-                        if app.board.len(next) > 0 {
-                            app.select_board(next, 0, cx);
-                            break;
+                    CONTEXT
+                })
+                .track_focus(&self.focus_handle)
+                .on_action(cx.listener(|app, _: &Quit, w, cx| {
+                    if app.can_close(w, cx) {
+                        w.remove_window()
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &FindMarkdown, w, cx| app.start_search(w, cx)))
+                .capture_action(cx.listener(|app, _: &SearchUp, _, cx| {
+                    cx.stop_propagation();
+                    app.search_step(-1, cx)
+                }))
+                .capture_action(cx.listener(|app, _: &SearchDown, _, cx| {
+                    cx.stop_propagation();
+                    app.search_step(1, cx)
+                }))
+                .capture_action(cx.listener(|app, _: &CloseSearch, w, cx| {
+                    cx.stop_propagation();
+                    app.finish_search(None, w, cx)
+                }))
+                .on_action(cx.listener(|app, _: &Reload, _, cx| app.reload(cx)))
+                .on_action(cx.listener(|app, _: &Today, _, cx| app.go_to_today(app.today(), cx)))
+                .on_action(cx.listener(|app, _: &PrevDay, _, cx| app.horizontal(false, cx)))
+                .on_action(cx.listener(|app, _: &NextDay, _, cx| app.horizontal(true, cx)))
+                .on_action(cx.listener(|app, _: &CalendarDay, _, cx| {
+                    app.calendar_view(calendar::View::Day, cx)
+                }))
+                .on_action(cx.listener(|app, _: &CalendarWeek, _, cx| {
+                    app.calendar_view(calendar::View::Week, cx)
+                }))
+                .on_action(cx.listener(|app, _: &CalendarMonth, _, cx| {
+                    app.calendar_view(calendar::View::Month, cx)
+                }))
+                .on_action(cx.listener(|app, _: &PrevMonth, _, cx| {
+                    app.select_day(app.day - chrono::Months::new(1), cx)
+                }))
+                .on_action(cx.listener(|app, _: &NextMonth, _, cx| {
+                    app.select_day(app.day + chrono::Months::new(1), cx)
+                }))
+                .on_action(cx.listener(|app, _: &Board, _, cx| {
+                    if !matches!(app.location, Location::Board(..)) {
+                        app.jump(
+                            app.day,
+                            Location::Board(0, app.selected_work().map(Slot::work)),
+                            cx,
+                        )
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &NextLane, _, cx| {
+                    if let Location::Board(lane, _) = app.location {
+                        for n in 1..=3 {
+                            let next = (lane + n) % 3;
+                            if app.board.len(next) > 0 {
+                                app.select_board(next, 0, cx);
+                                break;
+                            }
                         }
                     }
-                }
-            }))
-            .on_action(cx.listener(|app, _: &PlanOpen, _, cx| app.open_plan(cx)))
-            .on_action(cx.listener(|app, _: &PlanNew, w, cx| app.new_plan(w, cx)))
-            .on_action(cx.listener(|app, _: &PlanAppend, w, cx| app.edit_change(false, w, cx)))
-            .on_action(cx.listener(|app, _: &PlanAdjust, w, cx| app.edit_change(true, w, cx)))
-            .on_action(cx.listener(|app, _: &PlanUp, _, cx| app.move_selection(-1, cx)))
-            .on_action(cx.listener(|app, _: &PlanDown, _, cx| app.move_selection(1, cx)))
-            .on_action(cx.listener(|app, _: &PlanConfirm, w, cx| app.confirm_plan(false, w, cx)))
-            .on_action(cx.listener(|app, _: &PlanUndo, w, cx| app.confirm_plan(true, w, cx)))
-            .on_action(cx.listener(|app, _: &PlanCommit, _, cx| app.commit_plan(cx)))
-            .on_action(cx.listener(|app, _: &PlanPageUp, _, cx| app.page_plan(false, cx)))
-            .on_action(cx.listener(|app, _: &PlanPageDown, _, cx| app.page_plan(true, cx)))
-            .on_action(cx.listener(|app, _: &PlanToggle, _, cx| app.toggle_change(cx)))
-            .on_action(cx.listener(|app, _: &PlanPrev, _, cx| app.browse_plan(-1, cx)))
-            .on_action(cx.listener(|app, _: &PlanNext, _, cx| app.browse_plan(1, cx)))
-            .on_action(cx.listener(|app, _: &PlanClose, w, cx| app.close_plan(w, cx)))
-            .on_action(cx.listener(|app, _: &PlanReload, _, cx| {
-                let id = app
-                    .board
-                    .panel
-                    .as_ref()
-                    .and_then(|p| p.plan.as_ref().map(|p| p.id));
-                app.load_plan(id, cx)
-            }))
-            .on_action(cx.listener(|app, _: &Agenda, _, cx| {
-                if !matches!(app.location, Location::Day(_)) {
-                    let slot = app
-                        .history
-                        .iter()
-                        .rev()
-                        .find_map(|(_, location)| match location {
-                            Location::Day(slot) => *slot,
-                            _ => None,
-                        });
-                    app.history.clear();
-                    app.locate(Location::Day(slot), cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Review, _, cx| {
-                if !matches!(app.location, Location::Review(_)) {
-                    app.jump(app.day, Location::Review(app.selected_work()), cx);
-                } else {
-                    app.read_review(cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Work, _, cx| {
-                if !matches!(app.location, Location::Work(_)) {
-                    app.jump(app.day, Location::Work(app.selected_work()), cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Graph, _, cx| {
-                if !matches!(app.location, Location::Graph { .. })
-                    && let Some(id) = app.selected_work()
-                {
-                    app.show_graph(id, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Open, window, cx| {
-                if matches!(app.location, Location::Inbox(_)) {
-                    return app.file_item(window, cx);
-                }
-                let target = match app.location {
-                    Location::Graph { edge, .. } => edge,
-                    _ => app.selected_work(),
-                };
-                if let Some(id) = target {
-                    app.show_graph(id, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Prerequisite, _, cx| {
-                if let Some(item) = app.details.as_ref().and_then(|d| d.prerequisites.first()) {
-                    app.show_graph(item.id, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Dependent, _, cx| {
-                if let Some(item) = app.details.as_ref().and_then(|d| d.dependents.first()) {
-                    app.show_graph(item.id, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Up, _, cx| {
-                if let Some(i) = app.index()
-                    && i > 0
-                {
-                    app.select_index(i - 1, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &First, _, cx| app.select_index(0, cx)))
-            .on_action(
-                cx.listener(|app, _: &Last, _, cx| {
-                    app.select_index(app.len().saturating_sub(1), cx)
-                }),
-            )
-            .on_action(cx.listener(|app, _: &Down, _, cx| {
-                if let Some(i) = app.index() {
-                    app.select_index(i + 1, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Back, _, cx| {
-                if let Some((day, prev)) = app.history.pop() {
-                    app.restore(day, prev, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &TimerToggle, _, cx| {
-                let op = match app.timer.as_ref().map(|t| t.state) {
-                    Some(TimerState::Running) => TimerOperation::Pause,
-                    Some(TimerState::Idle | TimerState::Paused) => {
-                        TimerOperation::Start { work_unit_id: None }
-                    }
-                    _ => return,
-                };
-                app.run_timer(op, cx);
-            }))
-            .on_action(cx.listener(|app, _: &TimerStop, _, cx| {
-                if app
-                    .timer
-                    .as_ref()
-                    .is_some_and(|t| matches!(t.state, TimerState::Running | TimerState::Paused))
-                {
-                    app.run_timer(TimerOperation::Stop, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Add, w, cx| app.open_form(Form::Add(None), w, cx)))
-            .on_action(cx.listener(|app, _: &FollowUp, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Add(Some((t.id, t.title))), w, cx)
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Capture, w, cx| app.open_form(Form::Capture, w, cx)))
-            .on_action(cx.listener(|app, _: &Inbox, _, cx| {
-                if !matches!(app.location, Location::Inbox(_)) {
-                    app.jump(app.day, Location::Inbox(None), cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &FileItem, w, cx| app.file_item(w, cx)))
-            .on_action(cx.listener(|app, _: &Due, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Due(t), w, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &ScheduleBlock, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Schedule(t, None), w, cx)
-                }
-            }))
-            .on_action(cx.listener(|app, _: &MoveBlock, w, cx| {
-                app.edit_span(
-                    app.review_row()
-                        .and_then(|row| row.previous)
-                        .or_else(|| app.selected_span()),
-                    false,
-                    w,
-                    cx,
+                }))
+                .on_action(cx.listener(|app, _: &Reminders, w, cx| app.open_reminders(w, cx)))
+                .on_action(cx.listener(|app, _: &ReminderNew, w, cx| app.new_reminder(w, cx)))
+                .on_action(cx.listener(|app, _: &ReminderReview, w, cx| app.review_reminder(w, cx)))
+                .on_action(cx.listener(|app, _: &ReminderSave, _, cx| app.save_reminder(cx)))
+                .on_action(cx.listener(|app, _: &ReminderClose, w, cx| app.leave_reminders(w, cx)))
+                .on_action(cx.listener(|app, _: &ReminderRefresh, _, cx| app.read_reminders(0, cx)))
+                .on_action(cx.listener(|app, _: &ReminderNext, _, cx| app.read_reminders(1, cx)))
+                .on_action(cx.listener(|app, _: &ReminderPrev, _, cx| app.read_reminders(-1, cx)))
+                .on_action(cx.listener(|app, _: &PlanOpen, _, cx| app.open_plan(cx)))
+                .on_action(cx.listener(|app, _: &PlanNew, w, cx| app.new_plan(w, cx)))
+                .on_action(cx.listener(|app, _: &PlanAppend, w, cx| app.edit_change(false, w, cx)))
+                .on_action(cx.listener(|app, _: &PlanAdjust, w, cx| app.edit_change(true, w, cx)))
+                .on_action(cx.listener(|app, _: &PlanUp, _, cx| app.move_selection(-1, cx)))
+                .on_action(cx.listener(|app, _: &PlanDown, _, cx| app.move_selection(1, cx)))
+                .on_action(
+                    cx.listener(|app, _: &PlanConfirm, w, cx| app.confirm_plan(false, w, cx)),
                 )
-            }))
-            .on_action(cx.listener(|app, _: &PrevBlock, _, cx| app.navigate_blocks(-1, cx)))
-            .on_action(cx.listener(|app, _: &NextBlock, _, cx| app.navigate_blocks(1, cx)))
-            .on_action(cx.listener(|app, _: &Rename, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Rename(t), w, cx)
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Unschedule, w, cx| {
-                app.edit_span(app.selected_span(), true, w, cx)
-            }))
-            .on_action(cx.listener(|app, _: &Reopen, w, cx| {
-                if app.details.as_ref().is_some_and(|d| {
-                    matches!(
-                        d.item.status,
-                        WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
-                    )
-                }) && let Some(t) = app.target()
-                {
-                    app.open_form(Form::Reopen(t), w, cx)
-                } else {
-                    app.note("请选择已完成或取消的工作项", cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Undo, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Undo(t), w, cx)
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Link, w, cx| {
-                if let Some(t) = app.target() {
-                    app.open_form(Form::Dependency(t, true), w, cx)
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Unlink, w, cx| {
-                if let Some(t) = app.target() {
-                    if app
-                        .details
+                .on_action(cx.listener(|app, _: &PlanUndo, w, cx| app.confirm_plan(true, w, cx)))
+                .on_action(cx.listener(|app, _: &PlanCommit, _, cx| app.commit_plan(cx)))
+                .on_action(cx.listener(|app, _: &PlanPageUp, _, cx| app.page_plan(false, cx)))
+                .on_action(cx.listener(|app, _: &PlanPageDown, _, cx| app.page_plan(true, cx)))
+                .on_action(cx.listener(|app, _: &PlanToggle, _, cx| app.toggle_change(cx)))
+                .on_action(cx.listener(|app, _: &PlanPrev, _, cx| app.browse_plan(-1, cx)))
+                .on_action(cx.listener(|app, _: &PlanNext, _, cx| app.browse_plan(1, cx)))
+                .on_action(cx.listener(|app, _: &PlanClose, w, cx| app.close_plan(w, cx)))
+                .on_action(cx.listener(|app, _: &PlanReload, _, cx| {
+                    let id = app
+                        .board
+                        .panel
                         .as_ref()
-                        .is_some_and(|d| d.prerequisites.is_empty())
-                    {
-                        app.note("当前工作项没有前置", cx);
-                    } else {
-                        app.open_form(Form::Dependency(t, false), w, cx)
+                        .and_then(|p| p.plan.as_ref().map(|p| p.id));
+                    app.load_plan(id, cx)
+                }))
+                .on_action(cx.listener(|app, _: &Agenda, _, cx| {
+                    if !matches!(app.location, Location::Day(_)) {
+                        let selected = app.selected_work();
+                        let slot = match app.location {
+                            Location::Board(_, Some(slot)) => Some(slot),
+                            _ => app
+                                .history
+                                .iter()
+                                .rev()
+                                .find_map(|(day, location)| match *location {
+                                    Location::Day(Some(slot))
+                                        if *day == app.day
+                                            && selected.is_none_or(|id| slot.work_id() == id) =>
+                                    {
+                                        Some(slot)
+                                    }
+                                    _ => None,
+                                })
+                                .or_else(|| selected.map(Slot::work)),
+                        };
+                        app.jump(app.day, Location::Day(slot), cx);
                     }
-                }
-            }))
-            .on_action(cx.listener(|app, _: &Done, w, cx| app.done(w, cx)))
-            .on_action(cx.listener(|app, _: &Confirm, w, cx| app.confirm(w, cx)))
-            .on_action(cx.listener(|app, _: &Cancel, w, cx| app.cancel(w, cx)))
-            .on_action(cx.listener(|app, _: &Revise, w, cx| app.revise(w, cx)))
-            .on_action(cx.listener(|app, _: &ClearDate, w, cx| app.clear_date(w, cx)))
-            .on_action(cx.listener(|app, _: &Dismiss, _, cx| {
-                app.notice = None;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|app, _: &Unlock, _, cx| {
-                if let Some(row) = app.notice.as_ref().and_then(|n| n.unlocked.first()) {
-                    app.open_unlocked(row.id, cx);
-                }
-            }))
-            .child(self.header(compact));
+                }))
+                .on_action(cx.listener(|app, _: &Review, _, cx| {
+                    if !matches!(app.location, Location::Review(_)) {
+                        app.jump(app.day, Location::Review(app.selected_work()), cx);
+                    } else {
+                        app.read_review(cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Work, _, cx| {
+                    if !matches!(app.location, Location::Work(_)) {
+                        app.jump(app.day, Location::Work(app.selected_work()), cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Graph, _, cx| {
+                    if !matches!(app.location, Location::Graph { .. })
+                        && let Some(id) = app.selected_work()
+                    {
+                        app.show_graph(id, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Open, window, cx| {
+                    if matches!(app.location, Location::Inbox(_)) {
+                        return app.file_item(window, cx);
+                    }
+                    let target = match app.location {
+                        Location::Graph { edge, .. } => edge,
+                        _ => app.selected_work(),
+                    };
+                    if let Some(id) = target {
+                        app.show_graph(id, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Prerequisite, _, cx| {
+                    if let Some(item) = app.details.as_ref().and_then(|d| d.prerequisites.first()) {
+                        app.show_graph(item.id, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Dependent, _, cx| {
+                    if let Some(item) = app.details.as_ref().and_then(|d| d.dependents.first()) {
+                        app.show_graph(item.id, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Up, _, cx| {
+                    if let Some(i) = app.index()
+                        && i > 0
+                    {
+                        app.select_index(i - 1, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &First, _, cx| app.select_index(0, cx)))
+                .on_action(cx.listener(|app, _: &Last, _, cx| {
+                    app.select_index(app.len().saturating_sub(1), cx)
+                }))
+                .on_action(cx.listener(|app, _: &Down, _, cx| {
+                    if let Some(i) = app.index() {
+                        app.select_index(i + 1, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &ToggleDetails, _, cx| {
+                    if !matches!(app.location, Location::Board(..)) {
+                        let open = !app.inspector_visible();
+                        app.details_open = (open != app.can_dock()).then_some(open);
+                        app.reveal();
+                        cx.notify();
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Back, _, cx| {
+                    if app.rail_open {
+                        app.rail_open = false;
+                        cx.notify();
+                        return;
+                    }
+                    if app.inspector_visible() && !app.can_dock() {
+                        app.details_open = None;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some((day, prev)) = app.history.pop() {
+                        app.forward.push((app.day, app.location));
+                        app.restore(day, prev, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Forward, _, cx| {
+                    if let Some((day, next)) = app.forward.pop() {
+                        app.history.push((app.day, app.location));
+                        app.restore(day, next, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &TimerToggle, _, cx| {
+                    let op = match app.timer.as_ref().map(|t| t.state) {
+                        Some(TimerState::Running) => TimerOperation::Pause,
+                        Some(TimerState::Idle | TimerState::Paused) => {
+                            TimerOperation::Start { work_unit_id: None }
+                        }
+                        _ => return,
+                    };
+                    app.run_timer(op, cx);
+                }))
+                .on_action(cx.listener(|app, _: &TimerStop, _, cx| {
+                    if app.timer.as_ref().is_some_and(|t| {
+                        matches!(t.state, TimerState::Running | TimerState::Paused)
+                    }) {
+                        app.run_timer(TimerOperation::Stop, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Add, w, cx| app.open_form(Form::Add(None), w, cx)))
+                .on_action(cx.listener(|app, _: &FollowUp, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Add(Some((t.id, t.title))), w, cx)
+                    }
+                }))
+                .on_action(
+                    cx.listener(|app, _: &Capture, w, cx| app.open_form(Form::Capture, w, cx)),
+                )
+                .on_action(cx.listener(|app, _: &Inbox, _, cx| {
+                    if !matches!(app.location, Location::Inbox(_)) {
+                        app.jump(app.day, Location::Inbox(None), cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &FileItem, w, cx| app.file_item(w, cx)))
+                .on_action(cx.listener(|app, _: &Due, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Due(t), w, cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &ScheduleBlock, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Schedule(t, None), w, cx)
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &MoveBlock, w, cx| {
+                    app.edit_span(
+                        app.review_row()
+                            .and_then(|row| row.previous)
+                            .or_else(|| app.selected_span()),
+                        false,
+                        w,
+                        cx,
+                    )
+                }))
+                .on_action(cx.listener(|app, _: &PrevBlock, _, cx| app.navigate_blocks(-1, cx)))
+                .on_action(cx.listener(|app, _: &NextBlock, _, cx| app.navigate_blocks(1, cx)))
+                .on_action(cx.listener(|app, _: &Rename, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Rename(t), w, cx)
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Unschedule, w, cx| {
+                    app.edit_span(app.selected_span(), true, w, cx)
+                }))
+                .on_action(cx.listener(|app, _: &Reopen, w, cx| {
+                    if app.details.as_ref().is_some_and(|d| {
+                        matches!(
+                            d.item.status,
+                            WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+                        )
+                    }) && let Some(t) = app.target()
+                    {
+                        app.open_form(Form::Reopen(t), w, cx)
+                    } else {
+                        app.note("请选择已完成或取消的工作项", cx);
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Undo, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Undo(t), w, cx)
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Link, w, cx| {
+                    if let Some(t) = app.target() {
+                        app.open_form(Form::Dependency(t, true), w, cx)
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Unlink, w, cx| {
+                    if let Some(t) = app.target() {
+                        if app
+                            .details
+                            .as_ref()
+                            .is_some_and(|d| d.prerequisites.is_empty())
+                        {
+                            app.note("当前工作项没有前置", cx);
+                        } else {
+                            app.open_form(Form::Dependency(t, false), w, cx)
+                        }
+                    }
+                }))
+                .on_action(cx.listener(|app, _: &Done, w, cx| app.done(w, cx)))
+                .on_action(cx.listener(|app, _: &Confirm, w, cx| app.confirm(w, cx)))
+                .on_action(cx.listener(|app, _: &Cancel, w, cx| app.cancel(w, cx)))
+                .on_action(cx.listener(|app, _: &Revise, w, cx| app.revise(w, cx)))
+                .on_action(cx.listener(|app, _: &ClearDate, w, cx| app.clear_date(w, cx)))
+                .on_action(cx.listener(|app, _: &Dismiss, _, cx| {
+                    app.notice = None;
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|app, _: &Unlock, _, cx| {
+                    if let Some(row) = app.notice.as_ref().and_then(|n| n.unlocked.first()) {
+                        app.open_unlocked(row.id, cx);
+                    }
+                }))
+                .child(self.app_bar(cx));
+        let mut sheet = column()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .child(self.page_title(cx));
+        let graph = matches!(self.location, Location::Graph { .. });
+        let show_details = self.inspector_visible();
         if let Some(notice) = &self.notice {
-            root = root.child(self.feedback(notice, cx));
+            sheet = sheet.child(self.feedback(notice, cx));
         }
         if let Some(err) = self.load_error.as_ref().or(self.timer_error.as_ref()) {
-            root = root.child(
+            sheet = sheet.child(
                 div()
                     .flex_none()
                     .px_5()
@@ -700,54 +823,84 @@ impl Render for WorkspaceApp {
                     .child(format!("刷新失败 · {err}    R 重试")),
             );
         }
-        if matches!(self.location, Location::Graph { .. }) {
-            root = root.child(self.graph(compact, cx));
+        if graph {
+            sheet = sheet.child(self.graph(show_details && self.can_dock(), cx));
         } else if let Location::Board(lane, _) = self.location {
-            root = root.child(self.render_board(lane, cx));
+            sheet = sheet.child(self.render_board(lane, cx));
         } else {
-            let mut body = row().gap_0().flex_1().overflow_hidden();
-            if !compact && matches!(self.location, Location::Day(_)) {
-                body = body.child(self.calendar(cx));
-            }
-            body = body.child(self.agenda(cx));
-            if window.viewport_size().width >= px(660.) {
-                body = body.child(self.inspector(cx));
-            }
-            root = root.child(body);
-            if self.viewport.width < px(660.) {
-                if let Some(d) = &self.details {
-                    root = root.child(
-                        column()
-                            .flex_none()
-                            .px_4()
-                            .py_2()
-                            .gap_2()
-                            .bg(rgb(colors().panel))
-                            .border_t_1()
-                            .border_color(rgb(colors().border))
-                            .child(
-                                row()
-                                    .child(self.muted(d.item.title.clone()).flex_1())
-                                    .child(self.muted("滚动查看更多操作")),
-                            )
-                            .child(
-                                column()
-                                    .id("narrow-edits")
-                                    .max_h(px(141.))
-                                    .overflow_y_scroll()
-                                    .child(self.edit_actions(d, cx)),
-                            ),
-                    );
-                } else if matches!(self.location, Location::Inbox(Some(_))) {
-                    root = root.child(
-                        button("file-small", "转为工作项    Enter", FileItem)
-                            .bg(rgb(colors().card)),
-                    );
-                }
-            }
+            let body = if matches!(self.location, Location::Day(_))
+                && self.calendar.view != calendar::View::Day
+            {
+                self.calendar_grid(cx)
+            } else {
+                self.agenda(cx)
+            };
+            sheet = sheet.child(body);
         }
-        root = root.child(self.footer(compact));
-        if let Some(panel) = &self.board.panel {
+        let mut paper = row()
+            .relative()
+            .gap_0()
+            .items_stretch()
+            .flex_1()
+            .min_w_0()
+            .rounded(px(10.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(colors().border))
+            .bg(rgb(colors().panel))
+            .child(sheet);
+        if show_details {
+            let details = self.inspector(cx);
+            paper = if self.can_dock() {
+                paper.child(details)
+            } else {
+                paper
+                    .child(
+                        div()
+                            .id("dismiss-inspector")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_click(|_, w, cx| {
+                                w.dispatch_action(ToggleDetails.boxed_clone(), cx)
+                            }),
+                    )
+                    .child(
+                        details
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .occlude()
+                            .bg(rgb(colors().panel))
+                            .shadow(flyout_shadow()),
+                    )
+            };
+        }
+        root = root.child(
+            row()
+                .items_stretch()
+                .gap_0()
+                .flex_1()
+                .min_h_0()
+                .pr(px(shell::GUTTER))
+                .pb(px(shell::GUTTER))
+                .map(|r| {
+                    if self.rail_open {
+                        r.child(div().w(px(ICON_RAIL_WIDTH)).flex_none())
+                    } else {
+                        r.child(self.sidebar(cx))
+                    }
+                })
+                .child(paper),
+        );
+        if self.rail_open {
+            root = root.child(self.rail_overlay(cx));
+        }
+        if let Some(q) = &self.search {
+            root = root.child(self.search_overlay(q, cx));
+        } else if let Some(inbox) = &self.reminders {
+            root = root.child(self.reminder_panel(inbox, cx));
+        } else if let Some(panel) = &self.board.panel {
             root = root.child(self.render_plan(panel, cx));
         } else if let Some(editor) = &self.editor {
             root = root.child(self.dialog(editor, cx));

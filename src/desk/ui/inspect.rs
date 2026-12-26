@@ -1,8 +1,7 @@
 //! The inspector follows selection, including navigation through dependencies.
 use super::*;
-use agenda::{scope_name, state, time_label, waiting};
-use chrome::{control, minutes};
-use mcbtodo_client::model::workspace::RelationKind;
+use agenda::{scope_name, time_label, waiting};
+use chrome::control;
 
 #[cfg(feature = "team")]
 mod execution;
@@ -10,18 +9,32 @@ mod execution;
 pub(in crate::desk) use execution::TeamPanel;
 
 fn property(name: &'static str, value: impl Into<String>, color: u32) -> Div {
+    // Keep time, status and linked-work values on the same baseline.
     row()
-        .min_h(px(36.))
+        .min_h(px(32.))
         .w_full()
         .flex_none()
-        .child(caption(name).w(px(48.)))
-        .child(div().flex_1().text_color(rgb(color)).child(value.into()))
+        .child(
+            caption(name)
+                .w(px(65.))
+                .text_size(px(12.))
+                .text_color(rgb(colors().muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_height(px(19.))
+                .text_size(px(12.))
+                .text_color(rgb(color))
+                .child(value.into()),
+        )
 }
 pub(super) fn status(r: &Row) -> (&'static str, u32) {
     if !r.item.status.is_active() {
-        ("已完成", colors().mint)
+        ("已完成", colors().muted)
     } else if r.ready {
-        ("可开始", colors().blue)
+        ("可开始", colors().accent)
     } else {
         ("等待前置", colors().amber)
     }
@@ -30,15 +43,21 @@ pub(super) fn inspector_panel(label: &'static str, width: f32, cx: &mut Context<
     column()
         .flex_none()
         .w(px(width))
-        .border_l_1()
-        .border_color(rgb(colors().border))
         .bg(rgb(colors().panel))
         .child(
             row()
                 .flex_none()
-                .px_5()
-                .h(px(48.))
-                .child(caption(label).font_weight(FontWeight::SEMIBOLD).flex_1())
+                .px(px(15.))
+                .h(px(45.))
+                .border_b_1()
+                .border_color(rgb(colors().border))
+                .child(
+                    caption(label)
+                        .text_size(px(12.))
+                        .text_color(rgb(colors().text))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_1(),
+                )
                 .child(
                     control("hide")
                         .tooltip(|w, cx| {
@@ -50,6 +69,62 @@ pub(super) fn inspector_panel(label: &'static str, width: f32, cx: &mut Context<
         )
 }
 impl Workbench {
+    fn status_field(&self, r: &Row, cx: &mut Context<Self>) -> Div {
+        use gpui_kit::component::{
+            Sizable as _,
+            button::{Button, ButtonVariants as _},
+            menu::{DropdownMenu as _, PopupMenuItem},
+        };
+        let field = row()
+            .min_h(px(32.))
+            .flex_none()
+            .child(caption("状态").w(px(65.)))
+            .child(agenda::state(r));
+        if !self.enabled(Task::Done) || self.shown.confirm {
+            return field.child(div().text_size(px(12.)).child(status(r).0));
+        }
+        let id = r.item.id;
+        let view = cx.weak_entity();
+        let seen = Observation::capture(&self.shown);
+        #[cfg(feature = "team")]
+        let has_runs = !r.item.execution.runs.is_empty();
+        field.child(
+            Button::new(format!("work-status-{id}"))
+                .label(status(r).0)
+                .dropdown_caret(true)
+                .small()
+                .ghost()
+                .tab_stop(false)
+                .tooltip("工作状态")
+                .dropdown_menu(move |menu, _, _| {
+                    #[cfg(feature = "team")]
+                    let menu = if has_runs {
+                        menu.item(PopupMenuItem::new("完成工作不会自动通过复核").disabled(true))
+                    } else {
+                        menu
+                    };
+                    let view = view.clone();
+                    let seen = seen.clone();
+                    menu.item(
+                        PopupMenuItem::new("标记工作完成").on_click(move |_, w, cx| {
+                            let _ = view.update(cx, |app, cx| {
+                                if app.shown.focus == Some(id)
+                                    && seen == Observation::capture(&app.shown)
+                                    && app.enabled(Task::Done)
+                                    && !app.shown.confirm
+                                {
+                                    app.perform(Task::Done, w, cx);
+                                } else {
+                                    app.notice = Some("工作已变化，请重新选择。".into());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    )
+                }),
+        )
+    }
+
     pub(super) fn inspect_visible_work(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         if self.form.is_some()
             || self.sending
@@ -60,12 +135,16 @@ impl Workbench {
             return;
         }
         self.remember();
+        self.nav.clear_marks();
+        if self.page == Page::Review {
+            self.activate(Page::Board, w, cx);
+        }
         self.nav.query.clear();
         self.nav.filter = Filter::All;
         self.nav.hide_details = false;
         self.select(id, cx);
         self.set_mode(Mode::Items, w, cx);
-        self.nav.compact_details = w.viewport_size().width < px(layout::SPLIT);
+        self.nav.compact_details = self.needs_detail_sheet(w);
     }
 
     pub(super) fn jump_related(&mut self, up: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -113,7 +192,7 @@ impl Workbench {
                 .iter()
                 .position(|&i| self.shown.view.rows[i].item.id == id)
             {
-                self.nav.scroll_to(&self.shown, &indices, n);
+                self.nav.scroll_to(n);
             } else {
                 self.nav.filter = Filter::All;
                 self.nav.query.clear();
@@ -123,60 +202,48 @@ impl Workbench {
     }
     fn related(&self, id: Id, kind: &'static str, cx: &mut Context<Self>) -> Div {
         let Some(r) = self.shown.view.rows.iter().find(|r| r.item.id == id) else {
-            return caption("当前列表之外");
+            return caption("当前列表之外").my_1();
         };
+        let hint = format!("{} · {}\n#{id}", r.item.title, status(r).0);
         row().flex_none().child(
             row()
                 .id(format!("{kind}{id}"))
+                .aria_label(hint.clone())
                 .w_full()
                 .min_w_0()
-                .h(px(38.))
+                .min_h(px(32.))
+                .gap(px(7.))
+                .px(px(3.))
+                .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(colors().hover)).text_color(rgb(colors().text)))
-                .child(state(r))
-                .child(caption(kind))
-                .child(div().truncate().flex_1().child(r.item.title.clone()))
-                .child(icon(Icon::Right, colors().muted))
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
+                .child(agenda::state(r))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(colors().subtle))
+                        .text_size(px(12.))
+                        .child(r.item.title.clone()),
+                )
                 .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx))),
         )
     }
-    // Only names and revisions exposed by the current authorized inventory.
-    // Keep the work id in the lookup so stale links can't open another selection.
-    fn source_notes(&self, work: Id) -> impl Iterator<Item = (Id, Id, String)> + '_ {
-        self.room
-            .visible_env(&self.shown)
-            .into_iter()
-            .flat_map(move |env| {
-                env.relations
-                    .iter()
-                    .filter(move |link| link.source == work && link.kind == RelationKind::Describes)
-                    .filter_map(move |link| {
-                        let r = env.resources.iter().find(|r| r.id == link.target)?;
-                        let name = env
-                            .labels
-                            .get(&r.id)
-                            .cloned()
-                            .unwrap_or_else(|| "查看说明".into());
-                        Some((r.id, r.revision, name))
-                    })
-            })
-    }
     pub(super) fn inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        if self.form.is_none()
+        #[cfg(feature = "inbox")]
+        if self.page == Page::Board && self.form.is_none() && self.nav.in_inbox() {
+            return self.inbox_inspector(width, cx);
+        }
+        if self.page == Page::Board
+            && self.form.is_none()
             && let Some(panel) = self.calendar_inspector(width, cx)
         {
             return panel;
         }
-        let panel = inspector_panel(
-            if self.form.as_ref().is_some_and(|f| f.kind == FormKind::Add) {
-                "新建工作"
-            } else {
-                "工作项"
-            },
-            width,
-            cx,
-        );
-        if let Some(form) = &self.form {
+        let panel = inspector_panel("工作详情", width, cx);
+        if let Some(form) = self.form.as_ref().filter(|f| !f.kind.adding()) {
             let mut editor = column()
                 .id("editor")
                 .overflow_y_scroll()
@@ -189,7 +256,6 @@ impl Workbench {
                 editor = editor.child(self.inbox_editor_heading(form, id, cx));
             }
             if form.kind.inbox_target().is_none()
-                && form.kind != FormKind::Add
                 && form.kind != FormKind::Slots
                 && form.kind != FormKind::Rename
                 && let Some(r) = self
@@ -215,24 +281,10 @@ impl Workbench {
                         editor = editor.child(
                             row()
                                 .flex_none()
-                                .child(mono((n + 1).to_string()).text_color(rgb(colors().blue)))
+                                .child(mono((n + 1).to_string()).text_color(rgb(colors().accent)))
                                 .child(div().flex_1().truncate().child(r.item.title.clone())),
                         );
                     }
-                }
-            }
-            if form.kind == FormKind::Add {
-                editor = editor.child(property(
-                    "归属",
-                    scope_name(&self.shown, self.shown.scope),
-                    colors().text,
-                ));
-                if self.shown.scope != self.shown.view.cursor.root
-                    && self.shown.is_owner()
-                    && self.shown.session_id().is_none()
-                {
-                    editor =
-                        editor.child(caption("创建后可在详情中收录到根范围，共用同一条日程。"));
                 }
             }
             editor = editor.child(self.edit_form(form, width, cx));
@@ -283,49 +335,12 @@ impl Workbench {
         let writable = self.enabled(Task::Rename);
         let home = item.home;
         let followed = item.id;
-        let mut name = row().flex_none().items_start();
-        if self.enabled(Task::Done) && !self.shown.confirm {
-            let id = item.id;
-            let seen = Observation::capture(&self.shown);
-            name = name.child(
-                row()
-                    .id("complete")
-                    .size(px(28.))
-                    .justify_center()
-                    .flex_none()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("标为完成").build(w, cx)
-                    })
-                    .child(state(r))
-                    .on_click(
-                        cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
-                            if event.click_count() <= 1
-                                && app.shown.focus == Some(id)
-                                && seen == Observation::capture(&app.shown)
-                                && !app.shown.confirm
-                            {
-                                app.perform(Task::Done, w, cx);
-                            }
-                        }),
-                    ),
-            );
-        } else {
-            name = name.child(
-                row()
-                    .size(px(28.))
-                    .justify_center()
-                    .flex_none()
-                    .child(state(r)),
-            );
-        }
-        name = name.child(
+        let mut name = row().flex_none().items_start().pt_1().child(
             div()
                 .min_w_0()
                 .flex_1()
                 .text_size(px(18.))
+                .line_height(px(26.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(item.title.clone()),
         );
@@ -343,38 +358,17 @@ impl Workbench {
             .id(format!("inspector-{}", item.id))
             .overflow_y_scroll()
             .flex_1()
-            .px_5()
-            .pb_5()
-            .child(name)
+            .px(px(17.))
+            .pt(px(13.))
+            .pb(px(17.))
             .child(
-                row()
-                    .id("inspect-scope")
-                    .mt_3()
-                    .min_h(px(36.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(caption("归属").w(px(48.)))
-                    .child(
-                        div()
-                            .size(px(9.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(rgb(overview::scope_tone(&self.shown, home).line)),
-                    )
-                    .child(div().flex_1().truncate().child(self.shown.scope_path(home)))
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.page == Page::Board && app.shown.scope != home {
-                            app.follow_work(home, followed, w, cx);
-                        } else {
-                            app.room.home();
-                            app.choose_scope(home, Page::Scopes, w, cx);
-                        }
-                    })),
-            );
-        if let Some(info) = self.root_link(item.id, home, cx) {
-            content = content.child(info);
-        }
+                caption(format!("#{:.8}", followed.to_string()))
+                    .id("inspect-id")
+                    .text_size(px(11.))
+                    .min_h(px(21.))
+                    .tooltip(move |w, cx| calendar::hover_note(&followed.to_string()).build(w, cx)),
+            )
+            .child(name);
         if r.yesterday || r.overdue || waiting(r) > 0 {
             let explanation = if waiting(r) > 0 {
                 format!("还需完成 {} 项前置工作。", waiting(r))
@@ -390,41 +384,101 @@ impl Workbench {
         }
         let mut properties = column()
             .flex_none()
-            .my_3()
-            .rounded_xl()
-            .px_3()
-            .py_1()
-            .bg(rgb(colors().bg))
-            .border_1()
-            .border_color(rgb(colors().rule));
-        if let Some(block) = item.block {
-            let start = block.start.with_timezone(&self.shown.zone);
-            properties = properties.child(property(
-                "日期",
-                start.format("%F").to_string(),
-                colors().text,
-            ));
+            .mt(px(15.))
+            .child(self.status_field(r, cx))
+            .child(
+                row()
+                    .id("inspect-scope")
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .tooltip({
+                        let path = self.shown.scope_path(home);
+                        move |w, cx| calendar::hover_note(&path).build(w, cx)
+                    })
+                    .child(property("归属", scope_name(&self.shown, home), colors().text).flex_1())
+                    .child(icon(Icon::Right, colors().muted))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.page == Page::Board && app.shown.scope != home {
+                            app.follow_work(home, followed, w, cx);
+                        } else {
+                            app.room.home();
+                            app.choose_scope(home, Page::Scopes, w, cx);
+                        }
+                    })),
+            );
+        if let Some(info) = self.root_link(item.id, home, cx) {
+            properties = properties.child(info);
+        }
+        #[cfg(feature = "team")]
+        if !item.inbox {
+            let execution = &item.execution;
+            let name = execution.assignment.executor.as_ref().map(|person| {
+                let actor = team::actor(person, execution.assigned_by, self.shown.user_id());
+                self.members.label(&self.shown, &actor)
+            });
+            let color = if name.is_some() {
+                colors().text
+            } else {
+                colors().muted
+            };
+            let expanded = self.nav.detail_expanded
+                || self.team_panel.selected_run(&self.shown).is_some()
+                || self.team_panel.editing();
+            let mut executor = row()
+                .id("expand-work-actions")
+                .rounded_md()
+                .child(property("执行者", name.unwrap_or_else(|| "未分配".into()), color).flex_1());
+            if !self.team_panel.editing() && self.team_panel.selected_run(&self.shown).is_none() {
+                executor = executor
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("分配与执行 · 查看复核记录")
+                            .build(w, cx)
+                    })
+                    .child(icon(
+                        if expanded { Icon::Down } else { Icon::Right },
+                        colors().muted,
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.shown.focus == Some(followed) {
+                            app.nav.detail_expanded = !expanded;
+                            cx.notify();
+                        }
+                    }));
+            }
+            properties = properties.child(executor);
+            if expanded {
+                properties = properties.child(self.execution_panel(r, cx));
+            } else if let Some(last) = execution.runs.last() {
+                properties = properties.child(property(
+                    "最近执行",
+                    format!(
+                        "第 {} 次 · {}",
+                        execution.runs.len(),
+                        team::status(last.status)
+                    ),
+                    run_ink(last.status),
+                ));
+            }
         }
         let slot = item.block.map(|b| {
+            let start = b.start.with_timezone(&self.shown.zone);
             format!(
-                "{} · {}",
-                time_label(&self.shown, b),
-                minutes((b.end - b.start).num_minutes())
+                "{}\n{}",
+                start.format(if start.year() == self.shown.view.date.year() {
+                    "%-m 月 %-d 日"
+                } else {
+                    "%F"
+                }),
+                time_label(&self.shown, b)
             )
         });
         let due = item.due.map(|date| date.to_string());
         for (task, name, value, empty) in [
-            (
-                Task::Schedule,
-                if cfg!(feature = "team") {
-                    "计划"
-                } else {
-                    "时段"
-                },
-                slot,
-                "安排时间",
-            ),
-            (Task::Due, "截止", due, "设置截止日期"),
+            (Task::Schedule, "排期", slot, "未排期"),
+            (Task::Due, "截止", due, "未设置"),
         ] {
             if writable {
                 let color = if task == Task::Due && r.overdue {
@@ -432,7 +486,7 @@ impl Workbench {
                 } else if value.is_some() {
                     colors().text
                 } else {
-                    colors().sky
+                    colors().muted
                 };
                 properties = properties.child(
                     row()
@@ -454,42 +508,9 @@ impl Workbench {
                 ));
             }
         }
-        for (id, revision, label) in self.source_notes(item.id) {
-            let work = item.id;
-            properties = properties.child(
-                row()
-                    .id(format!("source-{id}"))
-                    .min_h(px(36.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(caption("说明").w(px(48.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(rgb(colors().blue))
-                            .child(label),
-                    )
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.shown.focus == Some(work)
-                            && app.form.is_none()
-                            && !app.shown.confirm
-                            && app.offline.is_none()
-                            && app
-                                .source_notes(work)
-                                .any(|(i, rev, _)| i == id && rev == revision)
-                        {
-                            app.read_object(id, w, cx);
-                        }
-                    })),
-            );
-        }
-        content = content.child(properties);
-        #[cfg(feature = "team")]
-        if !item.inbox {
-            content = content.child(self.execution_panel(r, cx));
-        }
+        content = content
+            .child(properties)
+            .child(self.work_resource_links(item.id, cx));
         if let Some(project) = self
             .shown
             .scopes
@@ -519,49 +540,53 @@ impl Workbench {
             }
             content = content.child(dates);
         }
-        if !r.requires.is_empty() || !r.dependents.is_empty() || waiting(r) > 0 {
-            content = content.child(
-                row()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(colors().border))
-                    .pt_3()
-                    .mb_1()
-                    .child(caption("依赖").flex_1())
-                    .child(
-                        control("show-graph")
-                            .child(icon(Icon::Graph, colors().blue))
-                            .child(caption("关系图").text_color(rgb(colors().blue)))
-                            .on_click(
-                                cx.listener(|app, _, w, cx| app.set_mode(Mode::Graph, w, cx)),
-                            ),
-                    ),
-            );
-            for &dep in &r.requires {
-                content = content.child(self.related(dep, "前置", cx));
+        let has_edges = !r.requires.is_empty() || !r.dependents.is_empty() || waiting(r) > 0;
+        for (heading, edges, outside) in [
+            ("前置工作", &r.requires, r.outside_blockers.unwrap_or(0)),
+            ("后续工作", &r.dependents, 0),
+        ] {
+            if edges.is_empty() && outside == 0 {
+                continue;
             }
-            if let Some(n) = r.outside_blockers.filter(|&n| n > 0) {
-                content = content.child(caption(format!("另有 {n} 项范围外前置未完成")));
+            let mut group = column()
+                .flex_none()
+                .mt_3()
+                .pt_4()
+                .border_t_1()
+                .border_color(rgb(colors().border))
+                .child(
+                    caption(heading)
+                        .text_color(rgb(colors().text))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .mb_2(),
+                );
+            for &dep in edges {
+                group = group.child(self.related(dep, heading, cx));
             }
-            for &dep in &r.dependents {
-                content = content.child(self.related(dep, "后续", cx));
+            if outside > 0 {
+                group = group.child(caption(format!("另有 {outside} 项范围外前置未完成")));
             }
+            content = content.child(group);
         }
-        if (self.page != Page::Board
-            || self.nav.mode != Mode::Week
-            || !navigation::scheduled(r, &self.shown))
-            && let Some(b) = item.block
-        {
+        let mut links = row().flex_none().justify_between();
+        let mut show_links = has_edges && self.nav.mode != Mode::Graph;
+        if let Some(b) = item.block {
             let start = b.start.with_timezone(&self.shown.zone);
             let date = start.date_naive();
             let id = item.id;
-            content = content.child(
-                control("locate")
-                    .mt_3()
-                    .child(icon(Icon::Calendar, colors().blue))
-                    .child("在周历中定位")
+            show_links = true;
+            links = links.child(
+                outline("locate")
+                    .justify_start()
+                    .text_size(px(12.))
+                    .child(icon(Icon::Calendar, colors().subtle))
+                    .child("在日程中定位")
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.sending || app.form.is_some() {
+                        if app.sending
+                            || app.form.is_some()
+                            || app.shown.focus != Some(id)
+                            || !app.selected().is_some_and(|r| r.item.block == Some(b))
+                        {
                             return;
                         }
                         app.remember();
@@ -572,13 +597,28 @@ impl Workbench {
                         app.nav.retain_selection = true;
                         app.select(id, cx);
                         let size = w.viewport_size();
-                        if app.panes(size.width.to_f64() as f32).floating {
-                            app.nav.hide_details = true;
-                        }
                         app.nav.compact_details = false;
                         app.reveal_week_time(start, size.height.to_f64() as f32);
                         app.set_date(date, w, cx);
                     })),
+            );
+        }
+        if has_edges && self.nav.mode != Mode::Graph {
+            links = links.child(
+                control("show-graph")
+                    .px_0()
+                    .child(icon(Icon::Graph, colors().accent))
+                    .child(caption("关系图").text_color(rgb(colors().accent)))
+                    .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Graph, w, cx))),
+            );
+        }
+        if show_links {
+            content = content.child(
+                links
+                    .mt_4()
+                    .pt_4()
+                    .border_t_1()
+                    .border_color(rgb(colors().border)),
             );
         }
         panel.child(content)

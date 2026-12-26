@@ -40,6 +40,7 @@ actions!(
         AcceptMenu,
         Today,
         MarkAll,
+        DayParallel,
         FollowUp,
         FollowDown,
         OpenPanel,
@@ -52,6 +53,8 @@ actions!(
         ChangeAppearance,
         OpenSettings,
         Dismiss,
+        DrawerNext,
+        DrawerPrev,
         PickPrev,
         PickNext,
         RepeatEdit,
@@ -77,7 +80,25 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    #[cfg(feature = "team")]
+    cx.bind_keys(
+        ["ctrl-q", "ctrl-w", "cmd-q", "cmd-w"]
+            .map(|key| KeyBinding::new(key, Exit, Some("DailyBackground"))),
+    );
     cx.bind_keys([
+        KeyBinding::new("escape", Back, Some("DailyDrawer")),
+        KeyBinding::new("tab", DrawerNext, Some("DailyDrawer")),
+        KeyBinding::new("escape", Dismiss, Some("DailyLookup")),
+        KeyBinding::new("ctrl-q", Exit, Some("DailyLookup")),
+        KeyBinding::new("up", PickPrev, Some("DailyLookup")),
+        KeyBinding::new("down", PickNext, Some("DailyLookup")),
+        KeyBinding::new("tab", DrawerNext, Some("DailyLookup")),
+        KeyBinding::new("shift-tab", DrawerPrev, Some("DailyLookup")),
+        KeyBinding::new("shift-tab", DrawerPrev, Some("DailyDrawer")),
+        KeyBinding::new("ctrl-q", Exit, Some("DailyDrawer")),
+        KeyBinding::new("ctrl-w", Exit, Some("DailyDrawer")),
+        KeyBinding::new("escape", Back, Some("DailyClose")),
+        KeyBinding::new("ctrl-d", Dismiss, Some("DailyClose")),
         KeyBinding::new("enter", AcceptMenu, Some("DailyPalette")),
         KeyBinding::new("ctrl-shift-p", OpenPanel, Some(CONTEXT)),
         KeyBinding::new("f1", Guide, Some(CONTEXT)),
@@ -91,6 +112,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PickPrev, Some("DailyPalette")),
         KeyBinding::new("down", PickNext, Some("DailyPalette")),
         KeyBinding::new("shift-5", MarkAll, Some(BOARD)),
+        KeyBinding::new("shift-p", DayParallel, Some(BOARD)),
         KeyBinding::new("%", MarkAll, Some(BOARD)),
         KeyBinding::new("g d", FollowUp, Some(BOARD)),
         KeyBinding::new("g r", FollowDown, Some(BOARD)),
@@ -109,7 +131,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-y", RepeatEdit, Some("DailyScopes")),
         KeyBinding::new("ctrl-shift-z", RepeatEdit, Some("DailyScopes")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyReschedule")),
-        KeyBinding::new("ctrl-k", Find, Some(BOARD)),
+        KeyBinding::new("ctrl-k", Find, Some(CONTEXT)),
         KeyBinding::new("ctrl-q", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-w", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-n", SpawnView, Some(CONTEXT)),
@@ -136,6 +158,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopePicker")),
         KeyBinding::new("up", ScopePrev, Some("DailyScopes")),
         KeyBinding::new("down", ScopeNext, Some("DailyScopes")),
+        KeyBinding::new("tab", ScopeNext, Some("DailyReferences")),
+        KeyBinding::new("shift-tab", ScopePrev, Some("DailyReferences")),
         KeyBinding::new("enter", ScopeEnter, Some("DailyScopes")),
         KeyBinding::new("ctrl-enter", ScopeSave, Some("DailyScopeEditor")),
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
@@ -222,6 +246,7 @@ enum Page {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FormKind {
     Add,
+    AddAt(TimeBlock),
     Rename,
     Due,
     Schedule,
@@ -340,7 +365,32 @@ impl ComposerDrafts {
     }
 }
 
+// Lives only for this dispatch. The flag can be set while the worker is
+// validating a timed start, before the SDK exposes an active turn.
+#[derive(Default)]
+struct TurnState {
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    invoked: bool,
+    received: bool,
+    #[cfg(feature = "team")]
+    timing: Option<team::Timing>,
+}
+
+struct TurnReceipt {
+    id: Id,
+    state: TurnState,
+    only_here: bool,
+    plan_unknown: bool,
+    copy_text: Option<String>,
+    prompt: Option<String>,
+}
+
 struct LiveReply {
+    id: Id,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    attached: bool,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    skills: Vec<String>,
     prompt: String,
     message: Option<Message>,
     approval: Option<u64>,
@@ -402,10 +452,37 @@ impl DraftContext {
     }
 }
 
+// The undo action stays tied to the write that produced the receipt.
+// Pause dismissal while the pointer is over it, even if a tooltip opens.
+struct RecentEdit {
+    text: String,
+    seq: u64,
+    idle_since: Option<std::time::Instant>,
+}
+
+impl RecentEdit {
+    fn new(text: String, seq: u64) -> Self {
+        Self {
+            text,
+            seq,
+            idle_since: Some(std::time::Instant::now()),
+        }
+    }
+
+    fn expired(&self, seq: u64) -> bool {
+        self.seq != seq
+            || self
+                .idle_since
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(6))
+    }
+}
+
 pub struct Workbench {
     trail: travel::Trail,
     palette: Option<ui::Palette>,
     command_input: Entity<InputState>,
+    lookup: Option<ui::Lookup>,
+    activity_focus: Option<FocusHandle>,
     session: WindowSession,
     shown: Arc<Desk>,
     nav: Navigation,
@@ -413,7 +490,7 @@ pub struct Workbench {
     team_panel: ui::inspect::TeamPanel,
     #[cfg(feature = "team")]
     members: team::Members,
-    #[cfg(all(feature = "team", target_os = "linux"))]
+    #[cfg(feature = "team")]
     background: ui::Background,
     #[cfg(all(feature = "team", target_os = "linux"))]
     agents: ui::AgentKit,
@@ -435,6 +512,9 @@ pub struct Workbench {
     picker_scope: Id,
     scope_picker: bool,
     review_picker: bool,
+    review_scroll: ScrollHandle,
+    comparison_scroll: ScrollHandle,
+    close_focus: Option<FocusHandle>,
     room: ui::scopes::Room,
     scope_scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -443,8 +523,12 @@ pub struct Workbench {
     field: Entity<InputState>,
     end: Entity<InputState>,
     notice: Option<String>,
-    recent_edit: Option<(String, u64, std::time::Instant)>,
+    recent_edit: Option<RecentEdit>,
     draft: Option<DraftContext>,
+    input_version: u64,
+    submitted_version: u64,
+    last_turn: Option<TurnReceipt>,
+    unread_reply: bool,
     input: Entity<TextareaState>,
     history: ScrollHandle,
     follow_latest: bool,
@@ -491,16 +575,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut nav = Navigation {
-            hide_details: true,
-            ..Default::default()
-        };
+        let panels = layout::Panels::default();
+        let mut nav = Navigation::default();
         if opening.review {
             nav.mode = Mode::Items;
             nav.filter = Filter::Review;
             nav.calendar = navigation::Scale::Items;
         }
         nav.reset_focus(&mut desk);
+        // Never make an unscheduled, off-calendar item actionable on startup.
+        // An explicitly opened inspector may still show it later.
+        if nav.mode == Mode::Week {
+            let visible = desk.view.rows.iter().any(|row| {
+                Some(row.item.id) == desk.focus
+                    && !row.item.inbox
+                    && navigation::scheduled(row, &desk)
+            });
+            nav.hide_details = !visible;
+        }
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索操作，或输入 date +2d"));
         cx.subscribe_in(
@@ -526,11 +618,13 @@ impl Workbench {
                         return;
                     }
                     app.nav.query = query;
-                    app.nav.reset_focus(Arc::make_mut(&mut app.shown));
+                    let anchor = app.nav.search_origin.as_ref().and_then(|(_, _, id)| *id);
+                    app.nav.refilter(Arc::make_mut(&mut app.shown), anchor);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     app.nav.finding = false;
+                    app.nav.search_origin = None;
                     w.focus(&app.focus, cx);
                     cx.notify();
                 }
@@ -544,7 +638,7 @@ impl Workbench {
             TextareaState::new(window, cx)
                 .auto_grow(1, 4)
                 .submit_on_enter(!chat_options.ctrl_enter)
-                .placeholder("写下想法或问题…")
+                .placeholder("输入消息，/ 使用命令")
         });
         let focus = cx.focus_handle();
         let field = cx.new(|cx| InputState::new(window, cx));
@@ -580,10 +674,14 @@ impl Workbench {
                 InputEvent::PressEnter {
                     shift: false,
                     secondary,
-                } if *secondary || !app.chat_options.ctrl_enter => {
+                } if (*secondary || !app.chat_options.ctrl_enter)
+                    && !input.read(cx).is_composing() =>
+                {
                     app.submit_chat(input.read(cx).value().to_string(), window, cx)
                 }
                 InputEvent::Change => {
+                    app.input_version = app.input_version.wrapping_add(1);
+                    app.chat_panels.cancel_timing();
                     if input.read(cx).value().is_empty() {
                         app.draft = None;
                     } else if app.draft.is_none() {
@@ -596,6 +694,7 @@ impl Workbench {
         )
         .detach();
         cx.spawn_in(window, async move |this, cx| {
+            let mut minute = chrono::Utc::now().timestamp().div_euclid(60);
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
@@ -604,18 +703,22 @@ impl Workbench {
                         if app.identities.starting() {
                             return;
                         }
-                        if let Some((label, seq, at)) = &app.recent_edit
-                            && (at.elapsed() >= Duration::from_secs(6)
-                                || *seq != app.shown.view.cursor.seq)
+                        if let Some(edit) = &app.recent_edit
+                            && edit.expired(app.shown.view.cursor.seq)
                         {
-                            if app.notice.as_ref() == Some(label) {
+                            if app.notice.as_ref() == Some(&edit.text) {
                                 app.notice = None;
                                 cx.notify();
                             }
                             app.recent_edit = None;
                         }
-                        #[cfg(all(feature = "team", target_os = "linux"))]
+                        #[cfg(feature = "team")]
                         app.poll_background(cx);
+                        let now = chrono::Utc::now().timestamp().div_euclid(60);
+                        if std::mem::replace(&mut minute, now) != now && app.nav.mode == Mode::Week
+                        {
+                            cx.notify();
+                        }
                         app.request(None, window, cx)
                     })
                     .is_err()
@@ -626,10 +729,14 @@ impl Workbench {
         })
         .detach();
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |app, cx| app.can_close(cx)).unwrap_or(true)
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |app, cx| app.can_close(window, cx))
+                .unwrap_or(true)
         });
         let mut app = Self {
+            review_scroll: ScrollHandle::new(),
+            comparison_scroll: ScrollHandle::new(),
+            close_focus: None,
             unsent: HashMap::new(),
             #[cfg(feature = "inbox")]
             inbox_drafts: HashMap::new(),
@@ -637,7 +744,7 @@ impl Workbench {
             team_panel: Default::default(),
             #[cfg(feature = "team")]
             members: Default::default(),
-            #[cfg(all(feature = "team", target_os = "linux"))]
+            #[cfg(feature = "team")]
             background: Default::default(),
             #[cfg(all(feature = "team", target_os = "linux"))]
             agents: Default::default(),
@@ -673,11 +780,15 @@ impl Workbench {
             form: None,
             recent_edit: None,
             draft: None,
+            input_version: 0,
+            submitted_version: 0,
+            last_turn: None,
+            unread_reply: false,
             input,
             history: ScrollHandle::new(),
             follow_latest: true,
             chat_panels: ui::ChatPanels::with_context(chat_options.show_context),
-            panels: Default::default(),
+            panels,
             chat_details: false,
             chat_share: None,
             chat_rename: None,
@@ -691,6 +802,8 @@ impl Workbench {
             trail: travel::Trail::default(),
             palette: None,
             command_input,
+            lookup: None,
+            activity_focus: None,
             queued: None,
             sending: false,
             checking: None,
@@ -715,6 +828,13 @@ impl Workbench {
 
     fn select(&mut self, id: Id, cx: &mut Context<Self>) {
         if !self.sending && self.form.is_none() {
+            if self.shown.focus != Some(id) {
+                self.nav.detail_expanded = false;
+            }
+            #[cfg(feature = "team")]
+            if self.shown.focus != Some(id) {
+                self.team_panel.select_run(id, None);
+            }
             Arc::make_mut(&mut self.shown).focus = Some(id);
             self.nav.calendar_details = navigation::CalendarDetails::Work;
             self.notice = None;
@@ -755,7 +875,14 @@ impl Workbench {
         }
         self.scope_picker = false;
         self.review_picker = false;
+        if self.page != page {
+            self.nav.review_board = false;
+        }
         self.page = page;
+        #[cfg(feature = "inbox")]
+        if page == Page::Review && self.nav.in_inbox() {
+            self.nav.review_schedule(Arc::make_mut(&mut self.shown));
+        }
         if self.needs_inventory() {
             self.refresh_room(window, cx);
         }
@@ -816,6 +943,8 @@ impl Workbench {
     }
 
     fn swap_drafts(&mut self, next: &Desk, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_turn = None;
+        self.unread_reply = false;
         self.dismiss_chat_controls(window, cx);
         self.chat_share = None;
         self.tool_overrides.clear();

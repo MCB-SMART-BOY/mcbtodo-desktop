@@ -229,6 +229,7 @@ impl WorkspaceApp {
 
     pub(super) fn jump(&mut self, day: NaiveDate, next: Location, cx: &mut Context<Self>) {
         if (self.day, self.location) != (day, next) {
+            self.forward.clear();
             self.history.push((self.day, self.location));
             self.restore(day, next, cx);
         }
@@ -853,6 +854,7 @@ impl WorkspaceApp {
             self.live_day = None;
         }
         if previous != (self.day, self.location) {
+            self.forward.clear();
             self.history.push(previous);
         }
         self.detail_task = None;

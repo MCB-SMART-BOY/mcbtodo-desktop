@@ -17,10 +17,13 @@ fn drag(win: &Window, from: (u32, u32), to: (u32, u32), cancel: bool) -> Result<
     // Cross GPUI's drag threshold on the source and let the preview paint.
     let before = win.frame()?;
     point((from.0 + 9, from.1))?;
-    win.transition(&before, "drag start")?;
+    win.transition(&before, &format!("drag start at {from:?}"))?;
     let started = win.frame()?;
     point(to)?;
-    win.transition(&started, "drag preview")?;
+    // Returning to the same snapped slot keeps the existing preview.
+    if from != to {
+        win.transition(&started, "drag preview")?;
+    }
     if cancel {
         win.key("Escape")?;
         return win.xdo(&["mouseup", "1"]);
@@ -51,24 +54,26 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     let win = Window::open(ws, gui, &["--timezone", "UTC"])?;
     win.title("工作台")?;
     win.viewport("1360", "840")?;
-    // Saturday on the 8-hour grid. The first drop adds the weekly progress
-    // band and refits the timeline. Target the centre of each half hour on
-    // its own grid, and pick up the scheduled block well inside the card.
-    let first_chip = (335, 821);
-    let empty_nine = (1110, 353);
-    let scheduled_card = (1110, 399);
-    let (nine, later) = ((1110, 380), (1110, 490));
+    // With day totals in the tooltip, making the first reservation no
+    // longer shifts the grid. The 09:00 target must stay under the pointer.
+    let first_chip = (336, 814);
+    let nine = (1110, 281);
+    let scheduled_card = (1110, 294);
+    let later = (nine.0, nine.1 + 84);
     let unchanged = head()?;
-    drag(&win, first_chip, empty_nine, true)?;
+    drag(&win, first_chip, nine, true)?;
     ensure!(head()? == unchanged, "Escape published the drag");
-    drag(&win, first_chip, empty_nine, false)?;
+    drag(&win, first_chip, nine, false)?;
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
     drag(&win, scheduled_card, later, false)?;
     check_time("10:30", "11:30")?;
     win.title("工作台")?;
-    // Use the visible undo control rather than the keyboard.
-    win.click("760", "811")?;
+    // Keep the pointer on Undo through the six-second receipt timeout.
+    // A stationary click should still undo, never activate the row underneath.
+    win.xdo(&["mousemove", "--window", &win.window, "760", "811"])?;
+    std::thread::sleep(std::time::Duration::from_millis(7400));
+    win.xdo(&["click", "1"])?;
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
     // The remaining unscheduled chip slid into the first position.
@@ -79,4 +84,85 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     win.title("工作台")?;
     check_time("09:00", "10:00")?;
     win.quit_with("ctrl+q")
+}
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb"]
+fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Result<()> {
+    scenario(|ws, gui| {
+        ws.cli(&["workspace", "init", "日程"])?;
+        let _daemon = ws.start()?;
+        let title = "跨日彩排";
+        let added = ws.cli(&["add", title, "--ids"])?;
+        let id = added.trim();
+        ws.cli(&["schedule", id, "2026-12-19T23:15", "2026-12-20T01:15"])?;
+        ws.cli(&["due", id, "2026-12-21"])?;
+        let head = || ws.cli(&["workspace", "head"]);
+        let item = || -> Result<Value> { Ok(ws.json(&["show", id])?["rows"][0]["item"].take()) };
+        let before = head()?;
+        let old = item()?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        // The Sunday continuation is a handle on the whole appointment.
+        drag(&win, (1026, 186), (1026, 186), false)?;
+        win.title("工作台")?;
+        ensure!(
+            head()? == before && item()? == old,
+            "same week slot changed the block"
+        );
+        win.key("F7")?;
+        drag(&win, (1026, 420), (982, 420), false)?;
+        win.title("工作台")?;
+        ensure!(
+            head()? == before && item()? == old,
+            "same month cell changed the block"
+        );
+        // A diamond indicates the due date. Moving it must not move the time.
+        win.xdo(&[
+            "mousemove",
+            "--window",
+            &win.window,
+            "284",
+            "534",
+            "mousedown",
+            "1",
+        ])?;
+        win.xdo(&["mousemove", "--window", &win.window, "294", "534"])?;
+        win.frame()?;
+        win.xdo(&["mousemove", "--window", &win.window, "423", "534"])?;
+        win.frame()?;
+        win.xdo(&["mouseup", "1"])?;
+        win.key("F6")?;
+        win.title("工作台")?;
+        ensure!(
+            head()? == before && item()? == old,
+            "dragging a deadline moved the time"
+        );
+        // Moving down one half-hour from the middle of the continuation
+        // keeps the original quarter hour and the two-hour duration.
+        drag(&win, (1026, 186), (1026, 214), false)?;
+        poll("one half-hour displacement", || {
+            let after = item()?;
+            Ok(after["block"]["start"] == "2026-12-19T23:45:00Z"
+                && after["block"]["end"] == "2026-12-20T01:45:00Z"
+                && after["due"] == old["due"])
+        })?;
+        win.title("工作台")?;
+        win.key("u")?;
+        poll("undo week displacement", || {
+            Ok(item()?["block"] == old["block"])
+        })?;
+        win.title("工作台")?;
+        win.key("F7")?;
+        drag(&win, (1026, 420), (892, 420), false)?;
+        poll("one-day displacement from the continuation", || {
+            let after = item()?;
+            Ok(after["block"]["start"] == "2026-12-18T23:15:00Z"
+                && after["block"]["end"] == "2026-12-19T01:15:00Z"
+                && after["due"] == old["due"])
+        })?;
+        win.title("工作台")?;
+        win.quit_with("ctrl+q")
+    })
 }

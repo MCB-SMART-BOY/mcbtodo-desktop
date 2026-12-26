@@ -101,8 +101,11 @@ pub struct CoreFixture {
 
 impl CoreFixture {
     pub fn read(root: &Path) -> Result<Self> {
-        let fixture: Self =
-            serde_json::from_reader(File::open(root.join("tests/core-release.json"))?)?;
+        Self::read_file(&root.join("tests/core-release.json"))
+    }
+
+    pub fn read_file(path: &Path) -> Result<Self> {
+        let fixture: Self = serde_json::from_reader(File::open(path)?)?;
         Version::parse(&fixture.version)?;
         Ok(fixture)
     }

@@ -9,6 +9,7 @@ mod setup;
 pub use setup::run_setup;
 mod appearance;
 mod components;
+mod icons;
 mod windows;
 mod workspace_client;
 pub use appearance::Appearance;
@@ -45,7 +46,7 @@ pub fn run(
 
 /// Open a single-root daily workbench with the same session commands as the TUI.
 pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
-    launch(desk::bind_keys, move |window, cx| {
+    launch(setup::bind_keys, move |window, cx| {
         desk::Workbench::initial(desk, opening, window, cx)
     })
 }

@@ -85,9 +85,10 @@ impl Workbench {
         self.field.update(cx, |s, cx| {
             s.set_placeholder(
                 match kind {
-                    FormKind::Add | FormKind::Rename | FormKind::SetTitle(_) => {
-                        "例如，准备周会提纲"
-                    }
+                    FormKind::Add
+                    | FormKind::AddAt(_)
+                    | FormKind::Rename
+                    | FormKind::SetTitle(_) => "例如，准备周会提纲",
                     FormKind::Due | FormKind::SetDue(_) => "年-月-日",
                     _ => "09:00",
                 },
@@ -119,8 +120,78 @@ impl Workbench {
         );
     }
 
+    // The SDK acknowledges creation separately from scheduling. Only the
+    // acknowledged creation's new focus may receive the proposed time.
+    pub(super) fn offer_created_slot(
+        &mut self,
+        (id, at): (Id, TimeBlock),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shown.focus != Some(id)
+            || self.page != Page::Board
+            || self.offline.is_some()
+            || self.read_denied
+            || self.shown.confirm
+            || !self.shown.can_write_work()
+            || !self.can_write()
+            || self.form.is_some()
+        {
+            return;
+        }
+        self.nav.calendar_details = navigation::CalendarDetails::Work;
+        self.nav.hide_details = false;
+        self.nav.compact_details = self.needs_detail_sheet(w);
+        self.edit(
+            "工作已创建，确认排期",
+            FormKind::Schedule,
+            &FormValue::schedule(&self.shown, Some(at)),
+            w,
+            cx,
+        );
+    }
+
     pub(super) fn start_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule_editor(false, window, cx);
+    }
+
+    /// A trial explicitly targets the reference day. Never prefill a
+    /// different date or silently reinterpret a repeated civil hour.
+    pub(super) fn schedule_trial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected() else { return };
+        if !row.item.status.is_active()
+            || row.item.inbox
+            || self.nav.multi
+            || self.shown.confirm
+            || !self.shown.can_write_work()
+            || self.page != Page::Board
+            || self.form.is_some()
+            || self.sending
+        {
+            return;
+        }
+        let day = self.shown.view.date;
+        let Some(old) = row.item.block else {
+            self.start_schedule(window, cx);
+            return;
+        };
+        let original = old.start.with_timezone(&self.shown.zone);
+        let start = day.and_time(original.time());
+        let block = ui::place_block(start, Some(old), self.shown.zone);
+        let value = block
+            .map(|b| FormValue::schedule(&self.shown, Some(b)))
+            .unwrap_or_else(|| FormValue::Time(start.format("%F %T").to_string(), String::new()));
+        let label = format!(
+            "试排 {} · 原 {}",
+            day.format("%m/%d"),
+            original.format("%m/%d %H:%M")
+        );
+        self.nav.hide_details = false;
+        self.nav.compact_details = self.needs_detail_sheet(window);
+        self.edit(&label, FormKind::Schedule, &value, window, cx);
+        if block.is_none() {
+            self.error = Some("试排时刻不存在或有两种偏移。请指定偏移或选择其他时间。".into());
+        }
     }
 
     /// M explicitly brings a missed slot to the reference day. Opening a
@@ -213,6 +284,10 @@ impl Workbench {
 }
 
 impl FormKind {
+    pub(super) fn adding(self) -> bool {
+        matches!(self, Self::Add | Self::AddAt(_))
+    }
+
     pub(super) fn plan_row(self) -> Option<usize> {
         match self {
             Self::SetTitle(row) | Self::SetDue(row) | Self::SetSchedule(row) => Some(row),
@@ -239,6 +314,32 @@ impl FormKind {
 }
 
 impl Form {
+    pub(super) fn created_slot(&self, previous: &Desk, next: &Desk) -> Option<(Id, TimeBlock)> {
+        let FormKind::AddAt(at) = self.kind else {
+            return None;
+        };
+        let id = next.focus?;
+        if self.page != Page::Board
+            || !self.context.seen.same_scope(previous)
+            || !self.context.seen.same_scope(next)
+            || previous.zone != next.zone
+            || previous.last_acknowledged_write() == next.last_acknowledged_write()
+            || next.last_acknowledged_write().is_none()
+            || next.write_status() != WriteStatus::Ready
+            || previous.view.rows.iter().any(|r| r.item.id == id)
+            || !next.view.rows.iter().any(|r| {
+                r.item.id == id
+                    && r.item.home == next.scope
+                    && !r.item.inbox
+                    && r.item.status.is_active()
+                    && r.item.block.is_none()
+            })
+        {
+            return None;
+        }
+        Some((id, at))
+    }
+
     pub(super) fn submission(
         &self,
         field: &str,
@@ -289,7 +390,7 @@ impl Form {
                 }
             }
             _ if field.is_empty() => return Err("先写下工作名称。".into()),
-            FormKind::Add => DeskAction::Add(field.to_owned()),
+            FormKind::Add | FormKind::AddAt(_) => DeskAction::Add(field.to_owned()),
             FormKind::Rename => DeskAction::Rename(field.to_owned()),
             FormKind::SetTitle(row) => DeskAction::Set {
                 row,
