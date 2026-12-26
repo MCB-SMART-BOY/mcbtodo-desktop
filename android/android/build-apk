@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Package prebuilt libraries. No signing credentials are needed or generated.
+set -euo pipefail
+umask 077
+export LC_ALL=C.UTF-8
+root=$(cd "$(dirname "$0")" && pwd)
+source "$root/../env"
+if [[ $# != 4 || ( $1 != desktop && $1 != lab-export ) ]]; then
+    echo "Usage: $0 desktop|lab-export ARM64.so X86_64.so OUTPUT.apk" >&2
+    exit 2
+fi
+mode=$1
+arm=$(realpath -e -- "$2")
+x86=$(realpath -e -- "$3")
+output=$(realpath -m -- "$4")
+[[ -f $arm && -f $x86 && $output == *.apk && ! -d $output ]] || exit 2
+
+package=io.github.mcbsmartboy.mcbtodo
+version=$(awk -F '"' '/^version = "/ {print $2; exit}' "$L/shell/Cargo.toml")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid shell package version' >&2; exit 1; }
+code=5
+manifest=AndroidManifest.xml
+activity=UpgradeActivity
+permission="uses-permission: name='android.permission.POST_NOTIFICATIONS'"
+if [[ $mode == lab-export ]]; then
+    package+=.desktop.lab
+    version+=-lab-export
+    code=3
+    manifest=LabManifest.xml
+    activity=ExportActivity
+    permission=''
+fi
+
+mkdir -p "$CARGO_TARGET_DIR"
+work=$(mktemp -d "$CARGO_TARGET_DIR/apk.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+export TMPDIR="$work"
+export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=\"$work\" -Duser.home=\"$work\" -XX:-UsePerfData"
+build_tool() {
+    local cmd=$1
+    shift
+    if [[ $(uname -m) == x86_64 ]]; then
+        "$BT/$cmd" "$@"
+    else
+        local libs="$MCB_ANDROID_TOOLS/x64/usr/lib"
+        qemu-x86_64-static "$libs/ld-linux-x86-64.so.2" --library-path "$libs:$BT/lib64" "$BT/$cmd" "$@"
+    fi
+}
+
+package_library() {
+    local library=$1 abi=$2 machine=$3 so="lib/$2/libmcbtodo_desktop.so" symbol
+    mkdir -p "lib/$abi"
+    "$MCB_STRIP" --strip-unneeded "$library" -o "$so"
+    "$MCB_READELF" -hW "$so" > elf-header
+    grep -E 'Class:.*ELF64' elf-header
+    grep -E "Machine:.*$machine" elf-header || { echo "Wrong architecture for $abi" >&2; exit 1; }
+    grep -E 'Type:.*DYN' elf-header
+    "$MCB_READELF" -lW "$so" | awk '$1=="LOAD" { print; n++; if ($NF!="0x4000" && $NF!="0x10000") exit 1 } END { if(!n) exit 1 }'
+    "$MCB_READELF" -dW "$so" | awk '/NEEDED/ {print}'
+    "$MCB_READELF" --dyn-syms -W "$so" | awk '$7!="UND" && $5=="GLOBAL" && $6=="DEFAULT" {print $8}' > exports
+    for symbol in android_main Java_dev_gpui_mobile_UpgradeActivity_nativePrepare \
+            Java_dev_gpui_mobile_GpuiActivity_native{Start,Surface,Active,Key,Touch} \
+            Java_dev_gpui_mobile_GpuiInputActivity_native{Ime,A11yClients,A11yHostOffset}; do
+        grep -Fx "$symbol" exports || { echo "Missing $abi export $symbol" >&2; exit 1; }
+    done
+}
+package_library "$arm" arm64-v8a AArch64
+package_library "$x86" x86_64 X86-64
+
+mkdir -p classes res/mipmap-xxhdpi assets
+cp "$L/../distro/mcbtodo.png" res/mipmap-xxhdpi/
+cp "$L/../LICENSE" "$L/../THIRD-PARTY-NOTICES.md" assets/
+cp "$L/gpui-mobile/LICENSE-APACHE" assets/gpui-mobile-LICENSE-APACHE
+cp "$L/../../mcbtodo/docs/third-party-notices.md" assets/core-NOTICES.md
+cp "$root/NOTICE.txt" assets/NOTICE.txt
+build_tool aapt2 compile --dir res -o compiled.zip
+build_tool aapt2 link -I "$ANDROID_JAR" --manifest "$root/$manifest" \
+    --version-code "$code" --version-name "$version" -A assets -o base.apk compiled.zip
+
+gpui_src="$L/gpui-mobile/src"
+javac -encoding UTF-8 --release 17 -classpath "$ANDROID_JAR" -d classes "$root/"*.java \
+    "$gpui_src/android/java/dev/gpui/mobile/"{GpuiInputActivity,GpuiPathPicker,GpuiPickerActivity,GpuiPlatformView}.java \
+    "$gpui_src/packages/"{clipboard,file_selector,image_picker}"/java/dev/gpui/mobile/"*.java
+jar cf classes.jar -C classes .
+"$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --release --output . classes.jar
+zip -q0 base.apk classes.dex lib/*/libmcbtodo_desktop.so
+build_tool zipalign -P 16 -f 4 base.apk aligned.apk
+build_tool zipalign -c -P 16 -v 4 aligned.apk | tail -4
+build_tool aapt2 dump badging aligned.apk > badging
+grep -E '^(package:|minSdkVersion:|targetSdkVersion:|application:|launchable-activity:|native-code:|uses-permission:)' badging
+grep -Fq "package: name='$package' versionCode='$code' versionName='$version'" badging
+grep -Fq "launchable-activity: name='dev.gpui.mobile.$activity'" badging
+grep -Fxq "minSdkVersion:'26'" badging
+grep -Fxq "targetSdkVersion:'37'" badging
+grep -Fxq "native-code: 'arm64-v8a' 'x86_64'" badging
+if [[ $(grep -E '^uses-(implied-)?permission' badging) != "$permission" ]]; then
+    echo "Unexpected permissions for $package" >&2
+    exit 1
+fi
+mkdir -p "$(dirname "$output")"
+mv aligned.apk "$output"
+sha256sum "$output"

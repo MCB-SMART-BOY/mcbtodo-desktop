@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "mcbtodo-android-desktop"
+version = "0.12.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+name = "mcbtodo_desktop"
+crate-type = ["cdylib"]
+
+[dependencies]
+mcbtodo-android-owner = { path = "../../../mcbtodo/apps/android-owner" }
+workbench = { package = "mcbtodo-desktop", path = "../.." }
+mcbtodo-client = { path = "../../../mcbtodo/crates/client", default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault", "vault-service"] }
+anyhow = "1"
+chrono-tz = "0.10"
+gpui-kit = "1.0"
+gpui-mobile = { path = "../gpui-mobile", default-features = false, features = ["clipboard"] }
+ndk = { version = "0.9", features = ["nativewindow"] }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.15"
+jni = "0.22"
+log = "0.4"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 1
+lto = false
+codegen-units = 16
+strip = "debuginfo"
+
+# Android is a separate host build. Desktop itself still depends exclusively
+# on the published SDK API, with no dependency on Android or on core storage.
+[patch.crates-io]
+mcbtodo-client = { path = "../../../mcbtodo/crates/client" }

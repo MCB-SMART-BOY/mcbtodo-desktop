@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Robolectric exercises the actual JNI entry on Linux, without a device or signing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ROBOLECTRIC_HOME:?Provide offline Robolectric jars and instrumented Android jars}"
+: "${MCB_LEGACY_FIXTURE:?Provide the historical native fixture executable}"
+[[ -x $MCB_LEGACY_FIXTURE ]] || exit 2
+api=${1:-28}
+case $api in 26|28|33|35) ;; *) echo 'Expected API 26, 28, 33 or 35' >&2; exit 2 ;; esac
+mkdir -p "${CARGO_TARGET_DIR:=$PWD/target}"
+export CARGO_TARGET_DIR=$(realpath "$CARGO_TARGET_DIR")
+work=$(mktemp -d "$CARGO_TARGET_DIR/test-upgrade.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="$work"
+mkdir -p "$work"/{src,home,classes}
+cp shell/src/upgrade.rs "$work/src/lib.rs"
+cat > "$work/Cargo.toml" <<'TOML'
+[workspace]
+[package]
+name = "android-handoff-test"
+version = "0.1.0"
+edition = "2024"
+[lib]
+name = "mcbtodo_desktop"
+crate-type = ["cdylib"]
+[dependencies]
+jni = "0.22"
+TOML
+owner=$(python3 -c 'from pathlib import Path; import json; print(json.dumps(str(Path("../../mcbtodo/apps/android-owner").resolve()), ensure_ascii=False))')
+printf 'mcbtodo-android-owner = { path = %s }\n' "$owner" >> "$work/Cargo.toml"
+# This disposable host-only harness has fewer dependencies than the APK.
+# The source tree and all four application lockfiles remain untouched.
+cp shell/Cargo.lock "$work/Cargo.lock"
+cargo build --offline --manifest-path "$work/Cargo.toml"
+source ./env
+cp="$ROBOLECTRIC_HOME/jars/*:$ROBOLECTRIC_HOME/instrumentation:$ROBOLECTRIC_HOME/instrumentation.jar:$ANDROID_JAR"
+sed "s/sdk = 28/sdk = $api/" tests/UpgradeTest.java > "$work/UpgradeTest.java"
+javac -encoding UTF-8 --release 17 -cp "$cp" -d "$work/classes" android/*.java tests/Load.java \
+    gpui-mobile/src/android/java/dev/gpui/mobile/{GpuiInputActivity,GpuiPathPicker,GpuiPickerActivity,GpuiPlatformView}.java \
+    gpui-mobile/src/packages/{clipboard,file_selector,image_picker}/java/dev/gpui/mobile/*.java "$work/UpgradeTest.java"
+export HOME="$work/home"
+timeout 150 java -Xmx1200m -Djava.io.tmpdir="$work" -Duser.home="$HOME" \
+    -Djava.library.path="$CARGO_TARGET_DIR/debug" -Drobolectric.offline=true \
+    -Drobolectric.dependency.dir="$ROBOLECTRIC_HOME" -cp "$work/classes:$cp" \
+    org.junit.runner.JUnitCore dev.gpui.mobile.UpgradeTest

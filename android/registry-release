@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Stage the two private hosts against published crates, keeping dev trees untouched."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tomllib
+
+ANDROID = Path(__file__).resolve().parent
+DESKTOP = ANDROID.parent
+CORE = DESKTOP.parent / "mcbtodo"
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+TARGETS = ("aarch64-linux-android", "x86_64-linux-android")
+CORE_PACKAGES = {"application", "domain", "platform", "ports", "protocol",
+                 "storage-sqlite", "vault", "workflow"}
+FEATURES = {"host", "interactive", "markdown", "msgvault", "native-agent", "vault-service"}
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def metadata(root, target, locked=True):
+    command = ["cargo", "metadata", "--format-version", "1", "--filter-platform", target]
+    if locked:
+        command.append("--locked")
+    return json.loads(subprocess.check_output(command, cwd=root))
+
+
+def unique(graph, name):
+    packages = [p for p in graph["packages"] if p["name"] == name]
+    require(len(packages) == 1, f"Expected exactly one {name}")
+    return packages[0]
+
+
+def release_manifest(project, sdk):
+    manifest = project / "Cargo.toml"
+    text = manifest.read_text()
+    # Use the exact pins already declared by the paired core. Remove the
+    # development SDK override only, without dropping unrelated patches.
+    text = text.replace('path = "../../../mcbtodo/crates/client",',
+                        f'version = "={sdk}",')
+    text = re.sub(r'path = "(?:\.\./){2,3}crates/[a-z-]+", ', "", text)
+    text = re.sub(r'(?m)^\[patch.crates-io\]\nmcbtodo-client = \{ path = '
+                  r'"../../../mcbtodo/crates/client" \}\s*\Z', "", text)
+    manifest.write_text(text)
+
+
+def stage(src, dest, entries):
+    dest.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        source = src / entry
+        target = dest / entry
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, symlinks=True,
+                            ignore=shutil.ignore_patterns("target", ".signing", "*.apk"))
+        else:
+            shutil.copy2(source, target)
+
+
+def verify(graph, desktop, published, project):
+    for name, version in published.items():
+        package = unique(graph, name)
+        require(package["source"] == REGISTRY and package["version"] == version,
+                f"{name} must come from crates.io at {version}")
+    if project.name in {"native", "android-owner"}:
+        return
+    app = unique(graph, "mcbtodo-desktop")
+    sdk = unique(graph, "mcbtodo-client")
+    nodes = {node["id"]: node for node in graph["resolve"]["nodes"]}
+    require(app["id"] == desktop["resolve"]["root"] and
+            app["id"] in nodes[graph["resolve"]["root"]]["dependencies"] and
+            {"default", "team", "inbox", "vault-sources"} <= set(nodes[app["id"]]["features"]),
+            "The release must use the matching full Desktop workbench")
+    require(sdk["id"] == unique(desktop, "mcbtodo-client")["id"] and
+            sdk["id"] in nodes[app["id"]]["dependencies"] and
+            set(nodes[sdk["id"]]["features"]) == FEATURES, "SDK source or features changed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="new staging directory, retained with lockfiles")
+    parser.add_argument("--check", action="store_true", help="resolve and validate without building")
+    args = parser.parse_args()
+    for project in [DESKTOP, ANDROID / "shell", ANDROID / "gpui-test",
+                    CORE / "apps/android-owner", CORE / "apps/android/native"]:
+        lock = project / "Cargo.lock"
+        require(lock.is_file() and not lock.is_symlink() and lock.stat().st_size > 0,
+                f"Missing or invalid input lockfile: {lock}")
+    work = args.directory.resolve()
+    require(not work.exists(), f"Choose a new staging directory: {work}")
+    work.mkdir(mode=0o700, parents=True, exist_ok=False)
+    desktop, core = work / "mcbtodo-desktop", work / "mcbtodo"
+    stage(DESKTOP, desktop, ["Cargo.toml", "Cargo.lock", "src", "assets", "vendor", "build.rs",
+                             "distro/mcbtodo.png", "THIRD-PARTY-NOTICES.md", "LICENSE"])
+    stage(ANDROID, desktop / "android", ["build", "env", "tools/aarch64-linux-android-clang",
+                                        "gpui-mobile", "shell", "gpui-test"])
+    (desktop / "android/tools/x86_64-linux-android-clang").symlink_to("aarch64-linux-android-clang")
+    stage(ANDROID / "android", desktop / "android/android", [
+        "build-apk", "AndroidManifest.xml", "LabManifest.xml", "NOTICE.txt",
+        *(f.name for f in (ANDROID / "android").glob("*.java"))])
+    stage(CORE, core, ["docs/third-party-notices.md"])
+    for path in ["apps/android/native", "apps/android-owner"]:
+        stage(CORE / path, core / path, ["src", "Cargo.toml", "Cargo.lock"])
+    sdk = tomllib.loads((desktop / "Cargo.toml").read_text())["dependencies"]["mcbtodo-client"]["version"]
+    require(re.fullmatch(r"=\d+\.\d+\.\d+", sdk), "Desktop must pin a published SDK")
+    core_version = tomllib.loads((core / "apps/android-owner/Cargo.toml").read_text())["package"]["version"]
+    published = {f"mcbtodo-{name}": core_version for name in CORE_PACKAGES}
+    published["mcbtodo-client"] = sdk[1:]
+    android = desktop / "android"
+    for directory in [android / "shell", android / "gpui-test",
+                      core / "apps/android-owner", core / "apps/android/native"]:
+        release_manifest(directory, sdk[1:])
+    host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+    linux = metadata(desktop, host)
+    for project in [android / "shell", android / "gpui-test", core / "apps/android-owner",
+                    core / "apps/android/native"]:
+        packages = published.copy()
+        if project.name == "native":
+            del packages["mcbtodo-client"], packages["mcbtodo-protocol"]
+        # Only the new stage may acquire checksums of newly published crates.
+        metadata(project, TARGETS[0], locked=False)
+        for target in TARGETS:
+            verify(metadata(project, target), linux, packages, project)
+            print(f"Verified {project.name} {target} against the published package graph", flush=True)
+    os.environ.setdefault("CARGO_TARGET_DIR", str(work / "target"))
+    for options in [[], ["--lab-export"]]:
+        subprocess.run(["./build", *options, "--check"], check=True, cwd=android)
+    if not args.check:
+        for output, options in [("mcbtodo", []), ("mcbtodo-lab-export", ["--lab-export"])]:
+            subprocess.run(["./build", *options, str(work / f"{output}-unsigned.apk")],
+                           check=True, cwd=android)
+
+
+if __name__ == "__main__":
+    main()

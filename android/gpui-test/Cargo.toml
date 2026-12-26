@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "mcbtodo-android-gpui-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+mcbtodo-android-owner = { path = "../../../mcbtodo/apps/android-owner" }
+workbench = { package = "mcbtodo-desktop", path = "../.." }
+mcbtodo-client = { path = "../../../mcbtodo/crates/client", default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault", "vault-service"] }
+anyhow = "1"
+chrono-tz = "0.10"
+gpui = { version = "=0.3.0", features = ["test-support"] }
+tempfile = "3"
+
+# Android is a separate host build. Desktop itself still depends exclusively
+# on the published SDK API, with no dependency on Android or on core storage.
+[patch.crates-io]
+mcbtodo-client = { path = "../../../mcbtodo/crates/client" }

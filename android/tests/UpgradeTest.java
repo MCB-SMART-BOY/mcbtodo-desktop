@@ -1,0 +1,200 @@
+package dev.gpui.mobile;
+
+import static org.junit.Assert.*;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.shadows.ShadowLooper;
+import static org.robolectric.shadow.api.Shadow.extract;
+import org.robolectric.shadows.ShadowActivity;
+import org.robolectric.shadows.ShadowContentResolver;
+
+/** JVM Activity tests against the actual JNI migration entry and offline core.
+ * MCB_LEGACY_FIXTURE runs a released native owner against a synthetic private path.
+ * The started GPUI Intent is observed here. A real Surface requires device tests. */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28, manifest = Config.NONE, qualifiers = "zh-rCN-w400dp-h800dp")
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+public class UpgradeTest {
+    private final Context context = RuntimeEnvironment.getApplication();
+    private final File files = context.getFilesDir();
+    private final File vault = new File(files, ".mcbtodo/vault");
+    private final SharedPreferences decisions = context.getSharedPreferences("decisions", 0);
+
+    @org.junit.Before public void coldProcess() {
+        org.robolectric.util.ReflectionHelpers.setStaticField(UpgradeActivity.class, "ready", false);
+        org.robolectric.util.ReflectionHelpers.setStaticField(UpgradeActivity.class, "create", false);
+        org.robolectric.util.ReflectionHelpers.setStaticField(Archive.class, "configured", false);
+    }
+
+    private static JSONObject old(File root, JSONObject command) throws Exception {
+        Process process = new ProcessBuilder(System.getenv("MCB_LEGACY_FIXTURE"),
+                root.getPath(), command.toString()).start();
+        String reply = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor());
+        JSONObject value = new JSONObject(reply);
+        assertTrue(value.getBoolean("ok"));
+        return value;
+    }
+
+    private String legacy(File root, boolean committed) throws Exception {
+        JSONObject board = old(root, new JSONObject().put("op", "list"));
+        JSONObject request = new JSONObject().put("op", "add").put("title", "旧版工作 · 计划")
+                .put("cursor", board.getString("cursor")).put("request_id", UUID.randomUUID().toString());
+        if (committed) old(root, request);
+        return request.toString();
+    }
+
+    private static AlertDialog prompt(String contains) throws Exception {
+        for (int attempt = 0; attempt < 600; attempt++) {
+            ShadowLooper.idleMainLooper();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            if (dialog != null && dialog.isShowing()
+                    && String.valueOf(((ShadowAlertDialog) extract(dialog)).getMessage()).contains(contains)) return dialog;
+            Thread.sleep(10);
+        }
+        AlertDialog last = ShadowAlertDialog.getLatestAlertDialog();
+        fail("Expected " + contains + ", saw " + (last == null ? "no dialog"
+                : ((ShadowAlertDialog) extract(last)).getMessage()));
+        return null;
+    }
+
+    private void entered(UpgradeActivity gate) throws Exception {
+        for (int attempt = 0; attempt < 400; attempt++) {
+            ShadowLooper.idleMainLooper();
+            Intent launch = ((ShadowActivity) extract(gate)).getNextStartedActivity();
+            if (launch != null) {
+                assertEquals(GpuiActivity.class.getName(), launch.getComponent().getClassName());
+                return;
+            }
+            Thread.sleep(10);
+        }
+        fail("no GPUI launch");
+    }
+
+    private void checkLegacy(boolean committed) throws Exception {
+        File original = new File(files, "workspace");
+        String pending = legacy(original, committed);
+        assertTrue(decisions.edit().putString("pending", pending).commit());
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        AlertDialog review = prompt(committed ? "与回执相符" : "未查到请求");
+        assertTrue(String.valueOf(((ShadowAlertDialog) extract(review)).getMessage()).contains(pending));
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+        review.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        entered(gate);
+        assertFalse(UpgradeActivity.createRequested());
+        assertEquals(pending, decisions.getString("pending", null));
+        assertTrue(new File(original, ".mcb/manifest.toml").isFile());
+        assertTrue(new File(vault, ".mcb/manifest.toml").isFile());
+        for (int i = 0; i < 2; i++) {
+            JSONObject reply = gate.dispatch("prepare", null);
+            assertEquals("ready", reply.getString("status"));
+        }
+        JSONObject report = new JSONObject(UpgradeActivity.nativePrepare(files.getPath(), "{\"op\":\"review\"}"));
+        assertEquals(committed ? 1 : 0, report.getInt("count"));
+        assertEquals(pending, report.getString("pending"));
+    }
+
+    @Test public void committedPending() throws Exception { checkLegacy(true); }
+    @Test public void missingReceipt() throws Exception { checkLegacy(false); }
+
+    @Test public void neverInitializeOverMissingHistory() throws Exception {
+        assertTrue(decisions.edit().putString("acknowledged", UUID.randomUUID().toString()).commit());
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        prompt("请保留原应用");
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+    }
+
+    @Test public void neverIgnoreMalformedPreference() throws Exception {
+        assertTrue(decisions.edit().putInt("pending", 1).commit());
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        prompt("请保留原应用");
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+    }
+
+    @Test public void wrongSelectionCannotInitialize() throws Exception {
+        Files.writeString(new File(files, "workspace.selected").toPath(), "bad selection");
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        prompt("请保留原应用");
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+    }
+
+    @Test public void reviewCannotApproveADifferentPendingRequest() throws Exception {
+        String pending = legacy(new File(files, "workspace"), true);
+        assertTrue(decisions.edit().putString("pending", pending).commit());
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        AlertDialog first = prompt("与回执相符");
+        String edited = new JSONObject(pending).put("title", "换过内容").toString();
+        assertTrue(decisions.edit().putString("pending", edited).commit());
+        first.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        prompt("请保留原应用");
+        assertFalse(vault.exists());
+        assertEquals(edited, decisions.getString("pending", null));
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+    }
+
+    @Test public void newInstallOffersImportBeforeCreation() throws Exception {
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        AlertDialog welcome = prompt("尚未建立工作区");
+        assertFalse(vault.exists());
+        assertNull(((ShadowActivity) extract(gate)).getNextStartedActivity());
+        welcome.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        entered(gate);
+        assertTrue(UpgradeActivity.createRequested());
+    }
+
+    @Test public void labDocumentReviewSurvivesInterruptionAndCancellation() throws Exception {
+        File lab = new File(files, "isolated-lab");
+        assertTrue(lab.mkdir());
+        File root = new File(lab, ".mcbtodo/vault");
+        assertTrue(root.getParentFile().mkdir());
+        Files.setPosixFilePermissions(root.getParentFile().toPath(),
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        legacy(root, true);
+        System.loadLibrary("mcbtodo_desktop");
+        JSONObject exported = new JSONObject(UpgradeActivity.nativePrepare(lab.getPath(), "{\"op\":\"export_lab\"}"));
+        assertTrue(exported.getBoolean("ok"));
+        byte[] bytes = Files.readAllBytes(new File(lab, "workspace.out.tar").toPath());
+        Files.write(Archive.input(context).toPath(), bytes);
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        AlertDialog review = prompt(exported.getString("sha256"));
+        assertFalse(vault.exists());
+        review.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+        prompt("尚未建立工作区").getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse(Archive.input(context).exists());
+        Intent picker = ((ShadowActivity) extract(gate)).getNextStartedActivity();
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.getAction());
+        Uri uri = Uri.parse("content://test/document/second");
+        ((ShadowContentResolver) extract(gate.getContentResolver())).registerInputStream(uri, new ByteArrayInputStream(bytes));
+        gate.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        prompt("实验版 .desktop.lab").getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        entered(gate);
+        assertFalse(UpgradeActivity.createRequested());
+        assertTrue(new File(vault, ".mcb/manifest.toml").isFile());
+        assertTrue(new File(root, ".mcb/manifest.toml").isFile());
+        assertFalse(Archive.input(context).exists());
+    }
+}

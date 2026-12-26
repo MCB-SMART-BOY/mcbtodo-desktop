@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.mcbsmartboy.mcbtodo">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:name="dev.gpui.mobile.WorkNotifications"
+        android:label="mcbtodo" android:icon="@mipmap/mcbtodo"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:allowBackup="false" android:extractNativeLibs="false"
+        android:hardwareAccelerated="true" android:resizeableActivity="true">
+        <activity android:name="dev.gpui.mobile.UpgradeActivity"
+            android:exported="true" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|layoutDirection|locale|colorMode|touchscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="dev.gpui.mobile.GpuiActivity"
+            android:exported="false" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|layoutDirection|locale|colorMode|touchscreen"
+            android:screenOrientation="unspecified" android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.lib_name" android:value="mcbtodo_desktop" />
+        </activity>
+        <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="dev.gpui.mobile.GpuiPickerActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

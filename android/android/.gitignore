@@ -1,0 +1,5 @@
+.signing/
+.build.*/
+*.apk
+*.so
+*.log

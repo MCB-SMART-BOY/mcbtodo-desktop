@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Build both Android ABIs and hand off an aligned, unsigned APK for signing.
+set -euo pipefail
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() { echo 'Usage: ./build [--lab-export] [--check | path/to/output.apk]'; }
+mode=desktop
+name=mcbtodo
+if [[ ${1:-} == --lab-export ]]; then
+    mode=lab-export
+    name=mcbtodo-lab-export
+    shift
+fi
+if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    --check) ;;
+    -*) usage >&2; exit 2 ;;
+esac
+
+[[ $(uname -s) == Linux ]] || fail 'The build expects Linux.'
+source "$(dirname "$0")/env"
+output=$(realpath -m -- "${1:-$CARGO_TARGET_DIR/$name-unsigned.apk}")
+if [[ ${1:-} != --check ]]; then
+    [[ $output == *.apk && ! -d $output ]] || fail 'Choose an output file ending in .apk'
+fi
+
+for exe in cargo rustc javac java jar zip sha256sum "$MCB_STRIP" "$MCB_READELF" "$BT"/{aapt2,zipalign,d8} \
+        "$CC_aarch64_linux_android" "$CC_x86_64_linux_android" "$AR_aarch64_linux_android" "$AR_x86_64_linux_android"; do
+    command -v "$exe" >/dev/null || fail "Missing executable: $exe"
+done
+[[ -r $ANDROID_JAR ]] || fail "Missing SDK 37 android.jar at $ANDROID_JAR"
+if [[ $(uname -m) != x86_64 ]]; then
+    command -v qemu-x86_64-static >/dev/null || fail 'Missing qemu-x86_64-static'
+    [[ -x /usr/bin/clang && -x $MCB_ANDROID_TOOLS/ld.lld &&
+        -f $MCB_ANDROID_TOOLS/x64/usr/lib/ld-linux-x86-64.so.2 ]] || fail 'Missing ARM64 host tools. See BUILD.md.'
+fi
+targets=(aarch64-linux-android x86_64-linux-android)
+for target in "${targets[@]}"; do
+    if [[ $(uname -m) == x86_64 ]]; then
+        libdir=$(rustc --print target-libdir --target "$target")
+    else
+        libdir="$MCB_ANDROID_TOOLS/sysroot/lib/rustlib/$target/lib"
+        ndk="$MCB_ANDROID_TOOLS/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64"
+        [[ -r $ndk/sysroot/usr/lib/$target/26/libc.so ]] || fail "Missing Android API 26 for $target in $ndk"
+    fi
+    compgen -G "$libdir/libstd-*.rlib" >/dev/null || fail "Missing $target standard library in $libdir"
+done
+
+cd "$L"
+manifest=AndroidManifest.xml
+if [[ $mode == lab-export ]]; then manifest=LabManifest.xml; fi
+for required in shell/{Cargo.lock,Cargo.toml,src/lib.rs} ../distro/mcbtodo.png \
+        ../../mcbtodo/apps/{android-owner,android/native}/Cargo.toml ../../mcbtodo/docs/third-party-notices.md \
+        ../LICENSE ../THIRD-PARTY-NOTICES.md gpui-mobile/LICENSE-APACHE gpui-mobile/src/android/jni.rs \
+        android/{build-apk,GpuiActivity.java,WorkNotifications.java,UpgradeActivity.java,ExportActivity.java,TransferActivity.java,Archive.java,NOTICE.txt} \
+        "android/$manifest"; do
+    [[ -r $required ]] || fail "Incomplete source tree, missing $required"
+done
+printf 'Targets %s\nSDK %s\nBuild tools %s\nCargo output %s\nManifest %s\n' \
+    "${targets[*]}" "$ANDROID_JAR" "$BT" "$CARGO_TARGET_DIR" "$manifest"
+[[ ${1:-} != --check ]] || exit 0
+
+export TMPDIR="$CARGO_TARGET_DIR/tmp"
+mkdir -p "$TMPDIR"
+libraries=()
+for target in "${targets[@]}"; do
+    cargo build --locked --release --manifest-path shell/Cargo.toml --target "$target"
+    libraries+=("$CARGO_TARGET_DIR/$target/release/libmcbtodo_desktop.so")
+done
+exec bash android/build-apk "$mode" "${libraries[@]}" "$output"

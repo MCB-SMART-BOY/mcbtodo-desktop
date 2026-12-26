@@ -1,0 +1,78 @@
+# 在 Android 使用共用 GPUI 工作台
+
+正式应用 ID 为 `io.github.mcbsmartboy.mcbtodo`，版本 0.12.0，versionCode 5。单个 APK 包含 arm64-v8a 和 x86_64，最低 API 26，目标 API 37。应用只声明通知权限。本文的构建命令输出未签名文件，不能直接安装。
+
+## 保留旧工作区
+
+| 安装起点 | 操作 |
+| --- | --- |
+| 公开版 0.1.0、0.2.0、0.2.1 | 保留应用和数据，直接安装由原发行方兼容证书签署的更新。打开「核对旧版工作区」，核对工作区标识、原世代、新世代、条数和未决请求，选择「确认使用副本」。点「稍后核对」可退出，下次继续。 |
+| 独立测试版 `.preview` | 在原包内用配套迁出更新导出。保管好导出文件和 SHA-256。首次打开正式版时，选「导入工作区」并核对来源、摘要、工作数和旧请求。 |
+| 实验版 `.desktop.lab` | 先在旧 Lab 中完成待查回执的核对。保留原应用，安装相同实验签名的 Lab 迁出更新（code 3）。此更新只提供迁出界面，旧工作台将不能继续使用。点「选择保存位置」，回读成功后记下 SHA-256。正式版中选「导入工作区」并对照摘要。若 Lab 仍有未核对的操作，迁出会停止，请保留应用及其数据。 |
+| 全新安装 | 若需导入，先导入。若准备单独开始，选「新建本地工作区」。已有正式库时不能覆盖或合并导入。 |
+
+安装器提示签名不兼容时请保留原应用，向原发行方取得兼容更新。请勿卸载、清空存储或手动覆盖库文件。跨包转移始终经系统文件选择器，由用户选择文件。文件上限为 256 MiB，内容未加密，可能包含任务、附件和旧请求原文。请选择可信的本地存储，核对完成前保留源应用和文件。可以在「核对导入副本」中取消尚未确认的导入，重新选择文件。损坏的导入临时文件可在错误提示中单独移除。
+
+首次打开读取应用私有的 `files/workspace`、`workspace.selected`、所选的 `workspace.copy-*` 和偏好 `decisions.pending`。核对程序保留原请求和原库，在独立目录转换并验证副本。核对结果可能显示回执相符、未查到回执、无法核对。后两种情况仍需根据任务与历史自行核实，请勿直接重做。程序不会重发旧写入。确认后新库位于 `files/.mcbtodo/vault`。缺少原库、选择记录异常、已有未完成的核对、空间不足时保留数据，处理原因后重试。
+
+## 工作台和平台范围
+
+`shell/` 与 `gpui-test/` 都从 `../..` 引用同一个 Desktop 包。Android Activity 提供窗口、表面、触摸、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区，SDK 与工作台共用业务操作和回执。首启由 `UpgradeActivity` 交给 `apps/android/native` 的迁移器，只有核对完成或明确选择新建后才进入 `GpuiActivity`。从最近任务或旧通知恢复冷进程也要通过检查。
+
+- 右上角「… → 新建独立视图」或 Ctrl+Shift+N 添加工作视图。Ctrl+Tab、Ctrl+Shift+Tab 切换，Ctrl+W 关闭。多个视图在一个表面轮换。关闭最后一个视图退到后台。进程被系统终止后，未提交的草稿和视图布局可能丢失。
+- 从「… → 后台操作通知」申请通知权限。通知只汇总操作与回执状态。回到前台、任务结束或重新启动时撤销旧通知。没有常驻服务。SDK 仅按原工作区、身份和范围复核未决写入。
+- Android 支持离线本地工作。查看已授权的任务中心记录不代表设备可以启动外部 Agent、MCP 服务或 Worker。此 APK 不使用远程替代服务，不声明网络与共享存储权限。外部工作区、Markdown 文件夹、多个独立系统窗口和完整团队身份管理仍以 Linux 客户端为准。
+
+## 开发构建
+
+保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。需要 Rust stable、Linux C/C++ 环境、JDK 21、Bash、zip、Android SDK Platform 37、Build Tools 37.0.0、NDK r30。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;30.0.16248370"
+rustup target add aarch64-linux-android x86_64-linux-android
+cd mcbtodo-desktop
+cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client
+cd android
+./build --check
+./build
+./build --lab-export
+```
+
+`--check` 仅检查工具与源文件。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk` 和 `$CARGO_TARGET_DIR/mcbtodo-lab-export-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。脚本使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。两种包共用 Java 和 Rust 产物，由各自清单限制入口与权限。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
+
+独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。保留 tools 中的编译器符号链接。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
+
+## 从已发布的 SDK 构建
+
+发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。使用 Python 3.11 或更新版本，从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
+
+```bash
+./registry-release --check ../../android-preflight
+./registry-release ../../android-release
+```
+
+预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。四个子工程的锁随后在两种 ABI 上重验。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
+
+**两个证书分别管理。** 正式包只能用原正式应用的兼容证书签署。Lab 迁出包只给旧实验包使用，必须匹配其原实验签名。两种构建均不创建或读取签名材料。签名后重新验证证书、包名、版本、两种 ABI 和对齐，逐版覆盖旧 APK 并复测实际设备。禁止用实验签名替换正式发行身份。
+
+## 回归检查
+
+在 `android/` 下运行主机检查和交叉编译。设备程序应在仅含合成数据的独立环境运行。
+
+```bash
+cargo test --locked --manifest-path ../../mcbtodo/apps/android-owner/Cargo.toml --lib
+source ./env
+for target in aarch64-linux-android x86_64-linux-android; do
+  cargo test --locked --manifest-path ../../mcbtodo/apps/android-owner/Cargo.toml \
+    --target "$target" --test android_desk --no-run
+  cargo build --locked --manifest-path gpui-test/Cargo.toml --target "$target"
+done
+```
+
+将对应目标的 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 放到独立虚拟机，使用临时、可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。GPUI TestPlatform 能检验视图、按键与场景输出。实际 GPU、首帧、输入法、旋转、分屏、暂停、杀进程重开和离线落盘需要另测。
+
+`tests/upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。测试只观察 GPUI 启动 Intent，不会创建真实 Surface。
+
+`tests/Load.java` 用于核对 ART 加载与 JNI 方法。独立的 `ime-fixture/` 和 `notification-fixture/` 供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。测试程序和它们的签名均不进入发行包。
