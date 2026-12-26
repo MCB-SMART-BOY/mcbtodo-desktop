@@ -47,8 +47,12 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.key("F8")?;
     win.click("1180", if cfg!(feature = "team") { "288" } else { "256" })?;
     // Presets edit locally. Cancel must not consume a workspace version.
-    win.click("1217", "396")?; // 14:00
+    // Elapsed presets disappear during the day. Use a future date so
+    // both the order of the four hours and the action row are stable.
+    win.click("1295", "249")?; // one week from today
+    win.click("1247", "396")?; // 14:00
     win.click("1296", "459")?; // 90 分
+    ensure!(head()?["seq"] == 1, "a preset wrote the local draft");
     // The bottom controls only change the layout. Reopening the editor
     // restores its local time and duration until the user cancels.
     for (x, y) in [
@@ -279,6 +283,92 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     ensure!(head()? == restored, "a local note changed the workspace");
     win.quit_with("ctrl+q")?;
     stopped()
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn segmented_shift_keeps_every_row_until_confirmed() -> Result<()> {
+    scenario(|ws, gui| {
+        ws.cli(&["workspace", "init", "多段整体改期"])?;
+        let _daemon = ws.start()?;
+        let id = ws.cli(&["add", "一次阅读", "--ids"])?;
+        let id = id.trim();
+        let day = chrono::NaiveDate::parse_from_str(DATE, "%F")?;
+        let tomorrow = day.succ_opt().unwrap();
+        let later = tomorrow.succ_opt().unwrap();
+        // The first destination is the second original. No intermediate
+        // schedule may be observed or used to compute the second move.
+        ws.cli(&[
+            "--timezone",
+            "UTC",
+            "schedule",
+            id,
+            &format!("{day}T09:00"),
+            "10:00",
+        ])?;
+        ws.cli(&[
+            "--timezone",
+            "UTC",
+            "schedule",
+            id,
+            &format!("{tomorrow}T09:00"),
+            "10:00",
+            "--append",
+        ])?;
+        let get = || -> Result<Value> { Ok(ws.json(&["show", id])?["rows"][0]["item"].take()) };
+        let original = get()?;
+        let before = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        for key in ["F8", "v", "m", "Escape"] {
+            win.key(key)?;
+        }
+        ensure!(ws.cli(&["workspace", "head"])? == before);
+        win.key("m")?;
+        win.key("Return")?;
+        win.title("共享计划 · 草案")?;
+        ensure!(get()? == original);
+        let plans = ws.json(&["plan", "list"])?;
+        let plan = text(&plans["plans"][0]["id"])?;
+        let check = |selected: bool| -> Result<bool> {
+            let draft = ws.json(&["plan", "show", plan])?;
+            let rows = list(&draft["rows"])?;
+            Ok(rows.len() == 2
+                && rows
+                    .iter()
+                    .all(|r| r["id"] == id && r["selected"] == selected))
+        };
+        ensure!(check(true)?);
+        win.key("1")?;
+        poll("deselect both segments", || check(false))?;
+        win.title("共享计划 · 草案")?;
+        win.key("2")?;
+        poll("reselect both segments", || check(true))?;
+        win.title("共享计划 · 草案")?;
+        win.key("Return")?;
+        win.title("共享计划 · 待采纳")?;
+        ensure!(get()? == original);
+        win.key("ctrl+Return")?;
+        win.title("工作台 · 已采纳")?;
+        let moved = get()?;
+        ensure!(
+            moved["block"]["start"] == format!("{tomorrow}T09:00:00Z")
+                && moved["extra_blocks"][0]["start"] == format!("{later}T09:00:00Z")
+                && list(&moved["extra_blocks"])?.len() == 1,
+            "incomplete group shift {moved}"
+        );
+        win.key("u")?;
+        win.title("共享计划 · 待撤回")?;
+        ensure!(get()? == moved);
+        win.key("ctrl+Return")?;
+        win.title("工作台 · 已撤回")?;
+        let restored = get()?;
+        ensure!(
+            restored["block"] == original["block"]
+                && restored["extra_blocks"] == original["extra_blocks"]
+        );
+        win.quit_with("ctrl+q")
+    })
 }
 
 pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {

@@ -42,6 +42,13 @@ enum Task {
     #[cfg(any(target_os = "macos", windows))]
     /// Build and exercise the desktop distribution from the native release binary.
     Portable { out: PathBuf },
+    /// Validate a local release candidate using the supplied SDK sources and binary pair.
+    #[cfg(target_os = "linux")]
+    CheckPair {
+        sdk: PathBuf,
+        binary: PathBuf,
+        core: PathBuf,
+    },
     /// Check third-party notices, the locked SDK graph and linked build information. Prints JSON.
     #[cfg(target_os = "linux")]
     CheckSdk {
@@ -116,6 +123,12 @@ fn main() -> Result<()> {
         Task::Sources { core, test } => sources::paired(&root, &core, test),
         #[cfg(any(target_os = "macos", windows))]
         Task::Portable { out } => portable::build(&root, &out),
+        #[cfg(target_os = "linux")]
+        Task::CheckPair { sdk, binary, core } => {
+            let info = sdk::check_pair(&root, &sdk, &binary, &core)?;
+            println!("{}", serde_json::to_string(&info)?);
+            Ok(())
+        }
         #[cfg(target_os = "linux")]
         Task::CheckSdk { binary } => {
             let bin = match binary {

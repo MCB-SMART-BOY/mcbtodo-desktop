@@ -5,7 +5,12 @@
 
 mod desk;
 mod markdown;
+#[cfg(all(target_os = "linux", feature = "inbox"))]
+pub mod private_mail;
 mod setup;
+#[cfg(all(target_os = "linux", feature = "inbox"))]
+mod sources;
+pub use setup::remote::run_remote;
 pub use setup::run_setup;
 mod appearance;
 mod components;

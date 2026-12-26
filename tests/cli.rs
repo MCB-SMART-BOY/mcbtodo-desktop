@@ -70,6 +70,7 @@ fn build_info_reports_the_linked_sdk_without_starting_the_desktop() -> Result<()
             "version": env!("CARGO_PKG_VERSION"),
             "sdk": mcbtodo_client::SDK_VERSION,
             "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
+            "workspace_contract":mcbtodo_client::WORKSPACE_CONTRACT,
         }),
     );
     Ok(())

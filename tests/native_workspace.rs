@@ -48,6 +48,7 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
             "version": env!("CARGO_PKG_VERSION"),
             "sdk": mcbtodo_client::SDK_VERSION,
             "workspace_ipc": mcbtodo_client::WORKSPACE_IPC,
+            "workspace_contract":mcbtodo_client::WORKSPACE_CONTRACT,
         })
     );
     let help = probe("--help")?;

@@ -10,8 +10,8 @@ use chrono::DateTime;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::desk::ui::scopes) struct Entry {
     pub(super) period: Period,
-    pub(super) id: Id,
-    pub(super) revision: Option<Id>,
+    pub(in crate::desk::ui::scopes) id: Id,
+    pub(in crate::desk::ui::scopes) revision: Option<Id>,
     pub(super) created: DateTime<Utc>,
 }
 
@@ -103,6 +103,7 @@ impl Entry {
         );
         ensure!(!text.trim().is_empty(), "请先写下内容。");
         Ok(ResourceEdit::Revise {
+            expected_revision: self.revision,
             id: self.id,
             home: scope,
             media: "text/markdown".into(),

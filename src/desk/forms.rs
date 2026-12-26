@@ -151,6 +151,14 @@ impl Workbench {
         );
     }
 
+    pub(super) fn selected_segment(&self, row: &Row) -> Option<TimeBlock> {
+        self.panels
+            .segment_focus
+            .filter(|(id, b)| *id == row.item.id && row.item.blocks().any(|value| value == *b))
+            .map(|(_, b)| b)
+            .or_else(|| row.item.block.filter(|_| row.item.extra_blocks.is_empty()))
+    }
+
     pub(super) fn start_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.schedule_editor(false, window, cx);
     }
@@ -171,7 +179,7 @@ impl Workbench {
             return;
         }
         let day = self.shown.view.date;
-        let Some(old) = row.item.block else {
+        let Some(old) = self.selected_segment(row) else {
             self.start_schedule(window, cx);
             return;
         };
@@ -186,9 +194,14 @@ impl Workbench {
             day.format("%m/%d"),
             original.format("%m/%d %H:%M")
         );
+        let kind = if row.item.extra_blocks.is_empty() {
+            FormKind::Schedule
+        } else {
+            FormKind::Segment(Some(old))
+        };
         self.nav.hide_details = false;
         self.nav.compact_details = self.needs_detail_sheet(window);
-        self.edit(&label, FormKind::Schedule, &value, window, cx);
+        self.edit(&label, kind, &value, window, cx);
         if block.is_none() {
             self.error = Some("试排时刻不存在或有两种偏移。请指定偏移或选择其他时间。".into());
         }
@@ -213,7 +226,18 @@ impl Workbench {
         } else {
             None
         };
-        let mut block = row.item.block;
+        let mut block = self.selected_segment(row);
+        let kind = if row.item.extra_blocks.is_empty() {
+            FormKind::Schedule
+        } else if let Some(old) = block {
+            FormKind::Segment(Some(old))
+        } else {
+            self.nav.hide_details = false;
+            self.nav.compact_details = self.needs_detail_sheet(window);
+            self.error = Some("这项工作有多个时段，请点选详情或日历中的具体时段。".into());
+            cx.notify();
+            return;
+        };
         if carry
             && row.unscheduled
             && self.page == Page::Board
@@ -224,7 +248,7 @@ impl Workbench {
             let Some(moved) = ui::place_block(start, block, self.shown.zone) else {
                 self.edit(
                     "指定新时段",
-                    FormKind::Schedule,
+                    kind,
                     &FormValue::Time(start.format("%F %T").to_string(), String::new()),
                     window,
                     cx,
@@ -246,7 +270,7 @@ impl Workbench {
             } else {
                 "安排时间"
             },
-            FormKind::Schedule,
+            kind,
             &value,
             window,
             cx,
@@ -296,8 +320,10 @@ impl FormKind {
     }
 
     pub(super) fn schedule(self) -> bool {
-        matches!(self, Self::Schedule | Self::Slots | Self::SetSchedule(_))
-            || self.inbox_target().is_some()
+        matches!(
+            self,
+            Self::Schedule | Self::Segment(_) | Self::Slots | Self::SetSchedule(_)
+        ) || self.inbox_target().is_some()
     }
 
     pub(super) fn inbox_target(self) -> Option<Id> {
@@ -362,6 +388,15 @@ impl Form {
             FormKind::Slots => {
                 let first = schedule_value(field, end.trim(), self.day, zone)?;
                 return Ok(Source::Slots(self.slots.clone(), first));
+            }
+            FormKind::Segment(from) => {
+                let to = Some(schedule_value(field, end.trim(), self.day, zone)?);
+                return Ok(Source::Segment(segments::Edit {
+                    context: Box::new(self.context.clone()),
+                    item: self.context.focus.ok_or("请重新选择工作。")?,
+                    from,
+                    to,
+                }));
             }
             FormKind::Schedule | FormKind::SetSchedule(_) => {
                 let block = schedule_value(field, end.trim(), self.day, zone)?;

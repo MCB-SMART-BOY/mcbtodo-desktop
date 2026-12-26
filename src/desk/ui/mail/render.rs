@@ -1,0 +1,554 @@
+use super::*;
+use crate::private_mail::Delivery;
+use Intent::*;
+use gpui_kit::{component::input::Textarea, prelude::FluentBuilder as _};
+
+fn act(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    action: Intent,
+    cx: &mut Context<Workbench>,
+) -> Stateful<Div> {
+    button(id, label)
+        .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(action.clone(), w, cx)))
+}
+fn strong(
+    id: &'static str,
+    label: &str,
+    action: Intent,
+    cx: &mut Context<Workbench>,
+) -> Stateful<Div> {
+    primary_button(id, label)
+        .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(action.clone(), w, cx)))
+}
+fn lines(text: &str, cx: &mut Context<Workbench>) -> Stateful<Div> {
+    let mut list = column()
+        .id("source-text")
+        .max_h(px(185.))
+        .overflow_y_scroll()
+        .bg(rgb(colors().soft))
+        .p_2()
+        .rounded_md()
+        .flex_none();
+    for (i, s) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .take(512)
+    {
+        list = list.child(
+            div()
+                .id(("mail-line", i))
+                .flex_none()
+                .w_full()
+                .cursor_pointer()
+                .line_height(px(22.))
+                .p_1()
+                .rounded_sm()
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .child(s.to_string())
+                .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(Pick(i), w, cx))),
+        );
+    }
+    if text.lines().filter(|s| !s.trim().is_empty()).count() > 512 {
+        list = list.child(caption("已显示前 512 个非空行，请到原来源核对完整内容。"));
+    }
+    list
+}
+fn section_box() -> Div {
+    column()
+        .bg(rgb(colors().panel))
+        .border_1()
+        .border_color(rgb(colors().border))
+        .rounded_lg()
+        .p_4()
+        .gap_2()
+        .flex_none()
+}
+fn mark(s: Status) -> &'static str {
+    match s {
+        Status::New => "待处理",
+        Status::Archived => "已归档",
+        Status::History => "回顾",
+        Status::Later => "稍后",
+    }
+}
+impl Mail {
+    fn sidebar(&self, cx: &mut Context<Workbench>) -> Div {
+        let mut side = column().gap_1().flex_none().child(
+            row()
+                .items_center()
+                .justify_between()
+                .child(caption(format!("本机摘录 · {}", self.items.len())))
+                .child(act("reload-private", "刷新", Library, cx)),
+        );
+        if self.items.is_empty() {
+            side = side.child(caption("没有已保留的摘录").p_3());
+        }
+        for (i, e) in self.items.iter().enumerate() {
+            let selected = self.selected == Some(i);
+            side = side.child(
+                column()
+                    .id(("private-entry", i))
+                    .gap_1()
+                    .p_2()
+                    .cursor_pointer()
+                    .rounded_md()
+                    .bg(rgb(if selected {
+                        colors().selected_tint
+                    } else {
+                        colors().panel
+                    }))
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(e.message.subject.clone()),
+                    )
+                    .child(caption(format!(
+                        "{} · 修订 {} · {} 条记录",
+                        mark(e.status),
+                        e.message.revision,
+                        e.decisions.len()
+                    )))
+                    .on_click(cx.listener(move |a, _, w, cx| a.mail_intent(View(i), w, cx))),
+            );
+        }
+        side
+    }
+    fn box_text(&self) -> Div {
+        column().flex_none().child(
+            Textarea::new(&self.text)
+                .aria_label("私人选段")
+                .h(px(74.))
+                .bg(rgb(colors().field)),
+        )
+    }
+    fn archive(&self, live: &Live, cx: &mut Context<Workbench>) -> Div {
+        let mut pane = section_box()
+            .child(title(&live.source.name).text_size(px(16.)))
+            .child(caption(&live.list.hint))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(caption(format!(
+                        "第 {} 页 · {} 项",
+                        live.list.page.offset() / 8 + 1,
+                        live.list.rows.len()
+                    )))
+                    .when(live.list.page.offset() > 0, |r| {
+                        r.child(act("previous-private", "上一页", Prev, cx))
+                    })
+                    .when(live.list.next.is_some(), |r| {
+                        r.child(act("next-private", "下一页", Next, cx))
+                    })
+                    .child(act("disconnect-private", "断开并清除", Library, cx)),
+            );
+        let Some((choice, body)) = &live.opened else {
+            if !live.list.readable {
+                pane = pane.child(caption("当前授权仅可看目录，不能打开正文。"));
+            }
+            for (i, pick) in live.list.rows.iter().enumerate() {
+                pane = pane.child(
+                    row()
+                        .items_center()
+                        .gap_2()
+                        .min_h(px(37.))
+                        .border_b_1()
+                        .border_color(rgb(colors().rule))
+                        .child(div().truncate().flex_1().child(pick.label.clone()))
+                        .when(live.list.readable, |row| {
+                            row.child(act(("open-resource", i), "打开纯文本", Read(i), cx))
+                        }),
+                );
+            }
+            return pane;
+        };
+        pane = pane.child(title(&choice.label).text_size(px(16.)));
+        if let Some(review) = &live.review {
+            return pane.child(caption("仅向下列程序发送问题和选段。程序可能留存内容。没有历史、技能、工作附件或工作区工具。"))
+                .child(div().child(review.target.clone())).child(caption("问题")).child(div().child(review.question.clone()))
+                .child(caption(format!("实际选段 · {} 字节",review.excerpt.len())))
+                .child(div().bg(rgb(colors().soft)).p_3().child(review.excerpt.clone()))
+                .child(row().gap_2().child(act("cancel-private-agent","取消",Intent::Back,cx)).child(strong("send-private","确认本次发送",Ask,cx)));
+        }
+        pane = pane
+            .child(caption(
+                "点击原文选段，可在下方缩短。只保留或发送你核对过的连续原文。",
+            ))
+            .child(lines(body, cx))
+            .child(self.box_text())
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.subject).aria_label("私人标题").w_full()),
+                    )
+                    .child(act("keep-source", "保留选段到本机", Keep, cx)),
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.question).aria_label("本次问题").w_full()),
+                    )
+                    .child(act("preview-source", "预览一次性提问", Preview, cx)),
+            )
+            .child(caption(
+                "如需提问，请先在会话中选择接收程序。只读问答不会发布工作或计划。",
+            ))
+            .child(act("source-list", "返回目录", ReturnList, cx));
+        if let Some(text) = &live.answer {
+            pane = pane
+                .child(caption("本次回答 · 关闭即清除"))
+                .child(div().child(text.clone()));
+        }
+        pane
+    }
+    fn local_item(
+        &self,
+        entry: &Entry,
+        desk: &Desk,
+        connected: bool,
+        cx: &mut Context<Workbench>,
+    ) -> Div {
+        let online = connected && desk.write_status() == WriteStatus::Ready;
+        let msg = &entry.message;
+        let mut pane = section_box().child(title(&msg.subject)).child(
+            row()
+                .flex_wrap()
+                .gap_2()
+                .child(caption(format!(
+                    "{} · 修订 {} · {}",
+                    msg.source,
+                    msg.revision,
+                    mark(entry.status)
+                )))
+                .child(act("edit-excerpt", "记更正", Update, cx))
+                .child(act("private-later", "稍后", Mark(Status::Later), cx))
+                .child(act(
+                    "private-archive",
+                    if entry.status == Status::Archived {
+                        "恢复待处理"
+                    } else {
+                        "归档"
+                    },
+                    Mark(if entry.status == Status::Archived {
+                        Status::New
+                    } else {
+                        Status::Archived
+                    }),
+                    cx,
+                ))
+                .child(act("private-forget", "清除…", Forget, cx)),
+        );
+        match &self.confirm {
+            Some(Confirm::Share {
+                seen,
+                excerpt,
+                title: label,
+                link,
+            }) => {
+                let valid = online && *seen == Observation::capture(desk);
+                pane = pane
+                    .child(caption("私人依据 · 下面的选段不会进入共享工作"))
+                    .child(div().child(excerpt.clone()));
+                if let Some(id) = link {
+                    pane = pane.child(caption("仅在本机建立关联。不会写入工作区。"));
+                    if valid && let Some(r) = desk.view.rows.iter().find(|r| r.item.id == *id) {
+                        pane = pane.child(div().child(format!("{} · {id}", r.item.title)));
+                    }
+                } else {
+                    pane = pane
+                        .child(caption(
+                            "将创建一项工作收件。以下标题对有权查看这项工作的成员可见。",
+                        ))
+                        .child(title(label).text_size(px(16.)))
+                        .child(caption(format!(
+                            "范围 {} · {}",
+                            desk.scope_label(),
+                            desk.scope
+                        )));
+                }
+                if valid && link.is_none() {
+                    let same = desk
+                        .view
+                        .rows
+                        .iter()
+                        .filter(|r| r.item.title == *label)
+                        .count();
+                    if same > 0 {
+                        pane = pane.child(
+                            caption(format!("当前视图已有 {same} 项同名工作，确认将另建一项。"))
+                                .text_color(rgb(colors().amber)),
+                        );
+                    }
+                }
+                return pane.child(
+                    row()
+                        .gap_2()
+                        .child(act("cancel-decision", "返回", Intent::Back, cx))
+                        .when(valid, |r| {
+                            r.child(strong(
+                                "confirm-decision",
+                                if link.is_some() {
+                                    "确认关联"
+                                } else {
+                                    "确认记入工作收件"
+                                },
+                                Commit,
+                                cx,
+                            ))
+                        })
+                        .when(!valid, |r| {
+                            r.child(caption("连接或工作版本已变，请返回重新核对。"))
+                        }),
+                );
+            }
+            Some(Confirm::Forget) => {
+                return pane
+                    .child(caption(
+                        "将删除本机摘录、草稿与私人记录。原件、已导出的副本及已发布工作保留。",
+                    ))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(act("cancel-remove", "返回", Intent::Back, cx))
+                            .child(act("remove-excerpt", "确认清除本机记录", Erase, cx)),
+                    );
+            }
+            _ => {}
+        }
+        pane = pane
+            .child(lines(&msg.body, cx))
+            .child(caption("选择处理依据 · 只在本机保存"))
+            .child(self.box_text())
+            .child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(act("suggest", "本机提取建议", Analyze, cx))
+                    .when(online && desk.focus.is_some(), |r| {
+                        r.child(act("link-work", "关联当前工作…", Link, cx))
+                    }),
+            )
+            .child(caption("私人草稿 · 请先保存再离开"))
+            .when(
+                entry.draft_revision.is_some_and(|r| r != msg.revision),
+                |p| {
+                    p.child(
+                        caption("草稿基于旧版，请核对更正后再用。").text_color(rgb(colors().amber)),
+                    )
+                },
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Textarea::new(&self.draft).aria_label("私人草稿").h(px(60.))),
+                    )
+                    .child(act("save-draft", "保存草稿", KeepDraft, cx)),
+            );
+        if entry.decisions.iter().any(|d| d.state == Delivery::Pending) {
+            pane = pane
+                .child(caption("有一项工作收件结果未知，请勿重复提交。"))
+                .when(connected, |p| {
+                    p.child(act("recover-private", "核对原回执", Reconcile, cx))
+                });
+        } else if !online {
+            pane = pane.child(caption("离线或正在核对写入 · 已隐藏工作信息"));
+        } else if desk.can_write_work()
+            && !entry
+                .decisions
+                .iter()
+                .any(|d| d.state == Delivery::Shared && d.revision == msg.revision)
+        {
+            pane = pane
+                .child(caption(
+                    "只共享你另外填写的工作标题，私人选段和草稿留在本机。",
+                ))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(
+                            div().flex_1().child(
+                                Input::new(&self.subject)
+                                    .aria_label("拟共享工作标题")
+                                    .w_full(),
+                            ),
+                        )
+                        .child(strong("capture-private", "预览工作收件", Capture, cx)),
+                );
+        }
+        for (i, d) in entry.decisions.iter().enumerate() {
+            let verb = match d.state {
+                Delivery::Pending => "待核对",
+                Delivery::Rejected => "已拒绝",
+                Delivery::Shared => "已记工作收件",
+                Delivery::Linked => "私人关联",
+            };
+            let visible = online
+                .then(|| desk.view.rows.iter().find(|r| r.item.id == d.work))
+                .flatten();
+            let target = visible.map_or_else(
+                || {
+                    if online && d.state == Delivery::Shared {
+                        format!("收件回执 · {}", d.work)
+                    } else {
+                        "当前无可核对的工作".into()
+                    }
+                },
+                |r| format!("{} · {}", r.item.title, d.work),
+            );
+            pane = pane
+                .child(
+                    row()
+                        .gap_2()
+                        .child(caption(format!("修订 {} · {verb} · {target}", d.revision)))
+                        .when(d.state == Delivery::Linked, |r| {
+                            r.child(act(("unlink-private", i), "取消关联", Unlink(i), cx))
+                        }),
+                )
+                .child(div().child(d.excerpt.clone()));
+        }
+        for old in entry.previous.iter().rev() {
+            pane = pane
+                .child(caption(format!(
+                    "原修订 {} · {}",
+                    old.revision, old.subject
+                )))
+                .child(div().child(old.body.clone()));
+        }
+        pane
+    }
+    fn content(&self, desk: &Desk, connected: bool, cx: &mut Context<Workbench>) -> Div {
+        if matches!(self.confirm, Some(Confirm::Discard)) {
+            return section_box().child(title("还有未保存的私人输入")).child(
+                row()
+                    .gap_2()
+                    .child(act("continue-mail", "继续编辑", Intent::Back, cx))
+                    .child(act("discard-mail", "放弃并关闭", Discard, cx)),
+            );
+        }
+        match &self.page{
+            PageState::Library=>match self.entry(){
+                Ok(e)=>self.local_item(e,desk,connected,cx),
+                Err(_)=>section_box().child(title("先阅读，再决定留下什么"))
+                    .child(div().line_height(px(24.)).child("从当前范围查阅资料，或连接本机的邮件归档。浏览与问答只在本次窗口中使用。"))
+                    .child(caption("选中原文并填写自己的标题，才能在本机保留摘录。把标题记入工作收件需要另行确认。"))
+                    .child(row().flex_wrap().gap_2().child(strong("paste-mail","粘贴来件",Paste,cx))
+                       .child(act("local-mail","当前范围资料",Native,cx)).child(act("connect-mail","连接邮件归档",Connect,cx))),
+            },
+            PageState::Connect=>section_box().child(title("连接本机 msgvault"))
+                .child(caption("使用只授权一个来源的委托文件。工作台仅读取目录和你打开的纯文本，关闭时释放连接。"))
+                .child(caption("请选择本人独有的文件（0600），不要粘贴令牌或邮箱密码。"))
+                .child(Input::new(&self.path).aria_label("委托文件路径").w_full())
+                .child(row().gap_2().child(strong("load-source","打开目录",Browse,cx)).child(act("cancel-source","取消",Library,cx))),
+            PageState::Paste(old)=>section_box()
+                .child(title(if old.is_some(){"记录更正"}else{"保留一份私人摘录"}))
+                .child(caption("粘贴要保留的邮件或聊天选段。请不要放入密码、令牌或不需要的个人信息。"))
+                .child(self.box_text()).child(Input::new(&self.subject).aria_label("私人标题").w_full())
+                .child(row().gap_2().child(strong("save-paste","只存到本机",Keep,cx)).child(act("cancel-paste","取消",Library,cx))),
+            PageState::Source(live)=>self.archive(live,cx)
+        }
+    }
+}
+impl Workbench {
+    pub(in crate::desk::ui) fn mail_view(
+        &self,
+        m: &Mail,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let wide = width >= 795.;
+        let available = !self.sending && self.offline.is_none() && !self.read_denied;
+        let top = row()
+            .gap_2()
+            .flex_none()
+            .flex_wrap()
+            .child(title("私人摘录"))
+            .child(caption(format!(
+                "{} · {}",
+                self.shown.user_name(),
+                self.shown.scope_label()
+            )))
+            .when_some(self.shown.remote_address(), |r, a| {
+                r.child(caption(format!("工作区在 {a}")))
+            })
+            .child(div().flex_1())
+            .child(act("exit-mail", "关闭  Esc", Close, cx));
+        let tabs = row()
+            .gap_1()
+            .flex_none()
+            .flex_wrap()
+            .child(act("private-list", "本机摘录", Library, cx))
+            .child(act("private-paste", "粘贴来件", Paste, cx))
+            .child(act("private-native", "范围资料", Native, cx))
+            .child(act("private-mail", "邮件归档", Connect, cx))
+            .child(div().flex_1())
+            .child(act("private-export", "导出私人记录", Export, cx));
+        let rail = column()
+            .id("private-sidebar")
+            .overflow_y_scroll()
+            .gap_1()
+            .when(wide, |s| s.w(px(245.)).h_full())
+            .when(!wide, |s| s.max_h(px(132.)).w_full())
+            .child(m.sidebar(cx));
+        let mut detail = column().gap_3().flex_1();
+        if !m.notice.is_empty() {
+            detail = detail.child(
+                caption(&m.notice)
+                    .line_height(px(21.))
+                    .max_h(px(95.))
+                    .bg(rgb(colors().info_fill))
+                    .rounded_md()
+                    .p_2(),
+            );
+        }
+        if m.busy.is_none() {
+            detail = detail.child(
+                column()
+                    .id("private-document")
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .child(m.content(&self.shown, available, cx)),
+            );
+        }
+        let main = if wide { row().min_h_0() } else { column() };
+        window_content()
+            .key_context("DailyPalette")
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|app, _: &Dismiss, w, cx| {
+                cx.stop_propagation();
+                app.mail_intent(Close, w, cx)
+            }))
+            .on_action(cx.listener(|app, _: &Exit, w, cx| {
+                if app.can_close(w, cx) {
+                    w.remove_window()
+                }
+            }))
+            .p_4()
+            .gap_3()
+            .child(top)
+            .child(tabs)
+            .child(
+                main.gap_4()
+                    .flex_1()
+                    .items_start()
+                    .child(rail)
+                    .child(detail.h_full()),
+            )
+            .child(
+                caption("当前设备 · 记录按账号与范围隔离，未加密。导出文件请自行保管。")
+                    .flex_none(),
+            )
+    }
+}

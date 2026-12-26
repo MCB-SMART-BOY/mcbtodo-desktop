@@ -261,7 +261,19 @@ impl Workbench {
             Schedule if self.nav.multi => board && write && !self.nav.marked.is_empty(),
             Schedule => self.enabled_for(Rename, target),
             Unschedule => {
-                self.enabled_for(Rename, target) && target.is_some_and(|r| r.item.block.is_some())
+                self.enabled_for(Rename, target)
+                    && target.is_some_and(|r| {
+                        r.item.block.is_some()
+                            && (r.item.extra_blocks.is_empty()
+                                || (board
+                                    && matches!(self.nav.mode, Mode::Month | Mode::Week)
+                                    && self.panels.segment_focus.is_some_and(|(id, slot)| {
+                                        id == r.item.id
+                                            && r.item
+                                                .blocks_on(self.shown.view.date, self.shown.zone)
+                                                .any(|b| b == slot)
+                                    })))
+                    })
             }
             Details => board && !self.nav.multi,
             Find => true,
@@ -443,21 +455,35 @@ impl Workbench {
         }
         if t == Date || t == Schedule && !arg.is_empty() {
             let today = Utc::now().with_timezone(&self.shown.zone).date_naive();
-            let block = if self.nav.multi {
+            let group = t == Schedule
+                && self.nav.multi
+                && (self.nav.marked.len() > 1 || self.marked_has_segments());
+            let row = if self.nav.multi {
                 self.nav
                     .marked
                     .first()
                     .and_then(|&id| self.shown.view.rows.iter().find(|r| r.item.id == id))
-                    .and_then(|r| r.item.block)
             } else {
-                self.selected().and_then(|r| r.item.block)
+                self.selected()
             };
+            let block = row.and_then(|r| self.selected_segment(r));
+            let multi_segment = row.is_some_and(|r| !r.item.extra_blocks.is_empty());
             let from = if t == Date {
-                None
+                self.shown.view.date
+            } else if group {
+                let Some(day) = self.marked_start() else {
+                    self.warn("整体改期需要每一项都有时段。", cx);
+                    return;
+                };
+                day
+            } else if let Some(old) = block {
+                old.start.with_timezone(&self.shown.zone).date_naive()
+            } else if multi_segment {
+                self.warn("这项工作有多个时段，请先选中具体时段。", cx);
+                return;
             } else {
-                block.map(|b| b.start.with_timezone(&self.shown.zone).date_naive())
-            }
-            .unwrap_or(self.shown.view.date);
+                self.shown.view.date
+            };
             let Some(to) = resolve_day(arg, from, today) else {
                 self.warn("日期请用 tomorrow、+2d 或 YYYY-MM-DD。", cx);
                 return;
@@ -465,11 +491,7 @@ impl Workbench {
             if t == Date {
                 self.dismiss_palette(w, cx);
                 self.go_day(to, w, cx);
-            } else if self.nav.multi && self.nav.marked.len() > 1 {
-                if self.marked_start().is_none() {
-                    self.warn("整体改期需要每一项都有时段。", cx);
-                    return;
-                }
+            } else if group {
                 self.dismiss_palette(w, cx);
                 self.nav.shift = Some((from, to));
             } else {
@@ -490,7 +512,12 @@ impl Workbench {
                     self.select(id, cx);
                     self.nav.clear_marks();
                 }
-                self.edit("安排时段", FormKind::Schedule, &value, w, cx);
+                let kind = if multi_segment {
+                    FormKind::Segment(block)
+                } else {
+                    FormKind::Schedule
+                };
+                self.edit("安排时段", kind, &value, w, cx);
             }
             return;
         }
@@ -552,6 +579,24 @@ impl Workbench {
                 self.submit(Source::Button(DeskAction::Day(None)), w, cx);
             }
             Done => self.complete_selection(w, cx),
+            Unschedule
+                if self
+                    .selected()
+                    .is_some_and(|r| !r.item.extra_blocks.is_empty()) =>
+            {
+                if let Some((item, from)) = self.panels.segment_focus {
+                    self.submit(
+                        Source::Segment(segments::Edit {
+                            item,
+                            context: Box::new(DraftContext::new(&self.shown)),
+                            from: Some(from),
+                            to: None,
+                        }),
+                        w,
+                        cx,
+                    );
+                }
+            }
             Unschedule => self.submit(Source::Button(DeskAction::Unschedule), w, cx),
             Undo | Redo => self.submit(
                 Source::Button(if t == Undo {
@@ -595,7 +640,8 @@ pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
             ("筛选工作列表", "/  或  Space Space"),
             ("新建、改名、完成", "A  /  E  /  X"),
             ("查看详情、收起侧栏", "Enter  /  F4"),
-            ("排期、截止、取消排期", "T  /  D  /  N"),
+            ("排期、截止、移除所选时段", "T  /  D  /  N"),
+            ("为同一工作添加时段", "Shift T"),
             ("选中可见的未完成工作", "%"),
             ("安排或移动时段", "Space A P"),
             ("多选、扩选、单独增减", "V  /  2 J  /  Ctrl 点击"),

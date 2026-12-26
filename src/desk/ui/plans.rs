@@ -38,12 +38,25 @@ fn issue_row(msg: &str, plan: &DayPlan, confirm: bool) -> Option<usize> {
 }
 
 fn conflict_row(msg: &str, plan: &DayPlan) -> Option<usize> {
-    let id = msg.split_once(" · ")?.0.parse::<Id>().ok()?;
-    plan.rows.iter().position(|r| {
+    let (id, detail) = msg.split_once(" · ")?;
+    let id = id.parse::<Id>().ok()?;
+    let matches = |r: &PlanRow| {
         r.id == id
             && r.selected
             && matches!(r.edit, Edit::Schedule { .. } | Edit::Unschedule { .. })
-    })
+    };
+    if let Some((line, _)) = detail
+        .strip_prefix("第 ")
+        .and_then(|s| s.split_once(" 行 · "))
+    {
+        let index = line.parse::<usize>().ok()?.checked_sub(1)?;
+        return matches(plan.rows.get(index)?).then_some(index);
+    }
+    // An unnumbered message cannot distinguish siblings. Preserve it in the
+    // summary rather than assigning it to an arbitrary appointment.
+    let mut rows = plan.rows.iter().enumerate().filter(|(_, row)| matches(row));
+    let (index, _) = rows.next()?;
+    rows.next().is_none().then_some(index)
 }
 
 fn issue_label(msg: &str) -> String {
@@ -681,6 +694,15 @@ impl Workbench {
             colors().text
         };
         let mut head = row().flex_none().gap_1p5();
+        let grouped = matches!(r.edit, Edit::Schedule { .. } | Edit::Unschedule { .. })
+            && p.rows.iter().enumerate().any(|(j, sibling)| {
+                j != i
+                    && sibling.id == r.id
+                    && matches!(
+                        sibling.edit,
+                        Edit::Schedule { .. } | Edit::Unschedule { .. }
+                    )
+            });
         if editable {
             let observed = Observed::new(desk, p);
             let mut box_ = row()
@@ -699,10 +721,11 @@ impl Workbench {
                 control(format!("choose-{i}"))
                     .px_1()
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!(
-                            "切换第 {} 项的选用状态",
-                            i + 1
-                        ))
+                        gpui_kit::component::tooltip::Tooltip::new(if grouped {
+                            "一起切换同一工作的所有时段".into()
+                        } else {
+                            format!("切换第 {} 项的选用状态", i + 1)
+                        })
                         .build(w, cx)
                     })
                     .child(box_)
@@ -715,6 +738,20 @@ impl Workbench {
             head = head.child(mono(format!("{:02}", i + 1)).text_color(rgb(colors().muted)));
         }
         let work = desk.view.rows.iter().find(|w| w.item.id == r.id);
+        let retained = if !grouped
+            && r.selected
+            && (p.status == PlanStatus::Draft || reverse)
+            && matches!(r.edit, Edit::Schedule { .. } | Edit::Unschedule { .. })
+            && let Some(work) = work
+        {
+            editor::unchanged_segments(
+                desk,
+                work.item.blocks(),
+                editor::proposed_time(&r.edit, !reverse, desk.zone),
+            )
+        } else {
+            None
+        };
         let mut name = row()
             .id(format!("reveal-plan-item-{i}"))
             .min_w_0()
@@ -794,7 +831,11 @@ impl Workbench {
             .border_b_1()
             .border_color(rgb(colors().border))
             .child(head)
+            .children(
+                (editable && grouped).then(|| caption("同一工作的时段将一起勾选或跳过。").pl_5()),
+            )
             .child(delta.pl_5())
+            .children(retained.map(|label| caption(label).pl_5().whitespace_normal()))
             .children(
                 p.issues
                     .iter()
@@ -1082,6 +1123,49 @@ impl Workbench {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.review_scroll);
+        if let Some(basis) = &p.basis {
+            let omitted = basis.omitted_count();
+            let included = basis.notes.iter().filter(|n| n.included).count();
+            let mut material = column().flex_none().px_4().py_2().gap_1().child(
+                caption(format!(
+                    "起草依据 · 范围说明 {included} 份正文 · 省略 {omitted} 份"
+                ))
+                .text_color(rgb(if omitted == 0 {
+                    colors().muted
+                } else {
+                    colors().amber
+                })),
+            );
+            for note in &basis.notes {
+                material = material.child(
+                    caption(format!(
+                        "#{} · 修订 {} · {}",
+                        &note.resource.to_string()[..8],
+                        &note.revision.to_string()[..8],
+                        if note.included {
+                            "已读"
+                        } else {
+                            "正文超限，未读"
+                        }
+                    ))
+                    .text_size(px(11.))
+                    .whitespace_normal(),
+                );
+            }
+            if basis.omitted > 0 {
+                material = material.child(
+                    caption(format!("另有 {} 份未列入本次阅读", basis.omitted))
+                        .text_color(rgb(colors().amber)),
+                );
+            }
+            if p.status == PlanStatus::Draft && !p.issues.is_empty() && !desk.confirm {
+                material = material.child(
+                    caption("资料变化后，请在会话中用 /notes 重读，再用 /new 重新起草。")
+                        .whitespace_normal(),
+                );
+            }
+            rows = rows.child(material);
+        }
         let heading = self.plan_head(p, split, cx);
         if height >= 470. {
             panel = panel.child(heading);
@@ -1134,6 +1218,48 @@ fn next_redo(history: &[mcbtodo_client::desk::HistoryEntry], id: Id) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn segment_conflicts_match_the_exact_selected_row_or_stay_in_the_summary() {
+        let id = Id::from_u128(2);
+        let entry = PlanRow {
+            id,
+            title: "前后两段".into(),
+            before: String::new(),
+            after: String::new(),
+            edit: Edit::Schedule {
+                target: id.to_string(),
+                revision: None,
+                start: "09:00".into(),
+                end: "10:00".into(),
+                replace: None,
+                preview: false,
+            },
+            selected: true,
+        };
+        let mut plan = DayPlan {
+            basis: None,
+            id: Id::from_u128(1),
+            source: "CLI".into(),
+            status: PlanStatus::Draft,
+            proof: String::new(),
+            rows: vec![entry.clone(), entry],
+            conflicts: vec![],
+            issues: vec![],
+        };
+        let second = format!("{id} · 第 2 行 · 同时段");
+        assert_eq!(conflict_row(&second, &plan), Some(1));
+        assert_eq!(
+            conflict_row(&format!("{id} · 第 3 行 · 同时段"), &plan),
+            None
+        );
+        assert_eq!(conflict_row(&format!("{id} · 同时段"), &plan), None);
+        plan.rows[1].selected = false;
+        assert_eq!(conflict_row(&second, &plan), None);
+        plan.rows[1].id = Id::from_u128(3);
+        assert_eq!(conflict_row(&second, &plan), None);
+        assert_eq!(conflict_row(&format!("{id} · 同时段"), &plan), Some(0));
+    }
+
+    #[test]
     fn withdrawing_a_creation_previews_removal() {
         let row = PlanRow {
             id: Id::from_u128(1),
@@ -1167,6 +1293,7 @@ mod tests {
             selected,
         };
         let mut plan = DayPlan {
+            basis: None,
             id: Id::from_u128(1),
             source: "CLI".into(),
             status: PlanStatus::Draft,

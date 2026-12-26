@@ -49,6 +49,7 @@ fn fixture(count: usize) -> Sources {
             inbox: false,
             due: None,
             block: None,
+            extra_blocks: vec![],
             execution: Default::default(),
         };
         rows.push(Row {
@@ -84,6 +85,7 @@ fn fixture(count: usize) -> Sources {
             feedback: "场次表".into(),
             reviewed_by: None,
             reviewed_with: None,
+            agent_delivery: None,
             review_assigned_by: None,
         });
     }
@@ -101,8 +103,8 @@ fn fixture(count: usize) -> Sources {
 fn only_available_sources_contribute_and_current_text_can_match() {
     let mut src = fixture(2);
     src.docs.titles.push((B, "说明".into()));
-    src.docs.text.insert(A, "影展".into()); // missing from the visible resource list
-    src.docs.text.insert(B, "影展".into());
+    src.docs.excerpts.insert(Target::Resource(A), "影展".into()); // missing from the visible resource list
+    src.docs.excerpts.insert(Target::Resource(B), "影展".into());
     Arc::make_mut(&mut Arc::make_mut(&mut src.desk).view).rows[0]
         .item
         .inbox = true;
@@ -281,4 +283,96 @@ fn lookup_tab_and_shift_tab_include_only_visible_actions() {
     assert_eq!(Coverage.cycle(true, true), Results);
     assert_eq!(Results.cycle(true, false), Coverage);
     assert_eq!(Coverage.cycle(false, false), Results);
+}
+
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR with a matching core binary"]
+fn unopened_material_and_unselected_plan_are_searchable_in_a_live_workspace() -> anyhow::Result<()>
+{
+    use anyhow::{Context, ensure};
+    use mcbtodo_client::{
+        desk::{DeskAction, environment::ResourceEdit, workspace::Target as WorkspaceTarget},
+        model::WorkspacePaths,
+    };
+    ensure!(std::env::var_os("MCB_RUNTIME_DIR").is_some());
+    ensure!(std::env::var_os("MCB_SESSION").is_none() && std::env::var_os("MCB_VAULT").is_none());
+    let home = tempfile::tempdir()?;
+    let paths = WorkspacePaths::from_home(home.path().canonicalize()?);
+    let root = paths.home_dir().join("查找");
+    let ws = WorkspaceTarget::discover(&paths, Some(&root))?;
+    let mut desk = ws
+        .connect(
+            &paths,
+            Some(chrono_tz::UTC),
+            Some("2026-12-19".parse()?),
+            "查找",
+        )
+        .1?;
+    desk.edit_resource(
+        desk.view.cursor.clone(),
+        ResourceEdit::Create {
+            home: desk.scope,
+            markdown: true,
+            text: "# 材料\n未打开正文专项验收".into(),
+        },
+    )?;
+    let doc = desk.environment()?.resources[0].clone();
+    desk.execute(DeskAction::Notes)?;
+    desk.execute(DeskAction::Add("会议".into()))?;
+    let id = desk.view.rows[0].item.id;
+    desk.propose_slots(&[id], "13:27 14:57")?;
+    let plan = desk.plan.as_ref().context("no draft")?;
+    let first = plan.id;
+    assert_eq!(plan.basis.as_ref().unwrap().notes[0].revision, doc.revision);
+    desk.propose_slots(&[id], "09:00 10:00")?;
+    assert_ne!(desk.plan.as_ref().unwrap().id, first);
+    let mut src = fixture(0);
+    src.desk = Arc::new(desk.clone());
+    let (_, status) = src.full_text("专项验收", || false)?;
+    assert!(status.contains("正文 1/1") && status.contains("计划明细 2/2"));
+    let hits = src.scan("专项验收", PAGE).0;
+    assert!(hits.iter().any(|h| h.target == Target::Resource(doc.id)));
+    let mut src = fixture(0);
+    src.desk = Arc::new(desk.clone());
+    src.full_text("13:27", || false)?;
+    let hits = src.scan("13:27", PAGE).0;
+    assert!(hits.iter().any(|h| h.target == Target::Plan(first)));
+    let original = desk.view.cursor.clone();
+    let mut other = desk.independent_view();
+    other.execute(DeskAction::Add("无关工作".into()))?;
+    let update = ResourceEdit::Revise {
+        expected_revision: Some(doc.revision),
+        home: desk.scope,
+        id: doc.id,
+        media: doc.media,
+        text: "# 新版".into(),
+    };
+    desk.edit_resource(original.clone(), update.clone())?;
+    assert!(other.edit_resource(original, update).is_err());
+    desk.select_plan(first)?;
+    assert!(desk.execute(DeskAction::Review).is_err());
+    assert!(desk.propose_slots(&[id], "10:00 11:00").is_err());
+    desk.execute(DeskAction::Notes)?;
+    desk.propose_slots(&[id], "10:00 11:00")?;
+    desk.execute(DeskAction::Review)?;
+    desk.execute(DeskAction::Confirm)?;
+    assert!(
+        desk.view
+            .rows
+            .iter()
+            .any(|r| r.item.id == id && r.item.block.is_some())
+    );
+    desk.send_ephemeral("/notes off")?;
+    desk.execute(DeskAction::Add("另一项工作".into()))?;
+    let other = desk
+        .view
+        .rows
+        .iter()
+        .find(|r| r.item.title == "另一项工作")
+        .unwrap()
+        .item
+        .id;
+    desk.propose_slots(&[other], "16:00 17:00")?;
+    assert!(desk.plan.as_ref().unwrap().basis.is_none());
+    Ok(())
 }

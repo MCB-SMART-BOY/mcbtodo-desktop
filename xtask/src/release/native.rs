@@ -130,6 +130,7 @@ pub(super) fn collect(
                     && meta.version == info.version
                     && meta.sdk == info.sdk
                     && meta.workspace_ipc == info.workspace_ipc
+                    && meta.workspace_contract == info.workspace_contract
                     && meta.asset_sha256 == Hashes::from([(archive, hash)])
                     && meta.binary_sha256 == Hashes::from([(NAME.into(), binary)]),
                 "mismatched {platform} provenance"

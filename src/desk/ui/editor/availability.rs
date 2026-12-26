@@ -175,6 +175,7 @@ impl Limits {
                 }
             }
         }
+        let times = PlanTimes::new(rows, None, zone);
         for (work, prerequisite) in edges {
             let prior = work == id;
             let other = if prior { prerequisite } else { work };
@@ -190,17 +191,16 @@ impl Limits {
             else {
                 continue;
             };
-            let mut block = item.block;
-            for line in selected.clone().filter(|r| r.id == other) {
-                if matches!(line.edit, Edit::Schedule { .. } | Edit::Unschedule { .. }) {
-                    block = proposed_time(&line.edit, false, zone);
+            let added = times
+                .added
+                .iter()
+                .filter_map(|&(id, slot)| (id == other).then_some(slot));
+            for block in times.retained(item).chain(added) {
+                if prior {
+                    self.after = Some(self.after.map_or(block.end, |t| t.max(block.end)));
+                } else {
+                    self.before = Some(self.before.map_or(block.start, |t| t.min(block.start)));
                 }
-            }
-            let Some(block) = block else { continue };
-            if prior {
-                self.after = Some(self.after.map_or(block.end, |t| t.max(block.end)));
-            } else {
-                self.before = Some(self.before.map_or(block.start, |t| t.min(block.start)));
             }
         }
     }
@@ -362,10 +362,82 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_later_segment_preserves_the_first_and_vacates_only_the_exact_original() {
+        let prior = Id::from_u128(1);
+        let work = Id::from_u128(2);
+        let first = at(540, 600);
+        let last = at(840, 900);
+        let items = [WorkItem {
+            id: prior,
+            home: Id::from_u128(3),
+            rev: 1,
+            title: "前置".into(),
+            status: Default::default(),
+            inbox: false,
+            due: None,
+            block: Some(first),
+            extra_blocks: vec![last],
+            execution: Default::default(),
+        }];
+        let moved = |old: &str, end: &str, to: &str, until: &str| PlanRow {
+            id: prior,
+            selected: true,
+            title: String::new(),
+            before: String::new(),
+            after: String::new(),
+            edit: Edit::Schedule {
+                target: prior.to_string(),
+                revision: None,
+                replace: Some(parse_block(old, end, Shanghai).unwrap()),
+                start: to.to_owned(),
+                end: until.to_owned(),
+                preview: false,
+            },
+        };
+        let mut rows = vec![moved(
+            "2026-12-21 14:00",
+            "15:00",
+            "2026-12-21 11:00",
+            "12:00",
+        )];
+        let limits = |lines: &[PlanRow], edge| {
+            let mut result = Limits::default();
+            result.apply_dependencies(
+                work,
+                &[],
+                BTreeSet::from([edge]),
+                lines,
+                CalendarItems::new(&[], true, Some(&items)),
+                Shanghai,
+            );
+            result
+        };
+        assert_eq!(limits(&rows, (work, prior)).after, Some(at(660, 720).end));
+        assert_eq!(limits(&rows, (prior, work)).before, Some(first.start));
+        rows.push(moved(
+            "2026-12-21 09:00",
+            "10:00",
+            "2026-12-21 16:00",
+            "17:00",
+        ));
+        assert_eq!(limits(&rows, (work, prior)).after, Some(at(960, 1020).end));
+        assert_eq!(
+            limits(&rows, (prior, work)).before,
+            Some(at(660, 720).start)
+        );
+        let editing = PlanTimes::new(&rows, Some(0), Shanghai);
+        assert_eq!(editing.retained(&items[0]).count(), 0);
+        assert_eq!(editing.added, [(prior, at(960, 1020))]);
+        rows[0].selected = false;
+        assert_eq!(limits(&rows, (prior, work)).before, Some(last.start));
+    }
+
+    #[test]
     fn selected_dependency_changes_bound_both_ends_of_a_draft_schedule() {
         let prior = Id::from_u128(1);
         let work = Id::from_u128(2);
         let items = [(prior, at(840, 900)), (work, at(960, 1020))].map(|(id, block)| WorkItem {
+            extra_blocks: vec![],
             execution: Default::default(),
             id,
             home: Id::from_u128(3),

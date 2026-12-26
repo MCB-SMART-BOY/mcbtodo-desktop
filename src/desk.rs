@@ -4,6 +4,7 @@ mod commands;
 mod forms;
 mod layout;
 mod navigation;
+mod segments;
 mod session;
 #[cfg(feature = "team")]
 mod team;
@@ -41,6 +42,7 @@ actions!(
         Today,
         MarkAll,
         DayParallel,
+        AppendSegment,
         FollowUp,
         FollowDown,
         OpenPanel,
@@ -50,6 +52,7 @@ actions!(
         NextPage,
         Exit,
         SpawnView,
+        MyWeek,
         ChangeAppearance,
         OpenSettings,
         Dismiss,
@@ -79,12 +82,16 @@ actions!(
     ]
 );
 
+#[cfg(all(target_os = "linux", feature = "inbox"))]
+actions!(daily_mail, [PrivateMail]);
 pub fn bind_keys(cx: &mut App) {
     #[cfg(feature = "team")]
     cx.bind_keys(
         ["ctrl-q", "ctrl-w", "cmd-q", "cmd-w"]
             .map(|key| KeyBinding::new(key, Exit, Some("DailyBackground"))),
     );
+    #[cfg(all(target_os = "linux", feature = "inbox"))]
+    cx.bind_keys([KeyBinding::new("ctrl-shift-i", PrivateMail, Some(CONTEXT))]);
     cx.bind_keys([
         KeyBinding::new("escape", Back, Some("DailyDrawer")),
         KeyBinding::new("tab", DrawerNext, Some("DailyDrawer")),
@@ -113,6 +120,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", PickNext, Some("DailyPalette")),
         KeyBinding::new("shift-5", MarkAll, Some(BOARD)),
         KeyBinding::new("shift-p", DayParallel, Some(BOARD)),
+        KeyBinding::new("shift-t", AppendSegment, Some(BOARD)),
         KeyBinding::new("%", MarkAll, Some(BOARD)),
         KeyBinding::new("g d", FollowUp, Some(BOARD)),
         KeyBinding::new("g r", FollowDown, Some(BOARD)),
@@ -170,6 +178,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", ConfirmPlan, Some("DailyPlan")),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
         KeyBinding::new("ctrl-b", Back, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-w", MyWeek, Some(CONTEXT)),
         KeyBinding::new("ctrl-p", Plans, Some(CONTEXT)),
         KeyBinding::new("pageup", HistoryUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", HistoryDown, Some(CONTEXT)),
@@ -192,7 +201,9 @@ enum Source {
     Background(ui::BackgroundAction),
     #[cfg(feature = "inbox")]
     Inbox(Observation, InboxAction),
+    Weekly(Observation, Id, Vec<(Id, chrono::NaiveDate)>),
     Complete(Completion),
+    Segment(segments::Edit),
     Resource(Cursor, ResourceEdit),
     DismissReceipt(Pending),
     Home,
@@ -250,6 +261,7 @@ enum FormKind {
     Rename,
     Due,
     Schedule,
+    Segment(Option<TimeBlock>),
     #[cfg(feature = "inbox")]
     ScheduleInbox(Id),
     Slots,
@@ -408,7 +420,7 @@ fn end_of_input(text: &str) -> Position {
 
 /// A line of text can address the selected work implicitly or a plan by
 /// position. Never let a refresh retarget an unfinished line silently.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DraftContext {
     seen: Observation,
     focus: Option<Id>,
@@ -478,9 +490,13 @@ impl RecentEdit {
 }
 
 pub struct Workbench {
+    segment_alert: Option<segments::Alert>,
     trail: travel::Trail,
     palette: Option<ui::Palette>,
     command_input: Entity<InputState>,
+    weekly: ui::weekly::Planner,
+    #[cfg(all(target_os = "linux", feature = "inbox"))]
+    mail: Option<ui::mail::Mail>,
     lookup: Option<ui::Lookup>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
@@ -547,6 +563,7 @@ pub struct Workbench {
     sending: bool,
     checking: Option<Pending>,
     read_denied: bool,
+    remote_unreachable: bool,
     queued: Option<Submission>,
     error: Option<String>,
     offline: Option<String>,
@@ -703,6 +720,14 @@ impl Workbench {
                         if app.identities.starting() {
                             return;
                         }
+                        if app
+                            .segment_alert
+                            .as_ref()
+                            .is_some_and(|alert| !alert.current(&app.shown))
+                        {
+                            app.segment_alert = None;
+                            cx.notify();
+                        }
                         if let Some(edit) = &app.recent_edit
                             && edit.expired(app.shown.view.cursor.seq)
                         {
@@ -719,6 +744,8 @@ impl Workbench {
                         {
                             cx.notify();
                         }
+                        #[cfg(all(target_os = "linux", feature = "inbox"))]
+                        app.check_mail(window, cx);
                         app.request(None, window, cx)
                     })
                     .is_err()
@@ -735,6 +762,7 @@ impl Workbench {
         });
         let mut app = Self {
             review_scroll: ScrollHandle::new(),
+            segment_alert: None,
             comparison_scroll: ScrollHandle::new(),
             close_focus: None,
             unsent: HashMap::new(),
@@ -802,12 +830,16 @@ impl Workbench {
             trail: travel::Trail::default(),
             palette: None,
             command_input,
+            weekly: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "inbox"))]
+            mail: None,
             lookup: None,
             activity_focus: None,
             queued: None,
             sending: false,
             checking: None,
             read_denied: false,
+            remote_unreachable: false,
             error: None,
             offline: None,
             reconnect: false,
@@ -828,6 +860,7 @@ impl Workbench {
 
     fn select(&mut self, id: Id, cx: &mut Context<Self>) {
         if !self.sending && self.form.is_none() {
+            self.panels.segment_focus = None;
             if self.shown.focus != Some(id) {
                 self.nav.detail_expanded = false;
             }
@@ -1269,6 +1302,7 @@ mod tests {
         let mut desk = desk();
         desk.focus = Some(Id::from_u128(4));
         desk.plan = Some(DayPlan {
+            basis: None,
             id: Id::from_u128(5),
             status: PlanStatus::Draft,
             source: "test".into(),

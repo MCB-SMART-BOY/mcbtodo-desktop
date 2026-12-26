@@ -190,6 +190,7 @@ mod tests {
             feedback: String::new(),
             reviewed_by: None,
             reviewed_with: None,
+            agent_delivery: None,
             review_assigned_by: None,
         };
         Row {
@@ -202,6 +203,7 @@ mod tests {
                 inbox: false,
                 block: None,
                 due: None,
+                extra_blocks: vec![],
                 execution: Execution {
                     assignment,
                     assigned_by: Some(actor),
@@ -218,6 +220,33 @@ mod tests {
             yesterday: false,
             unscheduled: false,
         }
+    }
+
+    #[test]
+    fn completion_and_return_only_describe_visible_direct_successors() {
+        use crate::desk::ui::weekly::consequences;
+        let mut parent = example(1, Some(Performer::Me));
+        let mut child = example(2, None);
+        let mut other = example(3, None);
+        child.item.title = "发出通知".into();
+        child.item.execution.assignment.executor = Some(Performer::Member(Id::from_u128(42)));
+        other.item.title = "不相关".into();
+        child.item.status = WorkItemStatus::Todo;
+        child.blocked_by.push(parent.item.id);
+        parent.dependents.push(child.item.id);
+        let preview = consequences(&[child.clone(), other], &parent, false);
+        assert!(
+            preview.contains("发出通知 · 将解锁")
+                && preview.contains(&Id::from_u128(42).to_string())
+                && !preview.contains("不相关")
+        );
+        child.outside_blockers = Some(1);
+        assert!(consequences(&[child.clone()], &parent, false).contains("仍有阻塞"));
+        child.outside_blockers = None;
+        child.blocked_by.clear();
+        child.ready = true;
+        let returned = consequences(&[child], &parent, true);
+        assert!(returned.contains("当前可执行") && returned.contains("后续不会重新锁定"));
     }
 
     #[test]

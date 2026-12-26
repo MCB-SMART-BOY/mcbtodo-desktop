@@ -161,7 +161,15 @@ fn record(item: Id, run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workb
         }
     }
     if agent && run.status == RunStatus::PendingReview {
-        card = card.child(caption("共享记录可能仅为收件说明或节选，未关联可核实的原回复。材料不足时可暂缓或退回补充。").line_height(px(19.)).whitespace_normal());
+        use mcbtodo_client::desk::AgentDelivery;
+        let hint = match run.agent_delivery {
+            Some(AgentDelivery::ReceiptOnly) => {
+                "尚未共享成果。发起人可在复核前提交一次核对后的摘要。"
+            }
+            Some(AgentDelivery::Shared) => "发起人已共享核对后的摘要。私密对话未自动附上。",
+            None => "共享记录可能仅为收件说明或节选。材料不足时可暂缓或退回补充。",
+        };
+        card = card.child(caption(hint).line_height(px(19.)).whitespace_normal());
     }
     if let Some(by) = run.reviewed_by {
         if let Some(reviewer) = run.reviewed_with.as_ref().and_then(|a| a.reviewer.as_ref())
@@ -398,14 +406,24 @@ impl Workbench {
         if let Some(run) = current_run(e) {
             let command = |outcome| Command::Record(outcome, run.id);
             if run.status == RunStatus::PendingReview {
+                let actions = if self.may_record(r, run, Outcome::Deliver) {
+                    actions.child(self.team_button(
+                        "共享成果",
+                        command(Outcome::Deliver),
+                        false,
+                        cx,
+                    ))
+                } else {
+                    actions
+                };
                 if !self.may_record(r, run, Outcome::Approve) {
-                    return caption(
+                    return actions.child(caption(
                         if matches!(e.assignment.reviewer, Some(Performer::Member(_))) {
                             "等待指定账号复核。"
                         } else {
                             "等待指派者复核。"
                         },
-                    );
+                    ));
                 }
                 let delegated = matches!(
                     e.assignment.reviewer,

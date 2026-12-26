@@ -22,6 +22,9 @@ struct Cli {
     /// Print the desktop, linked SDK and required workspace IPC versions as JSON and exit.
     #[arg(long, exclusive = true)]
     build_info: bool,
+    /// Open an independent TLS workspace using a private ticket, or show the remote chooser.
+    #[arg(long, value_name = "SESSION", num_args=0..=1, conflicts_with_all = ["vault","markdown","setup","choose"])]
+    remote: Option<Option<PathBuf>>,
     /// Override the saved appearance for this session.
     #[arg(long, value_enum)]
     appearance: Option<mcbtodo_desktop::Appearance>,
@@ -94,11 +97,13 @@ fn run(cli: Cli) -> Result<()> {
             version: &'static str,
             sdk: &'static str,
             workspace_ipc: u16,
+            workspace_contract: &'static str,
         }
         let info = BuildInfo {
             version: env!("CARGO_PKG_VERSION"),
             sdk: mcbtodo_client::SDK_VERSION,
             workspace_ipc: mcbtodo_client::WORKSPACE_IPC,
+            workspace_contract: mcbtodo_client::WORKSPACE_CONTRACT,
         };
         println!("{}", serde_json::to_string(&info)?);
         return Ok(());
@@ -119,6 +124,27 @@ fn run(cli: Cli) -> Result<()> {
         agenda: cli.agenda,
         week: cli.week,
     };
+    // Decide the transport before resolving any local selection, including
+    // missing, obsolete or corrupt default directories. Never set env vars in
+    // a running GUI. Each independent connection owns its own TLS ticket.
+    use mcbtodo_client::desk::RemoteLogin;
+    let login = match &cli.remote {
+        Some(path) => {
+            anyhow::ensure!(
+                std::env::var_os("MCB_SESSION").is_none(),
+                "请选择 --remote 或 MCB_SESSION 中的一种远程登录方式"
+            );
+            path.as_deref().map(RemoteLogin::from_file).transpose()?
+        }
+        None => RemoteLogin::from_env()?,
+    };
+    if cli.remote.is_some() || login.is_some() {
+        anyhow::ensure!(
+            !cli.markdown && cli.vault.is_none() && !cli.setup && !cli.choose,
+            "远程会话不能与本地工作区参数混用"
+        );
+        return mcbtodo_desktop::run_remote(paths, login, timezone, cli.scope, opening);
+    }
     if cli.setup
         || cli.choose
         || (!cli.markdown

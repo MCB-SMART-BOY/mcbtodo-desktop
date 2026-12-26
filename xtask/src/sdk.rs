@@ -10,7 +10,13 @@ use serde_json::Value;
 use crate::{BuildInfo, build_info, output};
 
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const SDK_FEATURES: [&str; 4] = ["host", "interactive", "markdown", "native-agent"];
+const SDK_FEATURES: [&str; 5] = [
+    "host",
+    "interactive",
+    "markdown",
+    "msgvault",
+    "native-agent",
+];
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -39,6 +45,9 @@ struct Package {
     name: String,
     version: String,
     source: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    manifest_path: std::path::PathBuf,
     metadata: Value,
     dependencies: Vec<Dependency>,
 }
@@ -92,6 +101,10 @@ pub fn check_desktop_features(features: &[String]) -> Result<()> {
 }
 
 fn validate(graph: Metadata) -> Result<Expected> {
+    validate_graph(graph, None)
+}
+
+fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected> {
     let root = &graph.resolve.root;
     let app = graph
         .packages
@@ -114,12 +127,25 @@ fn validate(graph: Metadata) -> Result<Expected> {
         .context("missing resolved Desktop features")?;
     check_desktop_features(&desktop_node.features)?;
     let external = graph.packages.iter().filter(|p| p.id != *root);
-    ensure!(
-        external
-            .clone()
-            .all(|p| p.source.as_deref() == Some(REGISTRY)),
-        "expected crates.io packages only"
-    );
+    for p in external.clone() {
+        if let Some(sdk) = candidates
+            && p.name.starts_with("mcbtodo-")
+        {
+            let name = p.name.trim_start_matches("mcbtodo-");
+            ensure!(
+                p.source.is_none()
+                    && p.manifest_path.canonicalize()?
+                        == sdk.join(name).join("Cargo.toml").canonicalize()?,
+                "unexpected local SDK source for {}",
+                p.name
+            );
+        } else {
+            ensure!(
+                p.source.as_deref() == Some(REGISTRY),
+                "expected crates.io packages only"
+            );
+        }
+    }
     let mut clients = external.clone().filter(|p| p.name == "mcbtodo-client");
     let mut direct = app
         .dependencies
@@ -132,7 +158,15 @@ fn validate(graph: Metadata) -> Result<Expected> {
         clients.next().is_none() && direct.next().is_none() && dep.name == sdk.name,
         "{message}"
     );
-    crate::check_versions(&app.version, &sdk.version)?;
+    if candidates.is_some() {
+        let v = semver::Version::parse(&app.version)?;
+        ensure!(
+            app.version == sdk.version && v.pre.as_str().starts_with("rc.") && v.build.is_empty(),
+            "expected matching local release candidates"
+        );
+    } else {
+        crate::check_versions(&app.version, &sdk.version)?;
+    }
     ensure!(
         dep.req == format!("={}", sdk.version) && dep.kind.is_none() && !dep.uses_default_features,
         "pin the SDK exactly without defaults"
@@ -177,6 +211,49 @@ pub fn check(root: &Path, binary: &Path) -> Result<BuildInfo> {
     Ok(info)
 }
 
+/// The release validator still requires stable releases and registry sources.
+/// Local candidates must match the exact directory selected by the caller.
+#[cfg(target_os = "linux")]
+pub fn check_pair(root: &Path, sdk: &Path, binary: &Path, core: &Path) -> Result<BuildInfo> {
+    crate::notices::check(root)?;
+    let sdk = sdk.canonicalize()?;
+    let config = format!(
+        "patch.crates-io.mcbtodo-client.path={}",
+        serde_json::to_string(&sdk)?
+    );
+    let rustc = output(Command::new("rustc").arg("-vV"))?;
+    let host = rustc
+        .lines()
+        .find_map(|s| s.strip_prefix("host: "))
+        .context("missing rustc host")?;
+    let json = output(Command::new("cargo").current_dir(root).args([
+        "--config",
+        &config,
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        host,
+    ]))?;
+    let expected = validate_graph(
+        serde_json::from_str(&json)?,
+        Some(sdk.parent().context("SDK directory")?),
+    )?;
+    let info: BuildInfo = serde_json::from_str(&crate::probe(binary, "--build-info")?)?;
+    ensure!(
+        info.version == expected.version && info.sdk == expected.sdk,
+        "candidate and SDK must match the locked sources"
+    );
+    crate::check_core(
+        core,
+        info.workspace_ipc,
+        Some(&info.workspace_contract),
+        None,
+    )?;
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +276,7 @@ mod tests {
         serde_json::from_value(json!({
             "workspace_members": ["mcbtodo-desktop"], "packages": packages,
             "resolve": {"root":"mcbtodo-desktop", "nodes": [{
-                "id":"mcbtodo-client", "features":["native-agent", "interactive", "host", "markdown"]
+                "id":"mcbtodo-client", "features":["native-agent", "interactive", "host", "markdown", "msgvault"]
             }, {
                 "id":"mcbtodo-desktop", "features":["team", "inbox", "default"]
             }]}
@@ -295,6 +372,7 @@ mod tests {
             reject("unexpected first-party", |g| {
                 let name = format!("mcbtodo-{suffix}");
                 g.packages.push(Package {
+                    manifest_path: Default::default(),
                     id: name.clone(),
                     name,
                     version: "0.9.1".into(),

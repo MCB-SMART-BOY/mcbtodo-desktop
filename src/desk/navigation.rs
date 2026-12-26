@@ -113,13 +113,13 @@ pub(super) fn unscheduled(row: &Row) -> bool {
 }
 
 pub(super) fn scheduled(row: &Row, desk: &Desk) -> bool {
-    row.item.block.is_some_and(|b| {
-        b.start.with_timezone(&desk.zone).date_naive() <= desk.view.date
-            && (b.end - chrono::Duration::nanoseconds(1))
-                .with_timezone(&desk.zone)
-                .date_naive()
-                >= desk.view.date
-    })
+    day_block(row, desk).is_some()
+}
+
+pub(super) fn day_block(row: &Row, desk: &Desk) -> Option<TimeBlock> {
+    row.item
+        .blocks_on(desk.view.date, desk.zone)
+        .min_by_key(|b| b.start)
 }
 
 pub(super) fn on_day(row: &Row, desk: &Desk) -> bool {
@@ -217,7 +217,7 @@ impl Navigation {
                         rows[i].item.home != desk.scope,
                         rows[i].item.home,
                         self.item_group(&rows[i]),
-                        rows[i].item.block.map(|b| b.start),
+                        rows[i].item.blocks().map(|b| b.start).min(),
                         i,
                     )
                 }),
@@ -227,7 +227,7 @@ impl Navigation {
                 }),
                 ItemSort::Start => ids.sort_by_key(|&i| {
                     let r = &rows[i].item;
-                    (r.block.is_none(), r.block.map(|b| b.start), r.id)
+                    (r.block.is_none(), r.blocks().map(|b| b.start).min(), r.id)
                 }),
                 ItemSort::Title => ids.sort_by_key(|&i| {
                     let r = &rows[i].item;
@@ -253,7 +253,7 @@ impl Navigation {
             };
             (
                 group,
-                r.item.block.map(|b| b.start),
+                day_block(r, desk).or(r.item.block).map(|b| b.start),
                 r.item.due,
                 !r.ready,
                 i,

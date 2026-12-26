@@ -88,6 +88,15 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
+    pub(crate) fn join_question(&self, shown: &Desk, next: &mut Desk) -> bool {
+        let follows = |desk: &Desk| {
+            self.seen.same_scope(desk)
+                && (desk.view.cursor == self.seen.cursor
+                    || desk.view.cursor.seq > self.seen.cursor.seq)
+        };
+        follows(shown) && follows(next) && next.merge_question_board(shown)
+    }
+
     pub(crate) fn valid(&self, shown: &Desk, next: &Desk) -> bool {
         // A navigation command may change scope or day but never identity.
         self.seen == Observation::capture(shown)
@@ -101,6 +110,7 @@ impl Ticket {
 #[derive(Default)]
 pub(crate) struct WindowSession {
     active: Option<Id>,
+    live_read: Option<Id>,
 }
 
 impl WindowSession {
@@ -116,11 +126,32 @@ impl WindowSession {
         Some(ticket)
     }
 
+    pub(crate) fn begin_live_read(&mut self, shown: &Desk) -> Option<Ticket> {
+        if self.active.is_none() || self.live_read.is_some() {
+            return None;
+        }
+        let ticket = Ticket {
+            id: Id::new_v4(),
+            seen: Observation::capture(shown),
+        };
+        self.live_read = Some(ticket.id);
+        Some(ticket)
+    }
+
+    pub(crate) fn finish_live_read(&mut self, ticket: &Ticket) -> bool {
+        if self.live_read != Some(ticket.id) {
+            return false;
+        }
+        self.live_read = None;
+        true
+    }
+
     pub(crate) fn finish(&mut self, ticket: &Ticket) -> bool {
         if self.active != Some(ticket.id) {
             return false;
         }
         self.active = None;
+        self.live_read = None;
         true
     }
 }
@@ -209,6 +240,30 @@ mod tests {
         let mut foreign = ticket_a;
         foreign.seen.user = Id::from_u128(9);
         assert!(!foreign.valid(&first, &first));
+    }
+
+    #[test]
+    fn live_reads_are_single_flight_and_cannot_overwrite_a_finished_turn() {
+        let mut shown = example();
+        let mut session = WindowSession::default();
+        assert!(session.begin_live_read(&shown).is_none());
+        let turn = session.begin(&shown).unwrap();
+        let read = session.begin_live_read(&shown).unwrap();
+        assert!(session.begin_live_read(&shown).is_none());
+        assert!(!session.finish(&read));
+        assert!(session.finish_live_read(&read));
+        let mut next = shown.clone();
+        std::sync::Arc::make_mut(&mut shown.view).cursor.seq += 1;
+        assert!(!turn.valid(&shown, &next));
+        assert!(turn.join_question(&shown, &mut next));
+        assert_eq!(next.view.cursor, shown.view.cursor);
+        let other = shown.independent_view();
+        assert!(!turn.join_question(&other, &mut next));
+        let late = session.begin_live_read(&shown).unwrap();
+        assert!(session.finish(&turn));
+        let another = session.begin(&shown).unwrap();
+        assert!(!session.finish_live_read(&late));
+        assert!(session.finish(&another));
     }
 
     #[test]

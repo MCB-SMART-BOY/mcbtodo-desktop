@@ -12,6 +12,44 @@ impl Workbench {
     }
 
     pub(super) fn connection_banner(&self, cx: &mut Context<Self>) -> Div {
+        if self.lost_access() && self.shown.remote_address().is_some() {
+            let (heading, hint, action) = if self.remote_unreachable {
+                (
+                    "远程连接中断",
+                    "工作内容已隐藏，未发送的会话输入仍保留在此窗口。恢复连接后将核对原会话和回执。",
+                    "重新连接  F5",
+                )
+            } else {
+                (
+                    "远程会话无访问权限",
+                    "工作内容已隐藏。请联系管理者核对授权，或在新窗口中使用新的远程会话文件。",
+                    "重新核对  F5",
+                )
+            };
+            return column()
+                .w_full()
+                .max_w(px(480.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(rgb(colors().rule))
+                .bg(rgb(colors().panel))
+                .gap_3()
+                .p_6()
+                .child(crate::components::brand(true))
+                .child(title(heading).text_size(px(21.)))
+                .child(caption(hint).whitespace_normal().line_height(px(21.)))
+                .child(
+                    primary_button("reconnect", action)
+                        .h(px(36.))
+                        .on_click(cx.listener(|app, _, w, cx| app.reconnect(w, cx))),
+                )
+                .child(
+                    control("remote-login")
+                        .child("在新窗口连接远程工作区…")
+                        .text_color(rgb(colors().accent))
+                        .on_click(cx.listener(|_, _, _, cx| Self::open_remote(cx))),
+                );
+        }
         let (hint, action) = if self.lost_access() {
             (
                 "此会话已无权读取当前范围。请联系管理者核对授权或重新取得会话。",
@@ -206,6 +244,7 @@ impl Workbench {
                 .then_some(Link("manage-docs")),
         )
         .chain((self.has_quick_group() && !self.panels.quick_folded).then_some(Link("quick-items")))
+        .chain((self.page != Page::Scopes || !self.room.is_journal()).then_some(Link("my-week")))
         .chain([
             Link("nav-review"),
             Link("nav-chat"),
@@ -267,6 +306,7 @@ impl Workbench {
                         "fold-scopes" | "fold-quick" => {
                             self.fold_group(id, cx);
                         }
+                        "my-week" => self.open_week(w, cx),
                         "nav-review" => self.perform(Task::Plans, w, cx),
                         "nav-chat" => self.perform(Task::Chat, w, cx),
                         #[cfg(feature = "team")]
@@ -668,6 +708,12 @@ impl Workbench {
                         .tooltip(|w, cx| Tooltip::new("切换范围").build(w, cx))
                         .on_click(cx.listener(|app, _, w, cx| app.open_scopes(w, cx))),
                 )
+                .child(
+                    control("mini-week")
+                        .child(icon(Icon::Calendar, colors().subtle))
+                        .tooltip(|w, cx| Tooltip::new("我的一周    Ctrl Shift W").build(w, cx))
+                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
+                )
                 .child(div().flex_1())
                 .child(bottom_nav)
                 .child(profile.flex_none());
@@ -789,6 +835,12 @@ impl Workbench {
             } else {
                 tree = tree.child(div().px(px(10.)).child(directory));
             }
+            tree = tree.child(
+                div().px(px(10.)).child(
+                    self.side_nav_item(false, "my-week", Icon::Calendar, "我的一周", false)
+                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
+                ),
+            );
             if self.page == Page::Chat {
                 tree = tree.child(self.recent_chats(cx));
             }
@@ -951,7 +1003,12 @@ impl Workbench {
         {
             return None;
         }
-        let note = self.notice.as_ref().filter(|s| !s.is_empty())?;
+        let note = self.notice.as_ref().filter(|s| !s.is_empty()).or_else(|| {
+            self.segment_alert
+                .as_ref()
+                .filter(|a| !self.read_denied && a.current(&self.shown))
+                .map(|a| &a.text)
+        })?;
         let action = self.recent_edit.as_ref().and_then(|edit| {
             if &edit.text != note || edit.seq != self.shown.view.cursor.seq {
                 return None;

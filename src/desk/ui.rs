@@ -33,10 +33,13 @@ mod chrome;
 mod graph;
 use crate::icons;
 pub(super) mod inspect;
+#[cfg(all(target_os = "linux", feature = "inbox"))]
+pub(super) mod mail;
 mod overview;
 mod reschedule;
 pub(super) mod scopes;
 mod shell;
+pub(super) mod weekly;
 use super::*;
 use crate::components::*;
 use chrono::Datelike;
@@ -342,6 +345,8 @@ impl Render for Workbench {
             Some("未保存输入")
         } else if self.sending || self.room.source_loading() {
             Some("处理中")
+        } else if self.remote_unreachable {
+            Some("连接中断")
         } else if self.lost_access() {
             Some("无访问权限")
         } else if self.offline.is_some() {
@@ -372,7 +377,17 @@ impl Render for Workbench {
         } else {
             page
         };
-        let mut title = format!("mcbtodo · {page}");
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        let page = if self.mail.is_some() && !self.lost_access() {
+            "私人摘录"
+        } else {
+            page
+        };
+        let mut title = if self.shown.remote_address().is_some() {
+            format!("mcbtodo · 远程 · {page}")
+        } else {
+            format!("mcbtodo · {page}")
+        };
         if let Some(state) = state {
             title.push_str(" · ");
             title.push_str(state);
@@ -401,6 +416,9 @@ impl Render for Workbench {
                     }
                 }))
                 .child(self.connection_banner(cx));
+            if self.shown.remote_address().is_some() {
+                cover = cover.p_4().gap_3().items_center().justify_center();
+            }
             if !self.unsaved_labels(cx).is_empty() && !self.sending {
                 cover = cover.child(
                     button("discard-and-quit", "核对未保存的输入并退出").on_click(cx.listener(
@@ -425,6 +443,12 @@ impl Render for Workbench {
             && !settings.desktop_controls()
         {
             return self.settings_view(settings, width, height, cx);
+        }
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if let Some(m) = &self.mail
+            && m.seen.same_scope(&self.shown)
+        {
+            return self.mail_view(m, width, cx);
         }
         self.fit_week(height);
         let body = self.surface(width, height, window, cx);
@@ -531,6 +555,9 @@ impl Render for Workbench {
         if self.activity_focus.is_some() {
             return self.activity_view(body, width, cx);
         }
+        if self.weekly.is_open() {
+            return self.week_layer(body, width, cx);
+        }
         if let Some(lookup) = &self.lookup {
             return self.lookup_view(lookup, body, width, height, cx);
         }
@@ -579,6 +606,10 @@ impl Render for Workbench {
                 cx.stop_propagation();
                 app.open_preferences(w, cx);
             }))
+            .capture_action(cx.listener(|app, _: &AppendSegment, w, cx| {
+                cx.stop_propagation();
+                app.edit_segment(None, w, cx);
+            }))
             .capture_action(cx.listener(|app, _: &DayParallel, w, cx| {
                 cx.stop_propagation();
                 if matches!(app.nav.mode, Mode::Week | Mode::Month)
@@ -611,6 +642,10 @@ impl Render for Workbench {
             .capture_action(cx.listener(|app, _: &Guide, w, cx| {
                 cx.stop_propagation();
                 app.open_panel(Panel::Guide, w, cx)
+            }))
+            .capture_action(cx.listener(|app, _: &MyWeek, w, cx| {
+                cx.stop_propagation();
+                app.open_week(w, cx)
             }))
             .capture_action(cx.listener(|app, _: &EditLog, w, cx| {
                 cx.stop_propagation();
@@ -1030,6 +1065,13 @@ impl Render for Workbench {
             }))
             .child(self.header(width, cx))
             .child(body);
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        {
+            root = root.capture_action(cx.listener(|app, _: &PrivateMail, w, cx| {
+                cx.stop_propagation();
+                app.open_mail(w, cx)
+            }));
+        }
         root = self.decorate(root, width, height, cx);
         if let Some(form) = &self.form
             && form.page == self.page

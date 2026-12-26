@@ -187,6 +187,7 @@ impl Sandbox {
         check_core(
             &self.root.join(CORE),
             info.workspace_ipc,
+            Some(&info.workspace_contract),
             Some(core.upstream()?),
         )?;
         ensure!(

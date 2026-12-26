@@ -99,8 +99,9 @@ impl<'a> CalendarItems<'a> {
     }
 
     pub(super) fn occupied(self, work: Id, block: TimeBlock) -> bool {
-        self.iter()
-            .any(|item| reservation(item, work).is_some_and(|b| overlaps(b, block)))
+        self.iter().any(|item| {
+            reservation(item, work).is_some() && item.blocks().any(|b| overlaps(b, block))
+        })
     }
 }
 
@@ -122,8 +123,68 @@ pub(super) fn proposed_time(edit: &Edit, reverse: bool, zone: chrono_tz::Tz) -> 
     })
 }
 
+// Single-slot edits leave every other occurrence untouched. Never attach
+// this claim to a stale plan whose original slot has disappeared.
+pub(super) fn unchanged_segments(
+    desk: &Desk,
+    blocks: impl IntoIterator<Item = TimeBlock>,
+    old: Option<TimeBlock>,
+) -> Option<String> {
+    let mut found = old.is_none();
+    let mut retained = Vec::new();
+    for block in blocks {
+        if Some(block) == old {
+            found = true;
+        } else {
+            retained.push(format!(
+                "{} {}",
+                block.start.with_timezone(&desk.zone).format("%F"),
+                agenda::time_label(desk, block)
+            ));
+        }
+    }
+    (found && !retained.is_empty()).then(|| format!("保持不变的时段 · {}", retained.join(" · ")))
+}
+
+/// Vacate the exact old slots before adding their replacements. When moving
+/// onto another original slot in this plan, the new occupant must survive.
+#[derive(Default)]
+struct PlanTimes {
+    removed: Vec<(Id, TimeBlock)>,
+    added: Vec<(Id, TimeBlock)>,
+}
+
+impl PlanTimes {
+    fn new(
+        rows: &[mcbtodo_client::model::planning::PlanRow],
+        editing: Option<usize>,
+        zone: chrono_tz::Tz,
+    ) -> Self {
+        let mut times = Self::default();
+        for (i, line) in rows.iter().enumerate() {
+            if !line.selected && editing != Some(i) {
+                continue;
+            }
+            if let Some(old) = proposed_time(&line.edit, true, zone) {
+                times.removed.push((line.id, old));
+            }
+            if editing != Some(i)
+                && let Some(new) = proposed_time(&line.edit, false, zone)
+            {
+                times.added.push((line.id, new));
+            }
+        }
+        times
+    }
+
+    fn retained(&self, item: &WorkItem) -> impl Iterator<Item = TimeBlock> {
+        item.blocks()
+            .filter(|&block| !self.removed.contains(&(item.id, block)))
+    }
+}
+
 // The action is determined by the form, never by local calendar hints.
-fn submit_label(kind: FormKind) -> &'static str {
+fn submit_label(kind: FormKind, drafting: bool) -> &'static str {
     match kind {
         #[cfg(feature = "inbox")]
         FormKind::ScheduleInbox(_) => "保存并转换",
@@ -131,7 +192,9 @@ fn submit_label(kind: FormKind) -> &'static str {
         FormKind::AddAt(_) => "创建后排期",
         FormKind::SetTitle(_) | FormKind::SetDue(_) | FormKind::SetSchedule(_) => "保存草案",
         FormKind::Slots => "创建共享草案",
-        FormKind::Rename | FormKind::Due | FormKind::Schedule => "保存",
+        FormKind::Rename | FormKind::Due | FormKind::Schedule | FormKind::Segment(_) => {
+            if drafting { "保存草案" } else { "保存" }
+        }
     }
 }
 
@@ -185,24 +248,16 @@ impl Workbench {
         let outside = !hours.contains(run, zone);
         let calendar = self.calendar_items();
         let mut busy = Vec::new();
-        let mut moved = std::collections::HashSet::new();
+        let mut moved = PlanTimes::default();
         let work = match form.kind {
             #[cfg(feature = "inbox")]
             FormKind::ScheduleInbox(id) => id,
-            FormKind::Schedule => form.context.focus?,
+            FormKind::Schedule | FormKind::Segment(_) => form.context.focus?,
             FormKind::Slots => *form.slots.first()?,
             FormKind::SetSchedule(index) => {
                 let plan = self.shown.plan.as_ref()?;
-                for (i, line) in plan.rows.iter().enumerate() {
-                    if i != index && line.selected {
-                        if let Some(slot) = proposed_time(&line.edit, false, zone) {
-                            busy.push(slot);
-                            moved.insert(line.id);
-                        } else if matches!(line.edit, Edit::Unschedule { .. }) {
-                            moved.insert(line.id);
-                        }
-                    }
-                }
+                moved = PlanTimes::new(&plan.rows, Some(index), zone);
+                busy.extend(moved.added.iter().map(|&(_, block)| block));
                 plan.rows.get(index)?.id
             }
             _ => return None,
@@ -210,11 +265,17 @@ impl Workbench {
         let mut originals = Vec::new();
         for item in calendar.iter() {
             if item.id == work || form.slots.contains(&item.id) {
-                originals.extend(item.block);
-            } else if !moved.contains(&item.id)
-                && let Some(block) = reservation(item, work)
-            {
-                busy.push(block);
+                let previous = match form.kind {
+                    FormKind::Segment(original) => original,
+                    FormKind::SetSchedule(index) => {
+                        proposed_time(&self.shown.plan.as_ref()?.rows[index].edit, true, zone)
+                    }
+                    _ => item.block,
+                };
+                originals.extend(previous);
+                busy.extend(moved.retained(item).filter(|b| Some(*b) != previous));
+            } else if reservation(item, work).is_some() {
+                busy.extend(moved.retained(item));
             }
         }
         let overlap = busy.iter().any(|&b| overlaps(run, b));
@@ -440,7 +501,7 @@ impl Workbench {
         let target = form.kind.inbox_target().or(form
             .context
             .focus
-            .filter(|_| form.kind == FormKind::Schedule));
+            .filter(|_| matches!(form.kind, FormKind::Schedule | FormKind::Segment(_))));
         let limits = target.map(|id| self.time_limits(id, &[], false));
         for hour in [9, 10, 14, 16] {
             let Some(work) = target else {
@@ -457,9 +518,9 @@ impl Workbench {
             };
             if limits.is_some_and(|limits| !limits.allows(block, zone))
                 || block.start < Utc::now()
-                || self
-                    .selected()
-                    .is_some_and(|row| row.item.id == work && row.item.block == Some(block))
+                || self.selected().is_some_and(|row| {
+                    row.item.id == work && row.item.blocks().any(|b| overlaps(b, block))
+                })
             {
                 continue;
             }
@@ -558,8 +619,11 @@ impl Workbench {
                             .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
                     )
                     .child(
-                        primary_button("save-create", submit_label(form.kind))
-                            .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
+                        primary_button(
+                            "save-create",
+                            submit_label(form.kind, form.context.drafting),
+                        )
+                        .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
                     ),
             ),
         )
@@ -632,7 +696,7 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
             )
             .child(
-                primary_button("save-edit", submit_label(form.kind))
+                primary_button("save-edit", submit_label(form.kind, form.context.drafting))
                     .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
             );
         if wide && !quick {
@@ -642,8 +706,17 @@ impl Workbench {
         if quick && form.kind.schedule() {
             panel = panel.child(self.clock_choices(form, cx));
         }
+        let retained = if let FormKind::Segment(old) = form.kind
+            && form.context == DraftContext::new(&self.shown)
+            && let Some(work) = self.selected()
+        {
+            unchanged_segments(&self.shown, work.item.blocks(), old)
+        } else {
+            None
+        };
         panel
             .child(row().justify_end().child(buttons))
+            .children(retained.map(|label| caption(label).whitespace_normal().flex_none()))
             .children(alternatives)
             .children(form.kind.schedule().then(|| {
                 column()
@@ -660,6 +733,28 @@ mod tests {
     use mcbtodo_client::model::WorkItemStatus;
 
     #[test]
+    fn retained_slot_labels_match_the_selected_occurrence_in_a_repeated_hour() {
+        let mut desk = crate::desk::tests::desk();
+        desk.zone = chrono_tz::America::New_York;
+        let first = TimeBlock {
+            start: "2026-11-01T01:00:00-04:00".parse().unwrap(),
+            end: "2026-11-01T01:30:00-04:00".parse().unwrap(),
+        };
+        let second = TimeBlock {
+            start: first.start + TimeDelta::hours(1),
+            end: first.end + TimeDelta::hours(1),
+        };
+        let labels = |old| unchanged_segments(&desk, [first, second], old);
+        let moved = labels(Some(second)).unwrap();
+        assert!(moved.contains("2026-11-01 01:00–01:30 -04:00"));
+        assert!(!moved.contains("-05:00"));
+        let appended = labels(None).unwrap();
+        assert!(appended.contains("-04:00") && appended.contains("-05:00"));
+        assert!(unchanged_segments(&desk, [first], Some(first)).is_none());
+        assert!(unchanged_segments(&desk, [first], Some(second)).is_none());
+    }
+
+    #[test]
     fn only_active_scheduled_work_other_than_the_target_reserves_time() {
         let target = Id::from_u128(2);
         let block = TimeBlock {
@@ -667,6 +762,7 @@ mod tests {
             end: "2026-12-21T02:00:00Z".parse().unwrap(),
         };
         let mut item = WorkItem {
+            extra_blocks: vec![],
             execution: Default::default(),
             id: Id::from_u128(1),
             home: Id::from_u128(3),
@@ -741,7 +837,7 @@ mod tests {
         };
         assert!(form.kind.adding());
         assert!(!form.kind.schedule());
-        assert_eq!(submit_label(form.kind), "创建后排期");
+        assert_eq!(submit_label(form.kind, form.context.drafting), "创建后排期");
         let Source::Form(action) = form.submission(" 同名 ", "12:00", desk.zone).unwrap() else {
             panic!("a week slot may only ask to create the item");
         };
@@ -752,9 +848,11 @@ mod tests {
 
     #[test]
     fn schedule_labels_distinguish_direct_changes_from_shared_drafts() {
-        assert_eq!(submit_label(FormKind::Schedule), "保存");
-        assert_eq!(submit_label(FormKind::Slots), "创建共享草案");
-        assert_eq!(submit_label(FormKind::SetSchedule(0)), "保存草案");
+        assert_eq!(submit_label(FormKind::Schedule, false), "保存");
+        assert_eq!(submit_label(FormKind::Schedule, true), "保存草案");
+        assert_eq!(submit_label(FormKind::Segment(None), true), "保存草案");
+        assert_eq!(submit_label(FormKind::Slots, false), "创建共享草案");
+        assert_eq!(submit_label(FormKind::SetSchedule(0), false), "保存草案");
     }
 
     #[test]
@@ -792,7 +890,10 @@ mod tests {
                 kind: FormKind::ScheduleInbox(id),
                 ..form
             };
-            assert_eq!(submit_label(inbox.kind), "保存并转换");
+            assert_eq!(
+                submit_label(inbox.kind, inbox.context.drafting),
+                "保存并转换"
+            );
             let Source::Inbox(
                 _,
                 InboxAction::File {

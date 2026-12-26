@@ -291,7 +291,10 @@ impl Workbench {
                         && preview
                         && matches!(r.edit, Edit::Schedule { .. } | Edit::Unschedule { .. })
                 })
-                .map(|r| r.id)
+                .filter_map(|r| {
+                    let old = editor::proposed_time(&r.edit, !reverse, desk.zone)?;
+                    Some((r.id, old.start, old.end))
+                })
                 .collect::<std::collections::HashSet<_>>();
             for &day in &dates {
                 let mut slots = Vec::new();
@@ -319,10 +322,11 @@ impl Workbench {
                     }
                 };
                 for r in &desk.view.rows {
-                    if !r.item.inbox
-                        && let Some(block) = r.item.block
-                    {
-                        let kind = if edited.contains(&r.item.id) {
+                    if r.item.inbox {
+                        continue;
+                    }
+                    for block in r.item.blocks() {
+                        let kind = if edited.contains(&(r.item.id, block.start, block.end)) {
                             Kind::Original
                         } else {
                             Kind::Current

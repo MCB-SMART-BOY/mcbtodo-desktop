@@ -31,6 +31,7 @@ struct Provenance {
     version: String,
     sdk: String,
     workspace_ipc: u16,
+    workspace_contract: String,
     binary_sha256: Hashes,
     asset_sha256: Hashes,
 }
@@ -99,6 +100,7 @@ pub fn write_record(
         version: info.version.clone(),
         sdk: info.sdk.clone(),
         workspace_ipc: info.workspace_ipc,
+        workspace_contract: info.workspace_contract.clone(),
         binary_sha256: Hashes::from([(NAME.into(), sha256(binary)?)]),
         asset_sha256: hashes,
     };
@@ -241,6 +243,7 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
             version: version.clone(),
             sdk: expected.sdk.clone(),
             workspace_ipc: provenance.workspace_ipc,
+            workspace_contract: provenance.workspace_contract.clone(),
         };
         info.validate()?;
         let req: serde_json::Value = serde_json::from_reader(File::open(stage.join(REQUIRES))?)?;
@@ -425,6 +428,7 @@ mod tests {
             version: "0.10.1".into(),
             sdk: "0.10.1".into(),
             workspace_ipc: 5,
+            workspace_contract: "fixture".into(),
         };
         for cpu in ARCHES {
             let dir = work.path().join(format!("desktop-{cpu}"));

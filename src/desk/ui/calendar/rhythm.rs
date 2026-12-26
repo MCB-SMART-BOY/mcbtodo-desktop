@@ -1162,6 +1162,7 @@ mod tests {
             feedback: String::new(),
             reviewed_by: None,
             reviewed_with: None,
+            agent_delivery: None,
             review_assigned_by: None,
         }];
         let days = days_from(&desk, day);
@@ -1206,6 +1207,7 @@ mod tests {
                 feedback: String::new(),
                 reviewed_by: None,
                 reviewed_with: None,
+                agent_delivery: None,
                 review_assigned_by: None,
             }
         };

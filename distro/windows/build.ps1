@@ -51,7 +51,8 @@ function Get-Release($app, $tag, $stem, $dir, $record) {
     $meta = Get-Content $record -Raw | ConvertFrom-Json
     if ($meta.repository -cne $repo -or $meta.tag -cne $tag -or $meta.commit -cne $commit -or
         $meta.platform -cne "windows-$Arch" -or $meta.profile -cne 'release' -or
-        $meta.asset_sha256.$zip -cne (Hash $zip) -or $meta.workspace_ipc -le 0) {
+        $meta.asset_sha256.$zip -cne (Hash $zip) -or $meta.workspace_ipc -le 0 -or
+        [string]::IsNullOrWhiteSpace($meta.workspace_contract)) {
         throw "Invalid $repo $tag provenance"
     }
     # Extract named members only. Reject missing or ambiguous matches.
@@ -78,14 +79,16 @@ function Get-Release($app, $tag, $stem, $dir, $record) {
         }
     } finally { $pe.Dispose() }
     $build = Read-Build (Resolve-Path $exe).Path
-    if ("v$($build.version)" -cne $tag -or $build.workspace_ipc -ne $meta.workspace_ipc) {
+    if ("v$($build.version)" -cne $tag -or $build.workspace_ipc -ne $meta.workspace_ipc -or
+        $build.workspace_contract -cne $meta.workspace_contract) {
         throw "Wrong $exe build"
     }
     if ($dir -eq 'desktop') {
         $req = Get-Content desktop/requires.json -Raw | ConvertFrom-Json
         if ($meta.version -ne $build.version -or $meta.sdk -ne $build.sdk -or
             ([version]$build.version).ToString(2) -ne ([version]$build.sdk).ToString(2) -or
-            $req.workspace_ipc -ne $build.workspace_ipc) { throw 'Wrong Desktop contract' }
+            $req.workspace_ipc -ne $build.workspace_ipc -or
+            $req.workspace_contract -cne $build.workspace_contract) { throw 'Wrong Desktop contract' }
     } elseif ($build.program -cne 'mcbtodo' -or $meta.versions.mcbtodo -ne $build.version) {
         throw 'Wrong core identity'
     }
@@ -97,7 +100,8 @@ Push-Location $work
 try {
     $desktop = Get-Release mcbtodo-desktop $DesktopTag "mcbtodo-desktop-windows-$Arch" desktop "provenance-desktop-windows-$Arch.json"
     $core = Get-Release mcbtodo $CoreTag "mcbtodo-cli-windows-$Arch" core "provenance-windows-$Arch.json"
-    if ($core.workspace_ipc -ne $desktop.workspace_ipc) { throw 'Incompatible workspace IPC' }
+    if ($core.workspace_ipc -ne $desktop.workspace_ipc -or
+        $core.workspace_contract -cne $desktop.workspace_contract) { throw 'Incompatible workspace IPC' }
     $env:DOTNET_ROLL_FORWARD = 'Major'
     dotnet tool install --tool-path tools wix --version 5.0.2
     ./tools/wix.exe extension add WixToolset.UI.wixext/5.0.2

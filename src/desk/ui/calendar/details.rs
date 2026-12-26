@@ -2,7 +2,7 @@
 //! the board selection without replacing its calendar scale.
 use super::*;
 
-pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<&Row> {
+pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<Occurrence<'_>> {
     let Some(project) = project else {
         let date = desk.view.date;
         let week = days_from(desk, monday(date));
@@ -15,11 +15,15 @@ pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<&Row> {
         .rows
         .iter()
         .filter(|r| overview::on_calendar(r) && r.item.home == project)
+        .map(|row| Occurrence {
+            row,
+            source: row.item.blocks().min_by_key(|b| b.start),
+        })
         .collect();
     rows.sort_by_key(|r| {
         (
             r.item.block.is_none(),
-            r.item.block.map(|b| b.start),
+            r.source.map(|b| b.start),
             r.item.due,
             r.item.id,
         )
@@ -29,7 +33,12 @@ pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<&Row> {
 
 // Match the very same clipped, filtered lanes as the timeline. An all-day
 // view contains parallel groups only, without unrelated due or actual rows.
-fn parallel_rows(desk: &Desk, start: u32, end: u32, keep: impl Fn(&Row) -> bool) -> Vec<&Row> {
+fn parallel_rows(
+    desk: &Desk,
+    start: u32,
+    end: u32,
+    keep: impl Fn(&Row) -> bool,
+) -> Vec<Occurrence<'_>> {
     let date = desk.view.date;
     let mut week = days_from(desk, monday(date));
     let day = &mut week[date.weekday().num_days_from_monday() as usize];
@@ -37,15 +46,21 @@ fn parallel_rows(desk: &Desk, start: u32, end: u32, keep: impl Fn(&Row) -> bool)
     day.events
         .iter()
         .filter(|e| e.width > 1 && e.start < end && e.visual_end() > start)
-        .map(|e| e.row)
+        .map(|e| Occurrence {
+            row: e.row,
+            source: Some(e.source),
+        })
         .collect()
 }
 
 // Keep inspector focus separate from the underlying board. Filtering or a
 // refresh can change row order, so remember the selected ID, not its index.
-fn parallel_index(rows: &[&Row], selected: Option<Id>) -> Option<usize> {
+fn parallel_index(
+    rows: &[Occurrence<'_>],
+    selected: Option<(Id, Option<TimeBlock>)>,
+) -> Option<usize> {
     rows.iter()
-        .position(|r| Some(r.item.id) == selected)
+        .position(|r| Some((r.item.id, r.source)) == selected)
         .or_else(|| (!rows.is_empty()).then_some(0))
 }
 
@@ -71,14 +86,14 @@ impl Workbench {
             return true;
         };
         if key == "enter" {
-            self.open_appointment(rows[index].item.id, date, w, cx);
+            self.open_appointment(rows[index].item.id, date, rows[index].source, w, cx);
         } else {
             let next = if matches!(key, "j" | "down") {
                 (index + 1).min(rows.len() - 1)
             } else {
                 index.saturating_sub(1)
             };
-            self.panels.parallel_focus = Some(rows[next].item.id);
+            self.panels.parallel_focus = Some((rows[next].item.id, rows[next].source));
             self.panels.parallel_scroll.scroll_to_item(next);
             cx.notify();
         }
@@ -172,7 +187,7 @@ impl Workbench {
                     && self.dated_run(row, date).is_some()
                     && !rows.iter().any(|r| r.item.id == row.item.id)
                 {
-                    rows.push(row);
+                    rows.push(Occurrence { row, source: None });
                 }
             }
         }
@@ -413,14 +428,20 @@ impl Workbench {
         )
     }
 
-    fn detail_row(&self, r: &Row, project: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn detail_row(
+        &self,
+        occurrence: Occurrence<'_>,
+        project: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let Occurrence { row: r, source } = occurrence;
         let desk = &self.shown;
         let date = desk.view.date;
         let id = r.item.id;
         let (status, color) = inspect::status(r);
         let tone = overview::scope_tone(desk, r.item.home);
         let mut line = row()
-            .id(format!("day-row-{id}"))
+            .id(format!("day-row-{id}-{:?}", source.map(|b| b.start)))
             .flex_none()
             .min_w_0()
             .gap_1p5()
@@ -432,7 +453,7 @@ impl Workbench {
         let mut target = date;
         let active = r.item.status.is_active();
         let info = if project {
-            let when = if let Some(b) = r.item.block {
+            let when = if let Some(b) = source {
                 target = b.start.with_timezone(&desk.zone).date_naive();
                 format!(
                     "{}  {}",
@@ -447,9 +468,7 @@ impl Workbench {
             };
             caption(format!("{when}    ·    {status}"))
         } else {
-            let visible = r
-                .item
-                .block
+            let visible = source
                 .filter(|_| self.week_matches(r))
                 .and_then(|b| clipped(b, date, desk.zone));
             let offset = visible.is_some_and(|b| {
@@ -543,7 +562,7 @@ impl Workbench {
                 {
                     tooltip.push_str(&format!("\n当日执行   {actual}"));
                 }
-                if run.planned != r.item.block {
+                if run.planned != source {
                     tooltip.push_str(&format!("\n执行时计划 {plan}"));
                     body = body.child(
                         caption(format!("执行时计划  {plan}"))
@@ -573,12 +592,12 @@ impl Workbench {
             .tooltip(move |w, cx| hover_note(&tooltip).build(w, cx))
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
-                app.open_appointment(id, target, w, cx)
+                app.open_appointment(id, target, source, w, cx)
             }));
         // A deadline or a historical execution is not a scheduled block.
-        if project || navigation::scheduled(r, desk) {
+        if project || source.is_some() {
             let day = (self.nav.mode == Mode::Month && !project).then_some(date);
-            self.draggable(line, r, day, cx)
+            self.draggable(line, r, source, day, cx)
         } else {
             line
         }
@@ -606,8 +625,14 @@ mod tests {
         assert_eq!(ids(0, 1440), [10, 11, 12]);
         let entries = parallel_rows(&desk, 0, 1440, |_| true);
         assert_eq!(parallel_index(&entries, None), Some(0));
-        assert_eq!(parallel_index(&entries, Some(Id::from_u128(12))), Some(2));
-        assert_eq!(parallel_index(&entries, Some(Id::from_u128(99))), Some(0));
+        assert_eq!(
+            parallel_index(&entries, Some((Id::from_u128(12), entries[2].source))),
+            Some(2)
+        );
+        assert_eq!(
+            parallel_index(&entries, Some((Id::from_u128(99), None))),
+            Some(0)
+        );
         assert_eq!(parallel_index(&[], None), None);
         assert!(ids(60, 120).is_empty());
         assert!(parallel_rows(&desk, 0, 1440, |r| r.item.id.as_u128() != 11).is_empty());

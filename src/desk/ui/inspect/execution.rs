@@ -104,6 +104,7 @@ enum Draft {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
+    Deliver,
     Success,
     Failure,
     Stop,
@@ -118,6 +119,7 @@ impl Outcome {
 
     fn labels(self) -> (&'static str, &'static str) {
         match self {
+            Self::Deliver => ("核对后的共享成果", "确认共享摘要"),
             Self::Success => ("执行结果", "结束并送审"),
             Self::Failure => ("失败原因", "记录失败"),
             Self::Stop => ("中止说明", "登记中止"),
@@ -147,6 +149,13 @@ impl Outcome {
         } else {
             if text.is_empty() || text.len() > 8192 {
                 return Err("请填写结果或失败原因，最多 8192 字节。");
+            }
+            if self == Self::Deliver {
+                return Ok(RunUpdate::Deliver {
+                    item,
+                    run,
+                    result: text.into(),
+                });
             }
             if self == Self::Stop {
                 return Ok(RunUpdate::Stop {
@@ -250,6 +259,12 @@ impl Workbench {
         {
             return false;
         }
+        if outcome == Outcome::Deliver {
+            return row.item.home == self.shown.scope
+                && !row.item.inbox
+                && self.shown.can_write_work()
+                && run.can_deliver(user);
+        }
         match run.status {
             RunStatus::PendingReview => {
                 outcome.review()
@@ -326,6 +341,23 @@ impl Workbench {
         ))
     }
 
+    pub(in crate::desk::ui) fn open_delivery(
+        &mut self,
+        item: Id,
+        run: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shown.focus == Some(item)
+            && self.team_panel.selected_run(&self.shown) == Some(run)
+            && !self.team_panel.editing()
+            && let Err(message) = self.team_command(Command::Record(Outcome::Deliver, run), w, cx)
+        {
+            self.error = Some(message.into());
+        }
+        cx.notify();
+    }
+
     fn team_command(
         &mut self,
         command: Command,
@@ -380,7 +412,12 @@ impl Workbench {
                     self.error = None;
                     return Ok(());
                 }
-                if edit.seen != seen && matches!(edit.draft, Draft::Assign(_)) {
+                if edit.seen != seen
+                    && matches!(
+                        edit.draft,
+                        Draft::Assign(_) | Draft::Record(Outcome::Deliver, ..)
+                    )
+                {
                     return Err("工作区已更新，请先重新核对。");
                 }
                 let source = match &edit.draft {
@@ -427,7 +464,9 @@ impl Workbench {
             Command::Record(action, id) => {
                 let run = current_run(execution)
                     .filter(|r| {
-                        r.id == id && (r.status == RunStatus::PendingReview) == action.review()
+                        r.id == id
+                            && (r.status == RunStatus::PendingReview)
+                                == (action.review() || action == Outcome::Deliver)
                     })
                     .ok_or("执行状态已变化，请重新核对。")?;
                 if !self.may_record(row, run, action) {
@@ -603,6 +642,27 @@ impl Workbench {
                                 })),
                         );
                     }
+                    if let Some(r) = self.shown.view.rows.iter().find(|r| r.item.id == edit.item) {
+                        if *action == Outcome::Return {
+                            text = text.child(
+                                caption(crate::desk::ui::weekly::consequences(
+                                    &self.shown.view.rows,
+                                    r,
+                                    true,
+                                ))
+                                .line_height(px(20.))
+                                .text_color(rgb(colors().amber)),
+                            );
+                        } else if r.item.execution.runs.last().is_some_and(|run| {
+                            run.agent_delivery
+                                == Some(mcbtodo_client::desk::AgentDelivery::ReceiptOnly)
+                        }) {
+                            text = text.child(
+                                caption("仅有收件回执，尚未共享成果。通过后将不能补交。")
+                                    .text_color(rgb(colors().amber)),
+                            );
+                        }
+                    }
                     text = text.child(modes);
                 }
                 let limit = if action.review() { 4096 } else { 8192 };
@@ -626,6 +686,8 @@ impl Workbench {
                     );
                 let hint = if action.review() {
                     "仅复核本次执行，工作完成状态保持不变。"
+                } else if *action == Outcome::Deliver {
+                    "只共享上框文字，所有能读此工作的成员可见。请核对并移除隐私。提交一次后不可改写，保留原计时，仍需复核。"
                 } else if *action == Outcome::Stop {
                     "仅在已核实中止或未派发时登记。以确认时刻为结束，不会停止外部程序。"
                 } else if *action == Outcome::Failure {
@@ -649,7 +711,7 @@ impl Workbench {
         } else if self.team_writable() {
             // A record edit is still tied to this item revision, run, actor
             // and scope. Do not interrupt typing for unrelated writes.
-            let (title, action) = if matches!(edit.draft, Draft::Record(..))
+            let (title, action) = if matches!(edit.draft, Draft::Record(outcome, ..) if outcome != Outcome::Deliver)
                 || edit.seen == Observation::capture(&self.shown)
             {
                 (save, Command::Save(edit.token))
@@ -781,6 +843,15 @@ mod tests {
                 if item == i && run == r && success == (status==Outcome::Success) && result == "核对时段")
             );
         }
+        assert!(Outcome::Deliver.update(item, run, "  ").is_err());
+        assert!(
+            Outcome::Deliver
+                .update(item, run, &"x".repeat(8193))
+                .is_err()
+        );
+        assert!(matches!(Outcome::Deliver.update(item, run," 核对的摘要 "),
+            Ok(RunUpdate::Deliver {item:i,run:r,result})
+                if (i,r) == (item,run) && result == "核对的摘要"));
         assert!(Outcome::Stop.update(item, run, "  ").is_err());
         assert!(
             matches!(Outcome::Stop.update(item,run,"确认未派发"),Ok(RunUpdate::Stop {item:i,run:r,reason,..}) if i==item&&r==run&&reason=="确认未派发")

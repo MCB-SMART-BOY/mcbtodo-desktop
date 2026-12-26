@@ -625,6 +625,23 @@ impl Workbench {
         }
         if can_review {
             if let Some((approve, _, _)) = &panel.confirming {
+                if !*approve {
+                    body = body.child(field(
+                        "退回与后续",
+                        crate::desk::ui::weekly::consequences(
+                            &self.shown.view.rows,
+                            entry.row,
+                            true,
+                        ),
+                    ));
+                } else if run.agent_delivery
+                    == Some(mcbtodo_client::desk::AgentDelivery::ReceiptOnly)
+                {
+                    body = body.child(field(
+                        "核对交付",
+                        "仅有收件回执，未共享成果。通过后不能补交。".to_string(),
+                    ));
+                }
                 let approve = *approve;
                 actions = actions
                     .child(

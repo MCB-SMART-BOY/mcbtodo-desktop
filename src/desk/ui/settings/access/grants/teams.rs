@@ -31,6 +31,7 @@ pub(super) struct Team {
     pub(super) id: Id,
     pub(super) members: BTreeSet<Id>,
     grants: Vec<Grant>,
+    duties: Vec<mcbtodo_client::desk::Duty>,
     replacing: Option<Id>,
 }
 
@@ -74,6 +75,26 @@ impl Team {
         if let Some(id) = remove {
             body = body.child(format!("移出 · {}", member(desk, list, id)))
                 .child(caption("离开者通过该团队取得和转授的权限会失效，其他独立授权保留。重新加入不会恢复原转授。").line_height(px(20.)));
+            let duties: Vec<_> = self.duties.iter().filter(|d| d.user == id).collect();
+            body=body.child(section("仍登记在离开者名下")).child(caption(format!("共 {} 条责任，包含其他范围。请在归属范围逐项改派，进行中的计时需原发起人结束或由管理者核实后停止。",duties.len())).line_height(px(20.)));
+            for duty in duties {
+                body = body.child(
+                    caption(format!(
+                        "{} · {} · {} · {} · {}",
+                        label(desk, duty.home),
+                        duty.title,
+                        duty.work,
+                        if duty.completed {
+                            "已完成"
+                        } else {
+                            "未完成"
+                        },
+                        duty.role
+                    ))
+                    .line_height(px(20.)),
+                );
+            }
+            body=body.child(caption("交接后请用接任账号打开归属范围，核对可写权限和「本人待复核」。仅换人不会改派。").line_height(px(20.)));
             if self.manages() {
                 body = body.child(caption(MANAGEMENT_LOSS).line_height(px(20.)));
             }
@@ -127,7 +148,11 @@ impl Workbench {
         page.message = None;
         cx.spawn_in(w, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { desk.team_access_at(&list, id) })
+                .background_spawn(async move {
+                    let (members, grants) = desk.team_access_at(&list, id)?;
+                    let duties = desk.team_duties_at(&list)?;
+                    anyhow::Ok((members, grants, duties))
+                })
                 .await;
             let _ = this.update_in(cx, |app, _, cx| {
                 if let Some(page) = app.settings.as_mut().map(|s| &mut s.access.grants)
@@ -138,11 +163,12 @@ impl Workbench {
                         *page = Grants::default();
                     } else {
                         match result {
-                            Ok((members, grants)) => {
+                            Ok((members, grants, duties)) => {
                                 page.team = Some(Team {
                                     id,
                                     members: members.into_iter().collect(),
                                     grants,
+                                    duties,
                                     replacing: None,
                                 })
                             }

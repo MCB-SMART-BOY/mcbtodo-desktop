@@ -737,7 +737,10 @@ impl Workbench {
                         r.dependents.len()
                     ))),
             );
-            if let Some(block) = item.block {
+            if item.block.is_none() {
+                rail = rail.child(caption("未安排时段"));
+            }
+            for block in item.blocks() {
                 rail = rail.child(
                     row()
                         .flex_none()
@@ -751,8 +754,6 @@ impl Workbench {
                             .flex_1(),
                         ),
                 );
-            } else {
-                rail = rail.child(caption("未安排时段"));
             }
             if let Some(day) = item.due {
                 rail = rail.child(caption(format!("{day} 截止")).text_color(rgb(colors().amber)));

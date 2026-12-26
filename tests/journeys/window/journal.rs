@@ -215,3 +215,62 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn lookup_opens_unread_text_and_preserves_a_concurrent_edit() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "资料查找"])?;
+        let _daemon = ws.start()?;
+        let created: Value = serde_json::from_str(&ws.input(
+            &["workspace", "resource", "put"],
+            Some("# 名录\n仅正文命中"),
+        )?)?;
+        let id = text(&created["created"][0])?;
+        let read = || ws.cli(&["workspace", "resource", "read", id]);
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.key("ctrl+k")?;
+        win.paste("仅正文命中")?;
+        win.key("Return")?;
+        win.title("手账")?;
+        thread::sleep(Duration::from_millis(200));
+        win.key("e")?;
+        let first = "# 名录\n核对后保存";
+        win.paste(first)?;
+        ws.cli(&["add", "无关工作"])?;
+        win.key("ctrl+Return")?;
+        poll("unrelated work should not block saving a note", || {
+            Ok(read()? == first)
+        })?;
+        thread::sleep(Duration::from_millis(250));
+        win.key("e")?;
+        let second = "# 名录\n有冲突的本地草稿";
+        win.paste(second)?;
+        let state: Value = serde_json::from_str(&ws.cli(&["workspace", "show"])?)?;
+        let revision = text(&state["resources"][0]["revision"])?;
+        let theirs = "# 名录\n另一窗口已保存";
+        ws.input(
+            &[
+                "workspace",
+                "resource",
+                "put",
+                "--id",
+                id,
+                "--revision",
+                revision,
+            ],
+            Some(theirs),
+        )?;
+        win.xdo(&["key", "ctrl+Return"])?;
+        thread::sleep(Duration::from_millis(650));
+        ensure!(read()? == theirs, "the editor overwrote a newer revision");
+        win.xdo(&["key", "--delay", "45", "ctrl+a", "ctrl+c"])?;
+        poll("conflicting draft must stay selectable", || {
+            win.clipboard_matches(second)
+        })?;
+        win.key("Escape")?;
+        win.key("Escape")?;
+        win.quit_with("ctrl+q")
+    })
+}

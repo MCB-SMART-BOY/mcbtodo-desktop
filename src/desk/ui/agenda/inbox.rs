@@ -1026,6 +1026,7 @@ mod tests {
 
     fn item(id: u128, home: Id, inbox: bool) -> WorkItem {
         WorkItem {
+            extra_blocks: vec![],
             execution: Default::default(),
             id: Id::from_u128(id),
             home,

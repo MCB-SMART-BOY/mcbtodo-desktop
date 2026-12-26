@@ -172,27 +172,7 @@ impl Room {
     }
 }
 
-/// Directory membership is independent of both ownership and read permission.
-/// Only the resident's already authorized resources can enter this set.
-fn visible_documents(env: &Environment, scope: Id) -> Vec<Id> {
-    let linked = env
-        .members
-        .iter()
-        .filter(|m| m.scope == scope)
-        .map(|m| m.item)
-        .chain(
-            env.relations
-                .iter()
-                .filter(|r| r.source == scope && r.kind == RelationKind::Describes)
-                .map(|r| r.target),
-        )
-        .collect::<BTreeSet<_>>();
-    env.resources
-        .iter()
-        .filter(|r| r.home == scope || linked.contains(&r.id))
-        .map(|r| r.id)
-        .collect()
-}
+use mcbtodo_client::desk::environment::visible_documents;
 
 impl Workbench {
     pub(in crate::desk) fn resource_titles(&self) -> Vec<(Id, String)> {

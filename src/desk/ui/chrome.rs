@@ -94,15 +94,38 @@ impl Workbench {
         let slot = (search_x - 184.).clamp(34., 204.);
         let brand_width = if slot >= 114. { slot } else { 34. };
         let tiny = width < 720.;
+        let (label, hint) = if let Some(address) = self.shown.remote_address() {
+            let user = self.shown.user_name();
+            let marker = if brand_width >= 114. {
+                format!("远程 · {user}")
+            } else {
+                "远".into()
+            };
+            let cursor = &self.shown.view.cursor;
+            (
+                title(marker).text_color(rgb(colors().accent)).truncate(),
+                format!(
+                    "TLS {address}  ·  {user}  ·  {}\n工作区 {}\n数据世代 {}\n范围 {}\n共享工作写入远端，私人会话保存在本机。点击打开今日手账。",
+                    self.shown.user_id(),
+                    cursor.root,
+                    cursor.epoch,
+                    self.shown.scope
+                ),
+            )
+        } else {
+            (
+                brand(brand_width >= 114.),
+                "主页 · 当前身份的今日手账".to_owned(),
+            )
+        };
         let mut leading = row().flex_1().min_w_0().gap_0p5().child(
             control("home")
                 .w(px(brand_width))
                 .px(px(5.))
                 .justify_start()
-                .child(brand(brand_width >= 114.))
-                .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("主页 · 当前身份的今日手账")
-                        .build(w, cx)
+                .child(label)
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                 })
                 .on_click(cx.listener(|app, _, w, cx| app.open_home(w, cx))),
         );
@@ -181,6 +204,18 @@ impl Workbench {
             search
         };
         let right = row().flex_1().min_w_0().justify_end().gap_1();
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        let right = right.when(width >= 885., |r| {
+            r.child(
+                control("open-private-mail")
+                    .child("私人摘录")
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("来源与私人摘录    Ctrl Shift I")
+                            .build(w, cx)
+                    })
+                    .on_click(cx.listener(|app, _, w, cx| app.open_mail(w, cx))),
+            )
+        });
         let right = right
             .child(self.activity_button(tiny, cx))
             .child(self.more_views(tiny, cx));
@@ -239,6 +274,16 @@ impl Workbench {
                 }),
         )
     }
+    pub(super) fn open_remote(cx: &mut Context<Self>) {
+        let origin = cx.weak_entity();
+        crate::setup::remote::choose(cx, move |err, cx| {
+            let _ = origin.update(cx, |app, cx| {
+                app.error = Some(format!("无法打开远程窗口 · {err}"));
+                cx.notify();
+            });
+        });
+    }
+
     fn can_open_workspace(&self, cx: &App) -> bool {
         #[cfg(feature = "team")]
         if self.team_panel.editing() {
@@ -326,6 +371,12 @@ impl Workbench {
                                 }),
                         );
                     }
+                    let view = owner.clone();
+                    menu = menu.item(PopupMenuItem::new("在新窗口连接远程工作区…").on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |_, cx| Self::open_remote(cx));
+                        },
+                    ));
                     let mut extra = vec![];
                     if tiny {
                         extra.extend([Task::Find, Task::Back, Task::Forward]);

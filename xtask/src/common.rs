@@ -55,20 +55,28 @@ pub struct BuildInfo {
     pub version: String,
     pub sdk: String,
     pub workspace_ipc: u16,
+    pub workspace_contract: String,
 }
 
 impl BuildInfo {
     pub fn requirements(&self) -> serde_json::Value {
-        serde_json::json!({"workspace_ipc":self.workspace_ipc})
+        serde_json::json!({"workspace_ipc":self.workspace_ipc, "workspace_contract":self.workspace_contract})
     }
 
     #[cfg(target_os = "linux")]
     pub fn core_dependency(&self) -> String {
-        format!("mcbtodo-workspace-ipc-{}", self.workspace_ipc)
+        format!(
+            "mcbtodo-workspace-ipc-{}-{}",
+            self.workspace_ipc, self.workspace_contract
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
         check_versions(&self.version, &self.sdk)?;
+        ensure!(
+            !self.workspace_contract.trim().is_empty(),
+            "missing workspace contract"
+        );
         ensure!(self.workspace_ipc != 0, "invalid workspace IPC version");
         Ok(())
     }
@@ -144,10 +152,11 @@ struct CoreBuild {
     program: String,
     version: String,
     workspace_ipc: u16,
+    workspace_contract: Option<String>,
 }
 
 impl CoreBuild {
-    fn check(&self, ipc: u16, fixture: Option<&str>) -> Result<()> {
+    fn check(&self, ipc: u16, contract: Option<&str>, fixture: Option<&str>) -> Result<()> {
         ensure!(self.program == "mcbtodo", "wrong core program");
         ensure!(
             !self.version.trim().is_empty(),
@@ -158,6 +167,15 @@ impl CoreBuild {
             "expected workspace IPC {ipc}, found {}",
             self.workspace_ipc
         );
+        // Only the IPC 5 migration fixture predates explicit contracts.
+        ensure!(
+            (ipc == 5 && contract.is_none() && fixture.is_some())
+                || contract
+                    .is_some_and(|id| !id.trim().is_empty()
+                        && Some(id) == self.workspace_contract.as_deref()),
+            "incompatible workspace contract, expected {contract:?}, found {:?}",
+            self.workspace_contract
+        );
         ensure!(
             fixture.is_none_or(|v| v == self.version),
             "core version does not match fixture"
@@ -166,9 +184,14 @@ impl CoreBuild {
     }
 }
 
-pub fn check_core(binary: &Path, ipc: u16, fixture: Option<&str>) -> Result<()> {
+pub fn check_core(
+    binary: &Path,
+    ipc: u16,
+    contract: Option<&str>,
+    fixture: Option<&str>,
+) -> Result<()> {
     let info: CoreBuild = serde_json::from_str(&probe(binary, "--build-info")?)?;
-    info.check(ipc, fixture)
+    info.check(ipc, contract, fixture)
 }
 
 // Probes run before the package tests have an installed root. Give them a private
@@ -305,27 +328,41 @@ mod tests {
         let info = BuildInfo {
             version: "0.10.1".into(),
             sdk: "0.10.1".into(),
-            workspace_ipc: 5,
+            workspace_ipc: 11,
+            workspace_contract: "segments".into(),
         };
         info.validate()?;
-        assert_eq!(info.requirements(), serde_json::json!({"workspace_ipc":5}));
+        assert_eq!(
+            info.requirements(),
+            serde_json::json!({"workspace_ipc":11, "workspace_contract":"segments"})
+        );
         let mut core = CoreBuild {
             program: "mcbtodo".into(),
             version: "0.9.1".into(),
-            workspace_ipc: 5,
+            workspace_ipc: 11,
+            workspace_contract: Some("segments".into()),
         };
-        core.check(info.workspace_ipc, Some("0.9.1"))?;
+        let profile = Some(info.workspace_contract.as_str());
+        assert!(core.check(11, Some("parallel"), None).is_err());
+        assert!(core.check(11, None, None).is_err());
+        core.workspace_contract = None;
+        assert!(core.check(11, profile, None).is_err());
+        core.workspace_contract = Some("segments".into());
+        core.check(info.workspace_ipc, profile, Some("0.9.1"))?;
         core.version = "1.2.3".into();
-        core.check(info.workspace_ipc, None)?;
-        assert!(core.check(info.workspace_ipc, Some("0.9.1")).is_err());
-        for ipc in [0, 4, 6] {
-            assert!(core.check(ipc, None).is_err());
+        core.check(info.workspace_ipc, profile, None)?;
+        assert!(
+            core.check(info.workspace_ipc, profile, Some("0.9.1"))
+                .is_err()
+        );
+        for ipc in [0, 10, 12] {
+            assert!(core.check(ipc, profile, None).is_err());
         }
         core.program = "other".into();
-        assert!(core.check(info.workspace_ipc, None).is_err());
+        assert!(core.check(info.workspace_ipc, profile, None).is_err());
         core.program = "mcbtodo".into();
         core.version.clear();
-        assert!(core.check(info.workspace_ipc, None).is_err());
+        assert!(core.check(info.workspace_ipc, profile, None).is_err());
         Ok(())
     }
 

@@ -266,15 +266,18 @@ mod tests {
             version: "0.10.1".into(),
             sdk: "0.10.1".into(),
             workspace_ipc: 5,
+            workspace_contract: "fixture".into(),
         };
         let hashes = [
             ("@X86_64_SHA256@", "sha256sums_x86_64", "x86".into()),
             ("@AARCH64_SHA256@", "sha256sums_aarch64", "arm".into()),
         ];
-        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.10.1\n\tdepends = mcbtodo-workspace-ipc-5\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
+        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.10.1\n\tdepends = mcbtodo-workspace-ipc-5-fixture\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
         let check = |data: &str| validate_srcinfo(data, PREBUILT, &info, &hashes);
         check(valid).unwrap();
-        assert!(check(&valid.replace("mcbtodo-workspace-ipc-5", "mcbtodo=0.9.1")).is_err());
+        assert!(check(&valid.replace("-fixture", "")).is_err());
+        assert!(check(&valid.replace("-fixture", "-other")).is_err());
+        assert!(check(&valid.replace("mcbtodo-workspace-ipc-5-fixture", "mcbtodo=0.9.1")).is_err());
         assert!(check(&valid.replace("ipc-5", "ipc-4")).is_err());
         assert!(check(&valid.replace("= arm", "= x86")).is_err());
         assert!(check(&format!("{valid}\ndepends = mcbtodo")).is_err());

@@ -54,6 +54,12 @@ impl Workbench {
     // projections and previews to be rebuilt after a successful new read.
     fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_denied = true;
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if let Some(mail) = self.mail.take()
+            && mail.busy.is_some()
+        {
+            self.shown.cancel_agent();
+        }
         self.room.invalidate_access();
         self.panels.journal_work = None;
         self.panels.drawer = false;
@@ -125,6 +131,10 @@ impl Workbench {
         for scope in self.room.draft_scopes(cx) {
             add(Some(scope), "手账与资料", 1);
         }
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if let Some(mail) = &self.mail {
+            add(current, "私人摘录", usize::from(mail.dirty(cx)));
+        }
         add(current, "工作与计划表单", usize::from(self.form.is_some()));
         for (&scope, draft) in &self.unsent {
             add(
@@ -184,7 +194,9 @@ impl Workbench {
             .map(|((scope, label), count)| {
                 let path = match scope {
                     None => "本窗口".to_owned(),
-                    Some(id) if self.shown.scopes.iter().any(|s| s.id == id) => {
+                    Some(id)
+                        if !self.read_denied && self.shown.scopes.iter().any(|s| s.id == id) =>
+                    {
                         ui::scope_caption(&self.shown, id)
                     }
                     _ => "范围暂不可见".to_owned(),
@@ -306,7 +318,16 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ticket) = self.session.begin(&self.shown) else {
+        let live_read = submission.is_none() && self.live.is_some();
+        let ticket = if live_read {
+            if self.read_denied {
+                return;
+            }
+            self.session.begin_live_read(&self.shown)
+        } else {
+            self.session.begin(&self.shown)
+        };
+        let Some(ticket) = ticket else {
             // Never let an idle poll swallow Enter. A changed observation
             // invalidates this queued intent before it can be interpreted.
             if submission.is_some() && self.queued.is_none() {
@@ -335,20 +356,27 @@ impl Workbench {
             window.focus(&self.focus, cx);
             self.follow_reply(input, prompt, &turn, cx);
         }
-        let follow_move = self.page == Page::Board
+        let moved_segment = submission.as_ref().and_then(|s| match &s.source {
+            Source::Segment(edit) => edit.to,
+            _ => None,
+        });
+        let follow_move = !self.shown.drafting()
+            && self.page == Page::Board
             && matches!(self.nav.mode, Mode::Week | Mode::Month)
             && submission.as_ref().is_some_and(|s| {
-                matches!(
-                    s.source,
-                    Source::Form(DeskAction::Schedule { .. })
-                        | Source::Button(DeskAction::Schedule { .. })
-                )
+                moved_segment.is_some()
+                    || matches!(
+                        s.source,
+                        Source::Form(DeskAction::Schedule { .. })
+                            | Source::Button(DeskAction::Schedule { .. })
+                    )
             });
         let reconnect = submission.is_none() && std::mem::take(&mut self.reconnect);
         cx.spawn_in(window, async move |this, cx| {
             let (mut desk, submission, result, feedback, move_error, turn) = cx
                 .background_spawn(async move {
                     let result = match &submission {
+                        None if live_read => Desk::poll_question_board(&mut desk),
                         None if reconnect => {
                             Arc::make_mut(&mut desk).with_feedback(Desk::reconnect)
                         }
@@ -367,7 +395,10 @@ impl Workbench {
                             .rows
                             .iter()
                             .find(|r| Some(r.item.id) == focus)
-                            .and_then(|r| r.item.block)
+                            .and_then(|r| match moved_segment {
+                                Some(b) => r.item.blocks().find(|&next| next == b),
+                                None => r.item.block,
+                            })
                     {
                         let date = block.start.with_timezone(&desk.zone).date_naive();
                         if date != desk.view.date
@@ -382,13 +413,32 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
-                if !app.session.finish(&ticket) {
+                let accepted = if live_read {
+                    app.session.finish_live_read(&ticket)
+                } else {
+                    app.session.finish(&ticket)
+                };
+                if !accepted {
                     return;
                 }
-                if !ticket.valid(&app.shown, &desk) {
-                    app.sending = false;
-                    app.queued = None;
-                    app.live = None;
+                let question = !live_read && app.live.is_some();
+                let valid = if question {
+                    !app.read_denied && ticket.join_question(&app.shown, Arc::make_mut(&mut desk))
+                } else {
+                    ticket.valid(&app.shown, &desk)
+                };
+                if !valid {
+                    if live_read {
+                        app.stop_reply(cx);
+                    } else {
+                        app.sending = false;
+                        app.queued = None;
+                        if app.live.take().is_some() {
+                            app.input.update(cx, |s, cx| {
+                                s.set_submit_on_enter(!app.chat_options.ctrl_enter, cx)
+                            });
+                        }
+                    }
                     app.invalidate_reader(window, cx);
                     window.focus(&app.focus, cx);
                     app.offline = Some("工作区或身份已变化，请重新打开并核对操作结果。".into());
@@ -396,7 +446,7 @@ impl Workbench {
                     return;
                 }
                 let changed = matches!(result, Ok(true));
-                let live = app.live.take();
+                let live = if live_read { None } else { app.live.take() };
                 if live.is_some() {
                     app.input.update(cx, |s, cx| {
                         s.set_submit_on_enter(!app.chat_options.ctrl_enter, cx)
@@ -526,7 +576,10 @@ impl Workbench {
                     if changed
                         && matches!(
                             sent.source,
-                            Source::Form(_) | Source::Slots(..) | Source::Resource(..)
+                            Source::Form(_)
+                                | Source::Segment(_)
+                                | Source::Slots(..)
+                                | Source::Resource(..)
                         )
                         && !matches!(desk.write_status(), WriteStatus::Pending(_))
                     {
@@ -570,6 +623,7 @@ impl Workbench {
                                 .clone()
                                 .filter(|_| {
                                     desk.view.cursor != app.shown.view.cursor
+                                        && destination != Some(Page::Review)
                                         && sent.source.offers_undo()
                                 })
                                 .map(|text| RecentEdit::new(text, desk.view.cursor.seq));
@@ -600,13 +654,25 @@ impl Workbench {
                         app.follow_latest = true;
                     }
                 } else {
-                    let hide = crate::workspace_client::hide_after_read(app.read_denied, &result);
+                    let denied = crate::workspace_client::hide_after_read(
+                        app.read_denied && !app.remote_unreachable,
+                        &result,
+                    );
+                    // Remote data must stay covered while this device cannot
+                    // revalidate access, even during a transient interruption.
+                    let interrupted = desk.remote_address().is_some() && result.is_err() && !denied;
+                    let hide = denied || interrupted;
                     #[cfg(feature = "team")]
                     if result.is_ok() {
                         app.background.observed(&desk);
                     }
-                    let access_changed = hide != app.read_denied;
+                    let access_changed =
+                        hide != app.read_denied || interrupted != app.remote_unreachable;
+                    app.remote_unreachable = interrupted;
                     if hide && access_changed {
+                        if live_read {
+                            app.stop_reply(cx);
+                        }
                         app.invalidate_reader(window, cx);
                         window.focus(&app.focus, cx);
                     }
@@ -620,6 +686,7 @@ impl Workbench {
                         && offline == app.offline
                         && app.queued.is_none()
                     {
+                        app.notify_segments(window, cx);
                         return;
                     }
                     app.offline = offline;
@@ -774,7 +841,12 @@ impl Workbench {
                 {
                     app.agents.reset_selection();
                 }
+                #[cfg(feature = "team")]
+                if let Some(timing) = app.last_turn.as_mut().and_then(|r| r.state.timing.as_mut()) {
+                    timing.observe(&desk);
+                }
                 app.shown = desk;
+                app.notify_segments(window, cx);
                 #[cfg(feature = "team")]
                 if update_directory {
                     app.sync_members(cx);

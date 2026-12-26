@@ -6,7 +6,9 @@
   </picture>
 </h1>
 
-[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。工作区保存在本机。
+> **本地预览版**　核心 `0.11.0-rc.3` 配套 SDK 和桌面 `0.12.0-rc.3`，工作区 IPC 11。配对时还需核对两端 `--build-info` 的 `workspace_contract` 同为 `segments-v2.plan-set-v1`。IPC 9 和两条 IPC 10 预览不能与本版混用。下方公开下载链接对应已发行版本。试用请用独立启动器或新建测试库。旧版无法读取写入新格式的库，回退请恢复升级前的完整备份。
+
+[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。本地候选版还可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
 
 从手账里提取一项工作，拖进周历安排时间，再到关系图里看它会影响哪些后续工作。三个视图共用同一份数据。
 
@@ -168,39 +170,36 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 ## 独立构建与启动
 
-桌面基于 Rust 和 GPUI。这个仓库有独立的 Cargo 工作区和锁文件，通过 [mcbtodo-client 0.11.1](https://crates.io/crates/mcbtodo-client/0.11.1) 访问核心。构建和单元测试无需检出核心仓库。
+桌面基于 Rust 和 GPUI。这个分支使用未公开的 `mcbtodo-client 0.12.0-rc.3`。将配套 SDK 源码包解压到本机，或使用配套核心源码树里的 `crates/client`。下面的补丁只影响本次 Cargo 命令。
 
-使用 Rust 1.100 或更新的稳定版和系统编译工具链。Linux 所需开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。以下命令以 Linux 为例。
-
-```sh
-git clone https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
-cd mcbtodo-desktop
-cargo build --locked
-./target/debug/mcbtodo-desktop --help
-```
-
-首次建库或按需启动服务时，桌面需要找到兼容的核心程序。可以把它放到桌面程序旁，或将 `MCB_RUNTIME_DIR` 设为核心所在的绝对目录。显式指定后只检查该目录。两端的 `workspace_ipc` 应当一致。
+使用 Rust 1.100 或更新的稳定版和系统编译工具链。Linux 所需开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。在桌面仓库根目录运行，替换示例里的两个绝对路径。
 
 ```sh
-# 假设核心安装在 /usr/bin
-/usr/bin/mcbtodo --build-info
-./target/debug/mcbtodo-desktop --build-info
-MCB_RUNTIME_DIR=/usr/bin ./target/debug/mcbtodo-desktop --setup
+sdk=/absolute/path/to/sdk/crates/client
+core=/absolute/path/to/usr/lib/mcbtodo-p3/mcbtodo
+patch="patch.crates-io.mcbtodo-client.path=\"$sdk\""
+cargo --config "$patch" build --locked
+desktop="${CARGO_TARGET_DIR:-target}/debug/mcbtodo-desktop"
+cargo xtask check-pair "$sdk" "$desktop" "$core"
 ```
 
-已有 SQLite 工作区时，`--week` 打开周历，`--review` 打开待处理工作，`--date` 和 `--timezone` 指定日期和显示时区。可用 `--appearance light` 或 `--appearance dark` 临时切换外观。
+使用配套预览包时，运行 `mcbtodo-desktop-p3` 打开独立的测试工作室。直接运行自行编译的桌面时，请指定新的测试目录，并把 `MCB_RUNTIME_DIR` 设为配套核心所在的绝对目录。显式指定后只检查该目录。两端 `workspace_ipc` 应当都是 11。现有系统服务可能绑定到旧版核心，请保留原服务，使用隔离的测试环境。
+
+已有 SQLite 测试工作区时，`--week` 打开周历，`--review` 打开待处理工作，`--date` 和 `--timezone` 指定日期和显示时区。可用 `--appearance light` 或 `--appearance dark` 临时切换外观。
 
 ## 集成测试与发行
 
-提交前在仓库根目录运行以下检查。
+沿用上面的环境变量。Linux 窗口回归需要 Xvfb 及[测试依赖](docs/gui-daily.md#linux-窗口复测)。
 
 ```sh
 cargo fmt --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+cargo --config "$patch" test --locked
+cargo clippy --config "$patch" --locked --all-targets -- -D warnings
+MCB_RUNTIME_DIR="$(dirname "$core")" MCB_TEST_DESKTOP_BINARY="$desktop" \
+  cargo --config "$patch" test --locked --test gui -- --ignored --test-threads=1
 ```
 
-Linux 上用 `cargo xtask check-sdk` 核对依赖和协议，用 `cargo xtask gui` 在独立的 Xvfb 显示器上运行 [窗口回归场景](docs/gui-daily.md#linux-窗口复测)。图形测试默认使用[固定版本的核心](tests/core-release.json)，也可用 `--runtime-dir` 指定可信核心目录。
+`cargo xtask check-sdk` 仅供已发布的 registry SDK 使用。当前候选版使用 `check-pair` 复核源码依赖和二进制配套关系。不要把 IPC 9 的正式版核心或测试固件当作 IPC 11 运行时。
 
 [发行指南](docs/xtask.md)涵盖 Linux、macOS、Windows 的 x64 和 ARM64 六套原生构建、打包和校验。开发可从[启动入口](src/main.rs)、[工作台](src/desk.rs)、[工作区请求](src/workspace_client.rs)和[窗口管理](src/windows.rs)读起。
 

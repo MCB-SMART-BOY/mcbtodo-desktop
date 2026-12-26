@@ -1,0 +1,487 @@
+//! One immutable weekly read. A queue contains intent only. Re-expand each
+//! target against a fresh cursor before creating its own reviewable draft.
+use super::*;
+use chrono::{Days, NaiveDate};
+use gpui_kit::prelude::FluentBuilder as _;
+use mcbtodo_client::model::workspace::{Week, WeekRow};
+use std::collections::BTreeMap;
+
+mod impact;
+#[cfg(feature = "team")]
+pub(in crate::desk) use impact::consequences;
+
+struct Choice {
+    work: WeekRow,
+    scope: Id,
+    due: NaiveDate,
+}
+enum Display {
+    Loading(Id),
+    Error(String),
+    List(Week),
+    Finish(Id, String),
+}
+
+#[derive(Default)]
+pub(in crate::desk) struct Planner {
+    seen: Option<Observation>,
+    display: Option<Display>,
+    choices: BTreeMap<Id, Choice>,
+    checking: bool,
+    removed: usize,
+}
+
+impl Planner {
+    pub(super) fn is_open(&self) -> bool {
+        self.display.is_some()
+    }
+    pub(in crate::desk) fn submitted(&mut self, scope: Id, edits: &[(Id, NaiveDate)]) {
+        self.choices
+            .retain(|id, c| c.scope != scope || !edits.contains(&(*id, c.due)));
+    }
+    fn groups(&self) -> BTreeMap<Id, Vec<(Id, NaiveDate)>> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (&id, c) in &self.choices {
+            groups.entry(c.scope).or_default().push((id, c.due));
+        }
+        groups
+    }
+    fn accept(&mut self, week: Week) {
+        let before = self.choices.len();
+        let rows = week
+            .rows
+            .iter()
+            .map(|r| (r.id, r))
+            .collect::<HashMap<_, _>>();
+        self.choices.retain(|id, c| {
+            rows.get(id)
+                .is_some_and(|r| **r == c.work && r.can_draft && r.targets.contains(&c.scope))
+        });
+        self.removed = before - self.choices.len();
+        self.checking = false;
+        self.display = Some(Display::List(week));
+    }
+}
+fn work_status(status: mcbtodo_client::model::WorkItemStatus) -> &'static str {
+    use mcbtodo_client::model::WorkItemStatus::*;
+    match status {
+        Todo => "待办",
+        InProgress => "进行中",
+        WaitingReview => "等待复核",
+        Completed => "已完成",
+        Cancelled => "已取消",
+        Archived => "已归档",
+    }
+}
+fn label(week: &Week, id: Id) -> String {
+    format!(
+        "{} · {:.8}",
+        week.names.get(&id).map_or("范围", String::as_str),
+        id.to_string()
+    )
+}
+impl Workbench {
+    pub(super) fn open_week(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sending
+            || self.read_denied
+            || self.offline.is_some()
+            || self.form.is_some()
+            || self.room.editing()
+            || self.shown.confirm
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.lookup.is_some()
+        {
+            self.notice = Some("请先结束编辑或确认，再查看一周。".into());
+            cx.notify();
+            return;
+        }
+        #[cfg(feature = "team")]
+        if self.team_panel.editing() {
+            return;
+        }
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
+        if !self
+            .weekly
+            .seen
+            .as_ref()
+            .is_some_and(|o| o.same_identity(&self.shown))
+        {
+            self.weekly = Planner::default();
+        }
+        let day = self
+            .weekly
+            .choices
+            .values()
+            .next()
+            .map_or(self.shown.view.date, |c| c.due);
+        self.load_week(day, w, cx);
+    }
+    fn load_week(&mut self, day: NaiveDate, w: &mut Window, cx: &mut Context<Self>) {
+        let desk = self.shown.clone();
+        let token = Id::new_v4();
+        self.weekly.seen = Some(Observation::capture(&desk));
+        self.weekly.display = Some(Display::Loading(token));
+        w.focus(&self.focus, cx);
+        cx.spawn_in(w, async move |this, cx| {
+            let result = cx.background_spawn(async move { desk.my_week(day) }).await;
+            let _ = this.update_in(cx, |app, _, cx| {
+                if matches!(app.weekly.display,Some(Display::Loading(t)) if t==token)
+                    && app.current_week()
+                {
+                    match result {
+                        Ok(week) => app.weekly.accept(week),
+                        Err(e) => {
+                            app.weekly.display = Some(Display::Error(e.to_string()));
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn current_week(&self) -> bool {
+        self.weekly.seen.as_ref() == Some(&Observation::capture(&self.shown))
+            && self.offline.is_none()
+            && !self.read_denied
+    }
+    fn close_week(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.weekly.display = None;
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    fn week_row(&self, week: &Week, r: &WeekRow, cx: &mut Context<Self>) -> Div {
+        let id = r.id;
+        let choice = self.weekly.choices.get(&id);
+        let mut times = r
+            .blocks
+            .iter()
+            .map(|b| {
+                format!(
+                    "{} {}",
+                    b.start.with_timezone(&self.shown.zone).format("%m/%d"),
+                    agenda::time_label(&self.shown, *b)
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(due) = r.due {
+            times.push(format!("截止 {due}"));
+        }
+        let state = if r.inbox {
+            "收件箱"
+        } else {
+            work_status(r.status)
+        };
+        let rights = match (r.can_draft, r.can_write) {
+            (true, true) => "可起草、可写",
+            (true, false) => "可起草",
+            (false, true) => "可写",
+            (false, false) => "只读",
+        };
+        let mut body = column()
+            .flex_none()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(colors().rule))
+            .gap_1()
+            .child(title(&r.title).text_size(px(14.)))
+            .child(caption(format!(
+                "{state} · 归属 {} · {rights} · {id}",
+                label(week, r.home)
+            )));
+        if !times.is_empty() {
+            body = body.child(caption(times.join(" · ")).line_height(px(20.)));
+        }
+        let mut open = row().flex_wrap().gap_1().child(caption("打开范围"));
+        for &scope in &r.targets {
+            let name = label(week, scope);
+            open = open.child(control(format!("visit-{id}-{scope}")).child(name).on_click(
+                cx.listener(move |app, _, w, cx| {
+                    if !app.current_week() || app.sending {
+                        return;
+                    }
+                    app.close_week(w, cx);
+                    if app.shown.scope == scope {
+                        app.inspect_visible_work(id, w, cx);
+                    } else {
+                        app.room.jump = Some((scope, id, false));
+                        app.choose_scope(scope, Page::Board, w, cx);
+                    }
+                }),
+            ));
+        }
+        body = body.child(open);
+        if r.can_draft && !r.inbox && r.status.is_active() {
+            let mut buttons = row().flex_wrap().gap_1().child(caption("拟定截止"));
+            for i in 0..7 {
+                let day = week.monday.checked_add_days(Days::new(i)).unwrap();
+                if r.due == Some(day) {
+                    continue;
+                }
+                let selected = choice.is_some_and(|c| c.due == day);
+                buttons = buttons.child(
+                    control(format!("day-{id}-{i}"))
+                        .child(format!(
+                            "{}{}",
+                            if selected { "✓ " } else { "" },
+                            day.format("%m/%d")
+                        ))
+                        .when(selected, |s| s.bg(rgb(colors().select)))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if !app.current_week() {
+                                return;
+                            }
+                            let p = &mut app.weekly;
+                            if selected {
+                                p.choices.remove(&id);
+                            } else if let Some(c) = p.choices.get_mut(&id) {
+                                c.due = day;
+                            } else if let Some(Display::List(w)) = &p.display
+                                && let Some(item) = w.rows.iter().find(|item| item.id == id)
+                            {
+                                p.choices.insert(
+                                    id,
+                                    Choice {
+                                        work: item.clone(),
+                                        scope: item.home,
+                                        due: day,
+                                    },
+                                );
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            body = body.child(buttons);
+            if let Some(c) = choice {
+                let mut target = row().flex_wrap().gap_1().child(caption("草稿范围"));
+                for &scope in &r.targets {
+                    target = target.child(
+                        control(format!("target-{id}-{scope}"))
+                            .child(format!(
+                                "{}{}",
+                                if scope == c.scope { "✓ " } else { "" },
+                                label(week, scope)
+                            ))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if app.current_week()
+                                    && let Some(c) = app.weekly.choices.get_mut(&id)
+                                {
+                                    c.scope = scope;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                body = body.child(target);
+            }
+        }
+        body
+    }
+
+    fn week_content(&self, week: &Week, cx: &mut Context<Self>) -> Div {
+        let p = &self.weekly;
+        let mut body = column().gap_2().flex_none();
+        let location = week
+            .scope
+            .map_or_else(|| "全部可见范围".to_owned(), |id| label(week, id));
+        body = body.child(caption(format!(
+            "{} 至 {} · {} · {} · {} 项",
+            week.monday,
+            week.through,
+            week.timezone,
+            location,
+            week.rows.len()
+        )));
+        if p.removed > 0 {
+            body = body.child(
+                caption(format!("{} 项已变化或不再可见，请重新选择。", p.removed))
+                    .text_color(rgb(colors().amber)),
+            );
+        }
+        let mut tools = row().flex_wrap().gap_2();
+        if p.choices.is_empty() {
+            for (id, name, day) in [
+                (
+                    "prev-week",
+                    "上周",
+                    week.monday.checked_sub_days(Days::new(7)),
+                ),
+                (
+                    "next-week",
+                    "下周",
+                    week.monday.checked_add_days(Days::new(7)),
+                ),
+            ] {
+                if let Some(day) = day {
+                    tools = tools.child(
+                        control(id)
+                            .child(name)
+                            .on_click(cx.listener(move |app, _, w, cx| app.load_week(day, w, cx))),
+                    );
+                }
+            }
+        } else {
+            tools = tools
+                .child(
+                    control("review-week")
+                        .child(if p.checking {
+                            "返回选择".into()
+                        } else {
+                            format!("按范围核对 · {} 项", p.choices.len())
+                        })
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.weekly.checking = !app.weekly.checking;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    control("clear-week")
+                        .child("清空选择")
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.weekly.choices.clear();
+                            app.weekly.checking = false;
+                            cx.notify();
+                        })),
+                );
+        }
+        body = body.child(tools);
+        if p.checking {
+            body = body.child(caption(
+                "每次只保存一个范围的草稿。其他选择保留在本窗口，重新打开时会核对工作和权限。",
+            ));
+            for (scope, edits) in p.groups() {
+                body = body.child(title(label(week, scope)));
+                for (id, due) in &edits {
+                    let r = &p.choices[id].work;
+                    let old = r.due.map_or_else(|| "无".into(), |d| d.to_string());
+                    body = body.child(
+                        caption(format!(
+                            "{} · 归属 {} · 截止 {old} → {due} · {id}",
+                            r.title,
+                            label(week, r.home)
+                        ))
+                        .line_height(px(20.)),
+                    );
+                }
+                if edits.len() > 24 {
+                    body = body.child(caption("每份草稿最多 24 项，请减少选择。"));
+                    continue;
+                }
+                body = body.child(
+                    control(format!("save-{scope}"))
+                        .child("进入此范围并保存草稿")
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if !app.current_week()
+                                || !app.can_write()
+                                || !app.weekly.checking
+                                || app.weekly.groups().get(&scope) != Some(&edits)
+                            {
+                                return;
+                            }
+                            app.close_week(w, cx);
+                            app.submit(
+                                Source::Weekly(
+                                    Observation::capture(&app.shown),
+                                    scope,
+                                    edits.clone(),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+            }
+        } else {
+            body = body.child(caption(
+                "按本周首次排期或截止日归组。逾期、收件和未排期工作列在最后。点日期可拟定截止日。",
+            ));
+            let mut last = None;
+            for r in &week.rows {
+                if last != Some(r.first_day) {
+                    last = Some(r.first_day);
+                    body = body.child(
+                        title(
+                            r.first_day
+                                .map_or_else(|| "待安排".into(), |d| d.to_string()),
+                        )
+                        .text_color(rgb(colors().accent)),
+                    );
+                }
+                body = body.child(self.week_row(week, r, cx));
+            }
+        }
+        body
+    }
+
+    pub(super) fn week_layer(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
+        let mut box_ = column().gap_2().flex_none();
+        let heading = if matches!(self.weekly.display, Some(Display::Finish(..))) {
+            "完成前核对"
+        } else {
+            "我的一周"
+        };
+        if !self.current_week() {
+            box_ = box_.child(caption("工作区、身份或连接已变化。请关闭后重新打开。"));
+        } else {
+            match &self.weekly.display {
+                Some(Display::List(week)) => box_ = self.week_content(week, cx),
+                Some(Display::Finish(id, message)) => {
+                    let id = *id;
+                    box_ = box_.child(caption(message).line_height(px(21.))).child(
+                        control("finish-after-check")
+                            .child("已核对，仍然完成")
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if app.current_week()
+                                    && app.shown.focus == Some(id)
+                                    && app.can_write()
+                                    && let Some(c) = Completion::capture(&app.shown)
+                                {
+                                    app.close_week(w, cx);
+                                    app.submit(Source::Complete(c), w, cx);
+                                }
+                            })),
+                    );
+                }
+                Some(Display::Error(e)) => box_ = box_.child(caption(e)),
+                _ => box_ = box_.child(caption("正在读取授权范围…")),
+            }
+        }
+        let card = dialog_surface("my-week-sheet")
+            .w(px(760.))
+            .child(
+                row().flex_none().child(title(heading).flex_1()).child(
+                    control("close-week")
+                        .child("关闭  Esc")
+                        .on_click(cx.listener(|app, _, w, cx| app.close_week(w, cx))),
+                ),
+            )
+            .child(box_);
+        window_content()
+            .relative()
+            .key_context("DailyPalette")
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|app, _: &Dismiss, w, cx| {
+                cx.stop_propagation();
+                app.close_week(w, cx)
+            }))
+            .child(self.header(width, cx))
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .bg(gpui_kit::rgba(colors().scrim))
+                    .child(card.occlude()),
+            )
+    }
+}

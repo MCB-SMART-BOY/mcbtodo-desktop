@@ -759,16 +759,38 @@ impl Workbench {
                 panel = self.account_targets(menu, panel, cx);
                 panel = panel.child(separator());
             }
-            panel = panel
-                .child(
-                    control("account-login")
-                        .justify_start()
-                        .h(px(36.))
-                        .child(icon(Icon::Plus, colors().accent))
-                        .child("登录其他账号…")
-                        .on_click(cx.listener(|app, _, _, cx| app.browse_account(cx))),
-                )
-                .child(caption("选择本地普通会话的登录文件。").px_2().pb_1());
+            panel = if let Some(address) = desk.remote_address() {
+                panel
+                    .child(
+                        caption(format!("远程工作区 · TLS {address}"))
+                            .px_2()
+                            .whitespace_normal(),
+                    )
+                    .child(
+                        control("remote-account")
+                            .justify_start()
+                            .h(px(36.))
+                            .child(icon(Icon::Plus, colors().accent))
+                            .child("在新窗口连接远程工作区…")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.account = None;
+                                Self::open_remote(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(caption("关闭窗口后，凭证仍由管理者维护。").px_2().pb_1())
+            } else {
+                panel
+                    .child(
+                        control("account-login")
+                            .justify_start()
+                            .h(px(36.))
+                            .child(icon(Icon::Plus, colors().accent))
+                            .child("登录其他账号…")
+                            .on_click(cx.listener(|app, _, _, cx| app.browse_account(cx))),
+                    )
+                    .child(caption("选择本地普通会话的登录文件。").px_2().pb_1())
+            };
             if desk.is_owner() {
                 panel = panel.child(
                     control("account-settings")

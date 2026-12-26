@@ -210,6 +210,7 @@ fn runtime(
     fixture: crate::CoreFixture,
     dir: &Path,
     ipc: u16,
+    contract: Option<&str>,
     cpu: &str,
     local: Option<&Path>,
 ) -> Result<()> {
@@ -230,7 +231,7 @@ fn runtime(
         }
     }
     release::finish_tar(archive)?;
-    crate::check_core(&bin, ipc, Some(&fixture.version))
+    crate::check_core(&bin, ipc, contract, Some(&fixture.version))
 }
 
 pub fn gui(
@@ -267,13 +268,19 @@ pub fn gui(
     let info = sdk::check(root, &desktop)?;
     let dir = if let Some(dir) = runtime_dir {
         let dir = dir.canonicalize()?;
-        crate::check_core(&dir.join("mcbtodo"), info.workspace_ipc, None)?;
+        crate::check_core(
+            &dir.join("mcbtodo"),
+            info.workspace_ipc,
+            Some(&info.workspace_contract),
+            None,
+        )?;
         dir
     } else {
         runtime(
             crate::CoreFixture::read(root)?,
             work.path(),
             info.workspace_ipc,
+            Some(&info.workspace_contract),
             cpu,
             core_archive,
         )
@@ -285,6 +292,7 @@ pub fn gui(
         crate::CoreFixture::read_file(&root.join("tests/previous-core.json"))?,
         &previous,
         5,
+        None,
         cpu,
         previous_core_archive,
     )
@@ -401,6 +409,7 @@ mod tests {
             crate::CoreFixture::read(dir)?,
             dir,
             5,
+            None,
             "aarch64",
             Some(&local),
         )

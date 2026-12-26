@@ -99,6 +99,34 @@ fn restored(input: &str, local: bool) -> String {
     }
 }
 
+#[cfg(any(test, all(feature = "team", target_os = "linux")))]
+fn question_hint(attached: bool, structured: bool, draft: bool) -> &'static str {
+    if attached && structured && draft {
+        "本机会话 · 可为所附工作起草最多 3 项共享修改"
+    } else {
+        "文字留在本机会话 · 不从回答起草共享计划"
+    }
+}
+
+fn team_blocks(desk: &Desk, row: &Row) -> String {
+    let labels: Vec<_> = row
+        .item
+        .blocks()
+        .map(|b| {
+            format!(
+                "{} {}",
+                b.start.with_timezone(&desk.zone).format("%m/%d"),
+                agenda::time_label(desk, b)
+            )
+        })
+        .collect();
+    if labels.is_empty() {
+        "未排期".into()
+    } else {
+        labels.join("、")
+    }
+}
+
 pub(super) fn stop_button(cx: &mut Context<Workbench>) -> Stateful<Div> {
     outline("stop-agent")
         .h(px(35.))
@@ -114,7 +142,7 @@ impl Workbench {
     pub(super) fn examples(&self, cx: &mut Context<Self>) -> Div {
         let access = self.shown.agent_access();
         let work = access.focus && self.selected().is_some();
-        let draft = access.draft;
+        let draft = access.draft && self.shown.accepts_focus_edits();
         let choices = if work {
             [
                 (
@@ -711,16 +739,7 @@ impl Workbench {
                 .item
                 .due
                 .map_or_else(|| "无截止日".into(), |d| format!("{d} 截止"));
-            let block = work.item.block.map_or_else(
-                || "未排期".into(),
-                |b| {
-                    format!(
-                        "{} {}",
-                        b.start.with_timezone(&desk.zone).format("%m/%d"),
-                        agenda::time_label(desk, b)
-                    )
-                },
-            );
+            let block = team_blocks(desk, work);
             let ready = if work.ready { "可开始" } else { "未就绪" };
             let description = &work.item.title;
             let cli = if cli_eligible(desk) {
@@ -815,7 +834,17 @@ impl Workbench {
                     .child("本轮发送范围")
                     .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx))),
             );
-            input = input.child(tools);
+            let attached = if ask {
+                Desk::shares_focus(&line)
+            } else {
+                self.chat_share.is_some()
+            };
+            let hint = question_hint(
+                attached,
+                desk.accepts_focus_edits(),
+                desk.agent_access().draft,
+            );
+            input = input.child(tools.child(caption(hint).min_w_0().truncate()));
         }
         area.child(
             input.child(
@@ -839,6 +868,19 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn question_preview_never_offers_a_draft_for_text_or_unattached_questions() {
+        for attach in [true, false] {
+            for structured in [true, false] {
+                for allow in [true, false] {
+                    let hint = question_hint(attach, structured, allow);
+                    assert_eq!(hint.contains("3 项"), attach && structured && allow);
+                    assert!(hint.contains("会话"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn local_notes_and_commands_remain_available_without_native_programs() {
         assert!(!unavailable_question("本地笔记", true));

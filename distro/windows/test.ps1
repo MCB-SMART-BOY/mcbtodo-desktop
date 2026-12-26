@@ -39,7 +39,9 @@ function Check-Desktop {
     $info = & $desktop --build-info | ConvertFrom-Json
     $original = Get-Content "$work/provenance-desktop-windows-$Arch.json" -Raw | ConvertFrom-Json
     if ($info.version -ne $original.version -or $info.sdk -ne $original.sdk -or
-        $info.workspace_ipc -ne $original.workspace_ipc) { throw 'Unexpected Desktop build' }
+        $info.workspace_ipc -ne $original.workspace_ipc -or
+        [string]::IsNullOrWhiteSpace($info.workspace_contract) -or
+        $info.workspace_contract -cne $original.workspace_contract) { throw 'Unexpected Desktop build' }
 }
 function Test-Sdk($dir) {
     $env:MCB_RUNTIME_DIR = $dir

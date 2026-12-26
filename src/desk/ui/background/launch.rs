@@ -117,6 +117,11 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err(e) = self.shown.verify_background_login() {
+            self.error = Some(e.to_string());
+            cx.notify();
+            return;
+        }
         if self.team_panel.editing() {
             self.error = Some("请先保存或取消当前执行编辑。".into());
             cx.notify();
@@ -309,9 +314,9 @@ impl Workbench {
             };
             let program = chat::agent_label(job.agent()).to_owned();
             personal |= job.destination().starts_with("已有设置");
-            let block = r
+            let labels: Vec<_> = r
                 .item
-                .block
+                .blocks()
                 .map(|b| {
                     format!(
                         "{} {}",
@@ -319,7 +324,12 @@ impl Workbench {
                         agenda::time_label(&self.shown, b)
                     )
                 })
-                .unwrap_or_else(|| "未排期".into());
+                .collect();
+            let block = if labels.is_empty() {
+                "未排期".into()
+            } else {
+                labels.join("、")
+            };
             let due = r
                 .item
                 .due
@@ -554,11 +564,14 @@ impl Workbench {
                 ("交付要求超过 4,096 字节，请缩短后再发送。", colors().red)
             } else if personal {
                 (
-                    "可能使用外部服务并产生费用。关窗后继续执行，结果会尝试写入共享工作。",
+                    "可能联网计费。关窗后继续，文字成果会写入工作，能读此工作的人可见。",
                     colors().amber,
                 )
             } else {
-                ("关窗后继续执行，结果会尝试写入共享工作。", colors().subtle)
+                (
+                    "关窗后继续，文字成果会写入工作，能读此工作的人可见。",
+                    colors().subtle,
+                )
             };
             panel = panel.child(paragraph(summary).text_color(rgb(ink)));
             content = content.child(list);

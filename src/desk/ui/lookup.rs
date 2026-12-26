@@ -1,11 +1,15 @@
 //! Read-only search. There is no command or composer path from this module.
-//! A query owns just the already authorized projection and its exact observation.
+//! A query owns one checked projection and only retains matching excerpts.
 use super::*;
+use mcbtodo_client::desk::{
+    Environment,
+    environment::{Coverage, Material},
+};
 use unicode_normalization::UnicodeNormalization;
 
 const PAGE: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Target {
     Work(Id),
     #[cfg(feature = "inbox")]
@@ -206,45 +210,35 @@ fn excerpt(text: &str, q: &str) -> Option<String> {
 #[derive(Default)]
 struct Documents {
     titles: Vec<(Id, String)>,
-    text: HashMap<Id, String>,
-    unlabelled: usize,
-    over_budget: usize,
+    excerpts: HashMap<Target, String>,
+    scanned: bool,
 }
-impl Documents {
-    fn loaded(app: &Workbench) -> Self {
-        let Some(env) = app.room.visible_env(&app.shown) else {
-            return Self::default();
-        };
-        let mut docs = Self {
-            titles: app.resource_titles(),
-            ..Default::default()
-        };
-        let revisions: HashMap<_, _> = env
-            .resources
-            .iter()
-            .map(|doc| (doc.id, doc.revision))
-            .collect();
-        // Only an exact, current revision already read into this window may
-        // supply text. Never read private conversation or unsaved draft buffers.
-        let mut remaining = 1024 * 1024;
-        for (id, _) in &docs.titles {
-            if !env.labels.contains_key(id) {
-                docs.unlabelled += 1;
-            }
-            if let Some(&revision) = revisions.get(id)
-                && let Some(body) = app.source_text(*id, revision)
-            {
-                if body.len() > remaining {
-                    docs.over_budget += 1;
-                    continue;
-                }
-                remaining -= body.len();
-                docs.text.insert(*id, body.to_owned());
-            }
-        }
-        docs
+fn coverage_text(c: &Coverage) -> String {
+    let mut text = format!(
+        "正文 {}/{} · 计划明细 {}/{}",
+        c.bodies,
+        c.documents,
+        c.plans,
+        c.plans + c.skipped_plans
+    );
+    if c.notes_denied {
+        text.push_str(" · 未授权范围说明");
     }
+    if c.omitted > 0 {
+        text.push_str(&format!(" · 另有 {} 份超出范围说明上限", c.omitted));
+    }
+    if c.documents > c.bodies {
+        text.push_str(&format!(
+            " · {} 份仅标题或编号（预算、格式或读取失败）",
+            c.documents - c.bodies
+        ));
+    }
+    if c.skipped_plans > 0 {
+        text.push_str(&format!(" · {} 份计划仅摘要", c.skipped_plans));
+    }
+    text
 }
+
 struct Sources {
     desk: Arc<Desk>,
     docs: Documents,
@@ -267,12 +261,72 @@ impl Sources {
         }
     }
 
+    fn full_text(
+        &mut self,
+        query: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> anyhow::Result<(Environment, String)> {
+        let q = fold(query.trim());
+        let mut docs = Documents {
+            scanned: true,
+            ..Default::default()
+        };
+        let (env, coverage) = self.desk.scan_materials(cancelled, |source| match source {
+            Material::Document { id, title, text } => {
+                let name = title
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
+                docs.titles.push((id, name));
+                if let Some(hit) = text.and_then(|s| excerpt(s, &q)) {
+                    docs.excerpts.insert(Target::Resource(id), hit);
+                }
+            }
+            Material::Plan(p) => {
+                let hit = p
+                    .rows
+                    .iter()
+                    .flat_map(|row| [&row.title, &row.before, &row.after])
+                    .chain(p.conflicts.iter())
+                    .chain(&p.issues)
+                    .find_map(|s| excerpt(s, &q));
+                if let Some(hit) = hit {
+                    docs.excerpts.insert(Target::Plan(p.id), hit);
+                }
+            }
+        })?;
+        self.docs = docs;
+        let mut status = coverage_text(&coverage);
+        #[cfg(feature = "inbox")]
+        {
+            self.inbox = agenda::inbox_indices(&env, self.desk.scope)
+                .into_iter()
+                .map(|i| {
+                    let item = &env.items[i];
+                    (item.id, item.title.clone())
+                })
+                .collect();
+            status.push_str(&format!(" · 收件 {}", self.inbox.len()));
+        }
+        status.push_str(&format!(
+            " · 工作 {}",
+            self.desk.view.rows.iter().filter(|r| !r.item.inbox).count()
+        ));
+        #[cfg(feature = "team")]
+        status.push_str(" · 可见执行与意见");
+        Ok((env, status))
+    }
+
     fn scan(self, query: &str, limit: usize) -> (Vec<Hit>, Continuations) {
         let q = fold(query.trim());
         let mut hits = Vec::new();
         let mut add = |target: Target, title: &str, note: &str, context: &[&str]| {
             let title_rank = rank(&q, target.id(), title);
-            let fragment = context.iter().find_map(|s| excerpt(s, &q));
+            let fragment = self
+                .docs
+                .excerpts
+                .get(&target)
+                .cloned()
+                .or_else(|| context.iter().find_map(|s| excerpt(s, &q)));
             if let Some(rank) = title_rank.or_else(|| fragment.as_ref().map(|_| 5)) {
                 let note = match fragment {
                     Some(part) if !note.contains(&part) => format!("{note}  ·  {part}"),
@@ -352,10 +406,10 @@ impl Sources {
             add(Target::Plan(p.id), name, &summary, &[&p.source, &summary]);
         }
         for (id, title) in self.docs.titles {
-            if let Some(body) = self.docs.text.get(&id) {
-                add(Target::Resource(id), &title, "已打开的当前修订", &[body]);
+            if self.docs.scanned && self.docs.excerpts.contains_key(&Target::Resource(id)) {
+                add(Target::Resource(id), &title, "当前正文", &[]);
             } else {
-                add(Target::Resource(id), &title, "仅标题与编号", &[]);
+                add(Target::Resource(id), &title, "标题与编号", &[]);
             }
         }
         #[cfg(feature = "inbox")]
@@ -382,6 +436,7 @@ pub(in crate::desk) struct Lookup {
     show_coverage: bool,
     coverage: String,
     worker: Option<gpui_kit::Task<()>>,
+    live: Arc<()>,
     warning: Option<&'static str>,
 }
 
@@ -402,7 +457,7 @@ impl Workbench {
             return;
         }
         let focus = w.focused(cx);
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder("查找标题、编号或执行记录"));
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder("查找工作、正文、计划或编号"));
         cx.subscribe_in(
             &input,
             w,
@@ -436,6 +491,7 @@ impl Workbench {
             part: LookupPart::Results,
             coverage: String::new(),
             worker: None,
+            live: Arc::new(()),
             warning: None,
         });
         self.query_lookup(Request::Search, cx);
@@ -446,9 +502,12 @@ impl Workbench {
         if self.lookup.is_none() {
             return;
         }
-        let sources = Sources {
+        let mut sources = Sources {
             desk: self.shown.clone(),
-            docs: Documents::loaded(self),
+            docs: Documents {
+                titles: self.resource_titles(),
+                ..Default::default()
+            },
             #[cfg(feature = "team")]
             actors: self
                 .members
@@ -467,49 +526,15 @@ impl Workbench {
             inbox: self.inbox_rows().unwrap_or_default(),
         };
         let p = self.lookup.as_mut().unwrap();
-        let docs = &sources.docs;
-        let mut coverage = vec![format!(
-            "工作 {} · 计划摘要 {}",
-            sources
-                .desk
-                .view
-                .rows
-                .iter()
-                .filter(|r| !r.item.inbox)
-                .count(),
-            sources.desk.plans.len()
-        )];
-        #[cfg(feature = "team")]
-        coverage.push("可见执行与意见".into());
-        if self.room.visible_env(&self.shown).is_some() {
-            #[cfg(feature = "inbox")]
-            coverage.push(format!("收件 {}", sources.inbox.len()));
-            if !docs.titles.is_empty() {
-                coverage.push(format!(
-                    "资料 {} · 已读正文 {}",
-                    docs.titles.len(),
-                    docs.text.len()
-                ));
-                if docs.over_budget > 0 {
-                    coverage.push(format!("{} 份正文超出 1 MiB 检索预算", docs.over_budget));
-                }
-                if docs.unlabelled > 0 {
-                    coverage.push(format!("{} 份缺标题", docs.unlabelled));
-                }
-            }
-        } else {
-            coverage.push(
-                if cfg!(feature = "inbox") {
-                    "目录、收件未载入"
-                } else {
-                    "目录未载入"
-                }
-                .into(),
-            );
-        }
-        p.coverage = coverage.join(" · ");
         let input = p.input.clone();
         let query = input.read(cx).value().to_string();
+        p.coverage = if query.trim().is_empty() {
+            "输入关键词后查找本范围可读正文和计划明细".into()
+        } else {
+            "正在核对权限、资料修订和计划明细…".into()
+        };
+        p.live = Arc::new(());
+        let live = Arc::downgrade(&p.live);
         p.query.clone_from(&query);
         let more = request != Request::Search;
         let old = more
@@ -537,11 +562,18 @@ impl Workbench {
             // Dropping the previous task cancels queued work during typing.
             if !query.is_empty() {
                 cx.background_executor()
-                    .timer(Duration::from_millis(22))
+                    .timer(Duration::from_millis(45))
                     .await;
             }
-            let (hits, more) = cx
-                .background_spawn(async move { sources.scan(&query, limit) })
+            let result = cx
+                .background_spawn(async move {
+                    let inventory = if query.trim().is_empty() {
+                        None
+                    } else {
+                        Some(sources.full_text(&query, || live.strong_count() == 0)?)
+                    };
+                    Ok::<_, anyhow::Error>((inventory, sources.scan(&query, limit)))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Some(p) = &mut app.lookup else {
@@ -553,6 +585,20 @@ impl Workbench {
                     || p.seen != Observation::capture(&app.shown)
                 {
                     return;
+                }
+                let Ok((inventory, (hits, more))) = result else {
+                    p.hits.clear();
+                    p.pending = false;
+                    p.coverage = "本次无法核对资料和权限".into();
+                    p.warning = Some("请刷新工作区后重新查找。");
+                    cx.notify();
+                    return;
+                };
+                if let Some((env, status)) = inventory {
+                    if app.room.visible_env(&app.shown).is_none() {
+                        app.room.accept_inventory(&app.shown, env);
+                    }
+                    p.coverage = status;
                 }
                 p.selected = next_hit(&hits, old, request);
                 p.hits = hits;
