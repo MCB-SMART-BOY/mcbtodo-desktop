@@ -151,7 +151,21 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     thread::sleep(Duration::from_millis(180));
     reopened.key("e")?;
     let updated = format!("{second}\n\n第二篇补记。");
-    reopened.paste(&updated)?;
+    // The added line can be below the editor viewport. Verify the actual
+    // selection on both sides of the paste, even if the frame barely changes.
+    reopened.xdo(&["key", "--delay", "45", "ctrl+a", "ctrl+c"])?;
+    poll("reopened journal selection", || {
+        reopened.clipboard_matches(second)
+    })?;
+    let mut owner = reopened.set_clipboard(&updated)?;
+    reopened.xdo(&["key", "--delay", "45", "ctrl+v", "ctrl+a", "ctrl+c"])?;
+    // A read while xclip still owns CLIPBOARD would echo our own test input.
+    poll("journal editor clipboard ownership", || {
+        Ok(owner.0.try_wait()?.is_some())
+    })?;
+    poll("updated journal selection", || {
+        reopened.clipboard_matches(&updated)
+    })?;
     reopened.key("ctrl+Return")?;
     poll("editing the latest entry after restart", || {
         Ok(snapshot()?["cursor"]["seq"] == 12)

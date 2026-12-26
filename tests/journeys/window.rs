@@ -316,7 +316,15 @@ impl<'a> Window<'a> {
         self.paste_at_cursor(value)
     }
 
-    fn paste_at_cursor(&self, value: &str) -> Result<()> {
+    fn clipboard_matches(&self, value: &str) -> Result<bool> {
+        let out = self
+            .tool("/usr/bin/xclip")
+            .args(["-out", "-selection", "clipboard"])
+            .output()?;
+        Ok(out.status.success() && out.stdout == value.as_bytes())
+    }
+
+    fn set_clipboard(&self, value: &str) -> Result<Process> {
         // Keep the clipboard owner in the foreground, scoped to our display.
         let mut owner = Process(
             self.tool("/usr/bin/xclip")
@@ -331,15 +339,14 @@ impl<'a> Window<'a> {
             .take()
             .context("clipboard input")?
             .write_all(value.as_bytes())?;
-        poll("private clipboard", || {
-            let out = self
-                .tool("/usr/bin/xclip")
-                .args(["-out", "-selection", "clipboard"])
-                .output()?;
-            Ok(out.status.success() && out.stdout == value.as_bytes())
-        })?;
+        poll("private clipboard", || self.clipboard_matches(value))?;
+        Ok(owner)
+    }
+
+    fn paste_at_cursor(&self, value: &str) -> Result<()> {
         // The X11 selection owner must outlive the asynchronous paste request.
         // An xdotool success only means the key events were sent.
+        let _owner = self.set_clipboard(value)?;
         let before = self.frame()?;
         self.xdo(&["key", "--delay", "45", "ctrl+v"])?;
         self.transition(&before, "paste")
@@ -772,9 +779,11 @@ fn plans(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     let win = Window::open(ws, gui_binary, &[])?;
     // The initial paint can still be the asynchronous workspace refresh.
     win.title("工作区")?;
-    win.key("Return")?;
+    // GPUI sets the title before presenting the frame. Use the exact
+    // open/closed state so a late details paint cannot mask Escape.
+    win.xdo(&["key", "Return"])?;
     win.title("工作详情")?;
-    win.key("Escape")?;
+    win.xdo(&["key", "Escape"])?;
     win.title("工作区")?;
     win.key("p")?;
     win.key("e")?;
