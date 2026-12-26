@@ -25,35 +25,36 @@
 
 ## 开发构建
 
-保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。需要 Rust stable、Linux C/C++ 环境、JDK 21、Bash、zip、Android SDK Platform 37、Build Tools 37.0.0、NDK r30。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
+保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。Android 的 Rust 工具 workspace 使用最新 stable，保留 edition 2024 和依赖锁。两个目标程序和配套宿主分别保有独立 workspace 与锁，隔离主机工具、测试功能和发行图。需要 Linux C/C++ 环境、JDK 21、Android SDK Platform 37、Build Tools 37.0.0、NDK r30。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;30.0.16248370"
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup update stable
+rustup target add --toolchain stable aarch64-linux-android x86_64-linux-android
 cd mcbtodo-desktop
 cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client
 cd android
-./build --check
-./build
-./build --lab-export
+cargo xtask build --check
+cargo xtask build
+cargo xtask build --lab-export
 ```
 
-`--check` 仅检查工具与源文件。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk` 和 `$CARGO_TARGET_DIR/mcbtodo-lab-export-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。脚本使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。两种包共用 Java 和 Rust 产物，由各自清单限制入口与权限。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
+在 `android/` 内执行 `cargo xtask` 查看命令。在 Desktop 根目录可通过 `cargo xtask android <命令与参数>` 调用同一入口。`build --check` 检查工具与源文件，`native` 只编译两种 ABI 的库。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk` 和 `$CARGO_TARGET_DIR/mcbtodo-lab-export-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。工具使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。两种包共用 Java 和 Rust 产物，由各自清单限制入口与权限。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
 
-独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。保留 tools 中的编译器符号链接。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
+独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。ARM64 主机须显式指定 `MCB_ANDROID_TOOLS` 的绝对路径。`xtask` 在构建目录创建临时编译入口，使用宿主 PATH 中的 clang。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
 
 ## 从已发布的 SDK 构建
 
-发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。使用 Python 3.11 或更新版本，从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
+发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
 
 ```bash
-./registry-release --check ../../android-preflight
-./registry-release ../../android-release
+cargo xtask registry-release --check ../../android-preflight
+cargo xtask registry-release ../../android-release
 ```
 
-预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。四个子工程的锁随后在两种 ABI 上重验。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
+预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。暂存前检查 Desktop、Android 工具、两个入口、owner 与 native 的六份锁。四个目标子工程的锁随后在两种 ABI 上重验。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
 
 **两个证书分别管理。** 正式包只能用原正式应用的兼容证书签署。Lab 迁出包只给旧实验包使用，必须匹配其原实验签名。两种构建均不创建或读取签名材料。签名后重新验证证书、包名、版本、两种 ABI 和对齐，逐版覆盖旧 APK 并复测实际设备。禁止用实验签名替换正式发行身份。
 
@@ -63,16 +64,15 @@ cd android
 
 ```bash
 cargo test --locked --manifest-path ../../mcbtodo/apps/android-owner/Cargo.toml --lib
-source ./env
-for target in aarch64-linux-android x86_64-linux-android; do
-  cargo test --locked --manifest-path ../../mcbtodo/apps/android-owner/Cargo.toml \
-    --target "$target" --test android_desk --no-run
-  cargo build --locked --manifest-path gpui-test/Cargo.toml --target "$target"
-done
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo xtask device-tests
+cargo xtask fixtures
 ```
 
 将对应目标的 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 放到独立虚拟机，使用临时、可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。GPUI TestPlatform 能检验视图、按键与场景输出。实际 GPU、首帧、输入法、旋转、分屏、暂停、杀进程重开和离线落盘需要另测。
 
-`tests/upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。测试只观察 GPUI 启动 Intent，不会创建真实 Surface。
+`cargo xtask test-upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。用 `MCB_PREVIEW_SAMPLES` 指定两版预览程序生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar` 所在目录，样本应含一次选择切换及可核对回执。未设置时会跳过这两例。主机测试需要 GNU timeout 和已缓存的 Cargo 依赖。测试只观察 GPUI 启动 Intent，不会创建真实 Surface。
 
-`tests/Load.java` 用于核对 ART 加载与 JNI 方法。独立的 `ime-fixture/` 和 `notification-fixture/` 供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。测试程序和它们的签名均不进入发行包。
+`tests/Load.java` 用于核对 ART 加载与 JNI 方法。`cargo xtask fixtures` 输出独立的 `ime-fixture-unsigned.apk` 和 `notification-fixture-unsigned.apk`，仅供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。两者都需要在构建流程之外单独测试签名，绝不使用正式发行证书。测试程序均不进入发行包。

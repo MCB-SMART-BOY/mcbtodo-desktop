@@ -1,0 +1,554 @@
+//! Resolve both Android hosts against the published SDK in a disposable pair.
+//! Only the staged copies may acquire new registry entries in their lockfiles.
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, TableLike, value};
+
+use crate::{TARGETS, checked, output};
+
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+const PUBLIC: [&str; 9] = [
+    "mcbtodo-application",
+    "mcbtodo-client",
+    "mcbtodo-domain",
+    "mcbtodo-platform",
+    "mcbtodo-ports",
+    "mcbtodo-protocol",
+    "mcbtodo-storage-sqlite",
+    "mcbtodo-vault",
+    "mcbtodo-workflow",
+];
+const SDK_FEATURES: [&str; 6] = [
+    "host",
+    "interactive",
+    "markdown",
+    "msgvault",
+    "native-agent",
+    "vault-service",
+];
+const SDK_PATH: &str = "../../../mcbtodo/crates/client";
+const USAGE: &str = "cargo xtask registry-release [--check] <new staging directory>";
+
+fn manifest(dir: &Path) -> Result<DocumentMut> {
+    let path = dir.join("Cargo.toml");
+    fs::read_to_string(&path)?
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))
+}
+
+fn published_sdk(doc: &DocumentMut) -> Result<&str> {
+    let pin = doc
+        .get("dependencies")
+        .and_then(|d| d.get("mcbtodo-client"))
+        .and_then(|d| d.get("version"))
+        .and_then(Item::as_str)
+        .and_then(|s| s.strip_prefix('='))
+        .context("Desktop must pin a published SDK")?;
+    ensure!(
+        pin.split('.').count() == 3
+            && pin
+                .split('.')
+                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        "invalid SDK version {pin}"
+    );
+    Ok(pin)
+}
+
+// Keep each dependency's feature flags, target restrictions, and version pin.
+// Refuse to change an unexpected path to a different source.
+fn normalize_dependencies(table: &mut dyn TableLike, sdk: &str) -> Result<()> {
+    let Some(deps) = table
+        .get_mut("dependencies")
+        .and_then(Item::as_table_like_mut)
+    else {
+        return Ok(());
+    };
+    for name in PUBLIC {
+        let Some(dep) = deps.get_mut(name).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        let Some(path) = dep.get("path").and_then(Item::as_str) else {
+            continue;
+        };
+        let crate_name = &name["mcbtodo-".len()..];
+        if name == "mcbtodo-client" && path == SDK_PATH {
+            dep.insert("version", value(format!("={sdk}")));
+        } else {
+            ensure!(
+                path == format!("../../crates/{crate_name}")
+                    || path == format!("../../../crates/{crate_name}"),
+                "unexpected path for {name}: {path}"
+            );
+        }
+        dep.remove("path");
+    }
+    Ok(())
+}
+
+fn normalize(doc: &mut DocumentMut, sdk: &str) -> Result<()> {
+    normalize_dependencies(doc.as_table_mut(), sdk)?;
+    if let Some(workspace) = doc.get_mut("workspace").and_then(Item::as_table_like_mut) {
+        normalize_dependencies(workspace, sdk)?;
+    }
+    if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_mut) {
+        for (_, target) in targets.iter_mut() {
+            normalize_dependencies(
+                target.as_table_like_mut().context("invalid target table")?,
+                sdk,
+            )?;
+        }
+    }
+    if let Some(patch) = doc.get_mut("patch").and_then(Item::as_table_mut)
+        && let Some(registry) = patch.get_mut("crates-io").and_then(Item::as_table_like_mut)
+        && registry
+            .get("mcbtodo-client")
+            .and_then(|d| d.get("path"))
+            .and_then(Item::as_str)
+            == Some(SDK_PATH)
+    {
+        registry.remove("mcbtodo-client");
+        if registry.is_empty() {
+            patch.remove("crates-io");
+        }
+    }
+    Ok(())
+}
+
+fn check_lock(project: &Path) -> Result<()> {
+    let lock = project.join("Cargo.lock");
+    ensure!(
+        lock.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0),
+        "missing or invalid input lockfile: {}",
+        lock.display()
+    );
+    Ok(())
+}
+
+fn copy(src: &Path, dst: &Path) -> Result<()> {
+    let metadata = src
+        .symlink_metadata()
+        .with_context(|| format!("reading {}", src.display()))?;
+    if metadata.is_dir() {
+        ensure!(
+            !dst.starts_with(src),
+            "cannot stage inside {}",
+            src.display()
+        );
+        fs::create_dir_all(dst)?;
+        for entry in src.read_dir()? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name != "target"
+                && name != ".signing"
+                && entry.path().extension().is_none_or(|ext| ext != "apk")
+            {
+                copy(&entry.path(), &dst.join(name))?;
+            }
+        }
+    } else {
+        ensure!(
+            metadata.is_file(),
+            "expected a regular file: {}",
+            src.display()
+        );
+        fs::create_dir_all(dst.parent().context("missing staging parent")?)?;
+        fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
+fn stage(src: &Path, dst: &Path, entries: &[&str]) -> Result<()> {
+    for entry in entries {
+        copy(&src.join(entry), &dst.join(entry))?;
+    }
+    Ok(())
+}
+
+fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
+    let desktop = root.parent().context("missing Desktop root")?;
+    let core = desktop
+        .parent()
+        .context("missing paired checkout")?
+        .join("mcbtodo");
+    for project in [
+        desktop.to_owned(),
+        root.to_owned(),
+        root.join("shell"),
+        root.join("gpui-test"),
+        core.join("apps/android-owner"),
+        core.join("apps/android/native"),
+    ] {
+        check_lock(&project)?;
+    }
+    fs::create_dir_all(directory.parent().context("missing output parent")?)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(directory)
+        .with_context(|| format!("choose a new staging directory: {}", directory.display()))?;
+    let work = directory.canonicalize()?;
+    let app = work.join("mcbtodo-desktop");
+    let android = app.join("android");
+    let host = work.join("mcbtodo");
+    stage(
+        desktop,
+        &app,
+        &[
+            "Cargo.toml",
+            "Cargo.lock",
+            "src",
+            "assets",
+            "vendor",
+            "build.rs",
+            "distro/mcbtodo.png",
+            "THIRD-PARTY-NOTICES.md",
+            "LICENSE",
+        ],
+    )?;
+    stage(
+        root,
+        &android,
+        &[
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "xtask/Cargo.toml",
+            "xtask/src",
+            "gpui-mobile",
+            "shell",
+            "gpui-test",
+            "android/AndroidManifest.xml",
+            "android/LabManifest.xml",
+            "android/NOTICE.txt",
+        ],
+    )?;
+    for entry in root.join("android").read_dir()? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "java") {
+            copy(
+                &entry.path(),
+                &android.join("android").join(entry.file_name()),
+            )?;
+        }
+    }
+    stage(&core, &host, &["docs/third-party-notices.md"])?;
+    for project in ["apps/android/native", "apps/android-owner"] {
+        stage(
+            &core.join(project),
+            &host.join(project),
+            &["src", "Cargo.toml", "Cargo.lock"],
+        )?;
+    }
+    if core
+        .join("apps/android/native/xtask/Cargo.toml")
+        .try_exists()?
+    {
+        stage(
+            &core.join("apps/android/native"),
+            &host.join("apps/android/native"),
+            &[".cargo/config.toml", "xtask/Cargo.toml", "xtask/src"],
+        )?;
+    }
+    Ok(work)
+}
+
+#[derive(Deserialize)]
+struct Graph {
+    packages: Vec<Package>,
+    resolve: Resolution,
+}
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    id: String,
+    source: Option<String>,
+    version: String,
+}
+#[derive(Deserialize)]
+struct Resolution {
+    root: Option<String>,
+    nodes: Vec<Node>,
+}
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    dependencies: Vec<String>,
+    features: Vec<String>,
+}
+
+impl Graph {
+    fn unique(&self, name: &str) -> Result<&Package> {
+        let mut matches = self.packages.iter().filter(|p| p.name == name);
+        let package = matches.next().with_context(|| format!("missing {name}"))?;
+        ensure!(matches.next().is_none(), "expected exactly one {name}");
+        Ok(package)
+    }
+
+    fn node(&self, id: &str) -> Result<&Node> {
+        self.resolve
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .with_context(|| format!("missing node {id}"))
+    }
+
+    fn root(&self) -> Result<&str> {
+        self.resolve
+            .root
+            .as_deref()
+            .context("missing workspace root")
+    }
+
+    fn verify(&self, linux: &Graph, project: &str, sdk: &str, core: &str) -> Result<()> {
+        for name in PUBLIC {
+            if project == "native" && matches!(name, "mcbtodo-client" | "mcbtodo-protocol") {
+                continue;
+            }
+            let package = self.unique(name)?;
+            let version = if name == "mcbtodo-client" { sdk } else { core };
+            ensure!(
+                package.source.as_deref() == Some(REGISTRY) && package.version == version,
+                "{name} must come from crates.io at {version}"
+            );
+        }
+        if matches!(project, "native" | "android-owner") {
+            return Ok(());
+        }
+        let app = self.unique("mcbtodo-desktop")?;
+        let client = self.unique("mcbtodo-client")?;
+        let desktop = self.node(&app.id)?;
+        ensure!(
+            app.id == linux.root()?
+                && self.node(self.root()?)?.dependencies.contains(&app.id)
+                && ["default", "team", "inbox", "vault-sources"]
+                    .iter()
+                    .all(|f| desktop.features.iter().any(|s| s == f)),
+            "the release must use the matching full Desktop workbench"
+        );
+        let mut features = self.node(&client.id)?.features.clone();
+        features.sort_unstable();
+        ensure!(
+            client.id == linux.unique("mcbtodo-client")?.id
+                && desktop.dependencies.contains(&client.id)
+                && features == SDK_FEATURES,
+            "SDK source or features changed"
+        );
+        Ok(())
+    }
+}
+
+fn metadata(dir: &Path, target: &str, locked: bool) -> Result<Graph> {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(dir).args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        target,
+    ]);
+    if locked {
+        cmd.arg("--locked");
+    }
+    serde_json::from_str(&output(&mut cmd)?)
+        .with_context(|| format!("reading Cargo metadata for {} on {target}", dir.display()))
+}
+
+fn resolve(work: &Path) -> Result<()> {
+    let desktop = work.join("mcbtodo-desktop");
+    let core = work.join("mcbtodo/apps");
+    let app = manifest(&desktop)?;
+    let sdk = published_sdk(&app)?;
+    let owner = manifest(&core.join("android-owner"))?;
+    let version = owner
+        .get("package")
+        .and_then(|p| p.get("version"))
+        .and_then(Item::as_str)
+        .context("missing Android owner version")?;
+    let host = output(Command::new("rustc").args(["--print", "host-tuple"]))?;
+    let linux = metadata(&desktop, host.trim(), true)?;
+    let projects = [
+        ("shell", desktop.join("android/shell")),
+        ("gpui-test", desktop.join("android/gpui-test")),
+        ("android-owner", core.join("android-owner")),
+        ("native", core.join("android/native")),
+    ];
+    // Normalize all four roots before resolving any transitive dependencies.
+    for (_, dir) in &projects {
+        let mut doc = manifest(dir)?;
+        normalize(&mut doc, sdk)?;
+        fs::write(dir.join("Cargo.toml"), doc.to_string())?;
+    }
+    for (name, dir) in projects {
+        metadata(&dir, TARGETS[0], false)?;
+        for target in TARGETS {
+            metadata(&dir, target, true)?.verify(&linux, name, sdk, version)?;
+            println!("Verified {name} {target} against the published package graph");
+        }
+    }
+    Ok(())
+}
+
+pub fn run(root: &Path, args: &[OsString]) -> Result<()> {
+    let mut directory = None;
+    let mut check = false;
+    for arg in args {
+        if arg == "--help" || arg == "-h" {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        if arg == "--check" {
+            check = true;
+        } else {
+            ensure!(
+                directory.is_none() && !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"),
+                USAGE
+            );
+            directory = Some(std::path::absolute(arg)?);
+        }
+    }
+    let work = stage_pair(root, &directory.context(USAGE)?)?;
+    resolve(&work)?;
+    let target = env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::absolute)
+        .transpose()?
+        .unwrap_or_else(|| work.join("target"));
+    for preflight in [true, false] {
+        for (name, lab) in [("mcbtodo", false), ("mcbtodo-lab-export", true)] {
+            let mut cmd = Command::new("cargo");
+            cmd.current_dir(work.join("mcbtodo-desktop/android"))
+                .env("CARGO_TARGET_DIR", &target)
+                .args(["xtask", "build"]);
+            if lab {
+                cmd.arg("--lab-export");
+            }
+            if preflight {
+                cmd.arg("--check");
+            } else {
+                cmd.arg(work.join(format!("{name}-unsigned.apk")));
+            }
+            checked(&mut cmd)?;
+        }
+        if check {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_only_public_crates_and_preserves_target_features() -> Result<()> {
+        let mut doc: DocumentMut = r#"
+[workspace.dependencies]
+mcbtodo-domain = { version = "=1.0.0", path = "../../../crates/domain" }
+[dependencies]
+mcbtodo-domain.workspace = true
+mcbtodo-mobile = { path = "../android/native", default-features = false }
+mcbtodo-client = { path = "../../../mcbtodo/crates/client", features = ["interactive"] }
+[target.'cfg(target_os = "android")'.dependencies]
+mcbtodo-application = { path = "../../crates/application", version = "=1.0.0", default-features = false }
+[patch.crates-io]
+mcbtodo-client = { path = "../../../mcbtodo/crates/client" }
+renderer = { path = "vendor" }
+"#.parse()?;
+        normalize(&mut doc, "1.2.3")?;
+        let doc: DocumentMut = doc.to_string().parse()?;
+        assert_eq!(published_sdk(&doc)?, "1.2.3");
+        assert_eq!(
+            doc["dependencies"]["mcbtodo-client"]["features"][0].as_str(),
+            Some("interactive")
+        );
+        assert_eq!(
+            doc["dependencies"]["mcbtodo-mobile"]["path"].as_str(),
+            Some("../android/native")
+        );
+        assert!(
+            doc["workspace"]["dependencies"]["mcbtodo-domain"]
+                .get("path")
+                .is_none()
+        );
+        let app =
+            &doc["target"][r#"cfg(target_os = "android")"#]["dependencies"]["mcbtodo-application"];
+        assert!(app.get("path").is_none());
+        assert_eq!(app["default-features"].as_bool(), Some(false));
+        let patch = &doc["patch"]["crates-io"];
+        assert!(patch.get("mcbtodo-client").is_none());
+        assert_eq!(patch["renderer"]["path"].as_str(), Some("vendor"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unpinned_sdk_and_an_unrelated_checkout() -> Result<()> {
+        let mut doc = r#"[dependencies]
+mcbtodo-client = { version = "1.0", path = "../other" }
+"#
+        .parse()?;
+        assert!(published_sdk(&doc).is_err());
+        assert!(normalize(&mut doc, "1.2.3").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn requires_existing_regular_nonempty_input_locks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let lock = root.join("Cargo.lock");
+        assert!(check_lock(root).is_err());
+        fs::write(&lock, "")?;
+        assert!(check_lock(root).is_err());
+        fs::write(&lock, "version = 4")?;
+        check_lock(root)?;
+        #[cfg(unix)]
+        {
+            fs::rename(&lock, root.join("other"))?;
+            std::os::unix::fs::symlink("other", &lock)?;
+            assert!(check_lock(root).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_duplicate_public_crates_even_if_the_sdk_is_unique() {
+        let mut graph = Graph {
+            packages: PUBLIC
+                .iter()
+                .map(|name| Package {
+                    id: name.to_string(),
+                    name: name.to_string(),
+                    source: Some(REGISTRY.to_owned()),
+                    version: "1.0.0".to_owned(),
+                })
+                .collect(),
+            resolve: Resolution {
+                root: None,
+                nodes: vec![],
+            },
+        };
+        let valid = |g: &Graph| g.verify(g, "android-owner", "1.0.0", "1.0.0").is_ok();
+        assert!(valid(&graph));
+        graph.packages.push(Package {
+            id: "other".to_owned(),
+            name: "mcbtodo-vault".to_owned(),
+            source: None,
+            version: "1.0.0".to_owned(),
+        });
+        assert!(!valid(&graph));
+        graph.packages.pop();
+        graph.packages[0].source = None;
+        assert!(!valid(&graph));
+    }
+}

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
@@ -197,4 +198,64 @@ public class UpgradeTest {
         assertTrue(new File(root, ".mcb/manifest.toml").isFile());
         assertFalse(Archive.input(context).exists());
     }
+
+    @Test public void exportLabChecksTheSavedDocument() throws Exception {
+        assertTrue(vault.getParentFile().mkdir());
+        Files.setPosixFilePermissions(vault.getParentFile().toPath(),
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        legacy(vault, true);
+        ExportActivity export = Robolectric.buildActivity(ExportActivity.class).setup().get();
+        prompt("导出文件没有加密").getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        Intent picker = ((ShadowActivity) extract(export)).getNextStartedActivity();
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, picker.getAction());
+        Uri uri = Uri.parse("content://test/document/lab");
+        ShadowContentResolver documents = extract(export.getContentResolver());
+        ByteArrayOutputStream saved = new ByteArrayOutputStream();
+        documents.registerOutputStream(uri, saved);
+        documents.registerInputStreamSupplier(uri, () -> new ByteArrayInputStream(saved.toByteArray()));
+        export.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        AlertDialog done = prompt("SHA-256");
+        byte[] archive = saved.toByteArray();
+        assertTrue(archive.length > 0);
+        String digest = Archive.copy(new ByteArrayInputStream(archive), null);
+        assertTrue(String.valueOf(((ShadowAlertDialog) extract(done)).getMessage()).contains(digest));
+        assertTrue(new File(vault, ".mcb/manifest.toml").isFile());
+        documents.registerOutputStream(uri, new ByteArrayOutputStream());
+        documents.registerInputStreamSupplier(uri, () -> new ByteArrayInputStream(new byte[]{42}));
+        assertThrows(java.io.IOException.class, () -> Archive.send(export, uri, digest));
+    }
+
+    // Optional fixtures produced by the two historical preview owners after a
+    // restore, selection switch, and an acknowledged write on the selected copy.
+    private void preview(String version) throws Exception {
+        String samples = System.getenv("MCB_PREVIEW_SAMPLES");
+        org.junit.Assume.assumeNotNull(samples);
+        byte[] archive = Files.readAllBytes(new File(samples, version + "-handoff.tar").toPath());
+        UpgradeActivity gate = Robolectric.buildActivity(UpgradeActivity.class).setup().get();
+        prompt("尚未建立工作区").getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        Intent picker = ((ShadowActivity) extract(gate)).getNextStartedActivity();
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, picker.getAction());
+        Uri uri = Uri.parse("content://test/document/" + version);
+        ShadowContentResolver documents = extract(gate.getContentResolver());
+        documents.registerInputStream(uri, new ByteArrayInputStream(archive));
+        gate.onActivityResult(1, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        AlertDialog review = prompt("原生测试版 .preview");
+        String message = String.valueOf(((ShadowAlertDialog) extract(review)).getMessage());
+        assertTrue(message.contains(Archive.copy(new ByteArrayInputStream(archive), null)));
+        assertTrue(message.contains("与回执相符"));
+        assertFalse(vault.exists());
+        review.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        entered(gate);
+        JSONObject record = new JSONObject(UpgradeActivity.nativePrepare(files.getPath(), new JSONObject().put("op", "review").toString()));
+        assertEquals(2, record.getInt("count"));
+        assertTrue(record.getJSONObject("selection").getJSONObject("current").has("Copy"));
+        assertEquals("Initial", record.getJSONObject("selection").getJSONArray("history").getString(0));
+        assertEquals("ready", gate.dispatch("prepare", null).getString("status"));
+        assertFalse(Archive.input(context).exists());
+    }
+
+    @Test public void previewPhase3() throws Exception { preview("phase3"); }
+    @Test public void previewPhase4() throws Exception { preview("phase4"); }
 }
