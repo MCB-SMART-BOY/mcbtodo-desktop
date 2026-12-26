@@ -171,7 +171,7 @@ mod native {
     }
 
     // Use the exact published CLI, never a checkout or a runtime from the host.
-    fn test_cli(root: &Path, stage: &Path, ipc: u16) -> Result<PathBuf> {
+    fn test_cli(root: &Path, stage: &Path, info: &BuildInfo) -> Result<PathBuf> {
         let stem = format!("mcbtodo-cli-{OS}-{ARCH}");
         let suffix = if cfg!(windows) { "zip" } else { "tar.gz" };
         let name = format!("{stem}.{suffix}");
@@ -181,7 +181,12 @@ mod native {
         let runtime = stage.join(stem);
         let cli = runtime.join(format!("mcbtodo{EXE_SUFFIX}"));
         check_machine(&cli, OS, ARCH)?;
-        crate::check_core(&cli, ipc, Some(&fixture.version))?;
+        crate::check_core(
+            &cli,
+            info.workspace_ipc,
+            Some(&info.workspace_contract),
+            Some(&fixture.version),
+        )?;
         Ok(runtime)
     }
 
@@ -335,14 +340,14 @@ mod native {
             );
         }
         let unpacked = extracted.join(&stem);
-        let runtime = test_cli(root, stage, info.workspace_ipc)?;
+        let runtime = test_cli(root, stage, &info)?;
         verify(&unpacked, &info, &runtime)?;
         let hash = save_digest(&dist, &archive)?;
         let record = format!("provenance-desktop-{platform}.json");
         let provenance = serde_json::json!({
             "repository":"MCB-SMART-BOY/mcbtodo-desktop", "commit":commit,
             "tag":tag, "platform":platform, "profile":"release",
-            "version":info.version, "sdk":info.sdk, "workspace_ipc":info.workspace_ipc,
+            "version":info.version, "sdk":info.sdk, "workspace_ipc":info.workspace_ipc, "workspace_contract":info.workspace_contract,
             "binary_sha256":{(NAME):sha256(&unpacked.join(EXE))?},
             "asset_sha256":{(archive.as_str()):hash}
         });

@@ -360,7 +360,8 @@ impl Workbench {
             Source::Segment(edit) => edit.to,
             _ => None,
         });
-        let follow_move = self.page == Page::Board
+        let follow_move = !self.shown.drafting()
+            && self.page == Page::Board
             && matches!(self.nav.mode, Mode::Week | Mode::Month)
             && submission.as_ref().is_some_and(|s| {
                 moved_segment.is_some()
@@ -622,6 +623,7 @@ impl Workbench {
                                 .clone()
                                 .filter(|_| {
                                     desk.view.cursor != app.shown.view.cursor
+                                        && destination != Some(Page::Review)
                                         && sent.source.offers_undo()
                                 })
                                 .map(|text| RecentEdit::new(text, desk.view.cursor.seq));

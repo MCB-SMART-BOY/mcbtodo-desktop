@@ -420,7 +420,7 @@ fn end_of_input(text: &str) -> Position {
 
 /// A line of text can address the selected work implicitly or a plan by
 /// position. Never let a refresh retarget an unfinished line silently.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DraftContext {
     seen: Observation,
     focus: Option<Id>,

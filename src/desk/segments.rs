@@ -3,7 +3,7 @@ use super::*;
 use chrono::{DateTime, Utc};
 
 pub(super) struct Edit {
-    pub(super) seen: Observation,
+    pub(super) context: Box<DraftContext>,
     pub(super) item: Id,
     pub(super) from: Option<TimeBlock>,
     pub(super) to: Option<TimeBlock>,
@@ -12,7 +12,7 @@ pub(super) struct Edit {
 impl Edit {
     fn replacement(&self, desk: &Desk) -> anyhow::Result<Vec<TimeBlock>> {
         anyhow::ensure!(
-            Some(self.item) == desk.focus && self.seen == Observation::capture(desk),
+            Some(self.item) == desk.focus && *self.context == DraftContext::new(desk),
             "工作或排期已变化，请刷新后重新选择。"
         );
         let row = desk
@@ -51,7 +51,12 @@ impl Edit {
 
     pub(super) fn apply(&self, desk: &mut Desk) -> anyhow::Result<()> {
         let blocks = self.replacement(desk)?;
-        desk.set_segments(self.item, &desk.view.cursor.clone(), blocks)
+        let cursor = desk.view.cursor.clone();
+        if self.context.drafting {
+            desk.draft_segment(self.item, &cursor, self.from, self.to)
+        } else {
+            desk.set_segments(self.item, &cursor, blocks)
+        }
     }
 }
 
@@ -213,7 +218,7 @@ mod test {
             end: b.end + chrono::Duration::minutes(17),
         };
         let edit = |from, to| Edit {
-            seen: Observation::capture(&desk),
+            context: Box::new(DraftContext::new(&desk)),
             item: desk.focus.unwrap(),
             from,
             to,
@@ -223,6 +228,11 @@ mod test {
         assert_eq!(edit(Some(a), None).replacement(&desk).unwrap(), [b]);
         assert!(edit(Some(b), Some(a)).replacement(&desk).is_err());
         assert!(edit(Some(c), Some(a)).replacement(&desk).is_err());
+        // A queued draft gesture cannot turn into a direct edit if the
+        // mode changes without a workspace revision.
+        let mut pending = edit(Some(b), Some(c));
+        pending.context.drafting = !desk.drafting();
+        assert!(pending.replacement(&desk).is_err());
         let stale = edit(Some(b), None);
         Arc::make_mut(&mut desk.view).cursor.seq += 1;
         assert!(stale.replacement(&desk).is_err());

@@ -97,11 +97,13 @@ fn run(cli: Cli) -> Result<()> {
             version: &'static str,
             sdk: &'static str,
             workspace_ipc: u16,
+            workspace_contract: &'static str,
         }
         let info = BuildInfo {
             version: env!("CARGO_PKG_VERSION"),
             sdk: mcbtodo_client::SDK_VERSION,
             workspace_ipc: mcbtodo_client::WORKSPACE_IPC,
+            workspace_contract: mcbtodo_client::WORKSPACE_CONTRACT,
         };
         println!("{}", serde_json::to_string(&info)?);
         return Ok(());

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=mcbtodo P3 Preview
+Name[zh_CN]=mcbtodo P3 测试工作室
+Icon=mcbtodo-p3
+Comment=Open the separate IPC 11 test workspace
+Comment[zh_CN]=打开独立数据目录中的本地测试工作区
+Exec=mcbtodo-desktop-p3
+TryExec=mcbtodo-desktop-p3
+Terminal=false
+Categories=Office;ProjectManagement;

@@ -237,3 +237,73 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb"]
+fn drafting_moves_the_selected_second_interval_only_after_approval() -> Result<()> {
+    scenario(|ws, gui| {
+        ws.cli(&["workspace", "init", "排期草案"])?;
+        let _daemon = ws.start()?;
+        let added = ws.cli(&["add", "两次阅读", "--ids"])?;
+        let id = added.trim();
+        ws.cli(&["schedule", id, "2027-01-05T09:00", "10:00"])?;
+        ws.cli(&["schedule", id, "2027-01-07T14:00", "15:00", "--append"])?;
+        let item = || -> Result<Value> { Ok(ws.json(&["show", id])?["rows"][0]["item"].take()) };
+        let original = item()?;
+        let win = Window::launch(
+            ws,
+            gui,
+            &["--date", "2027-01-07", "--timezone", "UTC", "--week"],
+        )?;
+        win.title("工作台")?;
+        win.viewport("1360", "860")?;
+        win.key("ctrl+l")?;
+        win.title("会话")?;
+        win.paste("/new")?;
+        win.key("Return")?;
+        win.title("会话")?;
+        win.xdo(&["key", "Escape"])?;
+        win.xdo(&["key", "F6"])?;
+        win.title("工作台")?;
+        win.frame()?;
+        win.xdo(&[
+            "mousemove",
+            "--window",
+            &win.window,
+            "653",
+            "501",
+            "click",
+            "1",
+        ])?;
+        win.key("t")?;
+        win.paste("16:00")?;
+        win.xdo(&["key", "Tab"])?;
+        win.paste("17:00")?;
+        win.key("Return")?;
+        poll("a draft was created without changing the work", || {
+            ensure!(item()? == original, "drafting wrote to the actual schedule");
+            Ok(list(&ws.json(&["plan", "list"])?["plans"])?.len() == 1)
+        })?;
+        let plans = ws.json(&["plan", "list"])?;
+        let plan = text(&plans["plans"][0]["id"])?;
+        let read = || ws.json(&["plan", "show", plan]);
+        let proposed = read()?;
+        let edit = &proposed["rows"][0]["edit"];
+        ensure!(proposed["status"] == "draft" && proposed["rows"][0]["id"] == id);
+        ensure!(text(&edit["replace"]["start"])?.starts_with("2027-01-07T14:00"));
+        ensure!(text(&edit["start"])?.starts_with("2027-01-07T16:00"));
+        ws.cli(&["plan", "apply", plan, "--proof", text(&proposed["proof"])?])?;
+        let moved = item()?;
+        ensure!(
+            moved["block"] == original["block"]
+                && moved["extra_blocks"][0]["start"] == "2027-01-07T16:00:00Z"
+        );
+        ws.cli(&["plan", "undo", plan, "--proof", text(&read()?["proof"])?])?;
+        let undone = item()?;
+        ensure!(
+            undone["block"] == original["block"]
+                && undone["extra_blocks"] == original["extra_blocks"]
+        );
+        win.quit_with("ctrl+q")
+    })
+}

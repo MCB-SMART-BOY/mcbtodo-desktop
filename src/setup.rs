@@ -41,7 +41,11 @@ actions!(onboarding, [Continue, Browse, Quit]);
 const LINUX: bool = cfg!(target_os = "linux");
 
 fn setup_error(error: &anyhow::Error, member: bool) -> String {
-    let client = error.downcast_ref::<ClientError>();
+    let issue = SetupIssue::classify(error);
+    let client = match issue {
+        Some(SetupIssue::Incompatible) => Some(&ClientError::Incompatible),
+        _ => error.downcast_ref::<ClientError>(),
+    };
     // A failed member login has no right to owner paths, raw daemon output
     // or the account inventory. The original credentials stay untouched.
     if member {
@@ -63,8 +67,9 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
         }
         Some(ClientError::Incompatible) => {
             return format!(
-                "核心版本不兼容，当前桌面需要工作区协议 IPC {}。请核对安装的核心。",
-                mcbtodo_client::WORKSPACE_IPC
+                "工作区协议或能力不匹配。当前桌面需要 IPC {} 和 {}，请核对正在运行的核心。",
+                mcbtodo_client::WORKSPACE_IPC,
+                mcbtodo_client::WORKSPACE_CONTRACT
             );
         }
         Some(ClientError::Unavailable | ClientError::Timeout) => {
@@ -72,7 +77,7 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
         }
         _ => {}
     }
-    match SetupIssue::classify(error) {
+    match issue {
         Some(SetupIssue::OwnerBusy) if !LINUX => "请关闭使用此工作区的其他进程，等核心退出后重试。".into(),
         Some(SetupIssue::MissingCredential) if !LINUX => "未能取得工作区凭据，请检查安装来源和工作区位置。".into(),
         Some(SetupIssue::MissingCredential) => "已连接到后台服务，但缺少工作区凭据。请用 mcbtodo doctor 核对安装来源。AUR 的服务应运行 /usr/bin/mcbtodo serve。".into(),
@@ -538,8 +543,8 @@ impl Render for Setup {
                     "选择其他目录…",
                 ),
                 Kind::Unavailable => (
-                    "暂时无法读取目录",
-                    "请检查目录和读取权限后重试，也可以选择其他位置。",
+                    "暂时无法打开工作区",
+                    "请核对工作区版本、目录和读取权限，也可以选择其他位置。",
                     "重新检查",
                 ),
             }
@@ -891,6 +896,10 @@ mod tests {
 
     #[test]
     fn member_failure_never_exposes_the_owner_directory_or_raw_error() {
+        let mismatch = anyhow::Error::new(SetupIssue::Incompatible).context("/private/example");
+        assert!(setup_error(&mismatch, false).contains(mcbtodo_client::WORKSPACE_CONTRACT));
+        assert!(setup_error(&mismatch, true).contains("不兼容"));
+        assert!(!setup_error(&mismatch, true).contains("private"));
         let private = anyhow::anyhow!("unreadable /private/example");
         assert!(!setup_error(&private, true).contains("private"));
         let denied = anyhow::Error::new(ClientError::PermissionDenied).context("/private/example");

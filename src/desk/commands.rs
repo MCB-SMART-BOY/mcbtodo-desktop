@@ -693,6 +693,27 @@ impl Workbench {
             };
             return None;
         }
+        if desk.drafting()
+            && matches!(
+                sent.source,
+                Source::Segment(_)
+                    | Source::Button(
+                        DeskAction::Schedule { .. }
+                            | DeskAction::Unschedule
+                            | DeskAction::Due(_)
+                            | DeskAction::Rename(_)
+                    )
+                    | Source::Form(
+                        DeskAction::Schedule { .. }
+                            | DeskAction::Unschedule
+                            | DeskAction::Due(_)
+                            | DeskAction::Rename(_)
+                    )
+            )
+        {
+            self.notice = Some("共享草案已保存，采纳后才会更改工作。".into());
+            return Some(Page::Review);
+        }
         if let Source::Segment(edit) = &sent.source {
             self.notice = desk.write_notice().map(str::to_owned);
             self.panels.segment_focus = edit.to.map(|b| (edit.item, b));

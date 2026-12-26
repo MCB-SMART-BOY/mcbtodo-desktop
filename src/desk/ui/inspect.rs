@@ -77,11 +77,18 @@ impl Workbench {
     ) {
         if !self.enabled(Task::Schedule)
             || !self.shown.can_write_work()
-            || self.shown.drafting()
             || self.shown.confirm
             || self.nav.multi
             || self.selected().is_none_or(|r| r.item.inbox)
         {
+            return;
+        }
+        if self.shown.drafting()
+            && previous.is_none()
+            && self.selected().is_some_and(|r| r.item.block.is_some())
+        {
+            self.error = Some("草拟时请点选要移动的原时段。若要添加时段，请先退出草拟。".into());
+            cx.notify();
             return;
         }
         self.nav.hide_details = false;
@@ -326,18 +333,22 @@ impl Workbench {
             if let FormKind::Segment(Some(previous)) = form.kind
                 && let Some(id) = form.context.focus
             {
-                let seen = form.context.seen.clone();
+                let context = form.context.clone();
                 editor = editor.child(
                     control("remove-segment")
                         .text_color(rgb(colors().red))
-                        .child("移除此时段")
+                        .child(if form.context.drafting {
+                            "拟移除此时段"
+                        } else {
+                            "移除此时段"
+                        })
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if app.sending {
                                 return;
                             }
                             app.submit(
                                 Source::Segment(segments::Edit {
-                                    seen: seen.clone(),
+                                    context: Box::new(context.clone()),
                                     item: id,
                                     from: Some(previous),
                                     to: None,
@@ -350,11 +361,23 @@ impl Workbench {
             }
             let remove = self.selected().and_then(|r| match form.kind {
                 FormKind::Schedule if r.item.block.is_some() && r.item.extra_blocks.is_empty() => {
-                    Some(("取消排期", DeskAction::Unschedule))
+                    Some((
+                        if form.context.drafting {
+                            "拟取消排期"
+                        } else {
+                            "取消排期"
+                        },
+                        DeskAction::Unschedule,
+                    ))
                 }
-                FormKind::Due if r.item.due.is_some() => {
-                    Some(("清除截止日期", DeskAction::Due(None)))
-                }
+                FormKind::Due if r.item.due.is_some() => Some((
+                    if form.context.drafting {
+                        "拟清除截止日期"
+                    } else {
+                        "清除截止日期"
+                    },
+                    DeskAction::Due(None),
+                )),
                 _ => None,
             });
             if let Some((label, cmd)) = remove {
@@ -535,6 +558,8 @@ impl Workbench {
                 time_label(&self.shown, b)
             )
         });
+        let first = item.block;
+        let seen = Observation::capture(&self.shown);
         let due = item.due.map(|date| date.to_string());
         for (task, name, value, empty) in [
             (Task::Schedule, "排期", slot, "未排期"),
@@ -548,6 +573,7 @@ impl Workbench {
                 } else {
                     colors().muted
                 };
+                let seen = seen.clone();
                 properties = properties.child(
                     row()
                         .id(name)
@@ -559,10 +585,14 @@ impl Workbench {
                         )
                         .child(icon(Icon::Right, colors().muted))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            if task == Task::Schedule {
-                                app.panels.segment_focus = None;
+                            if app.shown.focus == Some(followed)
+                                && Observation::capture(&app.shown) == seen
+                            {
+                                if task == Task::Schedule {
+                                    app.panels.segment_focus = first.map(|block| (followed, block));
+                                }
+                                app.perform(task, w, cx)
                             }
-                            app.perform(task, w, cx)
                         })),
                 );
             } else {

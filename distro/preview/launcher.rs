@@ -26,18 +26,41 @@ fn launch() -> Result<i32> {
     let program = env::current_exe()?;
     let gui = program
         .file_name()
-        .is_some_and(|s| s == "mcbtodo-desktop-p2");
+        .is_some_and(|s| s == "mcbtodo-desktop-p3");
     let bin = program
         .parent()
         .and_then(Path::parent)
         .ok_or("缺少程序目录")?
-        .join("lib/mcbtodo-p2")
+        .join("lib/mcbtodo-p3")
         .canonicalize()?;
+    // Both binaries are pinned in this self-contained preview. Check the exact
+    // build records before creating a workspace or contacting a local service.
+    for (name, expected) in [
+        (
+            "mcbtodo",
+            r#"{"program":"mcbtodo","version":"0.11.0-rc.3","workspace_contract":"segments-v2.plan-set-v1","workspace_ipc":11}"#,
+        ),
+        (
+            "mcbtodo-desktop",
+            r#"{"version":"0.12.0-rc.3","sdk":"0.12.0-rc.3","workspace_ipc":11,"workspace_contract":"segments-v2.plan-set-v1"}"#,
+        ),
+    ] {
+        let probe = Command::new(bin.join(name))
+            .env_clear()
+            .arg("--build-info")
+            .output()?;
+        if !probe.status.success() || std::str::from_utf8(&probe.stdout)?.trim() != expected {
+            return Err(format!(
+                "预览包组件不匹配，请重新安装整套 rc.3（{name}，IPC 11，segments-v2.plan-set-v1）"
+            )
+            .into());
+        }
+    }
     let original = PathBuf::from(env::var_os("HOME").ok_or("缺少 HOME")?);
     if !original.is_absolute() {
         return Err("HOME 需为绝对路径".into());
     }
-    let home = original.join(".local/share/mcbtodo-p2");
+    let home = original.join(".local/share/mcbtodo-p3");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -82,7 +105,7 @@ fn launch() -> Result<i32> {
         return Err(exec(name).args(args).exec().into());
     }
     if env::var_os("MCB_SESSION").is_some() {
-        return Err("测试启动器已阻止隐式切换工作区。远程请显式使用 mcbtodo-desktop-p2 --remote 文件，本地请先取消 MCB_SESSION。".into());
+        return Err("测试启动器已阻止隐式切换工作区。远程请显式使用 mcbtodo-desktop-p3 --remote 文件，本地请先取消 MCB_SESSION。".into());
     }
     let core = || {
         let mut cmd = exec("mcbtodo");
@@ -145,7 +168,7 @@ fn launch() -> Result<i32> {
 }
 fn main() {
     let code = launch().unwrap_or_else(|e| {
-        eprintln!("mcbtodo P2 — {e}");
+        eprintln!("mcbtodo P3 — {e}");
         1
     });
     std::process::exit(code)

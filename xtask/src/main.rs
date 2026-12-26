@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod aur;
 mod common;
+mod notices;
 #[cfg(target_os = "linux")]
 mod package;
 mod portable;

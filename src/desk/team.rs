@@ -719,7 +719,9 @@ fn analyze(rows: &[Row], item: Id, name: &str) -> Result<String> {
         .context("工作已移出当前范围")?;
     // A collected item may also be readable in a much smaller project.
     // Never publish titles or aggregate other projects into its history.
-    let peers = rows.iter().filter(|r| r.item.home == target.item.home);
+    let peers = rows
+        .iter()
+        .filter(|r| r.item.home == target.item.home && !r.item.inbox);
     match name {
         DEPENDENCIES => {
             let index: HashMap<_, _> = peers.map(|r| (r.item.id, r)).collect();
@@ -728,6 +730,7 @@ fn analyze(rows: &[Row], item: Id, name: &str) -> Result<String> {
             let mut waiting = 0;
             let mut immediate = 0;
             let mut early = 0;
+            let finish = target.item.blocks().map(|b| b.end).max();
             while let Some(r) = stack.pop() {
                 for next in r.dependents.iter().filter_map(|key| index.get(key)) {
                     if !seen.insert(next.item.id) {
@@ -735,15 +738,15 @@ fn analyze(rows: &[Row], item: Id, name: &str) -> Result<String> {
                     }
                     if next.item.status.is_active() {
                         waiting += 1;
+                        // A populated blocked_by comes from the detailed view.
+                        // The service omits outside_blockers when none are hidden.
                         if r.item.id == item
                             && next.blocked_by.as_slice() == [item]
-                            && next.outside_blockers == Some(0)
+                            && next.outside_blockers.unwrap_or_default() == 0
                         {
                             immediate += 1;
                         }
-                        if let (Some(a), Some(b)) = (target.item.block, next.item.block)
-                            && b.start < a.end
-                        {
+                        if finish.is_some_and(|end| next.item.blocks().any(|b| b.start < end)) {
                             early += 1;
                         }
                     }
@@ -755,20 +758,27 @@ fn analyze(rows: &[Row], item: Id, name: &str) -> Result<String> {
             ))
         }
         SCHEDULE => {
-            let span = target
-                .item
-                .block
-                .context("还没有计划时段。请排期后重新运行。")?;
-            let mut overlaps = peers
-                .filter(|r| r.item.id != item && r.item.status.is_active())
-                .filter_map(|r| r.item.block)
-                .filter_map(|b| {
-                    let (start, end) = (b.start.max(span.start), b.end.min(span.end));
-                    (start < end).then_some((start, end))
-                })
-                .collect::<Vec<_>>();
+            // A work's disjoint segments are stored in edit order. Clip each
+            // peer interval to the target before unioning, so gaps stay free.
+            let mut spans = target.item.blocks().collect::<Vec<_>>();
+            spans.sort_unstable_by_key(|b| b.start);
+            let mut edge = spans
+                .first()
+                .context("还没有计划时段。请排期后重新运行。")?
+                .start;
+            let planned: chrono::Duration = spans.iter().map(|b| b.end - b.start).sum();
+            let mut parallel = HashSet::new();
+            let mut overlaps = Vec::new();
+            for peer in peers.filter(|r| r.item.id != item && r.item.status.is_active()) {
+                for b in peer.item.blocks() {
+                    let first = spans.partition_point(|a| a.end <= b.start);
+                    for span in spans[first..].iter().take_while(|a| a.start < b.end) {
+                        parallel.insert(peer.item.id);
+                        overlaps.push((b.start.max(span.start), b.end.min(span.end)));
+                    }
+                }
+            }
             overlaps.sort_unstable();
-            let mut edge = span.start;
             let mut duration = chrono::Duration::zero();
             for &(from, to) in &overlaps {
                 if to > edge {
@@ -778,8 +788,8 @@ fn analyze(rows: &[Row], item: Id, name: &str) -> Result<String> {
             }
             Ok(format!(
                 "计划 {} 分钟，同归属可见的未完成工作中有 {} 项并行，重叠覆盖 {} 分钟。保留原排期",
-                (span.end - span.start).num_minutes(),
-                overlaps.len(),
+                planned.num_minutes(),
+                parallel.len(),
                 duration.num_minutes()
             ))
         }
@@ -899,6 +909,74 @@ mod tests {
         assert!(combine_turn(Ok(()), Ok(())).is_ok());
         assert!(combine_turn(Err(plan.into()), Ok(())).is_err());
         assert!(combine_turn(Ok(()), Err(anyhow::anyhow!("结束回执未确认"))).is_err());
+    }
+
+    #[test]
+    fn analysis_counts_every_segment_and_only_distinct_visible_peers() {
+        let slot = |start, end| task(99, 10, SCHEDULE, start, end).item.block.unwrap();
+        let mut target = task(1, 10, SCHEDULE, 540, 600);
+        // Stable edit order need not be chronological.
+        target.item.extra_blocks = vec![slot(900, 960), slot(840, 900)];
+        let mut next = task(2, 10, SCHEDULE, 1000, 1060);
+        next.item.extra_blocks = vec![slot(870, 930)];
+        let mut rows = vec![target, next];
+        let id = rows[0].item.id;
+        let summary = analyze(&rows, id, SCHEDULE).unwrap();
+        assert!(summary.contains("计划 180 分钟"), "{summary}");
+        assert!(summary.contains("1 项并行，重叠覆盖 60 分钟"), "{summary}");
+
+        // Cover the same minutes twice, plus a gap between target segments.
+        rows[1].item.extra_blocks.push(slot(580, 610));
+        rows.push(task(3, 10, SCHEDULE, 590, 890));
+        rows.push(task(4, 10, SCHEDULE, 600, 840)); // touching endpoints
+        rows.push(task(5, 11, SCHEDULE, 540, 960)); // collected elsewhere
+        let mut done = task(6, 10, SCHEDULE, 540, 960);
+        done.item.status = mcbtodo_client::model::WorkItemStatus::Completed;
+        rows.push(done);
+        let summary = analyze(&rows, id, SCHEDULE).unwrap();
+        // 09:40–10:00 and 14:00–15:30.
+        assert!(summary.contains("2 项并行，重叠覆盖 110 分钟"), "{summary}");
+        assert!(!summary.contains("private title"));
+    }
+
+    #[test]
+    fn dependencies_use_last_finish_first_start_and_all_blockers() {
+        let mut target = task(1, 10, DEPENDENCIES, 540, 600);
+        target
+            .item
+            .extra_blocks
+            .push(task(1, 10, SCHEDULE, 840, 960).item.block.unwrap());
+        let id = target.item.id;
+        let child = |n| {
+            let mut row = task(n, 10, SCHEDULE, 960, 990);
+            row.requires.push(id);
+            row.blocked_by.push(id);
+            row.ready = false;
+            row
+        };
+        let mut alone = child(2);
+        alone
+            .item
+            .extra_blocks
+            .push(task(2, 10, SCHEDULE, 870, 930).item.block.unwrap());
+        let mut hidden = child(3);
+        hidden.outside_blockers = Some(1);
+        let mut busy = child(4);
+        busy.blocked_by.push(hidden.item.id);
+        hidden.dependents.push(busy.item.id);
+        let mut explicit = child(5);
+        explicit.outside_blockers = Some(0);
+        let mut other = child(6);
+        other.item.home = Id::from_u128(11);
+        let children = [alone, hidden, busy, explicit, other];
+        target.dependents.extend(children.iter().map(|r| r.item.id));
+        let mut rows = vec![target];
+        rows.extend(children);
+        let summary = analyze(&rows, id, DEPENDENCIES).unwrap();
+        assert!(summary.contains("下游未完成 4 项"), "{summary}");
+        assert!(summary.contains("确认仅等本项 2 项"), "{summary}");
+        assert!(summary.contains("早于本项计划结束就开始 1 项"), "{summary}");
+        assert!(!summary.contains("private title"));
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub(super) enum EventKind {
 
 #[derive(Clone)]
 pub(super) struct DragBlock {
-    seen: Observation,
+    context: DraftContext,
     zone: Tz,
     mode: Mode,
     id: Id,
@@ -34,7 +34,7 @@ pub(super) struct DragBlock {
 impl DragBlock {
     fn current(&self, app: &Workbench) -> bool {
         !app.lost_access()
-            && self.seen == Observation::capture(&app.shown)
+            && self.context == DraftContext::new(&app.shown)
             && self.zone == app.shown.zone
             && self.mode == app.nav.mode
     }
@@ -482,6 +482,11 @@ impl Workbench {
             .rows
             .iter()
             .any(|r| r.item.id == id && !r.item.extra_blocks.is_empty());
+        if multi && previous.is_none() {
+            self.error = Some("这项工作有多个时段，请先点选要移动的原时段。".into());
+            cx.notify();
+            return;
+        }
         if self.placement_hint(id, block).needs_editor(dragged) {
             self.select(id, cx);
             self.nav.hide_details = false;
@@ -508,7 +513,7 @@ impl Workbench {
                 self.submit(
                     Source::Segment(segments::Edit {
                         item: id,
-                        seen: Observation::capture(&self.shown),
+                        context: Box::new(DraftContext::new(&self.shown)),
                         from: previous,
                         to: Some(block),
                     }),
@@ -533,7 +538,7 @@ impl Workbench {
             return card;
         }
         let source = DragBlock {
-            seen: Observation::capture(&self.shown),
+            context: DraftContext::new(&self.shown),
             zone: self.shown.zone,
             mode: self.nav.mode,
             id: row.item.id,

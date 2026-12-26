@@ -9,7 +9,7 @@ use chrome::{control, minutes};
 pub(super) use inbox::inbox_indices;
 // The SDK does not re-export the domain's MAX_PLAN_ROWS.
 // This is a local preflight. The service still validates the whole draft.
-const MAX_PLAN_ROWS: usize = 24;
+pub(super) const MAX_PLAN_ROWS: usize = 24;
 use gpui_kit::prelude::FluentBuilder as _;
 use navigation::{ItemSort, scheduled};
 
@@ -249,7 +249,7 @@ impl Workbench {
         if !self.validate_schedule_selection(cx) {
             return;
         }
-        if self.nav.marked.len() < 2 {
+        if self.nav.marked.len() < 2 && !self.marked_has_segments() {
             self.schedule_selection(w, cx);
             return;
         }
@@ -264,6 +264,15 @@ impl Workbench {
     }
     pub(super) fn schedule_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.validate_schedule_selection(cx) {
+            return;
+        }
+        if self.nav.marked.len() == 1 && self.marked_has_segments() {
+            self.shift_selection(w, cx);
+            return;
+        }
+        if self.nav.marked.len() > 1 && self.marked_has_segments() {
+            self.error = Some("选区含多段排期。请按 M 整体改期，或单独调整时段。".into());
+            cx.notify();
             return;
         }
         match self.nav.marked.as_slice() {
@@ -692,13 +701,13 @@ impl Workbench {
                 return summary;
             }
         }
-        if self.page == Page::Board && n > 1 && n == scheduled.len() {
+        if self.page == Page::Board && scheduled.len() > 1 && self.marked_start().is_some() {
             summary = summary.child(
                 button("tomorrow", "整体改期")
                     .on_click(cx.listener(|app, _, w, cx| app.shift_selection(w, cx))),
             );
         }
-        if self.page == Page::Board && n > 0 {
+        if self.page == Page::Board && n > 0 && !self.marked_has_segments() {
             summary = summary.child(
                 primary_button("slots", if n > 1 { "连续排期" } else { "排期" })
                     .on_click(cx.listener(|app, _, w, cx| app.schedule_selection(w, cx))),

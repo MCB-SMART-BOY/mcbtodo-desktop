@@ -24,33 +24,48 @@ fn overlap_minutes(block: TimeBlock, sorted: &[TimeBlock]) -> i64 {
     (occupied.num_seconds() + 59) / 60
 }
 
+// The SDK emits one replacement per original slot, in this same order.
+// A civil-date change can make formerly adjacent slots overlap across DST.
+fn projected(old: &[(Id, TimeBlock)], delta: i64, zone: chrono_tz::Tz) -> Option<Vec<TimeBlock>> {
+    if old.is_empty() || old.len() > agenda::MAX_PLAN_ROWS {
+        return None;
+    }
+    let mut times = Vec::with_capacity(old.len());
+    for &(id, block) in old {
+        let next = shift_block(block, delta, zone)?;
+        if old
+            .iter()
+            .zip(&times)
+            .any(|(&(other, _), &earlier)| other == id && editor::overlaps(earlier, next))
+        {
+            return None;
+        }
+        times.push(next);
+    }
+    Some(times)
+}
+
 fn free_shift(
-    old: &[TimeBlock],
+    old: &[(Id, TimeBlock)],
     busy: &[TimeBlock],
     hours: Hours,
     zone: chrono_tz::Tz,
     delta: i64,
     now: chrono::DateTime<Utc>,
-    allowed: impl Fn(usize, TimeBlock) -> bool,
+    allowed: impl Fn(&[TimeBlock]) -> bool,
 ) -> Option<i64> {
     (delta + 1..=delta + editor::DAYS).find(|&offset| {
-        if offset == 0 || old.is_empty() {
+        if offset == 0 {
             return false;
         }
-        // Simultaneous blocks inside the batch intentionally move together.
-        for (index, block) in old.iter().enumerate() {
-            let Some(slot) = shift_block(*block, offset, zone) else {
-                return false;
-            };
-            if slot.start < now
-                || !allowed(index, slot)
-                || !hours.contains(slot, zone)
-                || overlap_minutes(slot, busy) > 0
-            {
-                return false;
-            }
-        }
-        true
+        projected(old, offset, zone).is_some_and(|slots| {
+            allowed(&slots)
+                && slots.iter().all(|&slot| {
+                    slot.start >= now
+                        && hours.contains(slot, zone)
+                        && overlap_minutes(slot, busy) == 0
+                })
+        })
     })
 }
 
@@ -62,22 +77,34 @@ fn day_label(d: NaiveDate) -> String {
 }
 
 impl Workbench {
-    fn timed_selection(&self) -> impl Iterator<Item = (&str, TimeBlock)> {
+    pub(super) fn marked_has_segments(&self) -> bool {
+        self.shown
+            .view
+            .rows
+            .iter()
+            .any(|r| !r.item.extra_blocks.is_empty() && self.nav.marked.contains(&r.item.id))
+    }
+
+    fn timed_selection(&self) -> impl Iterator<Item = &Row> {
         self.nav.marked.iter().filter_map(|id| {
-            let row = self
-                .shown
-                .view
-                .rows
-                .iter()
-                .find(|r| r.item.id == *id && r.item.status.is_active())?;
-            Some((row.item.title.as_str(), row.item.block?))
+            self.shown.view.rows.iter().find(|r| {
+                r.item.id == *id
+                    && r.item.status.is_active()
+                    && !r.item.inbox
+                    && r.item.block.is_some()
+            })
         })
     }
+    fn original_slots(&self) -> Vec<(Id, TimeBlock)> {
+        self.timed_selection()
+            .flat_map(|r| r.item.blocks().map(|b| (r.item.id, b)))
+            .collect()
+    }
     pub(super) fn marked_start(&self) -> Option<NaiveDate> {
-        let mut times = self.timed_selection();
-        let first = times.next()?.1;
-        (1 + times.count() == self.nav.marked.len())
-            .then(|| first.start.with_timezone(&self.shown.zone).date_naive())
+        let mut items = self.timed_selection();
+        let first = items.next()?.item.blocks().map(|b| b.start).min()?;
+        (1 + items.count() == self.nav.marked.len())
+            .then(|| first.with_timezone(&self.shown.zone).date_naive())
     }
     fn offset_day(&mut self, step: i64, cx: &mut Context<Self>) {
         if let Some((_, to)) = &mut self.nav.shift
@@ -108,11 +135,7 @@ impl Workbench {
             return;
         }
         let delta = (to - from).num_days();
-        if delta == 0
-            || self
-                .timed_selection()
-                .any(|(_, block)| shift_block(block, delta, self.shown.zone).is_none())
-        {
+        if delta == 0 || projected(&self.original_slots(), delta, self.shown.zone).is_none() {
             return;
         }
         self.nav.shift = None;
@@ -136,10 +159,13 @@ impl Workbench {
     ) -> Div {
         let narrow = width < 590.;
         let n = self.nav.marked.len();
-        let total = self
-            .timed_selection()
-            .map(|(_, b)| (b.end - b.start).num_minutes())
-            .sum();
+        let old_times = self.original_slots();
+        let count = old_times.len();
+        let total = old_times
+            .iter()
+            .map(|(_, b)| b.end - b.start)
+            .sum::<TimeDelta>()
+            .num_minutes();
         let delta = (to - from).num_days();
         let close = |app: &mut Workbench,
                      _: &gpui_kit::ClickEvent,
@@ -152,7 +178,10 @@ impl Workbench {
             .flex_none()
             .child(icon(Icon::Calendar, colors().accent))
             .child(title("改期预览"))
-            .child(caption(format!("{n} 项  ·  {}", minutes(total))))
+            .child(caption(format!(
+                "{n} 项 / {count} 段  ·  {}",
+                minutes(total)
+            )))
             .child(div().flex_1())
             .child(
                 control("dismiss-dates")
@@ -221,30 +250,34 @@ impl Workbench {
             .flat_map(|item| item.blocks())
             .collect();
         busy.sort_unstable_by_key(|b| b.start);
-        let old_times = self.timed_selection().map(|(_, b)| b).collect::<Vec<_>>();
-        let mut order = self.nav.marked.clone();
-        order.sort_by_key(|id| {
-            self.shown
-                .view
-                .rows
-                .iter()
-                .find(|r| r.item.id == *id)
-                .and_then(|r| r.item.block)
-                .map(|b| b.start)
-        });
-        let limits = self
-            .nav
-            .marked
+        let mut order = self.timed_selection().collect::<Vec<_>>();
+        order.sort_by_key(|r| r.item.blocks().map(|b| b.start).min());
+        let ids = order.iter().map(|r| r.item.id).collect::<Vec<_>>();
+        let limits = order
             .iter()
-            .map(|&id| self.time_limits(id, &order, false))
-            .collect::<Vec<_>>();
+            .map(|r| (r.item.id, (*r, self.time_limits(r.item.id, &ids, false))))
+            .collect::<std::collections::HashMap<_, _>>();
+        // Compare every selected successor against every shifted prerequisite.
+        // The next free date can cross a different clock transition.
+        let in_order = |slots: &[TimeBlock]| {
+            old_times.iter().zip(slots).all(|((id, _), work)| {
+                let requires = &limits[id].0.requires;
+                old_times
+                    .iter()
+                    .zip(slots)
+                    .all(|((other, _), prior)| work.start >= prior.end || !requires.contains(other))
+            })
+        };
+        let moved = projected(&old_times, delta, zone);
         let mut risks = Vec::new();
-        let mut valid = old_times.len() == n;
+        let valid = moved.is_some() && self.marked_start() == Some(from);
+        if moved.as_deref().is_some_and(|slots| !in_order(slots)) {
+            risks.push("选中工作的后续早于前置最后一段结束".into());
+        }
         let mut outside = 0;
         let mut short = 0;
-        for (i, (name, old)) in self.timed_selection().enumerate() {
-            let moved = shift_block(old, delta, self.shown.zone);
-            valid &= moved.is_some();
+        for (i, &(id, old)) in old_times.iter().enumerate() {
+            let (r, limit) = limits[&id];
             let mut line = row()
                 .flex_none()
                 .gap_3()
@@ -252,8 +285,8 @@ impl Workbench {
                 .border_b_1()
                 .border_color(rgb(colors().border))
                 .child(mono((i + 1).to_string()).text_color(rgb(colors().muted)));
-            if let Some(block) = moved {
-                risks.extend(limits[i].notes(Some(block), zone));
+            if let Some(block) = moved.as_ref().map(|slots| slots[i]) {
+                risks.extend(limit.notes(Some(block), zone));
                 let conflicts = overlap_minutes(block, &busy);
                 short += conflicts;
                 if !hours.contains(block, zone) {
@@ -263,15 +296,21 @@ impl Workbench {
                     line = line.child(caption("并行").text_color(rgb(colors().info)));
                 }
                 let at = block.start.with_timezone(&self.shown.zone);
-                if !narrow || at.date_naive() != to {
-                    line = line
-                        .child(mono(at.format("%m/%d").to_string()).text_color(rgb(colors().info)));
-                }
+                let original = old.start.with_timezone(&zone);
+                let fmt = if original.year() == at.year() {
+                    "%m/%d"
+                } else {
+                    "%F"
+                };
+                let dates = format!("{} → {}", original.format(fmt), at.format(fmt));
+                line = line.child(mono(dates).text_color(rgb(colors().info)));
                 line = line.child(mono(agenda::time_label(&self.shown, block)));
             } else {
-                line = line.child(caption("时间无效").text_color(rgb(colors().red)));
+                line = line.child(mono(
+                    old.start.with_timezone(&zone).format("%F %R").to_string(),
+                ));
             }
-            line = line.child(div().flex_1().truncate().child(name.to_owned()));
+            line = line.child(div().flex_1().truncate().child(r.item.title.clone()));
             if !narrow {
                 line = line.child(
                     mono(minutes((old.end - old.start).num_minutes()))
@@ -280,8 +319,10 @@ impl Workbench {
             }
             list = list.child(line);
         }
-        let hint = if !valid {
-            "目标时间不存在或有歧义。请换一天。"
+        let hint = if count > agenda::MAX_PLAN_ROWS {
+            "一次改期最多 24 段。请减少选区，或逐段编辑。"
+        } else if !valid {
+            "目标时刻不存在、有歧义或同一工作时段重叠。请换一天。"
         } else if delta == 0 {
             "请选择其他日期。"
         } else if outside > 0 {
@@ -299,7 +340,7 @@ impl Workbench {
                 notes.push(format!("排期风险 · {reason}"));
             }
             if outside > 0 {
-                notes.push(format!("{outside} 项在偏好 {} 外", hours.label()));
+                notes.push(format!("{outside} 段在偏好 {} 外", hours.label()));
             }
             if short > 0 {
                 notes.push(format!("与其他工作并行，累计 {short} 分钟"));
@@ -313,16 +354,15 @@ impl Workbench {
             )));
             if calendar.waiting {
                 advice = advice.child(caption("工作区日程还未同步，暂不推荐日期。"));
-            } else if let Some(day) = free_shift(
-                &old_times,
-                &busy,
-                hours,
-                zone,
-                delta,
-                Utc::now(),
-                |i, slot| limits[i].allows(slot, zone),
-            )
-            .and_then(|d| from.checked_add_signed(TimeDelta::days(d)))
+            } else if let Some(day) =
+                free_shift(&old_times, &busy, hours, zone, delta, Utc::now(), |slots| {
+                    in_order(slots)
+                        && old_times
+                            .iter()
+                            .zip(slots)
+                            .all(|((id, _), slot)| limits[id].1.allows(*slot, zone))
+                })
+                .and_then(|d| from.checked_add_signed(TimeDelta::days(d)))
             {
                 advice = advice.child(
                     control("shift-to-free")
@@ -363,7 +403,7 @@ impl Workbench {
         }
         let card = dialog(width)
             .h(px((height - 24.).min(
-                312. + n as f32 * 46. + if warning { 64. } else { 0. },
+                312. + count as f32 * 46. + if warning { 64. } else { 0. },
             )))
             .gap_3()
             .p(px(if narrow { 12. } else { 22. }))
@@ -391,6 +431,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projected_shift_preserves_slots_and_rejects_collapsed_or_oversized_groups() {
+        let first = Id::from_u128(1);
+        let second = Id::from_u128(2);
+        let zone = chrono_tz::America::New_York;
+        let make = |start: &str, length| {
+            let start = start.parse().unwrap();
+            TimeBlock {
+                start,
+                end: start + TimeDelta::minutes(length),
+            }
+        };
+        // Spring jump. 01:30 + 90 real minutes ends at 04:00 local time
+        // the next day, colliding with the same work's 03:30 slot.
+        let early = make("2027-03-13T06:30:00Z", 90);
+        let late = make("2027-03-13T08:30:00Z", 30);
+        let times = [(first, late), (first, early)];
+        assert_eq!(projected(&times, 1, zone), None);
+        assert_eq!(
+            projected(&[(first, make("2027-03-13T07:30:00Z", 30))], 1, zone),
+            None
+        );
+        // Different items may move in parallel.
+        assert!(projected(&[(first, early), (second, late)], 1, zone).is_some());
+        let valid = projected(&times, 2, zone).unwrap();
+        assert_eq!(valid[0], make("2027-03-15T07:30:00Z", 30));
+        assert_eq!(valid[1], make("2027-03-15T05:30:00Z", 90));
+        let mut selected = (1..=24)
+            .map(|n| (Id::from_u128(n), early))
+            .collect::<Vec<_>>();
+        assert_eq!(projected(&selected, 2, zone).unwrap().len(), 24);
+        selected.push((first, late));
+        assert_eq!(projected(&selected, 2, zone), None);
+    }
+
+    #[test]
     fn group_suggestion_preserves_times_and_checks_every_item() {
         let day: chrono::DateTime<Utc> = "2026-12-21T00:00:00Z".parse().unwrap();
         let at = |d, h, length| {
@@ -400,9 +475,10 @@ mod tests {
                 end: start + TimeDelta::minutes(length),
             }
         };
-        let old = [at(0, 8, 60), at(0, 17, 90)];
+        let id = Id::from_u128(1);
+        let old = [(id, at(0, 8, 60)), (id, at(0, 17, 90))];
         let busy = [at(1, 8, 60), at(1, 8, 60), at(2, 18, 60)];
-        let find = |hours| free_shift(&old, &busy, hours, chrono_tz::UTC, 1, day, |_, _| true);
+        let find = |hours| free_shift(&old, &busy, hours, chrono_tz::UTC, 1, day, |_| true);
         assert_eq!(
             free_shift(
                 &old,
@@ -411,7 +487,7 @@ mod tests {
                 chrono_tz::UTC,
                 1,
                 day,
-                |_, b| b.end <= at(3, 17, 0).start
+                |slots| slots.iter().all(|b| b.end <= at(3, 17, 0).start)
             ),
             None
         );
@@ -419,13 +495,13 @@ mod tests {
         assert_eq!(find(Hours::default()), Some(3));
         assert_eq!(
             free_shift(
-                &[at(0, 8, 90), at(0, 8, 30)],
+                &[(id, at(0, 8, 90)), (Id::from_u128(2), at(0, 8, 30))],
                 &[],
                 Hours::default(),
                 chrono_tz::UTC,
                 1,
                 day,
-                |_, _| true
+                |_| true
             ),
             Some(2)
         );

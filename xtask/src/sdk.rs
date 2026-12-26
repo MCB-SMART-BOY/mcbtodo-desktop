@@ -10,7 +10,13 @@ use serde_json::Value;
 use crate::{BuildInfo, build_info, output};
 
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const SDK_FEATURES: [&str; 5] = ["host", "interactive", "markdown", "msgvault", "native-agent"];
+const SDK_FEATURES: [&str; 5] = [
+    "host",
+    "interactive",
+    "markdown",
+    "msgvault",
+    "native-agent",
+];
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -67,6 +73,7 @@ struct Node {
 }
 
 pub fn expected(root: &Path) -> Result<Expected> {
+    crate::notices::check(root)?;
     let rustc = output(Command::new("rustc").current_dir(root).arg("-vV"))?;
     let host = rustc
         .lines()
@@ -208,6 +215,7 @@ pub fn check(root: &Path, binary: &Path) -> Result<BuildInfo> {
 /// Local candidates must match the exact directory selected by the caller.
 #[cfg(target_os = "linux")]
 pub fn check_pair(root: &Path, sdk: &Path, binary: &Path, core: &Path) -> Result<BuildInfo> {
+    crate::notices::check(root)?;
     let sdk = sdk.canonicalize()?;
     let config = format!(
         "patch.crates-io.mcbtodo-client.path={}",
@@ -237,7 +245,12 @@ pub fn check_pair(root: &Path, sdk: &Path, binary: &Path, core: &Path) -> Result
         info.version == expected.version && info.sdk == expected.sdk,
         "candidate and SDK must match the locked sources"
     );
-    crate::check_core(core, info.workspace_ipc, None)?;
+    crate::check_core(
+        core,
+        info.workspace_ipc,
+        Some(&info.workspace_contract),
+        None,
+    )?;
     Ok(info)
 }
 

@@ -22,7 +22,7 @@ $env:MCB_RUNTIME_DIR = "$env:ProgramFiles\mcbtodo"
 & "$env:ProgramFiles\mcbtodo Desktop\mcbtodo-desktop.exe"
 ```
 
-两个程序的 `workspace_ipc` 必须一致。希望从开始菜单始终使用外部核心，可在 Windows 用户环境变量里设置 `MCB_RUNTIME_DIR`，重新登录生效。显式配置优先于私有核心。恢复默认方式时请移除此变量并确认已安装 **Private core**。安装器不改写用户的环境变量或 PATH。
+两个程序的 `workspace_ipc` 和 `workspace_contract` 都必须一致。希望从开始菜单始终使用外部核心，可在 Windows 用户环境变量里设置 `MCB_RUNTIME_DIR`，重新登录生效。显式配置优先于私有核心。恢复默认方式时请移除此变量并确认已安装 **Private core**。安装器不改写用户的环境变量或 PATH。
 
 ## 通过 WinGet 选择独立核心
 

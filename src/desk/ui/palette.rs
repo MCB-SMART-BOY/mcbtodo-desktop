@@ -266,7 +266,6 @@ impl Workbench {
                         r.item.block.is_some()
                             && (r.item.extra_blocks.is_empty()
                                 || (board
-                                    && !self.shown.drafting()
                                     && matches!(self.nav.mode, Mode::Month | Mode::Week)
                                     && self.panels.segment_focus.is_some_and(|(id, slot)| {
                                         id == r.item.id
@@ -456,21 +455,35 @@ impl Workbench {
         }
         if t == Date || t == Schedule && !arg.is_empty() {
             let today = Utc::now().with_timezone(&self.shown.zone).date_naive();
-            let block = if self.nav.multi {
+            let group = t == Schedule
+                && self.nav.multi
+                && (self.nav.marked.len() > 1 || self.marked_has_segments());
+            let row = if self.nav.multi {
                 self.nav
                     .marked
                     .first()
                     .and_then(|&id| self.shown.view.rows.iter().find(|r| r.item.id == id))
-                    .and_then(|r| r.item.block)
             } else {
-                self.selected().and_then(|r| r.item.block)
+                self.selected()
             };
+            let block = row.and_then(|r| self.selected_segment(r));
+            let multi_segment = row.is_some_and(|r| !r.item.extra_blocks.is_empty());
             let from = if t == Date {
-                None
+                self.shown.view.date
+            } else if group {
+                let Some(day) = self.marked_start() else {
+                    self.warn("整体改期需要每一项都有时段。", cx);
+                    return;
+                };
+                day
+            } else if let Some(old) = block {
+                old.start.with_timezone(&self.shown.zone).date_naive()
+            } else if multi_segment {
+                self.warn("这项工作有多个时段，请先选中具体时段。", cx);
+                return;
             } else {
-                block.map(|b| b.start.with_timezone(&self.shown.zone).date_naive())
-            }
-            .unwrap_or(self.shown.view.date);
+                self.shown.view.date
+            };
             let Some(to) = resolve_day(arg, from, today) else {
                 self.warn("日期请用 tomorrow、+2d 或 YYYY-MM-DD。", cx);
                 return;
@@ -478,11 +491,7 @@ impl Workbench {
             if t == Date {
                 self.dismiss_palette(w, cx);
                 self.go_day(to, w, cx);
-            } else if self.nav.multi && self.nav.marked.len() > 1 {
-                if self.marked_start().is_none() {
-                    self.warn("整体改期需要每一项都有时段。", cx);
-                    return;
-                }
+            } else if group {
                 self.dismiss_palette(w, cx);
                 self.nav.shift = Some((from, to));
             } else {
@@ -503,7 +512,12 @@ impl Workbench {
                     self.select(id, cx);
                     self.nav.clear_marks();
                 }
-                self.edit("安排时段", FormKind::Schedule, &value, w, cx);
+                let kind = if multi_segment {
+                    FormKind::Segment(block)
+                } else {
+                    FormKind::Schedule
+                };
+                self.edit("安排时段", kind, &value, w, cx);
             }
             return;
         }
@@ -574,7 +588,7 @@ impl Workbench {
                     self.submit(
                         Source::Segment(segments::Edit {
                             item,
-                            seen: Observation::capture(&self.shown),
+                            context: Box::new(DraftContext::new(&self.shown)),
                             from: Some(from),
                             to: None,
                         }),

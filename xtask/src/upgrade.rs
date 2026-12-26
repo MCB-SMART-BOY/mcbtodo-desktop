@@ -295,7 +295,12 @@ impl Sandbox {
                 .version
                 .strip_suffix("-1")
                 .context("invalid core revision")?;
-            crate::check_core(&root.join(CORE_BIN), contract.workspace_ipc, Some(version))?;
+            crate::check_core(
+                &root.join(CORE_BIN),
+                contract.workspace_ipc,
+                Some(&contract.workspace_contract),
+                Some(version),
+            )?;
             ensure!(
                 fs::read_to_string(root.join(SERVICE))?
                     .lines()
@@ -313,7 +318,8 @@ impl Sandbox {
             let info = system::verify_desktop(root, arch()?)?;
             ensure!(
                 format!("{}-1", info.version) == package.version
-                    && info.workspace_ipc == contract.workspace_ipc,
+                    && info.workspace_ipc == contract.workspace_ipc
+                    && info.workspace_contract == contract.workspace_contract,
                 "installed Desktop and core do not match"
             );
             ensure!(
