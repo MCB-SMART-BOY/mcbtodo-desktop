@@ -242,13 +242,14 @@ impl Workbench {
         let hours = self.preference_layers.hours();
         let zone = self.shown.zone;
         let calendar = self.calendar_items();
-        let mut busy: Vec<_> = calendar
+        let occupied: Vec<_> = calendar
             .iter()
             .filter(|item| {
                 !self.nav.marked.contains(&item.id) && !item.inbox && item.status.is_active()
             })
-            .flat_map(|item| item.blocks())
+            .flat_map(|item| item.blocks().map(move |block| (item.id, block)))
             .collect();
+        let mut busy: Vec<_> = occupied.iter().map(|(_, block)| *block).collect();
         busy.sort_unstable_by_key(|b| b.start);
         let mut order = self.timed_selection().collect::<Vec<_>>();
         order.sort_by_key(|r| r.item.blocks().map(|b| b.start).min());
@@ -269,15 +270,19 @@ impl Workbench {
             })
         };
         let moved = projected(&old_times, delta, zone);
-        let mut risks = Vec::new();
+        let mut risk_count = 0;
         let valid = moved.is_some() && self.marked_start() == Some(from);
         if moved.as_deref().is_some_and(|slots| !in_order(slots)) {
-            risks.push("选中工作的后续早于前置最后一段结束".into());
+            risk_count += 1;
+            list = list.child(
+                caption("选中工作的后续早于前置最后一段结束").text_color(rgb(colors().amber)),
+            );
         }
         let mut outside = 0;
         let mut short = 0;
         for (i, &(id, old)) in old_times.iter().enumerate() {
             let (r, limit) = limits[&id];
+            let mut notes = Vec::new();
             let mut line = row()
                 .flex_none()
                 .gap_3()
@@ -286,9 +291,20 @@ impl Workbench {
                 .border_color(rgb(colors().border))
                 .child(mono((i + 1).to_string()).text_color(rgb(colors().muted)));
             if let Some(block) = moved.as_ref().map(|slots| slots[i]) {
-                risks.extend(limit.notes(Some(block), zone));
+                notes = limit.notes(Some(block), zone, &self.shown.view.rows);
                 let conflicts = overlap_minutes(block, &busy);
                 short += conflicts;
+                if !notes.is_empty() {
+                    risk_count += 1;
+                }
+                if conflicts > 0 {
+                    notes.extend(editor::overlap_note(
+                        id,
+                        block,
+                        &occupied,
+                        &self.shown.view.rows,
+                    ));
+                }
                 if !hours.contains(block, zone) {
                     outside += 1;
                     line = line.child(caption("偏好时段外"));
@@ -318,6 +334,15 @@ impl Workbench {
                 );
             }
             list = list.child(line);
+            if !notes.is_empty() {
+                list = list.child(
+                    caption(format!("第 {} 项 · {}", i + 1, notes.join("，")))
+                        .whitespace_normal()
+                        .flex_none()
+                        .text_color(rgb(colors().amber))
+                        .py_1(),
+                );
+            }
         }
         let hint = if count > agenda::MAX_PLAN_ROWS {
             "一次改期最多 24 段。请减少选区，或逐段编辑。"
@@ -332,12 +357,12 @@ impl Workbench {
         } else {
             "先共享草案，采纳后整体移动。保留时刻、时长和截止日。"
         };
-        let warning = delta != 0 && (outside > 0 || short > 0 || !risks.is_empty());
+        let warning = delta != 0 && (outside > 0 || short > 0 || risk_count > 0);
         let mut advice = row().flex_none().flex_wrap();
         if warning {
             let mut notes = Vec::new();
-            if let Some(reason) = risks.first() {
-                notes.push(format!("排期风险 · {reason}"));
+            if risk_count > 0 {
+                notes.push(format!("{risk_count} 项有排期风险，见各行"));
             }
             if outside > 0 {
                 notes.push(format!("{outside} 段在偏好 {} 外", hours.label()));
@@ -345,13 +370,13 @@ impl Workbench {
             if short > 0 {
                 notes.push(format!("与其他工作并行，累计 {short} 分钟"));
             }
-            advice = advice.child(caption(notes.join(" · ")).text_color(rgb(
-                if risks.is_empty() {
+            advice = advice.child(
+                caption(notes.join(" · ")).text_color(rgb(if risk_count == 0 {
                     colors().subtle
                 } else {
                     colors().amber
-                },
-            )));
+                })),
+            );
             if calendar.waiting {
                 advice = advice.child(caption("工作区日程还未同步，暂不推荐日期。"));
             } else if let Some(day) =

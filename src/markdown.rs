@@ -22,7 +22,7 @@ use mcbtodo_client::model::{CalendarItem, Id, InboxSummary, time::DateSpan};
 use mcbtodo_client::model::{TimerState, TimerStatus};
 use mcbtodo_client::model::{TuiTheme, WorkspacePaths};
 
-use self::navigation::{Location, Schedule, Slot, neighbors, restore_day};
+use self::navigation::{Inspectors, Location, Schedule, Slot, Visit, neighbors};
 mod palette;
 use palette::Palette;
 
@@ -32,6 +32,11 @@ actions!(
         Quit,
         ResumeWindow,
         DiscardWindow,
+        RailPrevious,
+        RailNext,
+        RailFirst,
+        RailLast,
+        RailActivate,
         PrevDay,
         NextDay,
         PrevMonth,
@@ -93,6 +98,7 @@ actions!(
         Dependent,
         TimerToggle,
         TimerStop,
+        SwitchAppearance,
         Add,
         FollowUp,
         Capture,
@@ -107,6 +113,7 @@ actions!(
         Confirm,
         Unlock,
         Cancel,
+        MoreFields,
         Revise,
         ClearDate,
         Dismiss
@@ -141,7 +148,7 @@ pub fn bind_keys(cx: &mut App) {
         Reload: ["r","f5"], Up: ["up","k"], Down: ["down","j"], Open: ["enter"],
         First: ["home"], Last: ["end"],
         Back: ["escape","ctrl-o","alt-left"], Forward: ["alt-right"], FindMarkdown:["ctrl-k","cmd-k"], ToggleDetails: ["f4"], Agenda: ["f7"], Work: ["f8"], Graph: ["f9"],
-        Prerequisite: ["g d"], Dependent: ["g r"], TimerToggle: ["ctrl-t"], TimerStop: ["ctrl-shift-t"],
+        Prerequisite: ["g d"], Dependent: ["g r"], TimerToggle: ["ctrl-t"], TimerStop: ["ctrl-alt-t"], SwitchAppearance: ["ctrl-shift-t"],
         Add: ["a"], FollowUp: ["f"], Capture: ["c"], Inbox: ["i"],
         FileItem: ["ctrl-enter"], Due: ["d"], ScheduleBlock: ["s"], MoveBlock: ["m"], Done: ["x"],
         Dismiss: ["ctrl-l"], Unlock:["u"], Reminders:["ctrl-r"],
@@ -150,11 +157,25 @@ pub fn bind_keys(cx: &mut App) {
     }
     cx.bind_keys([
         KeyBinding::new("escape", Back, Some(RAIL_CONTEXT)),
+        KeyBinding::new("ctrl-k", FindMarkdown, Some(RAIL_CONTEXT)),
+        KeyBinding::new("cmd-k", FindMarkdown, Some(RAIL_CONTEXT)),
+        KeyBinding::new("ctrl-t", TimerToggle, Some(RAIL_CONTEXT)),
+        KeyBinding::new("ctrl-shift-t", SwitchAppearance, Some(RAIL_CONTEXT)),
+        KeyBinding::new("ctrl-alt-t", TimerStop, Some(RAIL_CONTEXT)),
+        KeyBinding::new("up", RailPrevious, Some(RAIL_CONTEXT)),
+        KeyBinding::new("shift-tab", RailPrevious, Some(RAIL_CONTEXT)),
+        KeyBinding::new("down", RailNext, Some(RAIL_CONTEXT)),
+        KeyBinding::new("tab", RailNext, Some(RAIL_CONTEXT)),
+        KeyBinding::new("home", RailFirst, Some(RAIL_CONTEXT)),
+        KeyBinding::new("end", RailLast, Some(RAIL_CONTEXT)),
+        KeyBinding::new("enter", RailActivate, Some(RAIL_CONTEXT)),
+        KeyBinding::new("space", RailActivate, Some(RAIL_CONTEXT)),
         KeyBinding::new("up", SearchUp, Some(SEARCHING)),
         KeyBinding::new("down", SearchDown, Some(SEARCHING)),
         KeyBinding::new("escape", CloseSearch, Some(SEARCHING)),
     ]);
     for context in [
+        RAIL_CONTEXT,
         SEARCHING,
         CONTEXT,
         PLANNING,
@@ -211,6 +232,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Confirm, Some(EDITING)),
         KeyBinding::new("escape", Cancel, Some(EDITING)),
         KeyBinding::new("ctrl-d", ClearDate, Some(EDITING)),
+        KeyBinding::new("ctrl-m", MoreFields, Some(EDITING)),
         KeyBinding::new("ctrl-e", Revise, Some(EDITING)),
         KeyBinding::new("up", PrevBlock, Some(CHOOSING)),
         KeyBinding::new("k", PrevBlock, Some(CHOOSING)),
@@ -225,6 +247,14 @@ fn should_roll(live: Option<NaiveDate>, selected: NaiveDate, today: NaiveDate) -
     live == Some(selected) && selected != today
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    Window,
+    Reminder,
+    Plan,
+    Editor,
+}
+
 pub struct WorkspaceApp {
     paths: WorkspacePaths,
     timezone: Tz,
@@ -237,11 +267,14 @@ pub struct WorkspaceApp {
     schedule: Schedule,
     calendar: ui::calendar::Calendar,
     location: Location,
-    history: Vec<(NaiveDate, Location)>,
-    forward: Vec<(NaiveDate, Location)>,
+    history: Vec<Visit>,
+    forward: Vec<Visit>,
     rail_folded: bool,
     rail_open: bool,
-    details_open: Option<bool>,
+    rail_cursor: usize,
+    rail_scroll: gpui_kit::ScrollHandle,
+    inspectors: Inspectors,
+    graph_anchor: Option<DependencyDetails>,
     search: Option<ui::search::Query>,
     details: Option<DependencyDetails>,
     inbox: Vec<InboxSummary>,
@@ -265,7 +298,8 @@ pub struct WorkspaceApp {
     timer_task: Option<gpui_kit::Task<()>>,
     timer_writing: bool,
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
-    close_focus: Option<gpui_kit::FocusHandle>,
+    close_focus: Option<(CloseAction, gpui_kit::FocusHandle)>,
+    drafts: std::collections::HashMap<edit::DraftKey, edit::Draft>,
     focus_handle: gpui_kit::FocusHandle,
     list_scroll: UniformListScrollHandle,
     edges_scroll: [UniformListScrollHandle; 2],
@@ -273,6 +307,7 @@ pub struct WorkspaceApp {
     // selection before that selection's first request has finished.
     views_task: Option<gpui_kit::Task<()>>,
     detail_task: Option<gpui_kit::Task<()>>,
+    open_after_read: bool,
     _tick: gpui_kit::Task<()>,
 }
 
@@ -322,7 +357,10 @@ impl WorkspaceApp {
             forward: Vec::new(),
             rail_folded: false,
             rail_open: false,
-            details_open: None,
+            rail_cursor: 0,
+            rail_scroll: Default::default(),
+            inspectors: Default::default(),
+            graph_anchor: None,
             search: None,
             details: None,
             inbox: Vec::new(),
@@ -346,11 +384,13 @@ impl WorkspaceApp {
             timer_writing: false,
             viewport: window.viewport_size(),
             close_focus: None,
+            drafts: Default::default(),
             focus_handle: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             edges_scroll: Default::default(),
             views_task: None,
             detail_task: None,
+            open_after_read: false,
             _tick: cx.spawn(async move |this, cx| {
                 let mut poll_plans = false;
                 loop {
@@ -412,11 +452,16 @@ impl WorkspaceApp {
     }
 
     fn grid_start(&self) -> NaiveDate {
-        let first = self.day.with_day(1).unwrap();
+        Self::month_start(self.day)
+    }
+
+    fn month_start(day: NaiveDate) -> NaiveDate {
+        let first = day.with_day(1).unwrap();
         first - chrono::Duration::days(i64::from(first.weekday().num_days_from_monday()))
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.open_after_read = false;
         if matches!(self.location, Location::Board(..)) {
             // The workbench already contains the day's rows and write
             // revisions. Only build the six-week projection when requested.
@@ -460,6 +505,7 @@ impl WorkspaceApp {
                         } else if matches!(app.location, Location::Inbox(_) | Location::Board(..)) {
                             cx.notify();
                         } else {
+                            app.graph_anchor = None;
                             app.locate(app.location, cx);
                         }
                     }
@@ -545,6 +591,27 @@ impl WorkspaceApp {
     }
 
     fn locate(&mut self, location: Location, cx: &mut Context<Self>) {
+        self.open_after_read = false;
+        if self.location.id() != location.id() {
+            self.inspectors.expanded = [false; 2];
+        }
+        if let Location::Graph {
+            root,
+            edge: Some(_),
+        } = location
+        {
+            if self.details.as_ref().is_some_and(|d| d.item.id == root) {
+                self.graph_anchor = self.details.take();
+            } else if self
+                .graph_anchor
+                .as_ref()
+                .is_some_and(|d| d.item.id != root)
+            {
+                self.graph_anchor = None;
+            }
+        } else {
+            self.graph_anchor = None;
+        }
         let opened_board = matches!(location, Location::Board(..))
             && !matches!(self.location, Location::Board(..));
         if matches!(self.location, Location::Board(..)) && !matches!(location, Location::Board(..))
@@ -569,7 +636,26 @@ impl WorkspaceApp {
         }
         self.location = match location {
             Location::Day(key) => {
-                Location::Day(restore_day(self.rows(), self.cache.calendar(), key))
+                // Resolve an explicit list/board choice *after* the initial
+                // board → calendar fetch. Never edit the day's first unrelated item.
+                let (day, slot) = self.schedule.calendar_target(
+                    self.cache.calendar(),
+                    self.day,
+                    key,
+                    self.calendar.view != ui::calendar::View::Day,
+                );
+                if day != self.day {
+                    self.restore(
+                        Visit {
+                            day,
+                            location: Location::Day(slot),
+                            view: self.calendar.view,
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                Location::Day(slot)
             }
             Location::Work(id) => {
                 Location::Work(self.schedule.restore_work(self.cache.graph(), id))
@@ -600,11 +686,46 @@ impl WorkspaceApp {
             return;
         };
         let paths = self.paths.clone();
+        // A graph keeps the anchor stable while the inspector follows the
+        // selected UUID. History can restore an edge without its former anchor.
+        let root = match self.location {
+            Location::Graph {
+                root,
+                edge: Some(_),
+            } if self.graph_anchor.is_none() => Some(root),
+            _ => None,
+        };
         self.detail_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { daemon_client::dependency_details(&paths, id) })
+            let (anchor, result) = cx
+                .background_spawn(async move {
+                    let anchor = root.map(|root| daemon_client::dependency_details(&paths, root));
+                    (anchor, daemon_client::dependency_details(&paths, id))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.selected_work() != Some(id) {
+                    return;
+                }
+                let open = std::mem::take(&mut app.open_after_read);
+                if let Some(anchor) = anchor {
+                    match anchor {
+                        Ok(d) if neighbors(&d).any(|r| r.id == id) => app.graph_anchor = Some(d),
+                        Ok(_) => {
+                            app.location = Location::Graph {
+                                root: id,
+                                edge: None,
+                            };
+                            app.note("依赖已经变化，已定位原选中工作。", cx);
+                        }
+                        Err(error) => {
+                            app.location = Location::Graph {
+                                root: id,
+                                edge: None,
+                            };
+                            app.note(format!("无法读取原中心项 · {error}"), cx);
+                        }
+                    }
+                }
                 match result {
                     Ok(details) => {
                         if matches!(app.location, Location::Board(..))
@@ -624,19 +745,35 @@ impl WorkspaceApp {
                             cx.notify();
                             return;
                         }
-                        if let Location::Graph { edge, .. } = &mut app.location
-                            && !neighbors(&details).any(|row| Some(row.id) == *edge)
-                        {
-                            *edge = neighbors(&details).next().map(|row| row.id);
-                        }
                         app.details = Some(details);
-                        app.reveal();
+                        if open
+                            && app.search.is_none()
+                            && app.editor.is_none()
+                            && app.close_focus.is_none()
+                            && !app.rail_open
+                            && app.board.panel.is_none()
+                            && app.reminders.is_none()
+                        {
+                            app.locate_work(id, cx);
+                        } else {
+                            app.reveal();
+                        }
                     }
                     Err(err) => app.detail_error = Some(err.to_string()),
                 }
                 cx.notify();
             });
         }));
+    }
+
+    fn graph_details(&self) -> Option<&DependencyDetails> {
+        let Location::Graph { root, .. } = self.location else {
+            return None;
+        };
+        self.graph_anchor
+            .as_ref()
+            .or(self.details.as_ref())
+            .filter(|d| d.item.id == root)
     }
 
     fn index(&self) -> Option<usize> {
@@ -650,7 +787,7 @@ impl WorkspaceApp {
                 .position(|&i| Some(Slot::from(&self.cache.calendar()[i])) == key),
             Location::Work(id) => self.schedule.work.get(&id?).copied(),
             Location::Graph { edge, .. } => {
-                neighbors(self.details.as_ref()?).position(|r| Some(r.id) == edge)
+                neighbors(self.graph_details()?).position(|r| Some(r.id) == edge)
             }
         }
     }
@@ -663,7 +800,7 @@ impl WorkspaceApp {
         if let Location::Board(lane, _) = self.location {
             self.board.scroll[lane].scroll_to_item(index, ScrollStrategy::Nearest);
         } else if matches!(self.location, Location::Graph { .. }) {
-            let split = self.details.as_ref().unwrap().prerequisites.len();
+            let split = self.graph_details().unwrap().prerequisites.len();
             let side = usize::from(index >= split);
             self.edges_scroll[side].scroll_to_item(index - split * side, ScrollStrategy::Nearest);
         } else {
@@ -688,15 +825,18 @@ impl WorkspaceApp {
                 self.locate(Location::Inbox(Some(self.inbox[i].id)), cx)
             }
             Location::Graph { root, .. } => {
-                if let Some(details) = &self.details
-                    && let Some(row) = neighbors(details).nth(i)
+                if let Some(id) = self
+                    .graph_details()
+                    .and_then(|d| neighbors(d).nth(i))
+                    .map(|r| r.id)
                 {
-                    self.location = Location::Graph {
-                        root,
-                        edge: Some(row.id),
-                    };
-                    self.reveal();
-                    cx.notify();
+                    self.locate(
+                        Location::Graph {
+                            root,
+                            edge: Some(id),
+                        },
+                        cx,
+                    );
                 }
             }
             _ => {}
@@ -719,37 +859,17 @@ impl WorkspaceApp {
 
     fn select_day(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
         self.live_day = None;
-        let old = self.grid_start();
-        self.history.clear();
-        self.forward.clear();
-        self.day = day;
-        if let Location::Board(lane, _) = self.location {
-            self.location = Location::Board(lane, None);
-            self.details = None;
-            self.detail_task = None;
-            self.board.data = None;
-            if old == self.grid_start() {
-                self.read_board(cx);
-            }
-        } else if matches!(self.location, Location::Review(_)) {
-            self.review.clear();
-            self.details = None;
-            self.detail_task = None;
-            self.location = Location::Review(None);
-            if old == self.grid_start() {
-                self.read_review(cx);
-            }
-        } else {
-            self.locate(Location::Day(None), cx);
-        }
-        if old != self.grid_start() {
-            self.reload(cx);
-        }
+        let target = match self.location {
+            Location::Board(lane, _) => Location::Board(lane, None),
+            Location::Review(_) => Location::Review(None),
+            _ => Location::Day(None),
+        };
+        self.jump(day, target, cx);
     }
 
     fn horizontal(&mut self, right: bool, cx: &mut Context<Self>) {
         if matches!(self.location, Location::Graph { .. }) {
-            if let Some(details) = &self.details {
+            if let Some(details) = self.graph_details() {
                 if right && !details.dependents.is_empty() {
                     self.select_index(details.prerequisites.len(), cx);
                 } else if !right && !details.prerequisites.is_empty() {
@@ -767,8 +887,7 @@ impl WorkspaceApp {
     fn len(&self) -> usize {
         match self.location {
             Location::Graph { .. } => self
-                .details
-                .as_ref()
+                .graph_details()
                 .map_or(0, |d| d.prerequisites.len() + d.dependents.len()),
             Location::Board(lane, _) => self.board.len(lane),
             Location::Day(_) => self.rows().len(),
@@ -779,24 +898,15 @@ impl WorkspaceApp {
     }
 
     fn show_graph(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.forward.clear();
-        self.history.push((self.day, self.location));
-        let edge = self
-            .details
-            .as_ref()
-            .filter(|d| d.item.id == id)
-            .and_then(|d| neighbors(d).next())
-            .map(|r| r.id);
-        let next = Location::Graph { root: id, edge };
         self.edges_scroll = Default::default();
-        if !matches!(self.location, Location::Board(..))
-            && self.details.as_ref().is_some_and(|d| d.item.id == id)
-        {
-            self.location = next;
-            cx.notify();
-        } else {
-            self.locate(next, cx);
-        }
+        self.jump(
+            self.day,
+            Location::Graph {
+                root: id,
+                edge: None,
+            },
+            cx,
+        );
     }
 
     fn run_timer(&mut self, operation: TimerOperation, cx: &mut Context<Self>) {

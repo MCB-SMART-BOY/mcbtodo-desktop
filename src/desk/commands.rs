@@ -309,30 +309,53 @@ impl Submission {
             Source::Button(_) => page == Page::Chat,
             _ => false,
         };
-        Self { source, transcript }
+        Self {
+            source,
+            transcript,
+            original: None,
+        }
     }
 
     pub(super) fn completion(desk: &Desk) -> Option<Self> {
         Some(Self {
             source: Source::Complete(Completion::capture(desk)?),
+            original: None,
             transcript: false,
         })
     }
 
     #[cfg(test)]
     pub(super) fn apply(&self, desk: &mut Desk) -> anyhow::Result<bool> {
-        self.apply_with(desk, &mut TurnState::default())
+        self.apply_with(desk, &mut TurnState::default(), &mut None)
     }
 
-    pub(super) fn apply_with(&self, desk: &mut Desk, turn: &mut TurnState) -> anyhow::Result<bool> {
+    pub(super) fn apply_with(
+        &self,
+        desk: &mut Desk,
+        turn: &mut TurnState,
+        import: &mut Option<(Id, Pending)>,
+    ) -> anyhow::Result<bool> {
         if self.transcript {
-            self.run(desk, turn)
+            self.run(desk, turn, import)
         } else {
-            desk.with_feedback(|desk| self.run(desk, turn))
+            desk.with_feedback(|desk| self.run(desk, turn, import))
         }
     }
 
-    fn run(&self, desk: &mut Desk, turn: &mut TurnState) -> anyhow::Result<bool> {
+    fn run(
+        &self,
+        desk: &mut Desk,
+        turn: &mut TurnState,
+        import: &mut Option<(Id, Pending)>,
+    ) -> anyhow::Result<bool> {
+        #[cfg(not(feature = "inbox"))]
+        let _ = import;
+        if self.original.is_some() && self.source.chat().is_some_and(ComposerInput::asks) {
+            anyhow::ensure!(
+                !desk.refresh_agent_access() && desk.agent_access().focus,
+                "材料共享权限已改变，请重新核对。"
+            );
+        }
         match &self.source {
             #[cfg(feature = "inbox")]
             Source::Inbox(seen, action) => {
@@ -343,6 +366,16 @@ impl Submission {
                 let base = desk.view.cursor.clone();
                 match action {
                     InboxAction::Capture(title) => desk.capture_inbox(desk.scope, &base, title)?,
+                    InboxAction::Import(title) => {
+                        // An unknown delivery is Ok + Pending. Only return its reservation
+                        // after dispatch succeeds, never on a definite refusal.
+                        let mut reserved = None;
+                        desk.capture_inbox_checked(desk.scope, &base, title, |work, token| {
+                            reserved = Some((work, token));
+                            Ok(())
+                        })?;
+                        *import = reserved;
+                    }
                     InboxAction::File { id, schedule: None } => {
                         desk.file_inbox(desk.scope, &base, *id)?
                     }
@@ -536,6 +569,14 @@ impl Workbench {
             cx.notify();
             return;
         }
+        let text = match self.message_with_materials(&text) {
+            Ok(body) => body,
+            Err(reason) => {
+                self.error = Some(reason.into());
+                cx.notify();
+                return;
+            }
+        };
         let input = match self.chat_submission(&text) {
             Ok(input) => input,
             Err(error) => {
@@ -644,7 +685,11 @@ impl Workbench {
         if source.navigate() {
             self.remember();
         }
-        self.dispatch(Submission::new(source, self.page), window, cx);
+        let mut submission = Submission::new(source, self.page);
+        if submission.source.chat().is_some() && !self.materials.is_empty() {
+            submission.original = Some(self.input.read(cx).value().to_string());
+        }
+        self.dispatch(submission, window, cx);
     }
 
     fn dispatch(&mut self, submission: Submission, window: &mut Window, cx: &mut Context<Self>) {

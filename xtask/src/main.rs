@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod aur;
 mod common;
+mod local_sdk;
 mod notices;
 #[cfg(target_os = "linux")]
 mod package;
@@ -32,10 +33,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Build or test the Linux preview against an explicit IPC 11 core checkout.
+    /// Build Desktop with a local core checkout and optionally test the Vault source windows.
     #[cfg(target_os = "linux")]
     Sources {
         core: PathBuf,
+        #[arg(long)]
+        test: bool,
+    },
+    /// Build against a local client SDK in a temporary copy of the Desktop sources.
+    LocalSdk {
+        /// Path to the mcbtodo/crates/client directory. Must match the Desktop version pin.
+        client: PathBuf,
+        /// Build the optimized binary instead of a debug build.
+        #[arg(long)]
+        release: bool,
+        /// Also run the regular Desktop test suite with the same SDK.
         #[arg(long)]
         test: bool,
     },
@@ -48,6 +60,13 @@ enum Task {
         sdk: PathBuf,
         binary: PathBuf,
         core: PathBuf,
+    },
+    /// Check that the Android APK and GPUI tests depend on this exact Desktop checkout.
+    #[cfg(target_os = "linux")]
+    CheckSharedDesktop {
+        /// Check a development graph against this local mcbtodo/crates/client directory.
+        #[arg(long)]
+        sdk: Option<PathBuf>,
     },
     /// Check third-party notices, the locked SDK graph and linked build information. Prints JSON.
     #[cfg(target_os = "linux")]
@@ -114,19 +133,42 @@ fn main() -> Result<()> {
     // makepkg, dpkg-deb and our tar checks agree on 0755 directories and 0644 data.
     // Set the child process mask once before starting any build or extraction.
     #[cfg(target_os = "linux")]
-    if !matches!(cli.task, Task::CheckSdk { .. }) {
+    if !matches!(
+        cli.task,
+        Task::CheckSdk { .. }
+            | Task::CheckPair { .. }
+            | Task::CheckSharedDesktop { .. }
+            | Task::LocalSdk { .. }
+            | Task::Sources { .. }
+    ) {
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     }
     let root = root();
     match cli.task {
         #[cfg(target_os = "linux")]
         Task::Sources { core, test } => sources::paired(&root, &core, test),
+        Task::LocalSdk {
+            client,
+            release,
+            test,
+        } => {
+            let stage = local_sdk::Stage::new(&root, &client)?;
+            let (binary, _) = stage.build(release, test)?;
+            println!("{}", binary.display());
+            Ok(())
+        }
         #[cfg(any(target_os = "macos", windows))]
         Task::Portable { out } => portable::build(&root, &out),
         #[cfg(target_os = "linux")]
         Task::CheckPair { sdk, binary, core } => {
             let info = sdk::check_pair(&root, &sdk, &binary, &core)?;
             println!("{}", serde_json::to_string(&info)?);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        Task::CheckSharedDesktop { sdk } => {
+            let expected = sdk::check_shared(&root, sdk.as_deref())?;
+            println!("{}", serde_json::to_string(&expected)?);
             Ok(())
         }
         #[cfg(target_os = "linux")]

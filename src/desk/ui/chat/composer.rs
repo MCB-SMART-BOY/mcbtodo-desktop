@@ -2,22 +2,24 @@
 //! A turn and a tool request are separate decisions.
 use super::*;
 use gpui_kit::{
-    Anchor, Focusable as _,
+    Anchor,
     component::{
         button::{Button, ButtonVariants as _},
         menu::{DropdownMenu as _, PopupMenuItem},
     },
 };
 
-pub(in crate::desk::ui) const NATIVE: [&str; 2] = ["opencode", "codex"];
-const RECIPIENTS: [&str; 3] = ["local", NATIVE[0], NATIVE[1]];
+// Only these clients can use the SDK's saved local/personal model editor.
+// Conversation recipients come from device discovery, independently.
+pub(in crate::desk::ui) const MODEL_EDITORS: [&str; 2] = ["opencode", "codex"];
 const LOCAL_ONLY: &str = "此平台可使用本机记录和工作区命令。外部 Agent 仅能在 Linux 运行。";
 
-// The SDK already limits tools to local native models. The Vault and CLI
+// ACP permission requests do not grant use of the native CLI. Vault and CLI
 // grants are checked separately at dispatch, so the preview stays conditional.
 pub(super) fn cli_eligible(desk: &Desk) -> bool {
     let access = desk.agent_access();
-    access.tools
+    MODEL_EDITORS.contains(&desk.agent_name())
+        && access.tools
         && access.focus
         && desk.is_owner()
         && desk.session_id().is_none()
@@ -84,6 +86,24 @@ fn routed(line: &str, local: bool, attached: bool) -> Result<ComposerInput, Stri
         #[cfg(all(feature = "team", target_os = "linux"))]
         skills: vec![],
     })
+}
+
+// Historical SDK messages lack the original editor text. materials::compose
+// appends one of these headers per excerpt, regardless of the current build's
+// feature set. Stop at the first header, including a possible literal heading,
+// and flag the omission. Never change the archived message.
+fn historical_prompt(mut line: String) -> Option<(String, bool)> {
+    let cut = ["\n\n【工作 · ", "\n\n【资料 · ", "\n\n【收件 · "]
+        .into_iter()
+        .filter_map(|header| line.find(header))
+        .min();
+    if let Some(end) = cut {
+        line.truncate(end);
+        if matches!(line.trim(), "" | "/ask" | "/ask --focus") {
+            return None;
+        }
+    }
+    Some((line, cut.is_some()))
 }
 
 // Recovery only creates an editable draft. Never reattach work, transform
@@ -261,11 +281,17 @@ impl Workbench {
 
     pub(in crate::desk::ui) fn choose_recipient(
         &mut self,
-        name: &'static str,
+        name: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if name == "local" {
+        #[cfg(target_os = "linux")]
+        if name != "local" && self.agents.protocol(name).is_none() {
+            self.error = Some("接收方已变化，请重新检测并选择。".into());
+            cx.notify();
+            return;
+        }
+        if !MODEL_EDITORS.contains(&name) {
             self.pick_recipient(name, w, cx);
         } else if self.shown.agent_name() != name
             && self.shown.native_program(name).is_ok()
@@ -333,32 +359,12 @@ impl Workbench {
                 };
                 let app = view.read(cx);
                 let selected = app.shown.agent_name();
-                for name in RECIPIENTS {
+                let recipients = std::iter::once("local");
+                #[cfg(target_os = "linux")]
+                let recipients = recipients.chain(app.agents.recipients().map(|p| p.name.as_str()));
+                for name in recipients {
                     let target = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(agent_label(name))
-                            .checked(name == selected)
-                            .on_click(move |_, w, cx| {
-                                let _ = target.update(cx, |app, cx| {
-                                    if app.page == Page::Chat
-                                        && !app.sending
-                                        && app.shown.conversation_id() == conversation
-                                    {
-                                        app.choose_recipient(name, w, cx)
-                                    }
-                                });
-                            }),
-                    );
-                }
-                #[cfg(all(feature = "team", target_os = "linux"))]
-                for profile in app
-                    .agents
-                    .programs
-                    .iter()
-                    .filter(|p| !RECIPIENTS.contains(&p.name.as_str()))
-                {
-                    let name = profile.name.clone();
-                    let target = owner.clone();
+                    let name = name.to_owned();
                     menu = menu.item(
                         PopupMenuItem::new(agent_label(&name).to_owned())
                             .checked(name == selected)
@@ -368,7 +374,7 @@ impl Workbench {
                                         && !app.sending
                                         && app.shown.conversation_id() == conversation
                                     {
-                                        app.pick_recipient(&name, w, cx);
+                                        app.choose_recipient(&name, w, cx)
                                     }
                                 });
                             }),
@@ -377,7 +383,7 @@ impl Workbench {
                 let target = owner.clone();
                 menu.separator()
                     .item(
-                        PopupMenuItem::new("连接设置与其他程序…").on_click(move |_, w, cx| {
+                        PopupMenuItem::new("全部程序与独立终端…").on_click(move |_, w, cx| {
                             let _ = target.update(cx, |app, cx| {
                                 if app.page == Page::Chat
                                     && app.shown.conversation_id() == conversation
@@ -423,6 +429,11 @@ impl Workbench {
                 ("此平台不支持提问".into(), colors().muted)
             } else if agent == "local" && line.split_whitespace().next() == Some("/ask") {
                 ("请先选择 Agent".into(), colors().info)
+            } else if line.split_whitespace().next() == Some("/agent-tui") {
+                (
+                    "独立终端 · 使用系统账号，可能联网计费".into(),
+                    colors().amber,
+                )
             } else if Desk::shares_focus(line) {
                 (
                     format!("附上工作与日期 · {}", agent_label(agent)),
@@ -640,10 +651,10 @@ impl Workbench {
         };
         let mut area = column().flex_none().gap_2();
         if !self.sending
-            && let Some(input) = self
-                .last_turn
-                .as_ref()
-                .map_or_else(|| desk.retry_prompt(), |turn| turn.prompt.clone())
+            && let Some((input, omitted)) = self.last_turn.as_ref().map_or_else(
+                || desk.retry_prompt().and_then(historical_prompt),
+                |turn| turn.prompt.clone().map(|text| (text, false)),
+            )
         {
             let rejected = desk.messages.last().is_some_and(|m| {
                 !m.user
@@ -658,7 +669,9 @@ impl Workbench {
                     colors().muted,
                 ))
                 .child(
-                    caption(if rejected {
+                    caption(if omitted {
+                        "仅恢复首个材料标记前的文字，请核对原问题"
+                    } else if rejected {
                         "可取回原问题重新编辑"
                     } else {
                         "上次提问未确认 · 仅恢复文字"
@@ -666,10 +679,14 @@ impl Workbench {
                     .flex_1()
                     .truncate(),
                 );
-            if line.is_empty() {
+            if line.is_empty() && !self.materials.is_empty() {
+                recovery = recovery.child(caption("请先移除所选材料").truncate());
+            } else if line.is_empty() {
                 recovery = recovery.child(outline("restore-prompt").child("恢复提问").on_click(
                     cx.listener(move |app, _, w, cx| {
                         if !app.sending
+                            && app.materials.is_empty()
+                            && !app.read_denied
                             && app.input.read(cx).value().is_empty()
                             && !app.input.read(cx).is_composing()
                         {
@@ -791,7 +808,7 @@ impl Workbench {
                 .line_height(px(21.45))
                 .bg(rgb(c.soft)),
         );
-        if cfg!(target_os = "linux") && NATIVE.contains(&agent) && (!slash || ask) {
+        if cfg!(target_os = "linux") && MODEL_EDITORS.contains(&agent) && (!slash || ask) {
             input = input.child(
                 row()
                     .flex_none()
@@ -809,6 +826,9 @@ impl Workbench {
                     ),
             );
         }
+        if !self.materials.is_empty() {
+            input = input.child(self.material_strip(short, cx));
+        }
         if let Some(reason) = blocked {
             input = input.child(caption(reason).text_color(rgb(colors().amber)));
         } else if !local
@@ -819,7 +839,7 @@ impl Workbench {
                 caption("沿用已有配置，发送内容可能联网、计费。").text_color(rgb(colors().amber)),
             );
         }
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if !self.sending && !local && (!slash || ask) {
             let mut tools = row().min_w_0().gap_1();
             tools = tools.child(
@@ -828,7 +848,11 @@ impl Workbench {
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx))),
             );
-            tools = tools.child(self.skill_button(false, cx)).child(
+            #[cfg(feature = "team")]
+            {
+                tools = tools.child(self.skill_button(false, cx));
+            }
+            tools = tools.child(
                 control("check-turn")
                     .px_1()
                     .child("本轮发送范围")
@@ -853,6 +877,7 @@ impl Workbench {
                     .min_w_0()
                     .gap(px(3.))
                     .text_size(px(12.))
+                    .child(self.add_material_button("composer-materials", !compact && local, cx))
                     .child(self.disclosure(&line, compact, cx))
                     .children(
                         (cfg!(target_os = "linux") && !local && (!slash || ask))
@@ -955,6 +980,25 @@ mod tests {
             assert!(routed(line, false, false).is_err());
         }
     }
+    #[test]
+    fn archived_question_recovers_only_text_before_the_first_material() {
+        for kind in ["工作", "资料", "收件"] {
+            let line = format!(
+                "/ask --focus 两段问题\n\n第二段\n\n【{kind} · 私人标题】\n原文\n\n【工作 · 另一个标题】\n正文"
+            );
+            let (retry, omitted) = historical_prompt(line).unwrap();
+            assert!(omitted);
+            assert_eq!(restored(&retry, false), "两段问题\n\n第二段");
+            assert_eq!(restored(&retry, true), "/ask 两段问题\n\n第二段");
+        }
+        assert!(historical_prompt("/ask --focus\n\n【资料 · 仅材料】\n原文".into()).is_none());
+        let normal = "/ask 【资料 · 示例】的意思是什么？\n\n请说明";
+        assert_eq!(
+            historical_prompt(normal.into()),
+            Some((normal.into(), false))
+        );
+    }
+
     #[test]
     fn recovery_never_attaches_current_work_or_runs_a_pasted_command() {
         assert_eq!(restored("/ask --focus 建议", false), "建议");

@@ -62,47 +62,189 @@ pub(crate) fn connectors(
     focus: Option<usize>,
     zoom: f32,
 ) -> impl IntoElement {
+    let edges = (0..count)
+        .map(|i| if i < incoming { (i + 1, 0) } else { (0, i + 1) })
+        .collect();
+    ring_edges(count, edges, focus.map(|i| i + 1), zoom)
+}
+
+/// Coordinates are in logical units. Routing is independent of theme and
+/// zoom, and all labels remain in the card rectangles.
+pub(crate) type Vertex = (f32, f32);
+
+/// Liang–Barsky clipping against an open rectangle. Treat the clearance
+/// margin as open, so paths can follow a tangent without hiding under a card.
+pub(crate) fn cuts(a: Vertex, b: Vertex, center: Vertex, half: Vertex) -> bool {
+    let (mut enter, mut leave) = (0f32, 1f32);
+    for (from, to, c, radius) in [(a.0, b.0, center.0, half.0), (a.1, b.1, center.1, half.1)] {
+        let d = to - from;
+        if d.abs() < 0.001 {
+            if (from - c).abs() >= radius {
+                return false;
+            }
+        } else {
+            let lo = (c - radius - from) / d;
+            let hi = (c + radius - from) / d;
+            enter = enter.max(lo.min(hi));
+            leave = leave.min(lo.max(hi));
+        }
+    }
+    enter < leave
+}
+
+fn port(center: Vertex, next: Vertex) -> Vertex {
+    let dx = next.0 - center.0;
+    let dy = next.1 - center.1;
+    let scale = (dx.abs() / (NODE_W * 0.5)).max(dy.abs() / (NODE_H * 0.5));
+    (center.0 + dx / scale, center.1 + dy / scale)
+}
+
+/// A ring contains at most eight cards. Straight spokes need only one
+/// intersection check. A blocked chord gets the shortest clear path via
+/// the corners of padded cards, with a slight penalty for extra bends.
+fn route(centers: &[Vertex], src: usize, dst: usize) -> Vec<Vertex> {
+    let (a, b) = (centers[src], centers[dst]);
+    let (hw, hh) = (NODE_W * 0.5 + 4., NODE_H * 0.5 + 4.);
+    let clear = |from, to| {
+        !centers.iter().enumerate().any(|(i, &center)| {
+            !(i == src && from == a || i == dst && to == b)
+                && cuts(from, to, center, (hw - 0.1, hh - 0.1))
+        })
+    };
+    if clear(a, b) {
+        return vec![port(a, b), port(b, a)];
+    }
+    let mut vertices = vec![a, b];
+    for &(x, y) in centers {
+        vertices.extend([
+            (x - hw, y - hh),
+            (x - hw, y + hh),
+            (x + hw, y - hh),
+            (x + hw, y + hh),
+        ]);
+    }
+    let n = vertices.len();
+    let mut costs = vec![f32::INFINITY; n];
+    let mut parent = vec![None; n];
+    let mut visited = vec![false; n];
+    costs[0] = 0.;
+    while let Some(i) = (0..n)
+        .filter(|&i| !visited[i] && costs[i].is_finite())
+        .min_by(|&i, &j| costs[i].total_cmp(&costs[j]))
+    {
+        if i == 1 {
+            break;
+        }
+        visited[i] = true;
+        let from = vertices[i];
+        for (j, &to) in vertices.iter().enumerate() {
+            if visited[j] {
+                continue;
+            }
+            let cost = costs[i] + (from.0 - to.0).hypot(from.1 - to.1) + 6.;
+            if cost < costs[j] && clear(from, to) {
+                costs[j] = cost;
+                parent[j] = Some(i);
+            }
+        }
+    }
+    if parent[1].is_none() {
+        return vec![];
+    }
+    let mut line = vec![b];
+    let mut i = 1;
+    while let Some(prev) = parent[i] {
+        line.push(vertices[prev]);
+        i = prev;
+    }
+    line.reverse();
+    let end = line.len() - 1;
+    line[0] = port(a, line[1]);
+    line[end] = port(b, line[end - 1]);
+    line
+}
+
+pub(crate) fn paint_arrow(
+    origin: gpui_kit::Point<gpui_kit::Pixels>,
+    points: &[Vertex],
+    reverse: bool,
+    active: bool,
+    zoom: f32,
+    window: &mut gpui_kit::Window,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let at = |(x, y): Vertex| origin + point(px(x * zoom), px(y * zoom));
+    let mut path = PathBuilder::stroke(px((if active { 1.4 * zoom } else { zoom }).max(0.65)));
+    path.move_to(at(points[0]));
+    for &p in &points[1..] {
+        path.line_to(at(p));
+    }
+    let mut arrow = |(x, y): Vertex, (tx, ty): Vertex| {
+        let (dx, dy) = (x - tx, y - ty);
+        let length = dx.hypot(dy).max(0.1);
+        let (u, v) = (dx / length, dy / length);
+        let s = length.min(6.);
+        path.move_to(at((x - s * u + 3. * v, y - s * v - 3. * u)));
+        path.line_to(at((x, y)));
+        path.line_to(at((x - s * u - 3. * v, y - s * v + 3. * u)));
+    };
+    let end = points.len() - 1;
+    arrow(points[end], points[end - 1]);
+    if reverse {
+        arrow(points[0], points[1]);
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(
+            path,
+            rgb(if active {
+                colors().accent
+            } else {
+                colors().edge
+            }),
+        );
+    }
+}
+
+/// Merge two reciprocal references into one double-headed route. The focus
+/// is a node index and never changes the path or its direction.
+pub(crate) fn ring_edges(
+    count: usize,
+    edges: Vec<(usize, usize)>,
+    focus: Option<usize>,
+    zoom: f32,
+) -> impl IntoElement {
+    let mut pairs = Vec::new();
+    for &(a, b) in &edges {
+        let both = edges.contains(&(b, a));
+        if a == b || both && a > b {
+            continue;
+        }
+        pairs.push((focus == Some(a) || focus == Some(b), a, b, both));
+    }
+    pairs.sort_unstable();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let at = |i| {
-                let (x, y) = position(i, count);
-                (
-                    f32::from(bounds.size.width) * x,
-                    f32::from(bounds.size.height) * y,
-                )
-            };
-            let point_at = |x, y| bounds.origin + point(px(x), px(y));
-            for i in 0..count {
-                let (from, to) = if i < incoming {
-                    (at(i + 1), at(0))
-                } else {
-                    (at(0), at(i + 1))
-                };
-                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-                let scale = (dx.abs() / (zoom * NODE_W / 2.)).max(dy.abs() / (zoom * NODE_H / 2.));
-                if scale <= 2. {
-                    continue;
-                }
-                let (x, y) = (to.0 - dx / scale, to.1 - dy / scale);
-                let length = dx.hypot(dy);
-                let (u, v) = (dx / length * zoom, dy / length * zoom);
-                let mut path = PathBuilder::stroke(px(zoom.max(0.65)));
-                path.move_to(point_at(from.0 + dx / scale, from.1 + dy / scale));
-                path.line_to(point_at(x, y));
-                path.move_to(point_at(x - 6. * u + 3. * v, y - 6. * v - 3. * u));
-                path.line_to(point_at(x, y));
-                path.line_to(point_at(x - 6. * u - 3. * v, y - 6. * v + 3. * u));
-                if let Ok(path) = path.build() {
-                    window.paint_path(
-                        path,
-                        rgb(if focus == Some(i) {
-                            colors().accent
-                        } else {
-                            colors().edge
-                        }),
-                    );
-                }
+            let centers = (0..=count)
+                .map(|i| {
+                    let (x, y) = position(i, count);
+                    (
+                        f32::from(bounds.size.width) * x / zoom,
+                        f32::from(bounds.size.height) * y / zoom,
+                    )
+                })
+                .collect::<Vec<_>>();
+            for (active, a, b, both) in pairs {
+                paint_arrow(
+                    bounds.origin,
+                    &route(&centers, a, b),
+                    both,
+                    active,
+                    zoom,
+                    window,
+                );
             }
         },
     )
@@ -126,6 +268,47 @@ mod tests {
                         let (u, v) = position(j, count);
                         assert!(
                             (x - u).abs() * w >= NODE_W + 8. || (y - v).abs() * h >= NODE_H + 8.
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_document_chord_avoids_other_cards_and_reaches_its_ports() {
+        for count in 1..=7 {
+            let centers = (0..=count)
+                .map(|i| {
+                    let (x, y) = position(i, count);
+                    (x * BOX_W, y * BOX_H)
+                })
+                .collect::<Vec<_>>();
+            for a in 0..=count {
+                for b in 0..=count {
+                    if a == b {
+                        continue;
+                    }
+                    let line = route(&centers, a, b);
+                    assert!(line.len() >= 2, "missing {count} {a}->{b}");
+                    for segment in line.windows(2) {
+                        for &center in &centers {
+                            assert!(
+                                !cuts(
+                                    segment[0],
+                                    segment[1],
+                                    center,
+                                    (NODE_W / 2. - 0.1, NODE_H / 2. - 0.1)
+                                ),
+                                "{count} {a}->{b} {line:?} over {center:?}"
+                            );
+                        }
+                    }
+                    for (index, p) in [(a, line[0]), (b, *line.last().unwrap())] {
+                        let (x, y) = centers[index];
+                        assert!(
+                            (((p.0 - x).abs() / NODE_W).max((p.1 - y).abs() / NODE_H) - 0.5).abs()
+                                < 0.001
                         );
                     }
                 }

@@ -67,6 +67,43 @@ pub(super) fn reservation(item: &WorkItem, target: Id) -> Option<TimeBlock> {
     item.block
 }
 
+/// The occupancy calendar can extend outside the current scope. Resolve
+/// names strictly against the visible rows and keep hidden blocks anonymous.
+/// Bound the summary so a dense calendar cannot crowd out the confirmation.
+pub(super) fn overlap_note(
+    work: Id,
+    block: TimeBlock,
+    occupied: &[(Id, TimeBlock)],
+    visible: &[Row],
+) -> Option<String> {
+    let hits: std::collections::HashSet<_> = occupied
+        .iter()
+        .filter_map(|(id, other)| overlaps(block, *other).then_some(*id))
+        .collect();
+    // Segments of the same work must stay disjoint, even when a different
+    // concurrent appointment would be valid.
+    if hits.contains(&work) {
+        return Some("与本工作另一时段重叠，请调整".into());
+    }
+    if hits.is_empty() {
+        return None;
+    }
+    let labels = visible.iter().filter(|r| hits.contains(&r.item.id));
+    let names = labels
+        .take(3)
+        .map(|r| format!("「{}」{}", r.item.title, agenda::short_code(r.item.id)))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Some("另有安排，可并行".into());
+    }
+    let extra = if names.len() < hits.len() {
+        "等安排"
+    } else {
+        ""
+    };
+    Some(format!("与{}{extra}重叠，可并行", names.join("、")))
+}
+
 // Suggestions can include work not collected at the root.
 // Only an unrestricted owner can use a complete inventory for this cursor.
 #[derive(Clone, Copy)]
@@ -96,6 +133,13 @@ impl<'a> CalendarItems<'a> {
             .unwrap_or_default()
             .iter()
             .chain(rows.iter().map(|r| &r.item))
+    }
+
+    fn busy_blocks(self, except: Option<Id>) -> Vec<TimeBlock> {
+        self.iter()
+            .filter(|item| Some(item.id) != except && !item.inbox && item.status.is_active())
+            .flat_map(|item| item.blocks())
+            .collect()
     }
 
     pub(super) fn occupied(self, work: Id, block: TimeBlock) -> bool {
@@ -221,7 +265,45 @@ impl Workbench {
         )
     }
 
-    fn first_time(&self, form: &Form, cx: &Context<Self>) -> Option<TimeBlock> {
+    #[cfg(feature = "inbox")]
+    pub(in crate::desk::ui) fn inbox_default_time(&self, id: Id) -> FormValue {
+        let fallback = self.default_time(self.shown.view.date, 1);
+        if self.shown.view.date != Utc::now().with_timezone(&self.shown.zone).date_naive() {
+            return fallback;
+        }
+        self.opening_for_day(Some(id)).map_or(fallback, |slot| {
+            FormValue::schedule(&self.shown, Some(slot))
+        })
+    }
+
+    pub(super) fn opening_for_day(&self, id: Option<Id>) -> Option<TimeBlock> {
+        let day = self.shown.view.date;
+        let zone = self.shown.zone;
+        let now = Utc::now();
+        let calendar = self.calendar_items();
+        if day < now.with_timezone(&zone).date_naive() || calendar.waiting {
+            return None;
+        }
+        let FormValue::Time(start, end) = self.default_time(day, 1) else {
+            return None;
+        };
+        let first = schedule_value(&start, &end, day, zone).ok()?;
+        let mut busy = calendar.busy_blocks(id);
+        if let Some(target) = id {
+            self.time_limits(target, &[], false).restrict(
+                zone,
+                TimeDelta::zero(),
+                TimeDelta::zero(),
+                &mut busy,
+            );
+        }
+        alternatives(first, 1, zone, self.preference_layers.hours(), busy, now)
+            .slots
+            .into_iter()
+            .find(|b| b.start.with_timezone(&zone).date_naive() == day)
+    }
+
+    pub(super) fn first_time(&self, form: &Form, cx: &Context<Self>) -> Option<TimeBlock> {
         if !form.kind.schedule() {
             return None;
         }
@@ -235,7 +317,7 @@ impl Workbench {
     }
 
     // A selected sibling vacates its previous time in the final calendar.
-    fn time_options(&self, form: &Form, cx: &mut Context<Self>) -> Option<Div> {
+    fn time_options(&self, form: &Form, cx: &mut Context<Self>) -> Option<(Div, Option<Div>)> {
         if form.context != DraftContext::new(&self.shown) {
             return None;
         }
@@ -248,6 +330,7 @@ impl Workbench {
         let outside = !hours.contains(run, zone);
         let calendar = self.calendar_items();
         let mut busy = Vec::new();
+        let mut occupied = Vec::new();
         let mut moved = PlanTimes::default();
         let work = match form.kind {
             #[cfg(feature = "inbox")]
@@ -257,7 +340,7 @@ impl Workbench {
             FormKind::SetSchedule(index) => {
                 let plan = self.shown.plan.as_ref()?;
                 moved = PlanTimes::new(&plan.rows, Some(index), zone);
-                busy.extend(moved.added.iter().map(|&(_, block)| block));
+                occupied.extend(moved.added.iter().copied());
                 plan.rows.get(index)?.id
             }
             _ => return None,
@@ -273,12 +356,17 @@ impl Workbench {
                     _ => item.block,
                 };
                 originals.extend(previous);
-                busy.extend(moved.retained(item).filter(|b| Some(*b) != previous));
+                occupied.extend(
+                    moved
+                        .retained(item)
+                        .filter(|b| Some(*b) != previous)
+                        .map(|b| (item.id, b)),
+                );
             } else if reservation(item, work).is_some() {
-                busy.extend(moved.retained(item));
+                occupied.extend(moved.retained(item).map(|b| (item.id, b)));
             }
         }
-        let overlap = busy.iter().any(|&b| overlaps(run, b));
+        busy.extend(occupied.iter().map(|&(_, b)| b));
         let mut risks = Vec::new();
         let mut bounds = Vec::new();
         let selected = if form.slots.is_empty() {
@@ -287,32 +375,38 @@ impl Workbench {
             &form.slots
         };
         let mut slot = first;
-        for &id in selected {
+        for (i, &id) in selected.iter().enumerate() {
             let limits = self.time_limits(id, selected, form.kind.plan_row().is_some());
-            risks.extend(limits.notes(Some(slot), zone));
-            bounds.extend(limits.notes(None, zone));
+            let mut notes = limits.notes(Some(slot), zone, &self.shown.view.rows);
+            notes.extend(overlap_note(id, slot, &occupied, &self.shown.view.rows));
+            if !notes.is_empty() {
+                let label = if count > 1 {
+                    format!("第 {} 项 · ", i + 1)
+                } else {
+                    String::new()
+                };
+                risks.push(format!("{label}{}", notes.join("，")));
+            }
+            bounds.extend(limits.notes(None, zone, &self.shown.view.rows));
             limits.restrict(zone, slot.start - run.start, run.end - slot.end, &mut busy);
             slot.start = slot.end;
             slot.end = slot.start.checked_add_signed(first.end - first.start)?;
         }
-        risks.sort();
-        risks.dedup();
         bounds.sort();
         bounds.dedup();
         let now = Utc::now();
         let original = count == 1 && originals.contains(&first);
         let past = first.start < now && !original;
-        if risks.is_empty() && !overlap && !outside && !past && !original && !calendar.waiting {
+        if risks.is_empty() && !outside && !past && !original && !calendar.waiting {
             return None;
         }
         let mut options = column().flex_none().gap_1();
-        if !risks.is_empty() {
+        for risk in &risks {
             options = options.child(
-                caption(format!("排期提醒 · {}", risks.join("，"))).text_color(rgb(colors().amber)),
+                caption(risk.clone())
+                    .whitespace_normal()
+                    .text_color(rgb(colors().amber)),
             );
-        }
-        if overlap && risks.is_empty() {
-            options = options.child(caption("此时段还有其他安排，可并行。"));
         }
         if outside {
             options = options.child(caption(format!(
@@ -325,7 +419,10 @@ impl Workbench {
                 options.child(caption("所选的开始时间已过。").text_color(rgb(colors().amber)));
         }
         if calendar.waiting {
-            return Some(options.child(caption("工作区日程还未同步，暂不推荐空档。")));
+            return Some((
+                options.child(caption("工作区日程还未同步，暂不推荐空档。")),
+                None,
+            ));
         }
         // Don't suggest "moving" the work to its own original time.
         busy.extend(originals);
@@ -336,7 +433,10 @@ impl Workbench {
             } else {
                 String::new()
             };
-            return Some(options.child(caption(format!("{limits}偏好时段内暂无其他推荐空档。"))));
+            return Some((
+                options.child(caption(format!("{limits}偏好时段内暂无其他推荐空档。"))),
+                None,
+            ));
         }
         if day >= now.with_timezone(&zone).date_naive()
             && risks.is_empty()
@@ -353,7 +453,8 @@ impl Workbench {
         } else {
             "可选空档 · 仅当前范围"
         };
-        options = options.child(caption(source).mt_1());
+        let notices = options;
+        let mut options = column().flex_none().gap_1().child(caption(source).mt_1());
         for slot in suggestions.slots {
             let date = slot.start.with_timezone(&zone);
             let label = format!(
@@ -378,7 +479,7 @@ impl Workbench {
                         })),
                 );
         }
-        Some(options)
+        Some((notices, Some(options)))
     }
 
     fn choose_time(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
@@ -441,14 +542,16 @@ impl Workbench {
                 }))
         };
         let mut shortcuts = row().gap_1();
-        for (days, label) in [(0, "今天"), (1, "明天"), (7, "一周后")] {
-            let Some(d) = today.checked_add_signed(TimeDelta::days(days)) else {
+        for (days, label) in [(0, "今天"), (1, "明天"), (7, "+7 天")] {
+            let anchor = if days == 7 { day } else { today };
+            let Some(d) = anchor.checked_add_signed(TimeDelta::days(days)) else {
                 continue;
             };
             let mut pick = control(label)
                 .text_size(px(13.))
                 .flex_1()
                 .child(label)
+                .tooltip(move |w, cx| calendar::hover_note(&format!("切换到 {d}")).build(w, cx))
                 .on_click(
                     cx.listener(move |app, _, w, cx| app.choose_time(Choice::Date(d), w, cx)),
                 );
@@ -662,8 +765,7 @@ impl Workbench {
         }
         if form.kind == FormKind::Slots {
             panel = panel.child(
-                caption("按选择顺序等长排列。草案会写入共享工作区，采纳后才改变日程。")
-                    .whitespace_normal(),
+                caption("按序等长排列。先创建共享草案，采纳后才改变日程。").whitespace_normal(),
             );
         }
         let inputs = if form.kind.schedule() && !wide {
@@ -689,19 +791,9 @@ impl Workbench {
         } else {
             row().child(entry(&self.field, form.caption.clone(), 0))
         };
-        let alternatives = self.time_options(form, cx);
-        let buttons = row()
-            .child(
-                button("cancel-edit", "取消  Esc")
-                    .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
-            )
-            .child(
-                primary_button("save-edit", submit_label(form.kind, form.context.drafting))
-                    .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
-            );
-        if wide && !quick {
-            return panel.child(inputs.child(buttons));
-        }
+        // Show constraints before committing, without pushing the primary
+        // action below the list of alternative time slots.
+        let (notices, alternatives) = self.time_options(form, cx).unzip();
         panel = panel.child(inputs);
         if quick && form.kind.schedule() {
             panel = panel.child(self.clock_choices(form, cx));
@@ -714,16 +806,120 @@ impl Workbench {
         } else {
             None
         };
+        if form.kind == FormKind::Slots {
+            let first = self.first_time(form, cx);
+            panel = panel.child(self.selection_overview(&form.slots, first, true, cx));
+        }
         panel
-            .child(row().justify_end().child(buttons))
             .children(retained.map(|label| caption(label).whitespace_normal().flex_none()))
-            .children(alternatives)
+            .children(notices)
+            .children(alternatives.flatten())
             .children(form.kind.schedule().then(|| {
-                column()
-                    .gap_1()
-                    .child(caption("偏好排期时段 · 本工作区自动保存"))
-                    .child(self.hours_picker(cx))
+                caption(format!(
+                    "工作区偏好 {} · 可在设置中修改",
+                    self.preference_layers.hours().label()
+                ))
+                .whitespace_normal()
+                .text_size(px(11.))
             }))
+    }
+
+    // Buttons belong to the pane, never to the scrolling form. The same
+    // guard is enforced on keyboard submission and on pointer activation.
+    pub(super) fn edit_footer(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let mut footer = column()
+            .flex_none()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(colors().rule));
+        let mut submit = submit_label(form.kind, form.context.drafting);
+        if let Some(first) = self.first_time(form, cx) {
+            let slot = |b: TimeBlock| {
+                format!(
+                    "{} {}",
+                    b.start.with_timezone(&self.shown.zone).format("%m/%d"),
+                    agenda::time_label(&self.shown, b)
+                )
+            };
+            if form.kind == FormKind::Slots {
+                let changed = form.changed_durations(&self.shown, first);
+                if changed > 0 {
+                    let confirmed = self.nav.confirmed_slot == Some(first);
+                    submit = if confirmed {
+                        "确认创建草案"
+                    } else {
+                        "核对时长"
+                    };
+                    let note = if confirmed {
+                        format!(
+                            "确认将 {changed} 项改为每项 {}？",
+                            chrome::minutes((first.end - first.start).num_minutes())
+                        )
+                    } else {
+                        format!("{changed} 项时长会改变，请核对预览。")
+                    };
+                    footer = footer.child(
+                        caption(note)
+                            .whitespace_normal()
+                            .text_color(rgb(colors().amber)),
+                    );
+                }
+            } else if let Some(id) = form.kind.inbox_target().or(form
+                .context
+                .focus
+                .filter(|_| form.kind == FormKind::Schedule))
+            {
+                let slot_label = self
+                    .shown
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| r.item.id == id)
+                    .and_then(|r| r.item.block)
+                    .map(|old| format!("原 {}", slot(old)));
+                let collision = self.calendar_items().occupied(id, first);
+                let warning = !self
+                    .time_limits(id, &[], false)
+                    .allows(first, self.shown.zone);
+                let mut labels = Vec::new();
+                labels.extend(slot_label);
+                if collision {
+                    labels.push("存在重叠".into());
+                }
+                if warning {
+                    labels.push("有排期提醒".into());
+                }
+                if !labels.is_empty() {
+                    footer =
+                        footer.child(caption(labels.join(" · ")).whitespace_normal().text_color(
+                            rgb(if collision || warning {
+                                colors().amber
+                            } else {
+                                colors().muted
+                            }),
+                        ));
+                }
+            }
+        }
+        footer.child(
+            row()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("cancel-edit", "放弃编辑")
+                        .aria_label("放弃编辑 Esc")
+                        .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
+                )
+                .child(primary_button("save-edit", submit).on_click(cx.listener(
+                    |app, event: &gpui_kit::ClickEvent, w, cx| {
+                        if event.click_count() == 1 {
+                            app.save_form(w, cx)
+                        }
+                    },
+                ))),
+        )
     }
 }
 
@@ -755,6 +951,32 @@ mod tests {
     }
 
     #[test]
+    fn collision_summary_disambiguates_names_without_revealing_hidden_work() {
+        let mut rows = graph::tests::fixture(3, &[]);
+        rows[0].item.title = "会议".into();
+        rows[1].item.title = "会议".into();
+        rows[2].item.title = "不可见".into();
+        let block = TimeBlock {
+            start: "2026-12-19T09:00:00Z".parse().unwrap(),
+            end: "2026-12-19T10:00:00Z".parse().unwrap(),
+        };
+        let busy = rows.iter().map(|r| (r.item.id, block)).collect::<Vec<_>>();
+        let work = Id::new_v4();
+        assert_eq!(
+            overlap_note(rows[0].item.id, block, &busy, &rows).as_deref(),
+            Some("与本工作另一时段重叠，请调整")
+        );
+        let note = overlap_note(work, block, &busy, &rows[..2]).unwrap();
+        assert!(note.contains("#0001") && note.contains("#0002"));
+        assert!(!note.contains("不可见") && !note.contains("#0003"));
+        assert_eq!(
+            overlap_note(work, block, &busy, &[]).as_deref(),
+            Some("另有安排，可并行")
+        );
+        assert_eq!(overlap_note(work, block, &[], &rows), None);
+    }
+
+    #[test]
     fn only_active_scheduled_work_other_than_the_target_reserves_time() {
         let target = Id::from_u128(2);
         let block = TimeBlock {
@@ -775,8 +997,16 @@ mod tests {
         };
         assert_eq!(reservation(&item, item.id), None);
         assert_eq!(reservation(&item, target), Some(block));
+        let second = TimeBlock {
+            start: block.start + TimeDelta::days(1),
+            end: block.end + TimeDelta::days(1),
+        };
+        item.extra_blocks.push(second);
         let inventory = [item.clone()];
         let owner = CalendarItems::new(&[], true, Some(&inventory));
+        assert_eq!(owner.busy_blocks(Some(target)), [block, second]);
+        assert!(owner.busy_blocks(Some(item.id)).is_empty());
+        assert!(owner.occupied(target, second));
         assert!(owner.occupied(target, block));
         assert!(!owner.occupied(item.id, block));
         let restricted = CalendarItems::new(&[], false, Some(&inventory));

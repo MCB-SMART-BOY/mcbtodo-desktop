@@ -127,9 +127,14 @@ impl Workbench {
         }
         let desk = &self.shown;
         let name = desk.agent_name();
+        #[cfg(target_os = "linux")]
+        if name != "local" && !composer::MODEL_EDITORS.contains(&name) {
+            self.open_programs(w, cx);
+            return;
+        }
         let Some((current, personal)) = desk
             .active_model()
-            .filter(|_| composer::NATIVE.contains(&name))
+            .filter(|_| composer::MODEL_EDITORS.contains(&name))
         else {
             self.open_agent_settings(w, cx);
             return;
@@ -223,6 +228,7 @@ impl Workbench {
             });
         }));
         self.chat_panels.drawer = None;
+        self.chat_panels.search = None;
         self.model_picker = Some(picker);
         search.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
@@ -276,8 +282,8 @@ impl Workbench {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        #[cfg(all(feature = "team", target_os = "linux"))]
-        if !composer::NATIVE.contains(&self.shown.agent_name())
+        #[cfg(target_os = "linux")]
+        if !composer::MODEL_EDITORS.contains(&self.shown.agent_name())
             && self.shown.agent_name() != "local"
         {
             let name = self
@@ -293,11 +299,11 @@ impl Workbench {
                 .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx)));
         }
         let (label, help) = match self.shown.active_model() {
-            Some((label, _)) if composer::NATIVE.contains(&self.shown.agent_name()) => (
+            Some((label, _)) if composer::MODEL_EDITORS.contains(&self.shown.agent_name()) => (
                 display_name(label),
                 format!("切换模型    Ctrl Shift M\n{label}"),
             ),
-            _ => ("选择模型", "连接 OpenCode 或 Codex    Ctrl Shift M".into()),
+            _ => ("选择模型", "打开模型与连接    Ctrl Shift M".into()),
         };
         control("chat-model")
             .aria_label(format!("选择会话模型，当前为{label}"))
@@ -328,14 +334,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let content = self.chat_width(width);
-        let left = width - content - 7.
-            + if self.chat_panel(true, content) {
-                SESSIONS
-            } else {
-                0.
-            };
-        let right = if self.chat_panel(false, content) {
-            CONTEXT_WIDTH
+        let left = width - content - crate::components::trailing_gutter(width);
+        let right = if width > FLOATING_CONTEXT_MAX && self.chat_panel(false, width) {
+            context_width(width, content)
         } else {
             0.
         };

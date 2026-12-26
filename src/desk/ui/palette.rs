@@ -3,7 +3,42 @@
 use super::*;
 use chrome::{control, key};
 use chrono::{NaiveDate, TimeDelta, Utc};
-use mcbtodo_client::desk::shift_block;
+use gpui_kit::prelude::FluentBuilder as _;
+use mcbtodo_client::desk::{HistoryEntry, shift_block};
+
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryTarget {
+    Plan(Id),
+    Work(Id),
+    Unavailable,
+    Confirming,
+}
+
+fn history_target(desk: &Desk, entry: &HistoryEntry) -> HistoryTarget {
+    if desk.confirm {
+        HistoryTarget::Confirming
+    } else if let Some(id) = entry.plan
+        && desk.plans.iter().any(|p| p.id == id)
+    {
+        HistoryTarget::Plan(id)
+    } else if let Some(id) = entry.item
+        && desk.view.rows.iter().any(|r| r.item.id == id)
+    {
+        HistoryTarget::Work(id)
+    } else {
+        HistoryTarget::Unavailable
+    }
+}
+
+fn history_hint(desk: &Desk, selected: Option<&HistoryEntry>) -> &'static str {
+    match selected.map(|entry| history_target(desk, entry)) {
+        Some(HistoryTarget::Plan(_)) => "Enter 定位计划    Esc 关闭",
+        Some(HistoryTarget::Work(_)) => "Enter 定位工作    Esc 关闭",
+        Some(HistoryTarget::Unavailable) => "记录仍在，原工作或计划已不可见。",
+        Some(HistoryTarget::Confirming) => "请先确认计划或退出预览。",
+        None => "Esc 关闭",
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -122,9 +157,9 @@ impl Task {
                 Icon::Model,
             ),
             Self::Agents => (
-                "连接 OpenCode 或 Codex",
+                "连接 Agent 与本机模型",
                 "",
-                "agent 登录 模型 设置 接入",
+                "agent 登录 模型 设置 接入 终端 tui acp cli codex opencode",
                 Icon::Chat,
             ),
             Self::Chat => ("独立会话", "Ctrl L", "chat agent 会话", Icon::Chat),
@@ -134,7 +169,11 @@ impl Task {
             Self::Undo => ("撤销", "Ctrl Z", "undo 撤回", Icon::Undo),
             Self::Redo => ("重做", "Ctrl Shift Z", "redo", Icon::Redo),
             Self::NewWindow => (
-                "在新窗口中打开",
+                if cfg!(target_os = "android") {
+                    "新建独立视图"
+                } else {
+                    "在新窗口打开当前工作区"
+                },
                 "Ctrl Shift N",
                 "window scope 新窗口",
                 Icon::Duplicate,
@@ -178,7 +217,7 @@ fn parts(query: &str) -> (&str, &str) {
     let (name, arg) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
     (name, arg.trim())
 }
-fn matches(query: &str) -> Vec<Task> {
+pub(super) fn matches(query: &str) -> Vec<Task> {
     let (q, arg) = parts(query);
     let q = q.to_lowercase();
     let mut rows: Vec<_> = TASKS
@@ -285,6 +324,9 @@ impl Workbench {
         if self.form.is_some() || self.sending || self.nav.shift.is_some() {
             return;
         }
+        if !self.begin_shell_navigation(w, cx) {
+            return;
+        }
         self.completing = None;
         self.palette = Some(Palette {
             panel,
@@ -349,7 +391,7 @@ impl Workbench {
         let n = match p.panel {
             Panel::Actions => matches(&p.query).len(),
             Panel::Log => self.shown.history().len(),
-            Panel::Guide => guide_keys().count(),
+            Panel::Guide => QUICK_GUIDE.len(),
         };
         p.selected = p
             .selected
@@ -373,25 +415,20 @@ impl Workbench {
         }
     }
     fn locate(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.shown.history().get(index).cloned() else {
+        let history = self.shown.history();
+        let Some(entry) = history.get(index) else {
             return;
         };
-        if self.shown.confirm {
-            self.warn("请先确认计划，或按 Esc 退出预览。", cx);
-            return;
-        }
-        if let Some(id) = entry.plan
-            && self.shown.plans.iter().any(|p| p.id == id)
-        {
-            self.dismiss_palette(w, cx);
-            self.open_plan(id, w, cx);
-        } else if let Some(id) = entry.item
-            && self.shown.view.rows.iter().any(|r| r.item.id == id)
-        {
-            self.dismiss_palette(w, cx);
-            self.inspect_visible_work(id, w, cx);
-        } else {
-            self.warn("记录仍在，原工作或计划已不可见。", cx);
+        match history_target(&self.shown, entry) {
+            HistoryTarget::Plan(id) => {
+                self.dismiss_palette(w, cx);
+                self.open_plan(id, w, cx);
+            }
+            HistoryTarget::Work(id) => {
+                self.dismiss_palette(w, cx);
+                self.inspect_visible_work(id, w, cx);
+            }
+            _ => self.warn(history_hint(&self.shown, Some(entry)), cx),
         }
     }
     fn warn(&mut self, s: &str, cx: &mut Context<Self>) {
@@ -402,6 +439,9 @@ impl Workbench {
     }
     pub(super) fn perform(&mut self, t: Task, w: &mut Window, cx: &mut Context<Self>) {
         use Task::*;
+        if self.task_center_active() && !self.begin_shell_navigation(w, cx) {
+            return;
+        }
         if !self.enabled(t) {
             self.warn("此操作当前不可用，请核对选择、范围和权限。", cx);
             return;
@@ -614,14 +654,27 @@ impl Workbench {
 
 // Gestures that don't belong to a single menu entry.
 type Shortcuts = &'static [(&'static str, &'static str)];
+// Keep the compact F1 reference and the searchable settings list in sync.
+const QUICK_GUIDE: Shortcuts = &[
+    ("在当前范围查找", "Ctrl K"),
+    ("审阅", "Ctrl P"),
+    ("会话", "Ctrl L"),
+    ("切换范围", "Ctrl Shift S"),
+    ("右侧面板", "F4"),
+    ("周历", "F6"),
+    ("月历", "F7"),
+    ("工作项", "F8"),
+    ("关系图", "F9"),
+];
+
 pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
+    ("常用操作", QUICK_GUIDE),
     (
         "窗口与导航",
         &[
             ("命令面板", "Space  /  :  /  Ctrl Shift P"),
             ("新建窗口、关闭当前窗口", "Ctrl Shift N  /  Ctrl W"),
             ("切换浅色和深色", "Ctrl Shift T"),
-            ("日程的周、月、工作项 · 关系图", "F6 – F9"),
             ("跳转日期", "date +2d  /  date 2026-12-18"),
             ("返回与前进", "Ctrl O  /  Ctrl I"),
             ("上一项、下一项", "K  /  J"),
@@ -635,7 +688,6 @@ pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
             ("翻周、翻月，或切换工作项排期参考日", "H  /  L  或  ←  /  →"),
             ("前置、后续、回到今天", "G D  /  G R  /  G G"),
             ("周历、月历查看当日并行", "Shift P"),
-            ("在当前范围查找", "Ctrl K"),
             ("查找覆盖与更多结果", "Tab  /  Shift Tab  /  ↵"),
             ("筛选工作列表", "/  或  Space Space"),
             ("新建、改名、完成", "A  /  E  /  X"),
@@ -654,8 +706,9 @@ pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
         &[
             ("操作历史", "Ctrl H"),
             ("撤销、重做", "U  /  Shift U"),
-            ("切换范围、管理工作环境", "Ctrl Shift S  /  Ctrl S"),
-            ("会话、审阅计划", "Ctrl L  /  Ctrl P"),
+            ("管理范围、文档和资源", "Ctrl S"),
+            ("手账正文 · 保存", "Ctrl S  /  Ctrl Enter"),
+            ("全部会话 · 选择并打开", "↑ ↓  /  Enter"),
             ("计划切换、逐行采纳", "[  ]  /  1 – 9"),
             ("复核、确认计划", "Enter  /  Ctrl Enter"),
             ("打开设置", "Ctrl ,"),
@@ -696,8 +749,72 @@ impl Workbench {
         }
         b
     }
+    fn guide_dialog(&self, p: &Palette, height: f32, cx: &mut Context<Self>) -> Div {
+        let rows = uniform_list(
+            "quick-guide",
+            QUICK_GUIDE.len(),
+            cx.processor(|_, range: std::ops::Range<usize>, _, _| {
+                range
+                    .map(|index| {
+                        let (label, shortcut) = QUICK_GUIDE[index];
+                        row()
+                            .w_full()
+                            .h(px(38.))
+                            .px(px(7.))
+                            .child(div().flex_1().child(label))
+                            .child(key(shortcut))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&p.scroll)
+        .h(px(
+            (height * 0.85 - 152.).clamp(38., QUICK_GUIDE.len() as f32 * 38.)
+        ))
+        .w_full();
+        let panel = crate::components::dialog_surface("operation-guide")
+            .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss_palette(w, cx)))
+            .child(
+                row()
+                    .flex_none()
+                    .child(title("操作说明").text_size(px(15.)).flex_1())
+                    .child(
+                        control("close-guide")
+                            .aria_label("关闭操作说明")
+                            .child(icon(Icon::Close, colors().muted))
+                            .on_click(cx.listener(|app, _, w, cx| app.dismiss_palette(w, cx))),
+                    ),
+            )
+            .child(rows)
+            .child(
+                column()
+                    .flex_none()
+                    .gap_1()
+                    .rounded(px(6.))
+                    .p_2()
+                    .bg(rgb(colors().card))
+                    .child(caption("输入文字时，工作台的单键命令暂停。"))
+                    .child(
+                        control("all-shortcuts")
+                            .h(px(24.))
+                            .px_0()
+                            .justify_start()
+                            .text_color(rgb(colors().accent))
+                            .child("查看全部快捷键")
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                app.dismiss_palette(w, cx);
+                                app.open_shortcuts(w, cx);
+                            })),
+                    ),
+            );
+        crate::components::dialog_overlay(panel)
+    }
+
     pub(super) fn command_panel(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let p = self.palette.as_ref().unwrap();
+        if p.panel == Panel::Guide {
+            return self.guide_dialog(p, height, cx);
+        }
         let small = width < 570.;
         let mut sections = row().gap_1().flex_none();
         for (page, label) in [
@@ -748,7 +865,11 @@ impl Workbench {
             .gap_2()
             .child(header);
         let mut rows: Vec<(Icon, String, String, String, bool)> = Vec::new();
-        let commands = matches(&p.query);
+        let commands = if p.panel == Panel::Actions {
+            matches(&p.query)
+        } else {
+            Vec::new()
+        };
         let mut hint = "↑ ↓  选择        Enter  执行        Esc  关闭";
         match p.panel {
             Panel::Actions => {
@@ -786,23 +907,26 @@ impl Workbench {
                 }
             }
             Panel::Log => {
-                hint = "当前范围 · 本窗口   /   Enter 定位工作或计划";
-                let mut actions = row().flex_none().gap_2();
-                for t in [Task::Undo, Task::Redo] {
-                    let mut b = self
-                        .tool(t, cx)
-                        .flex_1()
-                        .min_w_0()
-                        .justify_start()
-                        .bg(rgb(colors().card))
-                        .child(div().truncate().child(t.label(&self.shown)));
-                    if !self.enabled(t) {
-                        b = b.text_color(rgb(colors().muted));
+                let history = self.shown.history();
+                hint = history_hint(&self.shown, history.get(p.selected));
+                if !history.is_empty() {
+                    let mut actions = row().flex_none().gap_2();
+                    for t in [Task::Undo, Task::Redo] {
+                        let mut b = self
+                            .tool(t, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .justify_start()
+                            .bg(rgb(colors().card))
+                            .child(div().truncate().child(t.label(&self.shown)));
+                        if !self.enabled(t) {
+                            b = b.text_color(rgb(colors().muted));
+                        }
+                        actions = actions.child(b);
                     }
-                    actions = actions.child(b);
+                    card = card.child(actions);
                 }
-                card = card.child(actions);
-                for e in self.shown.history() {
+                for e in history {
                     rows.push((
                         if e.plan.is_some() {
                             Icon::Plan
@@ -816,31 +940,17 @@ impl Workbench {
                     ));
                 }
             }
-            Panel::Guide => {
-                hint = "工作台快捷键仅在没有编辑文字时生效";
-                for (label, shortcut) in guide_keys() {
-                    rows.push((
-                        Icon::List,
-                        label.into(),
-                        shortcut.into(),
-                        String::new(),
-                        true,
-                    ));
-                }
-            }
+            Panel::Guide => unreachable!("the read-only guide has its own dialog"),
         }
         let panel = p.panel;
+        let empty = rows.is_empty();
         let selected = p.selected;
-        let row_h = if small && panel == Panel::Guide {
-            60.
-        } else {
-            44.
-        };
+        let row_h = 44.;
         let list_height = (height - 215.)
             .max(row_h)
             .min(440.)
             .min(row_h * rows.len() as f32);
-        if rows.is_empty() {
+        if empty {
             card = card.child(
                 column()
                     .h(px(120.))
@@ -873,57 +983,49 @@ impl Workbench {
                                 .w_full()
                                 .px_3()
                                 .rounded_md()
-                                .bg(rgb(if active {
-                                    colors().select
-                                } else {
-                                    colors().panel
-                                }))
+                                .when(active, |b| b.bg(rgb(colors().select)))
                                 .text_color(rgb(if *on { colors().text } else { colors().muted }));
-                            if panel != Panel::Guide {
-                                let t = commands.get(i).copied();
-                                line = line
-                                    .child(icon(
-                                        *kind,
-                                        if active {
-                                            colors().accent
-                                        } else {
-                                            colors().muted
-                                        },
-                                    ))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(colors().hover)))
-                                    .on_click(cx.listener(move |app, _, w, cx| {
-                                        if panel == Panel::Log {
-                                            app.locate(i, w, cx);
-                                        } else if let Some(t) = t {
-                                            if let Some(p) = &mut app.palette
-                                                && matches!(
-                                                    t,
-                                                    Task::Done
-                                                        | Task::Unschedule
-                                                        | Task::Undo
-                                                        | Task::Redo
-                                                )
-                                                && parts(&p.query).1.is_empty()
-                                            {
-                                                p.query.clear();
-                                            }
-                                            app.perform(t, w, cx);
+                            let t = commands.get(i).copied();
+                            line = line
+                                .child(icon(
+                                    *kind,
+                                    if active {
+                                        colors().accent
+                                    } else {
+                                        colors().muted
+                                    },
+                                ))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(colors().hover)))
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    if panel == Panel::Log {
+                                        app.locate(i, w, cx);
+                                    } else if let Some(t) = t {
+                                        if let Some(p) = &mut app.palette
+                                            && matches!(
+                                                t,
+                                                Task::Done
+                                                    | Task::Unschedule
+                                                    | Task::Undo
+                                                    | Task::Redo
+                                            )
+                                            && parts(&p.query).1.is_empty()
+                                        {
+                                            p.query.clear();
                                         }
-                                    }));
-                            }
-                            if small && panel == Panel::Guide {
-                                return line.child(
-                                    column().gap_1().child(label.clone()).child(key(shortcut)),
-                                );
-                            }
+                                        app.perform(t, w, cx);
+                                    }
+                                }));
                             line = line.child(div().flex_1().truncate().child(label.clone()));
                             if !small {
                                 line = line.child(
-                                    mono(alias.clone()).text_color(rgb(colors().muted)).mr_3(),
+                                    mono(alias.clone())
+                                        .text_color(rgb(colors().muted))
+                                        .w(px(100.))
+                                        .truncate(),
                                 );
                             }
-                            line.child(if panel == Panel::Log {
+                            let binding = if panel == Panel::Log {
                                 caption(shortcut.clone()).text_color(rgb(
                                     if shortcut == "已撤销" {
                                         colors().amber
@@ -933,7 +1035,14 @@ impl Workbench {
                                 ))
                             } else {
                                 key(shortcut)
-                            })
+                            };
+                            line.child(
+                                row()
+                                    .flex_none()
+                                    .justify_end()
+                                    .w(px(if small { 112. } else { 132. }))
+                                    .child(binding),
+                            )
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -950,13 +1059,17 @@ impl Workbench {
                 .border_color(rgb(colors().rule))
                 .pt_2()
                 .child(
-                    caption(p.warning.as_deref().unwrap_or(hint))
-                        .text_color(rgb(if p.warning.is_some() {
-                            colors().amber
-                        } else {
-                            colors().muted
-                        }))
-                        .truncate(),
+                    caption(if empty {
+                        "Esc 关闭"
+                    } else {
+                        p.warning.as_deref().unwrap_or(hint)
+                    })
+                    .text_color(rgb(if !empty && p.warning.is_some() {
+                        colors().amber
+                    } else {
+                        colors().muted
+                    }))
+                    .truncate(),
                 ),
         );
         div()
@@ -981,6 +1094,24 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_never_advertises_navigation_without_a_visible_destination() {
+        let mut desk = crate::desk::tests::desk();
+        let entry = HistoryEntry {
+            label: "已改名".into(),
+            seq: 1,
+            undone: false,
+            item: Some(Id::from_u128(1)),
+            plan: None,
+        };
+        assert_eq!(history_hint(&desk, None), "Esc 关闭");
+        assert!(!history_hint(&desk, Some(&entry)).contains("Enter"));
+        Arc::make_mut(&mut desk.view).rows = graph::tests::fixture(1, &[]);
+        assert!(history_hint(&desk, Some(&entry)).contains("Enter 定位工作"));
+        desk.confirm = true;
+        assert!(!history_hint(&desk, Some(&entry)).contains("Enter"));
+    }
+
     #[test]
     fn exact_aliases_win_and_unknown_text_never_runs_a_shell() {
         assert_eq!(matches("plan tomorrow"), vec![Task::Schedule]);

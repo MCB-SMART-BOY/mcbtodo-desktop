@@ -458,9 +458,9 @@ exec /usr/bin/cat
     supervisor.viewport("1360", "860")?;
     supervisor.key("F8")?;
     supervisor.click("400", "110")?;
-    supervisor.click("1176", "255")?;
+    supervisor.click("1176", "285")?;
     capture(&supervisor, "remote-management.png")?;
-    supervisor.click("1125", "413")?;
+    supervisor.click("1125", "416")?;
     capture(&supervisor, "remote-blocked.png")?;
     supervisor.title("远程 · 工作台 · 需处理")?;
     supervisor.quit_with("ctrl+q")?;
@@ -498,9 +498,9 @@ exec /usr/bin/cat
     win.viewport("1360", "860")?;
     win.key("F8")?;
     win.click("400", "110")?;
-    win.click("1176", "255")?;
+    win.click("1176", "285")?;
     capture(&win, "remote-assigned.png")?;
-    win.click("1125", "413")?;
+    win.click("1125", "416")?;
     capture(&win, "remote-worker.png")?;
     win.click("912", "646")?;
     let result = || -> Result<Value> {

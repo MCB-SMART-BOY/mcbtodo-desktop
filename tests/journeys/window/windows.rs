@@ -41,7 +41,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     title(&second, "会话")?;
     title(first, "工作台")?;
     key(first, "ctrl+s")?;
-    title(first, "目录与集合")?;
+    title(first, "目录")?;
     title(&second, "会话")?;
     key(first, "Escape")?;
     title(first, "工作台")?;
@@ -191,19 +191,17 @@ pub(super) fn completion(
         "2",
         "2",
     ])?;
-    // The 36px unscheduled tray occupies seven rows in a 240×156 capture.
-    // Ignore its boundary and the timeline above it, which can still scroll
-    // to its initial hour after the window title becomes ready.
-    const TRAY: usize = 240 * (156 - 6);
+    // Pending work now scrolls with the timeline, so it may be off screen.
+    // Use the second window's Work list to observe the work changing groups.
+    win.xdo(&["key", "F8"])?;
     let mut initial = Vec::new();
     poll("second workbench painted", || {
         let frame = win.frame_for(&second)?;
-        let stable = frame == initial && Window::painted(&frame[TRAY..]);
+        let stable = frame == initial && Window::painted(&frame);
         initial = frame;
         Ok(stable)
     })?;
-    // The tray is now a single strip. Use the work list to make
-    // the completion target explicit in both owner and restricted views.
+    // The first window completes the same work, as owner or delegated member.
     win.xdo(&["windowraise", &win.window, "windowfocus", &win.window])?;
     win.key("F8")?;
     win.key("x")?;
@@ -224,8 +222,8 @@ pub(super) fn completion(
     win.window = second;
     win.xdo(&["windowfocus", "--sync", &win.window])?;
     // CLI visibility doesn't mean this window has refreshed yet. Wait for
-    // its tray to change before starting a draft bound to its current cursor.
-    win.transition_from(&initial, TRAY, "second window tray updated")?;
+    // its rows to change before starting a draft bound to its current cursor.
+    win.transition(&initial, "second window work list updated")?;
     win.title("工作台")?;
     win.key("ctrl+l")?;
     win.title("会话")?;

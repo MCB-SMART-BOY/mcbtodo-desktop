@@ -45,25 +45,35 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     let date = text(&added["date"])?;
     // Keep the inspector docked while exercising the time presets.
     win.key("F8")?;
-    win.click("1180", if cfg!(feature = "team") { "288" } else { "256" })?;
+    win.click("1180", "220")?;
     // Presets edit locally. Cancel must not consume a workspace version.
-    // Elapsed presets disappear during the day. Use a future date so
-    // both the order of the four hours and the action row are stable.
-    win.click("1295", "249")?; // one week from today
-    win.click("1247", "396")?; // 14:00
+    // Past hours disappear from the preset row. Choose a future date so
+    // all four buttons are present even when running after 16:00 UTC.
+    let probe_day = date.parse::<chrono::NaiveDate>()? + chrono::TimeDelta::days(2);
+    win.paste(&format!("{probe_day} 09:00"))?;
+    win.click("1242", "396")?; // 14:00
     win.click("1296", "459")?; // 90 分
     ensure!(head()?["seq"] == 1, "a preset wrote the local draft");
-    // The bottom controls only change the layout. Reopening the editor
+    // The inspector and sidebar toggles only change the layout. Reopening the editor
     // restores its local time and duration until the user cancels.
     for (x, y) in [
-        ("1335", "835"),
+        ("1327", "66"),
         ("170", "826"),
         ("25", "834"),
         ("1335", "835"),
     ] {
         win.click(x, y)?;
     }
-    win.click("1247", "504")?;
+    let check_time = |expected: &str| -> Result<()> {
+        win.xdo(&["key", "--delay", "60", "ctrl+a", "ctrl+c"])?;
+        poll(&format!("time field {expected}"), || {
+            win.clipboard_matches(expected)
+        })
+    };
+    check_time(&format!("{probe_day} 14:00"))?;
+    win.xdo(&["key", "Tab"])?;
+    check_time("15:30")?;
+    win.key("Escape")?;
     ensure!(
         head()?["seq"] == 1,
         "cancelled a draft but wrote a time block"
@@ -208,7 +218,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.key("ctrl+f")?;
     win.paste("工具审批")?;
     win.key("Return")?;
-    win.click("1107", "358")?; // restrict work attachments for this User + Scope
+    win.click("1107", "466")?; // restrict work attachments for this User + Scope
     let attachments_blocked = || -> Result<bool> {
         for entry in fs::read_dir(ws.paths.state_dir())? {
             let entry = entry?;
@@ -577,8 +587,12 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
     let read = |owner: &Workspace, args: &[&str]| -> Result<Value> {
         Ok(serde_json::from_str(&owner.cli(args)?)?)
     };
-    old.cli(&["workspace", "init", "交接"])?;
-    old.cli(&["workspace", "use"])?;
+    // Previous upgrades may already have selected the default output name.
+    // Discover it as the source and never replace it on conversion or retry.
+    let source = old.paths.data_dir().join("upgraded-workspace");
+    let location = source.to_str().context("legacy workspace path")?;
+    old.cli(&["--vault", location, "workspace", "init", "交接"])?;
+    old.cli(&["--vault", location, "workspace", "use"])?;
     let first = old.cli(&["add", "起草", "--ids"])?;
     let final_id = old.cli(&["add", "定稿", "--after", first.trim(), "--ids"])?;
     let show = ["show", final_id.trim()];
@@ -613,7 +627,6 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
     let before = read(&old, &["workspace", "head"])?;
     let selection = ws.paths.state_dir().join("workspace.json");
     let initial = fs::read(&selection)?;
-    let source = old.paths.vault_root();
     let manifest = source.join(".mcb/manifest.toml");
     let untouched = fs::read(&manifest)?;
     let win = open(&["--vault", source.to_str().context("source path")?])?;
@@ -647,7 +660,7 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
     let first_copy = old
         .paths
         .data_dir()
-        .join("upgraded-workspace/.mcb/manifest.toml");
+        .join("upgraded-workspace-2/.mcb/manifest.toml");
     let first_manifest = fs::read(&first_copy)?;
     let win = open(&["--setup"])?;
     win.title("升级工作区")?;
@@ -686,6 +699,12 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
         Ok(!ws.paths.socket_path().try_exists()?)
     })?;
     let selected: Value = serde_json::from_slice(&fs::read(&selection)?)?;
+    ensure!(
+        Path::new(text(&selected["path"])?) == ws.paths.data_dir().join("upgraded-workspace-3")
+            && fs::read(&manifest)? == untouched
+            && fs::read(&first_copy)? == first_manifest,
+        "retry replaced the source or the cancelled copy, or selected a different destination"
+    );
     old.cli(&[
         "--vault",
         source.to_str().context("source path")?,

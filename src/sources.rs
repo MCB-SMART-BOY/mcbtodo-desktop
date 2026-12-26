@@ -130,11 +130,7 @@ impl Catalog {
             readable: matches!(ops.text, Ability::Available(())),
         })
     }
-    fn using<T>(
-        &self,
-        choice: &Choice,
-        read: impl FnOnce(&Resource<'_>) -> Result<T>,
-    ) -> Result<T> {
+    fn using<T>(&self, choice: &Choice, read: impl FnOnce(&Resource) -> Result<T>) -> Result<T> {
         let ops = self.provider.operations()?;
         ops.text.require()?;
         let view = ops.catalog.require()?.resources(choice.page)?;
@@ -171,16 +167,23 @@ impl Catalog {
             "请从原文中选一段连续文字"
         );
         self.using(choice, |item| {
+            // Only local workspace and msgvault providers feed this reader.
+            // Retain the original selection and re-read on every dispatch.
+            ensure!(item.can_ask(), "来源未允许向 Agent 提问");
+            let item = item.clone();
+            let body = body.to_owned();
+            let excerpt = excerpt.to_owned();
+            let active = confirm.map(|(_, active)| active.clone());
             let selected = Resource::new(
                 item.selection().clone(),
                 item.label.clone(),
                 item.media.clone(),
-                || {
+                move || {
                     ensure!(item.read_text()? == body, "资料已变化，请重新打开");
-                    if let Some((_, active)) = confirm {
+                    if let Some(active) = &active {
                         ensure!(active.upgrade().is_some(), "已取消本次提问");
                     }
-                    Ok(excerpt.to_owned())
+                    Ok(excerpt.clone())
                 },
             );
             let turn = desk.review_for_agent(&selected)?;

@@ -2,6 +2,34 @@
 
 从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试默认使用 [CI 固定样本](../tests/core-release.json)，可用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
+## 本地 SDK 联调
+
+在相邻目录检出配套的 mcbtodo 源码可验证尚未发布的 SDK。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
+
+```sh
+cargo xtask local-sdk ../mcbtodo/crates/client --test
+cargo xtask check-pair ../mcbtodo/crates/client \
+  target/local-sdk/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo
+```
+
+`local-sdk` 复制工作台与锁文件，只在临时副本中加入指定 SDK 的路径。它核对解析后的 SDK 及同库依赖来源、特性、第三方声明和实际编译的 Cargo 包标识，再检查桌面程序报告的版本与契约。可用 `--release` 优化构建，`--test` 运行常规测试。设置 `CARGO_TARGET_DIR` 时，请使用命令最后输出的路径。
+
+`check-pair` 用相同的临时解析流程核对已构建的桌面和核心。两端的 `workspace_ipc`、`workspace_contract` 都必须一致。桌面的要求来自链接的 SDK。这个命令不验证二进制的出处，请只检查可信的本机构建。正式发行仍需运行 `cargo xtask check-sdk`，它只接受来自 crates.io 的稳定版 SDK，并且使用 `--locked`。
+
+### 在窗口中测试 Vault
+
+Linux 的 `sources` 接受核心仓库根目录。它沿用同一套临时构建逻辑，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。给出绝对运行时目录并加上 `--test` 时，工具还会在检查核心契约后运行本库的 Xvfb 用例。
+
+```sh
+MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mcbtodo --test
+```
+
+常规 `cargo xtask gui` 也会测试本库来源。需要外部票据的跨库用例只由显式设置 `MCB_VAULT_TICKET` 的 `sources --test` 运行。请使用[合成测试资料和测试票据](vault-sources.md#真实窗口验收)。
+
+### 核对 Android 共用的工作台
+
+在 Linux 上运行 `cargo xtask check-shared-desktop`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发期可用 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，这还要求两份 Android 依赖图使用指定的本地 SDK。此命令只检查依赖关系。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
+
 ## 脚本审计与命令对照
 
 原 `scripts/` 目录的八个 Bash 文件和一个 jq 文件均已移除。下表也列出从 CI 迁出的逻辑。
@@ -22,6 +50,8 @@
 ## 第三方声明
 
 `cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本和一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
+
+Linux 的 [GPUI 渲染器](../vendor/gpui_renderer_wgpu/README.md) 使用仓内补丁。Linux 图中必须且只能出现一次位于 `vendor/gpui_renderer_wgpu` 的 `gpui_renderer_wgpu 0.3.0`。升级时核对上游版本、补丁、许可证和锁文件，重新检查弹窗背景与关闭后的重绘。
 
 ## 原生发行
 

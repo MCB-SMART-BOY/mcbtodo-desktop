@@ -6,9 +6,9 @@
   </picture>
 </h1>
 
-> **本地预览版**　核心 `0.11.0-rc.3` 配套 SDK 和桌面 `0.12.0-rc.3`，工作区 IPC 11。配对时还需核对两端 `--build-info` 的 `workspace_contract` 同为 `segments-v2.plan-set-v1`。IPC 9 和两条 IPC 10 预览不能与本版混用。下方公开下载链接对应已发行版本。试用请用独立启动器或新建测试库。旧版无法读取写入新格式的库，回退请恢复升级前的完整备份。
+> **升级前请保留原库和原程序。** 桌面和 SDK `0.12.0` 配套核心 `0.11.0`。两个程序的 `--build-info` 都应显示 `workspace_ipc` 为 `12`、`workspace_contract` 为 `segments-v2.plan-set-v1.vault-v1`。IPC 9、10 和两种 IPC 11 预览均不能混用。旧版 SQLite 工作区需要先转换副本。
 
-[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。本地候选版还可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
+[mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。也可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
 
 从手账里提取一项工作，拖进周历安排时间，再到关系图里看它会影响哪些后续工作。三个视图共用同一份数据。
 
@@ -22,11 +22,11 @@
 
 <sub>微光 · 校园影展的一周　[浅色原图](docs/images/film-festival/light/01-week.png) · [深色原图](docs/images/film-festival/dark/01-week.png)</sub>
 
-> 本分支另有 [Linux 资料来源与跨库引用预览](docs/vault-sources.md)。用 `cargo xtask sources` 配套构建 IPC 11。常规构建和下文的发行包仍使用已发布的 SDK。
+Linux 默认启用[资料来源与跨库引用](docs/vault-sources.md)。可以从当前库和已授权的其他库取材。共享引用与读取原文分别核对权限。
 
 ## 下载与安装
 
-[桌面 0.11.4][desktop] 配套[核心 0.10.1][core]。**Windows 用户通常只需安装 MSI**，保留默认勾选的 **Private core**。表中其他安装方式请同时下载对应架构的桌面和核心。两端必须使用工作区 IPC 9。已有核心 0.10.0 的用户需升级到 0.10.1 才能在桌面确认团队换人。
+[桌面 0.12.0][desktop] 配套[核心 0.11.0][core]。**Windows 用户通常只需安装 MSI**，保留默认勾选的 **Private core**。表中其他安装方式请同时下载对应架构的桌面和核心。两端的工作区协议版本和契约都必须匹配。
 
 Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
@@ -43,7 +43,7 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
 - **Windows**　安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。工作区须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](distro/windows/README.md)
 - **macOS**　解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁，再打开应用。应用采用临时签名，未经 Apple 公证。
-- **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，把两个归档解压到同一目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从 IPC 5 升级时请[同时升级核心和桌面](distro/aur/README.md)。
+- **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，把两个归档解压到同一目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从旧版 IPC 升级时请[同时升级核心和桌面](distro/aur/README.md)。
 
 <details>
 <summary>Linux 安装命令与免安装试用</summary>
@@ -52,10 +52,10 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
 ```sh
 # Debian / Ubuntu
-sudo apt install ./mcbtodo_0.10.1-1_amd64.deb ./mcbtodo-desktop_0.11.4-1_amd64.deb
+sudo apt install ./mcbtodo_0.11.0-1_amd64.deb ./mcbtodo-desktop_0.12.0-1_amd64.deb
 
 # Fedora
-sudo dnf install ./mcbtodo-0.10.1-1.x86_64.rpm ./mcbtodo-desktop-0.11.4-1.x86_64.rpm
+sudo dnf install ./mcbtodo-0.11.0-1.x86_64.rpm ./mcbtodo-desktop-0.12.0-1.x86_64.rpm
 ```
 
 只想试用时，把两个 Linux 归档和对应的 `.sha256` 文件放进同一个空目录，进入该目录后运行以下命令。
@@ -72,7 +72,7 @@ done
 
 </details>
 
-**从 0.9.1 核心及更早的 SQLite 工作区升级时**，先核对待确认的写入、退出客户端并停止旧服务，保留原程序和完整工作区。Linux 桌面会先备份并转换副本。核对管理身份、根标识、世代和序号之后，再确认切换。普通授权和旧会话将失效。先复核根管理授权、名册并补做备份后的撤权，再重新授权和签发票据。已用 0.10.0 核心升级的工作区可直接打开。[升级与回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.10.1.md)
+**从旧版 SQLite 工作区升级**（包括核心 0.10 系列）时，先核对未决请求和回执，退出客户端并停止旧服务和同步。保留完整原库、原程序、草稿和设备配置。打开原库，核对冷备份和新位置后选择「备份并转换」。核对根标识、世代、序号和管理员，再选择「切换并打开」。普通授权和旧会话将失效。请复核根管理授权和名册，补做备份后的撤权，再重新授权和签发票据。[升级与回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.11.md)
 
 ## 从第一项工作开始
 
@@ -148,13 +148,13 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 ### Linux 上的账号与 Agent
 
-- [切换账号](docs/gui-daily.md#从右上角切换账号)只影响当前窗口。共用同一系统账号的人仍可选择本机库主。
-- 按 `Ctrl+L` 打开[独立会话](docs/gui-daily.md#在独立会话里继续工作)。选择「本机记录」可以只在本机记事。发送给 Codex、OpenCode、Pi 等外部程序前，请核对接收方、附带的工作和[技能内容](docs/gui-daily.md#本次只附上选中的技能)。
+- [切换账号](docs/gui-daily.md#从左栏切换账号)只影响当前窗口。共用同一系统账号的人仍可选择本机库主。
+- 按 `Ctrl+L` 打开[独立会话](docs/gui-daily.md#在独立会话里继续工作)。选择「本机记录」可以只在本机记事。在[全部程序与独立终端](docs/gui-daily.md#选择会话程序)选择接收方或打开原生界面。Linux 上可选择通用 ACP、CLI 和个人终端。发送给外部程序前，请核对接收方、附带的工作和[技能内容](docs/gui-daily.md#本次只附上选中的技能)。
 - [后台运行](docs/gui-daily.md#在后台运行-agent)需要单独启动。点左栏「任务中心」或头像旁的时钟，打开[任务中心与 Agent 历史](docs/gui-daily.md#查看任务中心与-agent-历史)，查看进度、复核结果或退回工作。交付内容对有权查看该工作的人可见。
 
 ## 工作区与平台差异
 
-三个平台都提供 SQLite 工作台。**Linux** 上多个进程可以通过本地服务共用一个工作区，桌面可按需启动服务。目前只有 Linux 桌面支持[独立的 Markdown 工作台](docs/gui-daily.md#单独打开-markdown-工作台)、旧库升级和备份恢复。
+三个桌面平台都提供 SQLite 工作台、[旧库升级和备份恢复](docs/gui-daily.md#打开已有工作区)。**Linux** 上多个进程可以通过本地服务共用一个工作区，桌面可按需启动服务。目前只有 Linux 桌面支持[独立的 Markdown 工作台](docs/gui-daily.md#单独打开-markdown-工作台)。
 
 **macOS 和 Windows** 使用桌面进程私有的核心。同一进程可以打开多个窗口。另一个桌面进程或独立 CLI 要访问同一工作区，需等原进程释放写锁。
 
@@ -168,64 +168,74 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 [工作区选择与恢复](docs/gui-daily.md#打开已有工作区) · [窗口与操作历史](docs/gui-daily.md#看过的位置和做过的修改) · [桌面设置](docs/gui-daily.md#打开桌面设置)
 
+## Android
+
+Android 0.12.0 与桌面端共用 GPUI 工作台。包名为 `io.github.mcbsmartboy.mcbtodo`，支持 ARM64 和 x86_64。首次启动先核对旧库和未决请求。跨包迁移时，在新建工作区前导入原应用导出的数据。请保留原应用和备份，按[Android 构建与迁移说明](android/BUILD.md)核对签名和升级方式。
+
+手机在同一个系统窗口内切换独立视图，使用应用私有工作区。当前不支持 Linux 外部程序执行、任意外部工作区和多系统窗口。开发时用 `cargo xtask check-shared-desktop` 核对工作台源码、默认功能和 SDK 依赖。
+
 ## 独立构建与启动
 
-桌面基于 Rust 和 GPUI。这个分支使用未公开的 `mcbtodo-client 0.12.0-rc.3`。将配套 SDK 源码包解压到本机，或使用配套核心源码树里的 `crates/client`。下面的补丁只影响本次 Cargo 命令。
-
-使用 Rust 1.100 或更新的稳定版和系统编译工具链。Linux 所需开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。在桌面仓库根目录运行，替换示例里的两个绝对路径。
+桌面使用 Rust 和 GPUI。使用 Rust 1.100 或更新的稳定版及系统编译工具链。Linux 开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。正式构建使用 crates.io 的精确版本 SDK，在桌面仓库根目录运行以下命令。
 
 ```sh
-sdk=/absolute/path/to/sdk/crates/client
-core=/absolute/path/to/usr/lib/mcbtodo-p3/mcbtodo
-patch="patch.crates-io.mcbtodo-client.path=\"$sdk\""
-cargo --config "$patch" build --locked
-desktop="${CARGO_TARGET_DIR:-target}/debug/mcbtodo-desktop"
-cargo xtask check-pair "$sdk" "$desktop" "$core"
+cargo build --locked
+cargo xtask check-sdk --binary target/debug/mcbtodo-desktop
 ```
 
-使用配套预览包时，运行 `mcbtodo-desktop-p3` 打开独立的测试工作室。直接运行自行编译的桌面时，请指定新的测试目录，并把 `MCB_RUNTIME_DIR` 设为配套核心所在的绝对目录。显式指定后只检查该目录。两端 `workspace_ipc` 应当都是 11。现有系统服务可能绑定到旧版核心，请保留原服务，使用隔离的测试环境。
+在 Linux 上，设置 `MCB_RUNTIME_DIR` 后只检查指定目录中的核心。下例使用默认构建目录，启动前请替换核心所在目录并选择测试工作区。
+
+```sh
+export MCB_RUNTIME_DIR=/absolute/path/to/usr/bin
+"$MCB_RUNTIME_DIR/mcbtodo" --build-info
+target/debug/mcbtodo-desktop --build-info
+target/debug/mcbtodo-desktop --choose
+```
 
 已有 SQLite 测试工作区时，`--week` 打开周历，`--review` 打开待处理工作，`--date` 和 `--timezone` 指定日期和显示时区。可用 `--appearance light` 或 `--appearance dark` 临时切换外观。
 
 ## 集成测试与发行
 
-沿用上面的环境变量。Linux 窗口回归需要 Xvfb 及[测试依赖](docs/gui-daily.md#linux-窗口复测)。
-
 ```sh
-cargo fmt --check
-cargo --config "$patch" test --locked
-cargo clippy --config "$patch" --locked --all-targets -- -D warnings
-MCB_RUNTIME_DIR="$(dirname "$core")" MCB_TEST_DESKTOP_BINARY="$desktop" \
-  cargo --config "$patch" test --locked --test gui -- --ignored --test-threads=1
+cargo fmt --all --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --manifest-path xtask/Cargo.toml
+cargo xtask gui --runtime-dir "$MCB_RUNTIME_DIR"
 ```
 
-`cargo xtask check-sdk` 仅供已发布的 registry SDK 使用。当前候选版使用 `check-pair` 复核源码依赖和二进制配套关系。不要把 IPC 9 的正式版核心或测试固件当作 IPC 11 运行时。
+如需[联调本地 SDK](docs/xtask.md#本地-sdk-联调)，先在相邻的核心仓库构建配套核心，再从桌面仓库运行以下命令。路径替换只在工具创建的临时副本中生效。正式发包前仍需通过注册表校验。
+
+```sh
+cargo xtask local-sdk ../mcbtodo/crates/client --test
+cargo xtask check-pair ../mcbtodo/crates/client target/local-sdk/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo
+```
 
 [发行指南](docs/xtask.md)涵盖 Linux、macOS、Windows 的 x64 和 ARM64 六套原生构建、打包和校验。开发可从[启动入口](src/main.rs)、[工作台](src/desk.rs)、[工作区请求](src/workspace_client.rs)和[窗口管理](src/windows.rs)读起。
 
 [Apache-2.0](LICENSE) · [第三方许可](THIRD-PARTY-NOTICES.md)
 
-[desktop]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.11.4
-[core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.10.1
-[msi-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-windows-x86_64.msi
-[msi-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-windows-aarch64.msi
-[macos-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-macos-x86_64.tar.gz
-[macos-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-cli-macos-x86_64.tar.gz
-[macos-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-macos-aarch64.tar.gz
-[macos-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-cli-macos-aarch64.tar.gz
-[debian-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop_0.11.4-1_amd64.deb
-[debian-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo_0.10.1-1_amd64.deb
-[debian-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop_0.11.4-1_arm64.deb
-[debian-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo_0.10.1-1_arm64.deb
-[fedora-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-0.11.4-1.x86_64.rpm
-[fedora-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-0.10.1-1.x86_64.rpm
-[fedora-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-0.11.4-1.aarch64.rpm
-[fedora-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-0.10.1-1.aarch64.rpm
-[linux-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-linux-x86_64.tar.gz
-[linux-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-linux-x86_64.tar.gz
-[linux-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-linux-aarch64.tar.gz
-[linux-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-linux-aarch64.tar.gz
-[windows-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-windows-x86_64.zip
-[windows-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-cli-windows-x86_64.zip
-[windows-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.11.4/mcbtodo-desktop-windows-aarch64.zip
-[windows-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.10.1/mcbtodo-cli-windows-aarch64.zip
+[desktop]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.12.0
+[core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.11.0
+[msi-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-windows-x86_64.msi
+[msi-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-windows-aarch64.msi
+[macos-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-macos-x86_64.tar.gz
+[macos-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-macos-x86_64.tar.gz
+[macos-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-macos-aarch64.tar.gz
+[macos-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-macos-aarch64.tar.gz
+[debian-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop_0.12.0-1_amd64.deb
+[debian-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo_0.11.0-1_amd64.deb
+[debian-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop_0.12.0-1_arm64.deb
+[debian-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo_0.11.0-1_arm64.deb
+[fedora-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-0.12.0-1.x86_64.rpm
+[fedora-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-0.11.0-1.x86_64.rpm
+[fedora-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-0.12.0-1.aarch64.rpm
+[fedora-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-0.11.0-1.aarch64.rpm
+[linux-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-linux-x86_64.tar.gz
+[linux-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-linux-x86_64.tar.gz
+[linux-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-linux-aarch64.tar.gz
+[linux-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-linux-aarch64.tar.gz
+[windows-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-windows-x86_64.zip
+[windows-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-windows-x86_64.zip
+[windows-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/mcbtodo-desktop-windows-aarch64.zip
+[windows-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-windows-aarch64.zip

@@ -10,7 +10,9 @@ pub mod private_mail;
 mod setup;
 #[cfg(all(target_os = "linux", feature = "inbox"))]
 mod sources;
+#[cfg(not(target_os = "android"))]
 pub use setup::remote::run_remote;
+#[cfg(not(target_os = "android"))]
 pub use setup::run_setup;
 mod appearance;
 mod components;
@@ -18,13 +20,17 @@ mod icons;
 mod windows;
 mod workspace_client;
 pub use appearance::Appearance;
+#[cfg(not(target_os = "android"))]
 use windows::launch;
 
+#[cfg(not(target_os = "android"))]
 use anyhow::Result;
 use chrono::NaiveDate;
+#[cfg(not(target_os = "android"))]
 use chrono_tz::Tz;
 
 use mcbtodo_client::desk::Desk;
+#[cfg(not(target_os = "android"))]
 use mcbtodo_client::model::{TuiTheme, WorkspacePaths};
 
 #[derive(Clone, Copy, Default)]
@@ -37,6 +43,7 @@ pub struct Opening {
 }
 
 /// Opens the workspace window and runs the GPUI event loop until quit.
+#[cfg(not(target_os = "android"))]
 pub fn run(
     paths: WorkspacePaths,
     timezone: Tz,
@@ -50,8 +57,37 @@ pub fn run(
 }
 
 /// Open a single-root daily workbench with the same session commands as the TUI.
+#[cfg(not(target_os = "android"))]
 pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
     launch(setup::bind_keys, move |window, cx| {
         desk::Workbench::initial(desk, opening, window, cx)
     })
+}
+
+/// Platform operations supplied by the APK. No activity or JNI object lives
+/// in the workbench, and notifications receive no work or conversation text.
+#[cfg(target_os = "android")]
+pub struct AndroidHost {
+    pub background: fn(),
+    pub notify: fn(u64, i32),
+    pub request_notifications: fn(),
+}
+#[cfg(target_os = "android")]
+impl gpui_kit::Global for AndroidHost {}
+
+#[cfg(target_os = "android")]
+pub fn open_android(
+    cx: &mut gpui_kit::App,
+    desk: Desk,
+    opening: Opening,
+    host: AndroidHost,
+    failed: impl FnOnce(anyhow::Error) + 'static,
+) {
+    cx.set_global(host);
+    windows::mount(
+        cx,
+        setup::bind_keys,
+        move |window, cx| desk::views::Views::new(desk, opening, window, cx),
+        move |error, _| failed(error),
+    );
 }

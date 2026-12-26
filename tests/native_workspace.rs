@@ -6,9 +6,8 @@ use anyhow::{Context, Result, ensure};
 use chrono_tz::{Asia::Shanghai, UTC};
 #[cfg(feature = "team")]
 use mcbtodo_client::{
-    Credentials, GrantOutcome,
+    GrantOutcome,
     desk::{Assignment, Performer, ScopeRight},
-    host,
 };
 use mcbtodo_client::{
     desk::{
@@ -125,34 +124,20 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     #[cfg(feature = "team")]
     assert_eq!(row.item.execution.assignment.executor, Some(Performer::Me));
     #[cfg(feature = "team")]
-    reviewed_roster(&reopened, &paths)?;
+    reviewed_roster(&reopened)?;
     Ok(())
 }
 
 // Both the extracted portable archive and the installed MSI run this same
 // test. Use the active owner connection, including on private-pipe hosts.
 #[cfg(feature = "team")]
-fn reviewed_roster(desk: &Desk, paths: &WorkspacePaths) -> Result<()> {
-    let core = host::connect(paths, None, Credentials::from_env()?)?;
+fn reviewed_roster(desk: &Desk) -> Result<()> {
     let team = desk.scope;
     let alice = desk.add_workspace_member(&desk.scope_access()?, "Alice")?;
     let bob = desk.add_workspace_member(&desk.scope_access()?, "Bob")?;
     let empty = desk.scope_access()?;
     assert!(desk.team_access_at(&empty, team)?.0.is_empty());
-    let add = desk.edit_team_at(&empty, team, None, Some(alice));
-    // IPC 9 predates cursor-bound roster edits. Never retry a rejected
-    // operation as an unconditional edit on the first IPC 9 release.
-    if core.capabilities().build() == "0.10.0" {
-        let reason = add.unwrap_err().to_string();
-        assert!(
-            reason.contains("0.10.0") && reason.contains("mcbtodo team"),
-            "{reason}"
-        );
-        assert_eq!(desk.scope_access()?, empty);
-        assert!(desk.team_access_at(&empty, team)?.0.is_empty());
-        return Ok(());
-    }
-    add?;
+    desk.edit_team_at(&empty, team, None, Some(alice))?;
     let reviewed = desk.scope_access()?;
     assert_eq!(desk.team_access_at(&reviewed, team)?.0, [alice]);
 
@@ -178,5 +163,120 @@ fn reviewed_roster(desk: &Desk, paths: &WorkspacePaths) -> Result<()> {
             .0
             .is_empty()
     );
+    Ok(())
+}
+
+// Both packaged desktop hosts must review a restored copy before selecting it.
+// Use a separate device home so this can run alongside the native calendar test.
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR and a local private temp directory (NTFS on Windows)"]
+fn desktop_restore_replans_occupied_destinations_before_review_and_connect() -> Result<()> {
+    use mcbtodo_client::{
+        desk::workspace::{Migration, SetupIssue},
+        model::workspace::Cursor,
+    };
+    use std::{fs, path::Path};
+
+    let runtime = PathBuf::from(env::var_os("MCB_RUNTIME_DIR").context("missing MCB_RUNTIME_DIR")?);
+    ensure!(runtime.is_absolute(), "MCB_RUNTIME_DIR must be absolute");
+    ensure!(env::var_os("MCB_SESSION").is_none() && env::var_os("MCB_VAULT").is_none());
+    let core = mcbtodo_client::host::installed()?;
+    assert_eq!(
+        core.path(),
+        runtime.join(format!("mcbtodo{}", env::consts::EXE_SUFFIX))
+    );
+    let home = tempfile::tempdir()?;
+    let paths = WorkspacePaths::from_home(home.path().canonicalize()?);
+    let source = paths.home_dir().join("原工作区");
+    let archive = paths.home_dir().join("备份");
+    let command = |root: &Path| {
+        let mut cmd = Command::new(core.path());
+        cmd.current_dir(paths.home_dir())
+            .env_clear()
+            .env("HOME", paths.home_dir())
+            .env("USERPROFILE", paths.home_dir())
+            .env("APPDATA", paths.home_dir())
+            .env("LOCALAPPDATA", paths.home_dir())
+            .env("TEMP", paths.home_dir())
+            .env("TMP", paths.home_dir())
+            .arg("--vault")
+            .arg(root);
+        cmd
+    };
+    let json = |cmd: &mut Command| -> Result<serde_json::Value> {
+        let out = cmd.output()?;
+        ensure!(out.status.success(), "{cmd:?}: {out:?}");
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    let head = |root: &Path| -> Result<Cursor> {
+        Ok(serde_json::from_value(json(
+            command(root).args(["workspace", "head"]),
+        )?)?)
+    };
+    json(command(&source).args(["workspace", "init", "原工作区"]))?;
+    json(command(&source).args(["workspace", "use"]))?;
+    let title = "核对恢复副本";
+    json(command(&source).args(["workspace", "add", title]))?;
+    let original = head(&source)?;
+    let snapshot = json(command(&source).arg("backup").arg(&archive))?;
+    assert_eq!(snapshot["cursor"], serde_json::to_value(&original)?);
+    let selection = paths.state_dir().join("workspace.json");
+    let initial = paths.read_state_file(&selection)?;
+    assert_eq!(Target::discover(&paths, None)?.root, source.canonicalize()?);
+
+    let occupied = paths.data_dir().join("restored-workspace");
+    fs::create_dir(&occupied)?;
+    fs::write(occupied.join("keep"), b"existing")?;
+    let backup = Target::discover(&paths, Some(&archive))?;
+    assert_eq!(backup.kind, Kind::Backup);
+    let preview = Migration::plan(&backup, &paths)?;
+    let raced = paths.data_dir().join("restored-workspace-2");
+    assert_eq!(preview.destination(), raced);
+    assert!(!raced.try_exists()?);
+    assert!(preview.backup().is_none());
+
+    // Another window took the reviewed name. Preparation must not switch to a
+    // third directory behind the user's back or modify either occupied one.
+    fs::create_dir(&raced)?;
+    fs::write(raced.join("keep"), b"concurrent")?;
+    let rejected = preview
+        .prepare(&paths, None)
+        .err()
+        .context("occupied preview was accepted")?;
+    assert_eq!(
+        SetupIssue::classify(&rejected),
+        Some(SetupIssue::DestinationExists),
+        "{rejected:#}"
+    );
+    let destination = paths.data_dir().join("restored-workspace-3");
+    assert!(!destination.try_exists()?);
+    assert_eq!(paths.read_state_file(&selection)?, initial);
+
+    let plan = Migration::plan(&Target::discover(&paths, Some(&archive))?, &paths)?;
+    assert_eq!(plan.destination(), destination);
+    let prepared = plan.prepare(&paths, None)?;
+    let review = prepared.review();
+    assert_eq!(review.source, original);
+    assert_eq!(review.head, head(&destination)?);
+    assert_eq!(review.head.root, original.root);
+    assert_ne!(review.head.epoch, original.epoch);
+    assert_eq!(review.head.seq, original.seq + 1);
+    assert_eq!(snapshot["revisions"], review.revisions);
+    assert!(review.manager.owner && review.management_grants > 0);
+    assert_eq!(head(&source)?, original);
+    assert_eq!(paths.read_state_file(&selection)?, initial);
+    assert_eq!(Target::discover(&paths, None)?.root, source.canonicalize()?);
+
+    let desk = prepared.connect(&paths, UTC, None)?;
+    assert_eq!(desk.view.cursor, review.head);
+    assert_eq!(desk.user_id(), review.manager.id);
+    assert!(desk.is_owner() && desk.session_id().is_none());
+    assert!(desk.view.rows.iter().any(|row| row.item.title == title));
+    assert_eq!(
+        Target::discover(&paths, None)?.root,
+        destination.canonicalize()?
+    );
+    assert_eq!(fs::read(occupied.join("keep"))?, b"existing");
+    assert_eq!(fs::read(raced.join("keep"))?, b"concurrent");
     Ok(())
 }

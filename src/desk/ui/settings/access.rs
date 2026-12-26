@@ -17,13 +17,12 @@ fn name(right: ScopeRight) -> &'static str {
     match right {
         ScopeRight::Read => "查看工作",
         ScopeRight::Notes => "读取范围说明",
-        #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         ScopeRight::Citations => "查看范围共享的跨库引用",
         ScopeRight::Draft => "草拟共享计划",
         ScopeRight::Decide => "调整、采纳与撤回计划",
         ScopeRight::Write => "直接编辑工作",
         ScopeRight::Delegate => "委托已有权限",
-        ScopeRight::Tool => "批准原生命令工具",
+        ScopeRight::Tool => "批准 Agent 工具",
         ScopeRight::Manage => "管理工作区",
     }
 }
@@ -62,10 +61,8 @@ fn capability(desk: &Desk, cap: AgentCapability) -> (&'static str, &'static str)
                 "先允许向 Agent 发送消息。"
             } else if desk.active_model().is_some_and(|(_, personal)| personal) {
                 "当前使用已有配置，工具不可用。"
-            } else if !matches!(desk.agent_name(), "codex" | "opencode" | "local") {
-                "只管理原生程序的工具。自定义程序须自行信任。"
             } else {
-                "仅限本机模型。收到审批请求时逐次确认，命令可能联网。"
+                "使用本机模型或启用审批的 ACP 时，逐次确认工具请求。外部终端和独立程序另行管理。"
             },
         ),
     }
@@ -165,7 +162,11 @@ impl Workbench {
         if self.lost_access() {
             return vec![content.child(caption("无法发送消息、附上工作、起草计划或批准工具。"))];
         }
-        content = content.child(section("本机 Agent 限制")).child(
+        let mut groups = vec![content];
+        if online {
+            groups.push(self.grant_controls(&page.grants, cx));
+        }
+        content = column().gap_2().child(section("本机 Agent 限制")).child(
             caption("保存在本机，适用于你在本范围内的所有会话。更换程序或模型不会增加权限。")
                 .line_height(px(21.)),
         );
@@ -208,7 +209,7 @@ impl Workbench {
             }
             content = content.child(line);
         }
-        let mut groups = vec![content];
+        groups.push(content);
         content = column().gap_2().child(rule()).child(
             control("inspect-rights")
                 .justify_start()
@@ -248,9 +249,6 @@ impl Workbench {
             }
         }
         groups.push(content);
-        if online {
-            groups.push(self.grant_controls(&page.grants, cx));
-        }
         groups.push(column().gap_2().child(rule()).child(section("本机数据"))
             .child(caption("每个会话保留最近 100 条消息。关闭外发不会撤回已发送的内容，也不会删除服务端的对话记录。").line_height(px(21.))));
         groups

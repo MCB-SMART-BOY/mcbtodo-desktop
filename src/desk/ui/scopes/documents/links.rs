@@ -1,5 +1,3 @@
-//! A reading aid, not a durable relation. Index only exact revisions actually
-//! opened in this scope. No traversal, external link previews or background reads.
 use super::*;
 use gpui_kit::base::text::{TextView, TextViewStyle};
 
@@ -15,7 +13,7 @@ pub(super) struct Outline {
     quotes: BTreeSet<usize>,
     checks: BTreeMap<usize, bool>,
     pub(super) links: Vec<String>,
-    partial: bool,
+    pub(super) partial: bool,
 }
 fn checklist(line: &str) -> Option<bool> {
     let trimmed = line.trim_start();
@@ -66,9 +64,9 @@ fn wiki_links(line: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)
 }
 
 pub(super) type Titles<'a> = BTreeMap<&'a str, Vec<Id>>;
-pub(super) fn titles(env: &Environment, scope: Id) -> Titles<'_> {
+pub(super) fn titles<'a>(env: &'a Environment, docs: &[Id]) -> Titles<'a> {
     let mut result = Titles::new();
-    for id in visible_documents(env, scope) {
+    for &id in docs {
         if let Some(name) = env.labels.get(&id) {
             result.entry(name).or_default().push(id);
         }
@@ -117,22 +115,26 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
     if !markdown {
         return model;
     }
-    let mut fence = None;
+    let mut fence: Option<(char, usize)> = None;
     let mut known = BTreeSet::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
-        if let Some(delimiter) = fence {
-            if trimmed.starts_with(delimiter) {
-                fence = None
+        // Fences may be longer than three characters. An information string
+        // or a shorter run inside the example does not end the literal block.
+        if let Some((kind, length)) = fence {
+            let tail = trimmed.trim_start_matches(kind);
+            if trimmed.len() - tail.len() >= length && tail.trim().is_empty() {
+                fence = None;
             }
             continue;
         }
-        if let Some(marker) = ["\u{60}\u{60}\u{60}", "~~~"]
-            .into_iter()
-            .find(|s| trimmed.starts_with(s))
-        {
-            fence = Some(marker);
-            continue;
+        if let Some(kind @ ('`' | '~')) = trimmed.chars().next() {
+            let tail = trimmed.trim_start_matches(kind);
+            let length = trimmed.len() - tail.len();
+            if length >= 3 && (kind != '`' || !tail.contains('`')) {
+                fence = Some((kind, length));
+                continue;
+            }
         }
         if let Some((prefix, heading)) = trimmed.split_once(' ')
             && (1..=6).contains(&prefix.len())
@@ -150,7 +152,9 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
             model.checks.insert(index, value);
         }
         for (_, title) in wiki_links(line) {
-            if title.len() > MAX_TITLE_BYTES || known.len() >= INDEX_LINKS {
+            if title.len() > MAX_TITLE_BYTES
+                || (known.len() >= INDEX_LINKS && !known.contains(title))
+            {
                 model.partial = true;
             } else {
                 model.mentions.insert(index);
@@ -162,7 +166,7 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
     }
     model
 }
-fn section(name: &str) -> Div {
+pub(super) fn section(name: &str) -> Div {
     caption(name)
         .mt(px(18.))
         .pt(px(18.))
@@ -206,6 +210,7 @@ impl Workbench {
                 .text_size(px(if *level < 3 { 18. } else { 16. }))
                 .font_weight(FontWeight::SEMIBOLD);
         } else if let Some(checked) = model.checks.get(&index) {
+            let checked = checklist(line).unwrap_or(*checked);
             value = &line.trim_start()[6..];
             let check = div()
                 .size(px(13.))
@@ -215,7 +220,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .justify_center();
-            let check = if *checked {
+            let check = if checked {
                 check
                     .bg(rgb(colors().text))
                     .border_color(rgb(colors().text))
@@ -223,39 +228,52 @@ impl Workbench {
             } else {
                 check
             };
-            let mut tick = control(("document-checkbox", index))
-                .px_0()
-                .w(px(16.))
-                .h(px(28.))
-                .child(check)
-                .aria_label("修改正文勾选，不改变工作状态");
-            if editable && let Some((id, revision, _)) = &self.room.opened {
-                let (id, revision) = (*id, *revision);
-                tick = tick.on_click(cx.listener(move |a, _, w, cx| {
-                    if a.room.document != Some(id) || a.room.editing() {
-                        return;
-                    }
-                    let Some(next) = a
-                        .source_text(id, revision)
-                        .and_then(|text| toggle(text, index))
-                    else {
-                        return;
-                    };
-                    a.edit_object(Operation::Revise(id), w, cx);
-                    if let Some(editor) = &a.room.editor {
-                        editor.field.update(cx, |s, cx| s.set_value(next, w, cx));
-                        a.notice = Some("只修改正文勾选，保存后生效。关联工作状态不变。".into());
-                        cx.notify();
-                    }
-                }));
+            part = part.flex().items_center().min_h(px(34.)).gap(px(10.));
+            if editable && let Some(&(id, revision, _)) = self.room.opened.as_ref() {
+                let tick = control(("document-checkbox", index))
+                    .px_0()
+                    .w(px(16.))
+                    .h(px(28.))
+                    .child(check)
+                    .aria_label("修改清单，不改变工作状态")
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        if a.room.document != Some(id) || a.sending {
+                            return;
+                        }
+                        let Some(source) = a.source_text(id, revision) else {
+                            return;
+                        };
+                        let source = match &a.room.editor {
+                            Some(Editor {
+                                document: DocumentEdit::Checklist(pending),
+                                ..
+                            }) => pending,
+                            Some(_) => return,
+                            None => source,
+                        };
+                        let Some(next) = toggle(source, index) else {
+                            return;
+                        };
+                        if a.room.editor.is_none() {
+                            a.edit_object(Operation::Revise(id), w, cx);
+                        }
+                        if let Some(editor) = &mut a.room.editor {
+                            if next == editor.initial {
+                                a.room.editor = None;
+                            } else {
+                                editor.document = DocumentEdit::Checklist(next);
+                                editor.discard = false;
+                            }
+                            w.focus(&a.focus, cx);
+                            a.error = None;
+                            cx.notify();
+                        }
+                    }));
+                part = part.child(tick);
+            } else {
+                part = part.child(div().w(px(16.)).opacity(0.58).child(check));
             }
-            part = part
-                .flex()
-                .items_center()
-                .min_h(px(34.))
-                .gap(px(10.))
-                .child(tick);
-            if *checked {
+            if checked {
                 part = part.text_color(rgb(colors().muted)).line_through();
             }
         } else if line.trim().is_empty() {
@@ -275,7 +293,16 @@ impl Workbench {
                 .border_color(rgb(colors().muted))
                 .px(px(16.))
                 .py(px(6.))
-                .my(px(17.))
+                .mt(px(17.))
+                .mb(px(
+                    if model.headings.contains_key(&(index + 1))
+                        || model.headings.contains_key(&(index + 2))
+                    {
+                        0.
+                    } else {
+                        17.
+                    },
+                ))
                 .line_height(px(26.6))
                 .text_color(rgb(colors().subtle));
             value = quote;
@@ -314,7 +341,7 @@ impl Workbench {
                         if app.room.document != Some(doc)
                             || app.source_text(doc, rev).is_none()
                             || app.room.editing()
-                            || !visible_documents(env, app.shown.scope).contains(&id)
+                            || !visible_entries(env, app.shown.scope).any(|item| item.id == id)
                         {
                             return;
                         }
@@ -331,43 +358,102 @@ impl Workbench {
             SelectableText::new(("passage", index), value.to_owned()).document_order(index as u64);
         part.child(div().min_w_0().flex_1().child(selectable))
     }
-    fn link_target(
+    pub(super) fn link_target(
         &self,
         id: Id,
         label: String,
         key: String,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        action_row(key, label)
-            .text_color(rgb(colors().accent))
-            .child(icon(Icon::Right, colors().muted))
+        let glyph = if key.starts_with("outgoing-") {
+            Icon::Link
+        } else {
+            Icon::File
+        };
+        control(key)
+            .w_full()
+            .px(px(3.))
+            .gap(px(7.))
+            .text_size(px(12.))
+            .justify_start()
+            .text_color(rgb(colors().subtle))
+            .child(crate::icons::icon_at(glyph, colors().muted, 14.))
+            .child(div().flex_1().min_w_0().truncate().child(label))
             .on_click(cx.listener(move |a, _, w, cx| {
-                a.open_resource(id, w, cx);
-                if a.room.library.narrow {
-                    a.room.library.details = Some(false);
+                if a.room.is_resource_map() {
+                    a.select_map_node(id, w, cx);
+                } else {
+                    a.open_resource(id, w, cx);
                 }
+                a.room.library.inspector.overlay = false;
             }))
     }
-    fn outgoing(&self, env: &Environment, cx: &mut Context<Self>) -> Div {
+    pub(super) fn link_limit(&self, group: usize, id: Id, total: usize) -> usize {
+        if self.room.library.inspector.expanded[group] == Some(id) {
+            total
+        } else {
+            total.min(4)
+        }
+    }
+    pub(super) fn more_links(
+        &self,
+        group: usize,
+        id: Id,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Stateful<Div>> {
+        if total <= 4 {
+            return None;
+        }
+        let expanded = self.room.library.inspector.expanded[group] == Some(id);
+        Some(
+            control(format!("more-links-{group}"))
+                .justify_start()
+                .px_1()
+                .text_color(rgb(colors().accent))
+                .child(if expanded {
+                    "收起".to_string()
+                } else {
+                    format!("展开其余 {} 项", total - 4)
+                })
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    if a.room.document == Some(id) {
+                        a.room.library.inspector.expanded[group] = (!expanded).then_some(id);
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+    fn outgoing(
+        &self,
+        env: &Environment,
+        docs: &Titles,
+        doc_id: Id,
+        valid: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let lib = &self.room.library;
         let links = &lib.current_index.links;
-        let docs = titles(env, self.shown.scope);
         let mut result = column()
             .flex_none()
-            .child(section(&format!("文中链接  {}", links.len())));
+            .child(section(&format!("提及 {} · 有效出站 {valid}", links.len())));
         if lib.current_index.partial {
             result = result
                 .child(caption("链接索引已达上限，请核对正文。").text_color(rgb(colors().amber)));
         }
         if links.is_empty() {
-            return result.child(caption("暂无文中链接。"));
+            return result.child(caption("暂无出站链接。"));
         }
-        for (i, name) in links.iter().enumerate() {
+        for (i, name) in links
+            .iter()
+            .take(self.link_limit(1, doc_id, links.len()))
+            .enumerate()
+        {
             let ids = docs.get(name.as_str()).map_or(&[][..], Vec::as_slice);
             if ids.is_empty() {
                 result = result
                     .child(caption(format!("未解析 · {name}")).text_color(rgb(colors().amber)));
-                if env.editable && self.offline.is_none() {
+                if env.editable && self.offline.is_none() && !self.room.editing() {
                     let heading = name.clone();
                     result = result.child(
                         action_row(("create-link", i), "起草同名资料…").on_click(cx.listener(
@@ -397,131 +483,53 @@ impl Workbench {
                 }
             }
         }
-        result
+        result.children(self.more_links(1, doc_id, links.len(), cx))
     }
-    fn backlinks(&self, env: &Environment, id: Id, cx: &mut Context<Self>) -> Div {
-        let Some(name) = env.labels.get(&id) else {
-            return column()
-                .child(section("提及本文"))
-                .child(caption("未载入本文标题，暂无法匹配。"));
-        };
-        let visible = visible_documents(env, self.shown.scope);
-        let mut seen = 0;
-        let mut mentions = Vec::new();
-        let mut names = 0;
-        for &other in &visible {
-            if env.labels.get(&other) == Some(name) {
-                names += 1;
-            }
-            if let Some((_, links)) = self.room.library.mentions.get(&other) {
-                seen += 1;
-                if other != id && links.contains(name) {
-                    mentions.push(other);
-                }
-            }
-        }
-        let mut result = column()
-            .flex_none()
-            .child(section(&format!("提及本文  {}", mentions.len())));
-        for other in mentions {
-            result = result.child(self.link_target(
-                other,
-                label(env, other),
-                format!("mention-{other}"),
-                cx,
-            ));
-        }
-        if names > 1 {
-            result = result.child(
-                caption("有同名资料，只能确认提及了此标题。").text_color(rgb(colors().amber)),
-            );
-        }
-        result.child(
-            caption(format!("仅含本窗口已读资料 · {seen}/{}", visible.len()))
-                .id("backlink-coverage")
-                .text_size(px(11.))
-                .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(
-                        "按当前修订匹配，每篇最多索引 96 个标题，每个不超过 512 字节。",
-                    )
-                    .build(w, cx)
-                }),
-        )
-    }
-    pub(super) fn resource_map(
+    pub(super) fn document_info(
         &self,
         env: &Environment,
+        references: &index::References,
         id: Id,
-        width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let horizontal = width >= 630.;
-        let mut flow = if horizontal {
-            row().items_start()
-        } else {
-            column()
-        };
-        flow = flow.flex_none().w_full().gap_3();
-        let node = column()
-            .flex_1()
-            .p_3()
-            .rounded_lg()
-            .bg(rgb(colors().event_fill))
-            .child(caption("当前原文"))
-            .child(
-                div()
-                    .mt_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label(env, id)),
-            )
-            .child(
-                control("read-current")
-                    .mt_2()
-                    .child("打开原文")
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.room.library.map = false;
-                        cx.notify()
-                    })),
-            );
-        let arrow = || {
-            div()
-                .pt_3()
-                .text_color(rgb(colors().accent))
-                .child(if horizontal { "→" } else { "↓" })
-        };
-        let mut incoming = self.backlinks(env, id, cx);
-        let mut outgoing = self.outgoing(env, cx);
-        if horizontal {
-            incoming = incoming.flex_1();
-            outgoing = outgoing.flex_1();
-        }
-        flow = flow
-            .child(incoming)
-            .child(arrow())
-            .child(node)
-            .child(arrow())
-            .child(outgoing);
-        column()
-            .flex_1()
-            .p_4()
-            .child(title("资料链接"))
-            .child(caption("仅显示文档间的提及，不影响工作依赖和就绪判断。").my_2())
-            .child(
-                column()
-                    .id("document-map-scroll")
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .child(flow),
-            )
-    }
-    pub(super) fn document_info(&self, env: &Environment, id: Id, cx: &mut Context<Self>) -> Div {
         let Some(doc) = env.resources.iter().find(|r| r.id == id) else {
             return column();
         };
         let mut info = column().flex_none();
         let lib = &self.room.library;
-        if !lib.map {
-            info = info.child(title("大纲").text_size(px(13.)).mb_2());
+        let valid = references
+            .edges
+            .iter()
+            .filter(|(source, _)| *source == id)
+            .count();
+        let mut connections = column().flex_none();
+        if self
+            .room
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.0 == id && o.1 == doc.revision)
+        {
+            connections = connections.child(self.outgoing(env, &references.titles, id, valid, cx));
+        }
+        connections = connections.child(self.backlinks(env, references, id, cx));
+        let connections = if lib.map.is_some() {
+            info = info.child(connections.mb_3());
+            None
+        } else {
+            Some(connections)
+        };
+        {
+            let mut header = row()
+                .flex_none()
+                .child(title("大纲").text_size(px(12.)).flex_1());
+            if lib.map.is_some() {
+                header = header.child(
+                    control("read-selected")
+                        .child("打开原文")
+                        .on_click(cx.listener(move |a, _, w, cx| a.open_resource(id, w, cx))),
+                );
+            }
+            info = info.child(header.mb_2());
             if lib.current_index.headings.is_empty() {
                 info = info.child(caption("当前资料没有可用标题。"));
             }
@@ -530,11 +538,16 @@ impl Workbench {
                     "仅列前 {OUTLINE_LIMIT} 个标题，全文可翻页查看。"
                 )));
             }
-            for (&index, (level, heading)) in lib.current_index.headings.iter().take(OUTLINE_LIMIT)
-            {
-                if index == 0 && *level == 1 && lib.current_index.headings.len() > 1 {
-                    continue;
-                }
+            let headings = lib
+                .current_index
+                .headings
+                .iter()
+                .filter(|(n, (level, _))| {
+                    !(**n == 0 && *level == 1 && lib.current_index.headings.len() > 1)
+                })
+                .take(OUTLINE_LIMIT);
+            let count = headings.clone().count();
+            for (&index, (level, heading)) in headings.take(self.link_limit(0, id, count)) {
                 let revision = doc.revision;
                 info = info.child(
                     action_row(("outline", index), format!("#   {heading}"))
@@ -543,36 +556,42 @@ impl Workbench {
                             if a.room.document == Some(id)
                                 && a.room.library.place.is_some_and(|p| p.revision == revision)
                             {
-                                let lib = &mut a.room.library;
-                                if lib.narrow {
-                                    lib.details = Some(false);
+                                if a.room.is_resource_map() {
+                                    a.remember();
+                                    a.room.library.close_map();
+                                    a.room.library.shelf.fix(id);
                                 }
+                                let lib = &mut a.room.library;
+                                lib.inspector.overlay = false;
                                 lib.go_to_line(index);
                                 cx.notify();
                             }
                         })),
                 );
             }
+            info = info.children(self.more_links(0, id, count, cx));
         }
-        if !lib.map {
-            info = info
-                .child(self.outgoing(env, cx))
-                .child(self.backlinks(env, id, cx));
-        }
-        info = info.child(section("关联工作"));
-        let mut work = false;
-        for link in env
+        let linked: BTreeSet<_> = env
             .relations
             .iter()
             .filter(|r| r.kind == RelationKind::Describes && r.target == id)
-        {
-            let Some(item) = env.items.iter().find(|i| i.id == link.source) else {
-                continue;
-            };
+            .map(|r| r.source)
+            .collect();
+        let work: Vec<_> = env
+            .items
+            .iter()
+            .filter(|item| linked.contains(&item.id))
+            .collect();
+        info = info.child(section(&format!("关联工作  {}", work.len())));
+        for item in work.iter().take(self.link_limit(3, id, work.len())) {
             let work_id = item.id;
-            work = true;
             info = info.child(
                 action_row(format!("linked-work-{work_id}"), item.title.clone())
+                    .child(
+                        caption(inspect::work_status(item.status))
+                            .text_size(px(11.))
+                            .flex_none(),
+                    )
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(move |a, _, w, cx| {
                         if a.shown.view.rows.iter().any(|r| r.item.id == work_id) {
@@ -583,19 +602,46 @@ impl Workbench {
                     })),
             );
         }
-        if !work {
-            info = info.child(caption("没有已载入的关联工作。"));
+        if work.is_empty() {
+            info = info.child(caption("未关联工作"));
         }
-        info = info.child(section("文档属性")).child(caption(format!(
-            "归属 · {}",
-            scope_caption(&self.shown, doc.home)
-        )));
-        for member in env.members.iter().filter(|m| m.item == id) {
-            info = info.child(caption(format!(
-                "收录 · {}",
-                scope_caption(&self.shown, member.scope)
-            )));
+        info = info.children(self.more_links(3, id, work.len(), cx));
+        if let Some(links) = connections {
+            info = info.child(links);
         }
+        let property = |key: &str, value: String| {
+            row()
+                .h(px(32.))
+                .flex_none()
+                .text_size(px(12.))
+                .child(caption(key).w(px(65.)).flex_none())
+                .child(div().min_w_0().flex_1().truncate().child(value))
+        };
+        let members = env.members.iter().filter(|m| m.item == id).count();
+        info = info
+            .child(section("文档属性"))
+            .child(property("归属", scope_caption(&self.shown, doc.home)))
+            .child(
+                control("document-collections")
+                    .px_0()
+                    .justify_start()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .child(caption("收录").w(px(65.)))
+                    .child(format!("{members} 个范围"))
+                    .child(icon(Icon::Right, colors().muted))
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        if !a.room.editing() {
+                            a.room.library.menu = Some(Menu::Collections);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(property(
+                "格式",
+                directory::revision_label(&doc.media).to_owned(),
+            ))
+            .child(property("目录", self.document_group(id).to_owned()));
         let scope = self.shown.scope;
         let link = env
             .relations
@@ -614,7 +660,7 @@ impl Workbench {
             })
             .mt_2(),
         );
-        if env.editable && self.offline.is_none() {
+        if env.editable && self.offline.is_none() && !self.room.editing() {
             if let Some(link) = link {
                 info = info.child(self.action(
                     "unlink",
@@ -673,6 +719,38 @@ mod tests {
                 .unwrap()
                 .starts_with(r"\!\[\]\(file\)")
         );
+    }
+
+    #[test]
+    fn examples_stay_literal_until_a_valid_fence_closes() {
+        for marker in ["~", "`"] {
+            let f = marker.repeat(4);
+            let sample = format!(
+                "{f}md\n{0}\n- [ ] example\n{f}text\n[[example]]\n{f}{marker}  \n- [ ] real [[real]]",
+                marker.repeat(3)
+            );
+            let model = outline_of(&sample, true);
+            assert_eq!(model.checks, BTreeMap::from([(6, false)]));
+            assert_eq!(model.links, ["real"]);
+        }
+    }
+
+    #[test]
+    fn repeated_links_do_not_consume_the_unique_title_budget() {
+        let mut sample = (0..INDEX_LINKS)
+            .map(|i| format!("[[{i}]]\n"))
+            .collect::<String>();
+        sample.push_str("[[0]]");
+        let at_limit = outline_of(&sample, true);
+        assert_eq!(at_limit.links.len(), INDEX_LINKS);
+        assert!(at_limit.mentions.contains(&INDEX_LINKS));
+        assert!(!at_limit.partial);
+        sample.push_str("\n[[new]]\n[[0]]");
+        let past_limit = outline_of(&sample, true);
+        assert!(past_limit.partial);
+        assert_eq!(past_limit.links.len(), INDEX_LINKS);
+        assert!(!past_limit.mentions.contains(&(INDEX_LINKS + 1)));
+        assert!(past_limit.mentions.contains(&(INDEX_LINKS + 2)));
     }
 
     #[test]

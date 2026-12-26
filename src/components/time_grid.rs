@@ -8,8 +8,40 @@ use mcbtodo_client::model::{
     time::{DateSpan, date_window},
     workspace::TimeBlock,
 };
+/// Show both endpoints when the week straddles a month or year.
+pub(crate) fn week_label(date: NaiveDate) -> String {
+    let start = date
+        .checked_sub_signed(TimeDelta::days(
+            date.weekday().num_days_from_monday().into(),
+        ))
+        .unwrap_or(date);
+    let end = start.checked_add_signed(TimeDelta::days(6)).unwrap_or(date);
+    if start.year() != end.year() {
+        format!(
+            "{}–{}",
+            start.format("%Y.%-m.%-d"),
+            end.format("%Y.%-m.%-d")
+        )
+    } else if start.month() != end.month() {
+        format!("{}–{}", start.format("%-m/%-d"), end.format("%-m/%-d"))
+    } else {
+        format!("{} 月", date.month())
+    }
+}
+
+#[test]
+fn week_label_identifies_both_years_and_months() {
+    assert_eq!(
+        week_label("2026-12-29".parse().unwrap()),
+        "2026.12.28–2027.1.3"
+    );
+    assert_eq!(week_label("2026-11-30".parse().unwrap()), "11/30–12/6");
+    assert_eq!(week_label("2026-12-15".parse().unwrap()), "12 月");
+}
+
 pub(crate) const WEEK_AXIS: f32 = 42.;
-pub(crate) const WEEK_DAY_MIN: f32 = 91.;
+// 1051 - 201 (sidebar) - 246 (inspector) - 9 (paper) - 42 (ruler) = 7 × 79.
+pub(crate) const WEEK_DAY_MIN: f32 = 79.;
 pub(crate) const WEEK_MIN: f32 = WEEK_AXIS + 7. * WEEK_DAY_MIN;
 pub(crate) const STANDARD_HOUR: f32 = 56.;
 const COLUMNS: usize = 7;
@@ -19,6 +51,34 @@ pub(crate) fn week_columns(viewport: f32) -> (usize, f32) {
     let space = viewport - WEEK_AXIS;
     let visible = ((space / WEEK_DAY_MIN).floor() as usize).clamp(1, COLUMNS);
     (visible, (space / visible as f32).max(WEEK_DAY_MIN))
+}
+
+// A whole number of day columns can otherwise look like a complete week.
+// Keep the indicator attached to the viewport, outside the scrolling grid.
+pub(crate) fn with_horizontal_scrollbar(
+    body: Div,
+    scroll: &gpui_kit::ScrollHandle,
+    grid_width: f32,
+    viewport: f32,
+) -> Div {
+    use gpui_kit::base::{Scrollbar, ScrollbarMode};
+    if grid_width > viewport + 0.5 {
+        body.child(Scrollbar::horizontal(scroll).mode(ScrollbarMode::Always))
+    } else {
+        body
+    }
+}
+
+#[test]
+fn small_calendar_shows_four_whole_days_and_scrolls_to_sunday() {
+    let viewport = 480. - rail_width(480., false) - trailing_gutter(480.) - 2.;
+    let (visible, stride) = week_columns(viewport);
+    assert_eq!(viewport, 431.);
+    assert_eq!(visible, 4);
+    let hidden = WEEK_AXIS + 7. * stride - viewport;
+    assert_eq!(hidden, 3. * stride);
+    assert_eq!(week_reveal(6, viewport, 0.), hidden);
+    assert_eq!(week_reveal(0, viewport, hidden), 0.);
 }
 
 pub(crate) fn week_reveal(day: usize, viewport: f32, current: f32) -> f32 {
@@ -164,7 +224,10 @@ pub(crate) fn card_font(available: f32, height: f32, compact: bool) -> f32 {
     } else {
         12.
     };
-    ((available - 1.) / 2.).clamp(10., normal)
+    // A half-column at the minimum week width fits three 10.5px
+    // glyphs. Don't force a fourth line for a seven-character title.
+    let cells = if available >= 31. { 3. } else { 2. };
+    ((available - 1.) / cells).clamp(10., normal)
 }
 
 // Avoid wasting a tall parallel lane on a single clipped line. Preserve
@@ -203,8 +266,54 @@ pub(crate) fn card_text(
     (lines, timed)
 }
 
-pub(crate) fn card_padding(width: f32) -> f32 {
-    if width < 50. {
+/// Balance short Han titles only if every glyph fits. Let the text shaper
+/// handle mixed scripts, punctuation, and titles that need an ellipsis.
+pub(crate) fn card_title(label: String, width: f32, size: f32, lines: usize) -> String {
+    let capacity = (width / size) as usize;
+    if lines < 2
+        || capacity < 3
+        || !label
+            .chars()
+            .all(|c| matches!(c, '㐀'..='䶿' | '一'..='鿿'))
+    {
+        return label;
+    }
+    let count = label.chars().count();
+    if count.div_ceil(capacity) != lines || count % capacity != 1 {
+        return label;
+    }
+    let mut source = label.chars();
+    let mut result = String::with_capacity(label.len() + lines - 1);
+    for i in 0..lines {
+        if i > 0 {
+            result.push('\n');
+        }
+        let longer = i >= (lines - count % lines) / 2 && i < (lines + count % lines) / 2;
+        result.extend(source.by_ref().take(count / lines + usize::from(longer)));
+    }
+    result
+}
+
+#[test]
+fn short_titles_do_not_leave_one_han_character_on_its_own() {
+    assert_eq!(card_title("宣传例会".into(), 38., 11., 2), "宣传\n例会");
+    assert_eq!(
+        card_title("制作主视觉海报".into(), 44., 12., 3),
+        "制作\n主视觉\n海报"
+    );
+    for label in ["设计 UI", "主视觉·海报", "制作主视觉海报", "开会"] {
+        assert_eq!(card_title(label.into(), 44., 12., 2), label);
+    }
+}
+
+pub(crate) fn card_gutter(lane: f32) -> f32 {
+    if lane < 42. { 1. } else { 3. }
+}
+
+/// The width passed here is the painted card, already excluding the
+/// outer lane gutter. Budget both 1.5px focus borders to avoid reflow.
+pub(crate) fn card_spacing(width: f32) -> (f32, f32) {
+    let padding = if width < 50. {
         1.
     } else if width < 78. {
         3.
@@ -212,6 +321,29 @@ pub(crate) fn card_padding(width: f32) -> f32 {
         4.
     } else {
         6.
+    };
+    (padding, (width - padding * 2. - 3.).max(0.))
+}
+
+#[test]
+fn two_parallel_titles_fit_their_actual_week_card_on_small_windows() {
+    for viewport in [421., 431., WEEK_MIN, 839.] {
+        let lane = week_columns(viewport).1 / 2.;
+        let (_, available) = card_spacing(lane - 2. * card_gutter(lane));
+        for (label, height, expected) in [
+            ("宣传例会", 52., "宣传\n例会"),
+            ("制作主视觉海报", 108., "制作\n主视觉\n海报"),
+        ] {
+            let font = card_font(available, height, true);
+            let (lines, _) = card_text(label, available, height, font, font + 5.);
+            let title = card_title(label.into(), available, font, lines);
+            assert_eq!(title, expected, "viewport {viewport}");
+            assert!(
+                title
+                    .lines()
+                    .all(|line| (line.chars().count() as f32) * font <= available)
+            );
+        }
     }
 }
 
@@ -263,29 +395,26 @@ pub(crate) struct MonthLayout {
 }
 
 impl MonthLayout {
-    pub(crate) fn new(height: f32, projects: usize, width: f32) -> Self {
-        let tracks = projects.min(((height - 62.) / 21.).clamp(1., 3.) as usize);
-        let slots = ((height - 38. - 21. * tracks as f32) / 22.)
-            .floor()
-            .clamp(1., 3.) as usize;
-        // Spend spare height on breathing room only after fitting every
-        // visible row. A six-week month retains the same number of targets.
-        let extra = height - (38. + 21. * tracks as f32 + 22. * slots as f32);
-        let roomy = extra >= 6. + slots as f32 * 5.;
+    /// The busiest date determines this week's height in both calendars.
+    /// A fifth appointment folds into the date inspector, not into the next week.
+    pub(crate) fn for_week(projects: usize, max_items: usize, width: f32) -> Self {
         Self {
-            tracks,
-            slots,
-            narrow: width < 570.,
-            header_height: if roomy { 36. } else { 30. },
-            item_height: if roomy { 23. } else { 20. },
-            gap: if roomy { 4. } else { 2. },
+            tracks: projects.min(3),
+            slots: max_items.min(4),
+            // Each date gets one seventh of the paper. Reserve the title's
+            // reading width before adding a separate state glyph and gutters.
+            narrow: width / 7. < 120.,
+            header_height: 36.,
+            item_height: 23.,
+            gap: 4.,
         }
     }
 
     pub(crate) fn min_height(self) -> f32 {
-        self.header_height
+        (self.header_height
             + 8.
             + 21. * self.tracks as f32
-            + (self.item_height + self.gap) * self.slots as f32
+            + (self.item_height + self.gap) * self.slots as f32)
+            .max(100.)
     }
 }

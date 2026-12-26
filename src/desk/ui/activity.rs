@@ -56,8 +56,10 @@ impl Workbench {
         if self.read_denied || self.lookup.is_some() || self.nav.shift.is_some() {
             return;
         }
+        if !self.begin_shell_navigation(w, cx) {
+            return;
+        }
         self.activity_focus = Some(w.focused(cx).unwrap_or_else(|| self.focus.clone()));
-        self.panels.drawer = false;
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -72,50 +74,51 @@ impl Workbench {
         self.activity_signals(false, cx)
     }
 
+    fn refresh_activity(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        control("activity-refresh")
+            .gap_1()
+            .px_1()
+            .child(icon(Icon::Refresh, colors().subtle))
+            .child(if self.offline.is_some() {
+                "重新连接"
+            } else {
+                "刷新状态"
+            })
+            .on_click(cx.listener(|app, _, w, cx| {
+                if app.sending {
+                    return;
+                }
+                if app.offline.is_some() {
+                    app.reconnect(w, cx);
+                } else {
+                    app.request(None, w, cx);
+                }
+            }))
+    }
+
     fn activity_signals(&self, drawer: bool, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
         let mut list = column().flex_none();
-        let mut connection = if self.offline.is_some() {
-            block(
-                "连接中断",
-                "以下内容来自上次读取。重连后重新核对，不重发原操作。",
-            )
-        } else {
-            block(
-                "工作区",
-                format!(
-                    "{} · {} · 视图版本 {}",
-                    desk.scope_label(),
-                    desk.zone,
-                    desk.view.cursor.seq
-                ),
-            )
-        };
-        if !self.sending {
-            connection = connection.child(
-                row().child(
-                    button(
-                        "activity-refresh",
-                        if self.offline.is_some() {
-                            "重新连接"
-                        } else {
-                            "刷新状态"
-                        },
-                    )
-                    .on_click(cx.listener(|app, _, w, cx| {
-                        if app.sending {
-                            return;
-                        }
-                        if app.offline.is_some() {
-                            app.reconnect(w, cx);
-                        } else {
-                            app.request(None, w, cx);
-                        }
-                    })),
-                ),
-            );
-        }
         if !drawer || self.offline.is_some() {
+            let mut connection = if self.offline.is_some() {
+                block(
+                    "连接中断",
+                    "以下内容来自上次读取。重连后重新核对，不重发原操作。",
+                )
+            } else {
+                block(
+                    "工作区",
+                    format!(
+                        "{} · {} · 视图版本 {}",
+                        desk.scope_label(),
+                        desk.zone,
+                        desk.view.cursor.seq
+                    ),
+                )
+            };
+            if !self.sending {
+                connection = connection.child(row().child(self.refresh_activity(cx)));
+            }
             list = list.child(connection);
         }
         if let Some(pending) = desk.pending_write() {
@@ -258,28 +261,6 @@ impl Workbench {
             }
         }
         list = list.child(self.activity_signals(true, cx));
-        #[cfg(feature = "team")]
-        {
-            let reviews = self.review_count().map_or_else(
-                || "本人复核数待核对".to_owned(),
-                |n| format!("本人待复核 {n} 项"),
-            );
-            list = list.child(
-                block("本人复核", format!("当前范围 · {reviews}")).child(
-                    row().child(
-                        control("activity-work")
-                            .px_0()
-                            .text_color(rgb(colors().accent))
-                            .child(icon(Icon::Right, colors().accent))
-                            .child("打开任务中心")
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.close_activity(w, cx);
-                                app.open_my_reviews(w, cx);
-                            })),
-                    ),
-                ),
-            );
-        }
         if self.shown.pending_write().is_none()
             && !self.shown.write_needs_refresh()
             && let Some(id) = self.shown.last_acknowledged_write()
@@ -289,18 +270,27 @@ impl Workbench {
                 format!("本窗口当前范围最近一笔\n{id}"),
             ));
         }
+        // Status and refresh stay together. Only the rows below this divider
+        // leave the activity sheet for another destination.
         list = list.child(div().h(px(1.)).bg(rgb(colors().rule)).flex_none());
-        if self.offline.is_none() && !self.sending {
+        #[cfg(feature = "team")]
+        {
+            let reviews = self.review_count().map_or_else(
+                || "复核数量待核对".to_owned(),
+                |n| format!("本人待复核 {n} 项"),
+            );
             list = list.child(
-                control("activity-update")
-                    .justify_start()
+                control("activity-work")
                     .px_0()
-                    .child(icon(Icon::Clock, colors().subtle))
-                    .child("刷新状态")
+                    .justify_start()
+                    .child(icon(Icon::Run, colors().subtle))
+                    .child("任务中心")
+                    .child(div().flex_1())
+                    .child(caption(reviews))
+                    .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(|app, _, w, cx| {
-                        if !app.sending {
-                            app.request(None, w, cx);
-                        }
+                        app.close_activity(w, cx);
+                        app.open_my_reviews(w, cx);
                     })),
             );
         }
@@ -314,6 +304,8 @@ impl Workbench {
                             .justify_start()
                             .child(icon(Icon::History, colors().subtle))
                             .child("本窗口操作历史")
+                            .child(div().flex_1())
+                            .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 app.close_activity(w, cx);
                                 app.perform(Task::Log, w, cx);
@@ -325,6 +317,8 @@ impl Workbench {
                             .justify_start()
                             .child(icon(Icon::Settings, colors().subtle))
                             .child("数据与恢复")
+                            .child(div().flex_1())
+                            .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 app.close_activity(w, cx);
                                 app.open_recovery(w, cx);
@@ -338,6 +332,12 @@ impl Workbench {
             .background
             .observed_time(&self.shown)
             .map_or(scope.clone(), |at| format!("{scope}  ·  上次核对 {at}"));
+        let mut status = row()
+            .flex_none()
+            .child(caption(scope).min_w_0().flex_1().truncate());
+        if self.offline.is_none() && !self.sending {
+            status = status.child(self.refresh_activity(cx));
+        }
         let card = dialog_surface("activity-list")
             .child(
                 row()
@@ -351,7 +351,7 @@ impl Workbench {
                             .on_click(cx.listener(|app, _, w, cx| app.close_activity(w, cx))),
                     ),
             )
-            .child(caption(scope).truncate().pb_3().flex_none())
+            .child(status)
             .child(list);
         window_content()
             .relative()
@@ -363,6 +363,7 @@ impl Workbench {
             }))
             .child(self.header(width, cx))
             .child(body)
+            .children(crate::components::backdrop::layer(true))
             .child(
                 div()
                     .absolute()

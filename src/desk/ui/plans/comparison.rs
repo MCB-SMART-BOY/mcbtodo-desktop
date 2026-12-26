@@ -96,6 +96,22 @@ fn clock(minutes: u32) -> String {
 }
 
 impl Workbench {
+    fn changed_times<'a>(&'a self, plan: &'a DayPlan) -> impl Iterator<Item = TimeBlock> + 'a {
+        let reverse = self.shown.confirm && plan.status == PlanStatus::Applied;
+        let zone = self.shown.zone;
+        plan.rows
+            .iter()
+            .filter(|r| r.selected)
+            .filter_map(move |r| {
+                editor::proposed_time(&r.edit, reverse, zone)
+                    .or_else(|| editor::proposed_time(&r.edit, !reverse, zone))
+            })
+    }
+
+    pub(super) fn comparison_timeline(&self, p: &DayPlan) -> bool {
+        self.nav.plan_timeline && self.changed_times(p).next().is_some()
+    }
+
     pub(in crate::desk::ui) fn plan_comparison(
         &self,
         width: f32,
@@ -104,7 +120,7 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let mut bar = row()
-            .h(px(45.))
+            .h(px(PAGE_BAR))
             .px_5()
             .flex_none()
             .border_b_1()
@@ -157,122 +173,68 @@ impl Workbench {
         }
         let reverse = desk.confirm && p.status == PlanStatus::Applied;
         let preview = p.status == PlanStatus::Draft || reverse;
-        let changes = p
-            .rows
-            .iter()
-            .filter(|r| r.selected)
-            .filter_map(|r| {
-                editor::proposed_time(&r.edit, reverse, desk.zone)
-                    .or_else(|| editor::proposed_time(&r.edit, !reverse, desk.zone))
-            })
-            .collect::<Vec<_>>();
-        let items = self.nav.plan_items || changes.is_empty();
-        let headline = p
-            .rows
-            .iter()
-            .find(|r| r.selected && !r.title.is_empty())
-            .map_or_else(|| proposal_label(p), |r| r.title.clone());
+        let changes = self.changed_times(p).collect::<Vec<_>>();
+        let timeline = self.nav.plan_timeline && !changes.is_empty();
+        if !changes.is_empty() {
+            let mut tabs = chrome::segments();
+            for (chart, label) in [(false, "变更"), (true, "日程对照")] {
+                tabs = tabs.child(
+                    chrome::segment(label, timeline == chart, if chart { 68. } else { 44. })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.plan_available()
+                                && !app.review_picker
+                                && app.nav.plan_timeline != chart
+                            {
+                                app.nav.plan_timeline = chart;
+                                app.comparison_scroll
+                                    .set_offset(gpui_kit::point(px(0.), px(0.)));
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            bar = bar.child(tabs);
+        }
+        let inset = if timeline {
+            20.
+        } else {
+            (width * 0.06).max((width - 850.) * 0.5)
+        };
+        let state = if desk.confirm {
+            review_labels(desk).0
+        } else if p.status == PlanStatus::Draft {
+            "尚未采纳"
+        } else {
+            plan_status(p.status, false)
+        };
         let mut content = column()
-            .id(format!("compare-body-{}-{items}", p.id))
+            .id(format!("compare-body-{}-{timeline}", p.id))
             .overflow_y_scroll()
             .track_scroll(&self.comparison_scroll)
             .flex_1()
-            .px_5()
-            .pt_6()
-            .pb_5()
+            .px(px(inset))
+            .pt(px(30.))
+            .pb(px(shell::CORNER_INSET))
+            .child(caption(format!("共享计划 · {state}")).text_size(px(11.)))
             .child(
-                div()
-                    .text_size(px(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(32.))
-                    .child(headline),
-            )
-            .child(
-                caption(format!(
-                    "{}  ·  {} 项变更  ·  {}",
-                    plan_status(p.status, desk.confirm),
-                    p.summary().selected,
-                    desk.zone
-                ))
-                .mt_1()
-                .text_size(px(12.)),
+                title(if timeline {
+                    "日程对照"
+                } else {
+                    "工作变更审阅"
+                })
+                .mt(px(10.))
+                .mb(px(22.))
+                .text_size(px(22.))
+                .flex_none(),
             );
-        let mut tabs = row()
-            .flex_none()
-            .mt_4()
-            .gap_4()
-            .border_b_1()
-            .border_color(rgb(colors().border));
-        for (show_items, label) in [(false, "日程对照"), (true, "涉及工作")] {
-            if !show_items && changes.is_empty() {
-                continue;
-            }
-            let active = show_items == items;
-            tabs = tabs.child(
-                control(format!("comparison-tab-{show_items}"))
-                    .h(px(38.))
-                    .rounded(px(0.))
-                    .when(active, |b| {
-                        b.font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(colors().text))
-                            .border_b_2()
-                            .border_color(rgb(colors().accent))
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.nav.plan_items = show_items;
-                        cx.notify();
-                    })),
-            );
-        }
-        content = content.child(tabs);
-        if items {
+        if !timeline {
             for (i, r) in p.rows.iter().enumerate() {
-                if desk.confirm && !r.selected {
-                    continue;
+                if !desk.confirm || r.selected {
+                    content = content.child(self.difference(p, i, r, width - inset * 2., true, cx));
                 }
-                let target = r.id;
-                let work = desk.view.rows.iter().find(|row| row.item.id == target);
-                let mut entry = row()
-                    .id(("compared-work", i))
-                    .flex_none()
-                    .py_3()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(rgb(colors().rule))
-                    .when(desk.focus == Some(target), |b| b.bg(rgb(colors().select)))
-                    .child(caption(format!("{:02}", i + 1)))
-                    .child(
-                        column()
-                            .flex_1()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(r.title.clone()))
-                            .child(
-                                caption(format!(
-                                    "#{:.8}  ·  {}",
-                                    target.to_string(),
-                                    work.map_or("当前看板未列出", |row| inspect::status(
-                                        row
-                                    )
-                                    .0)
-                                ))
-                                .text_size(px(11.)),
-                            ),
-                    )
-                    .child(caption(if r.selected {
-                        operation(&r.edit, reverse)
-                    } else {
-                        "已跳过"
-                    }));
-                if work.is_some() && self.plan_available() {
-                    let seen = Observed::new(desk, p);
-                    entry = entry
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(colors().hover)))
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            seen.apply(app, Intent::Inspect(target), w, cx)
-                        }));
-                }
-                content = content.child(entry);
+            }
+            if p.rows.is_empty() {
+                content = content.child(caption("暂无待审阅变更"));
             }
         } else {
             let anchor = changes[0].start.with_timezone(&desk.zone).date_naive();
@@ -524,7 +486,7 @@ impl Workbench {
                     );
             }
             content = content.child(
-                caption("显示首个时段当天和相邻两日。其他日期及移除时段请看右侧差异。")
+                caption("显示首个时段当天和相邻两日。其他日期及移除时段请查看变更。")
                     .mt_3()
                     .text_size(px(12.)),
             );

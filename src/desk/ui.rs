@@ -9,17 +9,21 @@ pub(super) use background::BackgroundAction;
 mod account;
 #[cfg(all(feature = "team", target_os = "linux"))]
 pub(super) use account::{AccountMenu, Identities, Profile};
-#[cfg(all(feature = "team", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod agents;
-#[cfg(all(feature = "team", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(super) use agents::AgentKit;
 mod agenda;
+#[cfg(feature = "inbox")]
+pub(super) use agenda::{MailState, Origin};
 mod calendar;
 pub(super) mod canvas;
 mod editor;
 pub(super) use mcbtodo_client::desk::place_block;
 mod chat;
+mod materials;
 pub(super) use chat::{ChatPanels, ModelPicker};
+pub(super) use materials::Materials;
 mod settings;
 pub(super) use settings::Settings;
 mod activity;
@@ -49,6 +53,7 @@ use gpui_kit::{
     rgb, uniform_list,
 };
 use icons::{Icon, icon};
+pub(super) use shell::DrawerLink;
 
 /// A run has the same meaning on the timeline, in the queue and in history.
 #[cfg(feature = "team")]
@@ -150,20 +155,19 @@ impl Workbench {
     #[cfg(feature = "team")]
     pub(in crate::desk) fn known_program(&self, name: &str) -> bool {
         #[cfg(target_os = "linux")]
-        if self
-            .agents
-            .programs
-            .iter()
-            .any(|program| program.name == name)
         {
-            return true;
+            self.agents.recipients().any(|program| program.name == name)
         }
-        chat::composer::NATIVE.contains(&name)
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = name;
+            false
+        }
     }
     fn choose_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         self.open_programs(w, cx);
-        #[cfg(not(all(feature = "team", target_os = "linux")))]
+        #[cfg(not(target_os = "linux"))]
         self.open_agent_settings(w, cx);
     }
 
@@ -200,6 +204,38 @@ impl Workbench {
         self.set_mode(mode, w, cx);
         true
     }
+    #[cfg(any(feature = "team", target_os = "linux"))]
+    fn reading_overlay(
+        &self,
+        body: Div,
+        width: f32,
+        panel: impl IntoElement,
+        cx: &mut Context<Self>,
+        close: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Div {
+        window_content()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(move |a, e: &gpui_kit::KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    close(a, w, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(self.header(width, cx))
+            .child(body)
+            .children(crate::components::backdrop::layer(true))
+            .child(
+                row()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(gpui_kit::rgba(colors().scrim))
+                    .justify_center()
+                    .child(panel),
+            )
+    }
+
     fn feedback(&self) -> Option<Stateful<Div>> {
         let error = self
             .error
@@ -235,12 +271,28 @@ impl Workbench {
 impl Workbench {
     fn resume_after_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = self.close_focus.take() {
-            window.focus(&focus, cx);
+            use gpui_kit::Focusable as _;
+            if self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.page == self.page)
+                && !self.panels.fold_form
+                && !self.panels.drawer
+                && !self.scope_picker
+                && self.settings.is_none()
+                && self.activity_focus.is_none()
+                && self.lookup.is_none()
+                && focus != self.end.focus_handle(cx)
+            {
+                self.field.update(cx, |s, cx| s.focus(window, cx));
+            } else {
+                window.focus(&focus, cx);
+            }
             cx.notify();
         }
     }
 
-    fn abandon_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn abandon_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.close_focus.is_none() {
             return;
         }
@@ -249,7 +301,10 @@ impl Workbench {
             // The user may still cancel the close without losing input.
             self.stop_reply(cx);
         } else if !self.sending {
-            window.remove_window();
+            #[cfg(target_os = "android")]
+            cx.emit(views::ViewEvent::Close);
+            #[cfg(not(target_os = "android"))]
+            _window.remove_window();
         }
     }
 
@@ -280,7 +335,11 @@ impl Workbench {
                     .max_h_full()
                     .p_4()
                     .gap_3()
-                    .child(title("关闭窗口前，请核对未保存的输入"))
+                    .child(title(if cfg!(target_os = "android") {
+                        "关闭视图前，请核对未保存的输入"
+                    } else {
+                        "关闭窗口前，请核对未保存的输入"
+                    }))
                     .child(
                         column()
                             .id("window-draft-summary")
@@ -295,8 +354,12 @@ impl Workbench {
                             ),
                     )
                     .child(
-                        caption("关闭会丢失本窗口中尚未保存的内容，不会提交或发送。")
-                            .whitespace_normal(),
+                        caption(if cfg!(target_os = "android") {
+                            "关闭会丢失本视图中尚未保存的内容，不会提交或发送。"
+                        } else {
+                            "关闭会丢失本窗口中尚未保存的内容，不会提交或发送。"
+                        })
+                        .whitespace_normal(),
                     )
                     .child(
                         row()
@@ -322,6 +385,36 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         self.guard_sources();
+        #[cfg(target_os = "android")]
+        {
+            // SurfaceView may include system bars, a camera cutout or an IME.
+            // Size the original desktop sheet and week layout to the same rect.
+            let screen = window.viewport_size();
+            let mut visible = window.fully_visible_bounds();
+            if self.view.multiple {
+                visible.size.height = (visible.size.height - px(views::STRIP)).max(px(0.));
+            }
+            div()
+                .size_full()
+                .bg(rgb(colors().bg))
+                .pt(visible.top())
+                .pl(visible.left())
+                .pb((screen.height - window.fully_visible_bounds().bottom()).max(px(0.)))
+                .pr((screen.width - visible.right()).max(px(0.)))
+                .child(self.render_workbench(window, cx, visible.size))
+        }
+        #[cfg(not(target_os = "android"))]
+        self.render_workbench(window, cx, window.viewport_size())
+    }
+}
+
+impl Workbench {
+    fn render_workbench(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    ) -> Div {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.identities.starting() {
             return self.startup_account(window, cx);
@@ -329,15 +422,16 @@ impl Render for Workbench {
         self.sync_chat_options(cx);
         self.finish_jump();
         #[cfg(all(feature = "team", target_os = "linux"))]
-        self.invalidate_stale_recovery(window.viewport_size().width.to_f64() as f32);
+        self.invalidate_stale_recovery(viewport.width.to_f64() as f32);
         // The native window switcher should reflect the active page and any
         // pending decision, without exposing message content or work titles.
         let page = match self.page {
             Page::Chat => "会话",
+            Page::Scopes if self.room.analysis() => "关系图",
             Page::Scopes if self.room.is_journal() => "手账",
             #[cfg(all(target_os = "linux", feature = "vault-sources"))]
             Page::Scopes if self.room.tab() == scopes::Tab::Sources => self.room.source_title(),
-            Page::Scopes => "目录与集合",
+            Page::Scopes => "目录",
             Page::Board => "工作台",
             Page::Review => "共享计划",
         };
@@ -378,7 +472,7 @@ impl Render for Workbench {
             page
         };
         #[cfg(all(target_os = "linux", feature = "inbox"))]
-        let page = if self.mail.is_some() && !self.lost_access() {
+        let page = if self.private_mail.is_some() && !self.lost_access() {
             "私人摘录"
         } else {
             page
@@ -401,7 +495,7 @@ impl Render for Workbench {
             self.window_title = title;
         }
         if self.close_focus.is_some() {
-            return self.close_sheet(window.viewport_size().width.to_f64() as f32, cx);
+            return self.close_sheet(viewport.width.to_f64() as f32, cx);
         }
         if self.lost_access() {
             // Keep drafts in this window while the reader reauthenticates,
@@ -437,21 +531,25 @@ impl Render for Workbench {
             }
             return cover;
         }
-        let width = window.viewport_size().width.to_f64() as f32;
-        let height = window.viewport_size().height.to_f64() as f32;
+        let width = viewport.width.to_f64() as f32;
+        let height = viewport.height.to_f64() as f32;
         if let Some(settings) = &self.settings
             && !settings.desktop_controls()
         {
             return self.settings_view(settings, width, height, cx);
         }
         #[cfg(all(target_os = "linux", feature = "inbox"))]
-        if let Some(m) = &self.mail
+        if let Some(m) = &self.private_mail
             && m.seen.same_scope(&self.shown)
         {
             return self.mail_view(m, width, cx);
         }
         self.fit_week(height);
         let body = self.surface(width, height, window, cx);
+        #[cfg(feature = "inbox")]
+        if self.mail.open() {
+            return self.mail_overlay(body, width, height, cx);
+        }
         if self.settings.is_some() {
             return self.desktop_controls(body, width, cx);
         }
@@ -459,7 +557,7 @@ impl Render for Workbench {
         if let Some(menu) = &self.account {
             return self.account_menu(menu, body, width, height, cx);
         }
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if self.agents.showing() {
             return self.agent_sheet(body, width, height, cx);
         }
@@ -521,26 +619,10 @@ impl Render for Workbench {
                     .child(caption(
                         "共享记录可能只有收件说明或节选。请核对实际交付内容。",
                     ));
-                return window_content()
-                    .relative()
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|app, e: &gpui_kit::KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape" {
-                            app.team_panel.reading = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(self.header(width, cx))
-                    .child(body)
-                    .child(
-                        row()
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .bg(gpui_kit::rgba(colors().scrim))
-                            .justify_center()
-                            .child(panel),
-                    );
+                return self.reading_overlay(body, width, panel, cx, |a, _, cx| {
+                    a.team_panel.reading = None;
+                    cx.notify();
+                });
             }
             self.team_panel.reading = None;
         }
@@ -561,14 +643,22 @@ impl Render for Workbench {
         if let Some(lookup) = &self.lookup {
             return self.lookup_view(lookup, body, width, height, cx);
         }
+        if self.workspace_open || self.materials.open {
+            return self.context_sheet(body, width, height, cx);
+        }
+        let sessions = self.page == Page::Chat && self.chat_drawer(window) == Some(true);
         let mut root = window_content()
             .relative()
-            .key_context(if self.panels.drawer {
-                "DailyDrawer"
+            .key_context(if sessions {
+                "DailySessions"
             } else if self.scope_picker {
                 "DailyScopePicker"
+            } else if self.room_modal_open() && !self.room.editing() {
+                "DailyRoomMenu"
             } else if self.palette.is_some() || self.model_picker.is_some() {
                 "DailyPalette"
+            } else if self.panels.drawer {
+                "DailyDrawer"
             } else if self.nav.shift.is_some() {
                 "DailyReschedule"
             } else if self.page == Page::Scopes
@@ -667,17 +757,29 @@ impl Render for Workbench {
                     app.dismiss_palette(w, cx)
                 }
             }))
-            .capture_action(cx.listener(|app, _: &PickPrev, _, cx| {
+            .capture_action(cx.listener(move |app, _: &PickPrev, _, cx| {
+                if sessions && app.session_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
-                if app.model_picker.is_some() {
+                if sessions {
+                    app.step_session(-1, cx)
+                } else if app.model_picker.is_some() {
                     app.step_model(-1, cx)
                 } else {
                     app.step_command(-1, cx)
                 }
             }))
-            .capture_action(cx.listener(|app, _: &PickNext, _, cx| {
+            .capture_action(cx.listener(move |app, _: &PickNext, _, cx| {
+                if sessions && app.session_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
-                if app.model_picker.is_some() {
+                if sessions {
+                    app.step_session(1, cx)
+                } else if app.model_picker.is_some() {
                     app.step_model(1, cx)
                 } else {
                     app.step_command(1, cx)
@@ -724,28 +826,59 @@ impl Render for Workbench {
                 }
             }))
             .capture_action(cx.listener(|app, _: &Find, w, cx| {
-                cx.stop_propagation();
-                app.open_lookup(w, cx);
-            }))
-            .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
-                if app.panels.drawer {
-                    if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
-                        app.drawer_key(event.keystroke.key.as_str(), event.is_held, w, cx);
-                    }
+                if app.scope_picker {
+                    cx.stop_propagation();
+                    app.scope_filter.update(cx, |s, cx| s.focus(w, cx));
                     return;
                 }
+                if app.room.composing(cx) {
+                    cx.propagate();
+                    return;
+                }
+                cx.stop_propagation();
+                if app.room.editing() {
+                    app.error = Some("请先保存正文或保留草稿，再查找当前范围。".into());
+                    cx.notify();
+                } else {
+                    app.open_lookup(w, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
                 if app.scope_picker {
+                    if app.scope_filter.read(cx).is_composing() {
+                        return;
+                    }
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
                     let key = event.keystroke.key.as_str();
                     match key {
+                        "home" => app.move_scope(isize::MIN, cx),
+                        "end" => app.move_scope(isize::MAX, cx),
                         "up" | "k" => app.move_scope(-1, cx),
                         "down" | "j" => app.move_scope(1, cx),
                         "escape" => app.dismiss_scopes(w, cx),
-                        "enter" => app.pick_scope(app.picker_scope, w, cx),
+                        "enter" if !event.is_held => app.accept_scope(w, cx),
                         _ => {}
                     }
                     return;
                 }
-                if app.palette.is_some() || app.model_picker.is_some() {
+                if app.room_modal_open() && !app.room.editing() {
+                    if event.keystroke.key == "escape" {
+                        app.dismiss_room(w, cx);
+                    }
+                    return;
+                }
+                if app.palette.is_some()
+                    || app.model_picker.is_some()
+                    || app.page == Page::Chat && app.chat_drawer(w) == Some(true)
+                {
+                    return;
+                }
+                if app.panels.drawer {
+                    if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
+                        app.drawer_key(event.keystroke.key.as_str(), event.is_held, w, cx);
+                    }
                     return;
                 }
                 // A row menu owns keyboard input until it returns focus to the board.
@@ -941,6 +1074,10 @@ impl Render for Workbench {
                 app.new_conversation(w, cx);
             }))
             .capture_action(cx.listener(|app, _: &ScopeSave, w, cx| {
+                if app.room.composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 #[cfg(all(target_os = "linux", feature = "vault-sources"))]
                 if app.preview_source_question(w, cx) {
@@ -966,12 +1103,33 @@ impl Render for Workbench {
             }))
             .capture_action(cx.listener(|app, _: &Scopes, w, cx| {
                 cx.stop_propagation();
+                if app.scope_picker {
+                    app.dismiss_scopes(w, cx);
+                }
                 app.manage_scopes(w, cx);
             }))
-            .on_action(cx.listener(|app, _: &ScopePrev, w, cx| app.room_step(-1, w, cx)))
-            .on_action(cx.listener(|app, _: &ScopeNext, w, cx| app.room_step(1, w, cx)))
+            .on_action(cx.listener(|app, _: &ScopePrev, w, cx| {
+                if app.scope_picker {
+                    app.move_scope(-1, cx)
+                } else {
+                    app.room_step(-1, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|app, _: &ScopeNext, w, cx| {
+                if app.scope_picker {
+                    app.move_scope(1, cx)
+                } else {
+                    app.room_step(1, w, cx)
+                }
+            }))
             .on_action(cx.listener(|app, _: &ScopeEnter, w, cx| app.enter_room(w, cx)))
-            .capture_action(cx.listener(|app, _: &Back, w, cx| {
+            .capture_action(cx.listener(move |app, _: &Back, w, cx| {
+                if (sessions && app.session_composing(cx))
+                    || (app.page == Page::Scopes && app.room.composing(cx))
+                {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 if cx.stop_active_drag(w) {
                     return;
@@ -1072,14 +1230,28 @@ impl Render for Workbench {
                 app.open_mail(w, cx)
             }));
         }
-        root = self.decorate(root, width, height, cx);
-        if let Some(form) = &self.form
-            && form.page == self.page
-            && form.kind.adding()
-            && !self.panels.fold_form
-        {
+        let create = self
+            .form
+            .as_ref()
+            .filter(|form| form.page == self.page && form.kind.adding() && !self.panels.fold_form);
+        let modal = sessions
+            || self.room_modal_open()
+            || self.scope_picker
+            || self.palette.is_some()
+            || self.nav.shift.is_some()
+            || create.is_some();
+        root = self
+            .decorate(root, width, height, cx)
+            .children(crate::components::backdrop::layer(
+                modal && !self.panels.drawer,
+            ));
+        if let Some(form) = create {
             root = root.child(self.create_dialog(form, cx));
         }
+        if sessions {
+            return root.child(self.session_overlay(cx));
+        }
+        root = root.children(self.room_overlay(cx));
         if self.scope_picker {
             root = root.child(self.scope_menu(width, height, cx));
         }
@@ -1093,5 +1265,12 @@ impl Render for Workbench {
             root = root.child(self.model_overlay(picker, width, height, cx));
         }
         root
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Workbench {
+    pub(super) fn new_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.perform(Task::NewWindow, w, cx);
     }
 }

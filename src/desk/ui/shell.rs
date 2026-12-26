@@ -6,6 +6,78 @@ use layout::DrawerTarget;
 
 pub(super) const CORNER_INSET: f32 = 48.;
 
+// The same command drives the painted row and keyboard activation. Keep the
+// scroll position in the transient projection, never in the target identity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::desk) enum DrawerLink {
+    #[cfg(feature = "inbox")]
+    Inbox,
+    Schedule,
+    Journal,
+    Week,
+    Graph,
+    SwitchScope,
+    BrowseDocuments,
+    Sessions,
+    FoldScopes,
+    OpenPeriod,
+    FoldQuick,
+    Directory,
+    Items,
+    FoldRecent,
+    NewChat,
+    Review,
+    Chat,
+    #[cfg(feature = "team")]
+    Center,
+    #[cfg(feature = "team")]
+    MyReviews,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    Identity,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+enum Reveal {
+    Navigation,
+    Tree,
+    Scope(usize),
+    Document(usize),
+    Recent(usize),
+    Footer,
+}
+
+const NAVIGATION: &[DrawerLink] = &[
+    #[cfg(feature = "inbox")]
+    DrawerLink::Inbox,
+    DrawerLink::Schedule,
+    DrawerLink::Journal,
+    DrawerLink::Graph,
+    DrawerLink::Week,
+];
+const FOOTER: &[DrawerLink] = &[
+    DrawerLink::Review,
+    DrawerLink::Chat,
+    #[cfg(feature = "team")]
+    DrawerLink::Center,
+    #[cfg(feature = "team")]
+    DrawerLink::MyReviews,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    DrawerLink::Identity,
+    DrawerLink::Settings,
+];
+
+fn drawer_index(key: &str, index: Option<usize>, len: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    match key {
+        "home" => Some(0),
+        "end" => Some(last),
+        "tab" | "down" | "j" => Some(index.map_or(0, |i| (i + 1) % len)),
+        "backtab" | "up" | "k" => Some(index.and_then(|i| i.checked_sub(1)).unwrap_or(last)),
+        _ => None,
+    }
+}
+
 impl Workbench {
     pub(super) fn lost_access(&self) -> bool {
         self.read_denied
@@ -111,6 +183,36 @@ impl Workbench {
         )
     }
 
+    pub(super) fn task_center_active(&self) -> bool {
+        #[cfg(feature = "team")]
+        {
+            self.background.viewing()
+        }
+        #[cfg(not(feature = "team"))]
+        {
+            false
+        }
+    }
+
+    // Close the drawer before testing the review guard. A rejected navigation
+    // must leave the feedback editor and its message visible, with focus back
+    // in the center. Never send a second synthetic click to the old workspace.
+    pub(super) fn begin_shell_navigation(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
+        #[cfg(feature = "team")]
+        if self.background.viewing() {
+            self.close_center(w, cx);
+            return !self.background.viewing();
+        }
+        true
+    }
+
     pub(super) fn surface(
         &mut self,
         width: f32,
@@ -118,6 +220,15 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let panes = self.panes(width);
+        if !panes.drawer && self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
+        #[cfg(feature = "team")]
+        if self.background.viewing() {
+            let work = self.center_paper(width, height, cx);
+            return self.work_paper(work, &panes, height - HEADER_HEIGHT, cx);
+        }
         let height = (height - HEADER_HEIGHT).max(120.);
         let mut surface = column().flex_1().overflow_hidden();
         if self.offline.is_some() {
@@ -134,13 +245,9 @@ impl Workbench {
         {
             surface = surface.child(row().px_4().py_1().flex_none().child(caption(note)));
         }
-        let panes = self.panes(width);
-        if !panes.drawer && self.panels.drawer {
-            self.dismiss_drawer(w, cx);
-        }
         // The prototype floats the work surface (main + inspector) as a rounded,
-        // bordered paper card on the app background, inset 7px right and bottom.
-        let work_h = (height - 7.).max(120.);
+        // bordered paper card on the app background with an independent gutter.
+        let work_h = (height - GUTTER).max(120.);
         let mut work = row()
             .gap_0()
             .items_stretch()
@@ -148,16 +255,16 @@ impl Workbench {
             .flex_1()
             .overflow_hidden();
         if self.page == Page::Chat {
-            work = work.child(self.dialogue(self.chat_width(width), work_h, w, cx));
+            work = work.child(self.dialogue(width, work_h, w, cx));
         } else if panes.center > 0. {
             if self.page == Page::Scopes {
-                self.fit_sets(panes.paper_width());
                 // Keep the bottom corners outside the hit area of scrolling text,
                 // including checkboxes in a short window.
                 let inset = if panes.paper_width() < 890. { 42. } else { 0. };
                 work = work.child(column().flex_1().pb(px(inset)).child(self.scopes(
                     panes.paper_width(),
                     work_h - inset,
+                    width,
                     cx,
                 )));
             } else {
@@ -174,19 +281,45 @@ impl Workbench {
         } else if panes.inspector && !panes.floating {
             work = work.child(self.details_panel(panes.right, panes.center > 0., cx))
         }
+        let content = self.work_paper(work, &panes, height, cx);
+        surface = surface.child(content);
+        #[cfg(feature = "team")]
+        if let Some(recovery) = self.detached_editor_actions(cx) {
+            surface = surface.child(recovery);
+        }
+        if !matches!(self.page, Page::Review | Page::Chat)
+            && (self.error.is_some() || self.offline.is_some())
+            && let Some(note) = self.feedback()
+        {
+            surface = surface.child(note.mx_12())
+        }
+        surface
+    }
+
+    // The task center replaces the contents of this paper. There is no
+    // underlying board or viewport-wide hit target to intercept navigation.
+    fn work_paper(
+        &self,
+        work: Div,
+        panes: &layout::Panes,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let card = div()
             .flex()
             .items_stretch()
             .flex_1()
             .min_w_0()
-            .mr(px(7.))
-            .mb(px(7.))
+            .mr(px(panes.trailing))
+            .mb(px(GUTTER))
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(colors().border))
             .bg(rgb(colors().panel))
             .overflow_hidden()
-            .child(work);
+            .relative()
+            .child(work)
+            .child(crate::components::paper_corners());
         let mut content = row()
             .gap_0()
             .items_stretch()
@@ -198,64 +331,115 @@ impl Workbench {
         } else if panes.rail > 0. {
             content = content.child(self.scope_rail(panes.rail, height, cx))
         }
-        content = content.child(card);
-        surface = surface.child(content);
-        #[cfg(feature = "team")]
-        if let Some(recovery) = self.detached_editor_actions(cx) {
-            surface = surface.child(recovery);
-        }
-        if self.page != Page::Review
-            && (self.error.is_some() || self.offline.is_some())
-            && let Some(note) = self.feedback()
-        {
-            surface = surface.child(note.mx_12())
-        }
-        surface
+        content.child(card)
     }
 
-    fn drawer_links(&self) -> impl Iterator<Item = DrawerTarget> + '_ {
-        use DrawerTarget::{Link, Scope};
-        [
+    fn drawer_rows(&self) -> Vec<(DrawerTarget, Reveal)> {
+        use DrawerTarget::Link;
+        let mut rows: Vec<_> = NAVIGATION
+            .iter()
+            .map(|&link| (Link(link), Reveal::Navigation))
+            .collect();
+        rows.push((Link(DrawerLink::FoldScopes), Reveal::Tree));
+        if !self.panels.scopes_folded {
+            rows.extend(
+                self.shown
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (DrawerTarget::Scope(s.id), Reveal::Scope(i))),
+            );
+        }
+        if self.show_documents() {
+            rows.extend(
+                self.document_targets()
+                    .into_iter()
+                    .map(|(i, target)| (target, Reveal::Document(i))),
+            );
+        } else if self.has_quick_group() {
+            rows.push((Link(DrawerLink::FoldQuick), Reveal::Tree));
+            if !self.panels.quick_folded {
+                rows.push((Link(DrawerLink::Directory), Reveal::Tree));
+                rows.push((Link(DrawerLink::Items), Reveal::Tree));
+            }
+        }
+        if !self.task_center_active() && self.has_recent_group() {
+            rows.push((Link(DrawerLink::FoldRecent), Reveal::Tree));
+            rows.push((Link(DrawerLink::NewChat), Reveal::Tree));
+            rows.extend(
+                self.recent_targets()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        (
+                            DrawerTarget::Conversation(self.shown.scope, id),
+                            Reveal::Recent(i),
+                        )
+                    }),
+            );
+        }
+        rows.extend(FOOTER.iter().map(|&link| (Link(link), Reveal::Footer)));
+        rows
+    }
+
+    fn activate_drawer_target(
+        &mut self,
+        target: DrawerTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use DrawerTarget::Link;
+        if !matches!(
+            target,
+            DrawerTarget::Group(_)
+                | Link(DrawerLink::FoldScopes | DrawerLink::FoldQuick | DrawerLink::FoldRecent)
+        ) && !self.begin_shell_navigation(w, cx)
+        {
+            return;
+        }
+        match target {
+            DrawerTarget::Draft(..)
+            | DrawerTarget::Pinned(_)
+            | DrawerTarget::Resource(_)
+            | DrawerTarget::Group(_)
+            | Link(DrawerLink::OpenPeriod) => self.activate_document_target(target, true, w, cx),
+            DrawerTarget::Conversation(scope, id) => self.select_conversation(scope, id, w, cx),
+            DrawerTarget::Scope(id) if !self.room.editing() => self.pick_scope(id, w, cx),
+            DrawerTarget::Scope(_) => {
+                self.error = Some("请先保存正文，或按 Esc 取消编辑。".into());
+                cx.notify();
+            }
             #[cfg(feature = "inbox")]
-            Link("nav-inbox"),
-            Link("nav-schedule"),
-            Link("nav-journal"),
-            Link("nav-graph"),
-        ]
-        .into_iter()
-        .chain(
-            (self.page != Page::Scopes || !self.room.is_journal()).then_some(Link("fold-scopes")),
-        )
-        .chain(
-            self.shown
-                .scopes
-                .iter()
-                .filter(|_| {
-                    !self.panels.scopes_folded
-                        && (self.page != Page::Scopes || !self.room.is_journal())
-                })
-                .map(|scope| Scope(scope.id)),
-        )
-        .chain(self.document_targets())
-        .chain(self.has_quick_group().then_some(Link("fold-quick")))
-        .chain(
-            ((self.page != Page::Scopes || !self.room.is_journal())
-                && (!self.has_quick_group() || !self.panels.quick_folded))
-                .then_some(Link("manage-docs")),
-        )
-        .chain((self.has_quick_group() && !self.panels.quick_folded).then_some(Link("quick-items")))
-        .chain((self.page != Page::Scopes || !self.room.is_journal()).then_some(Link("my-week")))
-        .chain([
-            Link("nav-review"),
-            Link("nav-chat"),
+            Link(DrawerLink::Inbox) => self.open_inbox(None, w, cx),
+            Link(DrawerLink::Schedule) => self.board_tab(self.nav.calendar.tab().0, w, cx),
+            Link(DrawerLink::Week) => self.open_week(w, cx),
+            Link(DrawerLink::Journal) => self.open_journal(w, cx),
+            Link(DrawerLink::Graph) => self.board_tab(Mode::Graph, w, cx),
+            Link(DrawerLink::SwitchScope) => self.open_scopes(w, cx),
+            Link(DrawerLink::BrowseDocuments) => self.show_drawer(true, w, cx),
+            Link(DrawerLink::Sessions) => self.toggle_chat_panel(true, w, cx),
+            Link(DrawerLink::Directory) => self.manage_scopes(w, cx),
+            Link(DrawerLink::FoldRecent) => self.fold_recent(cx),
+            Link(DrawerLink::NewChat) => self.new_conversation(w, cx),
+            Link(DrawerLink::Items) => self.board_tab(Mode::Items, w, cx),
+            Link(DrawerLink::FoldScopes) => {
+                self.panels.scopes_folded = !self.panels.scopes_folded;
+                cx.notify();
+            }
+            Link(DrawerLink::FoldQuick) => {
+                self.panels.quick_folded = !self.panels.quick_folded;
+                cx.notify();
+            }
+            Link(DrawerLink::Review) => self.perform(Task::Plans, w, cx),
+            Link(DrawerLink::Chat) => self.perform(Task::Chat, w, cx),
             #[cfg(feature = "team")]
-            Link("nav-center"),
+            Link(DrawerLink::Center) => self.open_center(w, cx),
             #[cfg(feature = "team")]
-            Link("nav-center-mine"),
+            Link(DrawerLink::MyReviews) => self.open_my_reviews(w, cx),
             #[cfg(all(feature = "team", target_os = "linux"))]
-            Link("rail-identity"),
-            Link("rail-settings"),
-        ])
+            Link(DrawerLink::Identity) => self.accounts(w, cx),
+            Link(DrawerLink::Settings) => self.open_preferences(w, cx),
+        }
     }
 
     pub(super) fn drawer_key(
@@ -265,91 +449,32 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let links = self.drawer_links().collect::<Vec<_>>();
-        let index = links
+        let rows = self.drawer_rows();
+        let index = rows
             .iter()
-            .position(|link| Some(*link) == self.panels.drawer_target);
-        let last = links.len() - 1;
-        let next = match key {
-            "home" => 0,
-            "end" => last,
-            "tab" => index.map_or(0, |i| (i + 1) % links.len()),
-            "down" | "j" => index.map_or(0, |i| (i + 1).min(last)),
-            "backtab" | "up" | "k" => index.and_then(|i| i.checked_sub(1)).unwrap_or(last),
-            "enter" if !held => {
-                let Some(i) = index else { return };
-                if !matches!(
-                    links[i],
-                    DrawerTarget::Group(_) | DrawerTarget::Link("fold-scopes" | "fold-quick")
-                ) {
-                    self.dismiss_drawer(w, cx);
-                }
-                match links[i] {
-                    target @ (DrawerTarget::Draft(..)
-                    | DrawerTarget::Resource(_)
-                    | DrawerTarget::Group(_)
-                    | DrawerTarget::Link("open-period" | "library-directory")) => {
-                        self.activate_document_target(target, true, w, cx);
-                    }
-                    DrawerTarget::Scope(id) if !self.room.editing() => self.pick_scope(id, w, cx),
-                    DrawerTarget::Scope(_) => {
-                        self.error = Some("请先保存正文，或按 Esc 取消编辑。".into())
-                    }
-                    DrawerTarget::Link(id) => match id {
-                        #[cfg(feature = "inbox")]
-                        "nav-inbox" => self.open_inbox(None, w, cx),
-                        "nav-schedule" => self.board_tab(self.nav.calendar.tab().0, w, cx),
-                        "nav-journal" => self.open_room_tab(scopes::Tab::Journal, w, cx),
-                        "nav-graph" => self.board_tab(Mode::Graph, w, cx),
-                        "manage-docs" => self.manage_scopes(w, cx),
-                        "quick-items" => self.board_tab(Mode::Items, w, cx),
-                        "fold-scopes" | "fold-quick" => {
-                            self.fold_group(id, cx);
-                        }
-                        "my-week" => self.open_week(w, cx),
-                        "nav-review" => self.perform(Task::Plans, w, cx),
-                        "nav-chat" => self.perform(Task::Chat, w, cx),
-                        #[cfg(feature = "team")]
-                        "nav-center" => self.open_center(w, cx),
-                        #[cfg(feature = "team")]
-                        "nav-center-mine" => self.open_my_reviews(w, cx),
-                        #[cfg(all(feature = "team", target_os = "linux"))]
-                        "rail-identity" => self.accounts(w, cx),
-                        "rail-settings" => self.open_preferences(w, cx),
-                        _ => {}
-                    },
-                }
-                return;
+            .position(|(target, _)| Some(*target) == self.panels.drawer_target);
+        if key == "enter" && !held {
+            if let Some(i) = index {
+                self.activate_drawer_target(rows[i].0, w, cx);
             }
-            _ => return,
+            return;
+        }
+        let Some(next) = drawer_index(key, index, rows.len()) else {
+            return;
         };
-        let target = links[next];
+        let (target, reveal) = rows[next];
         self.panels.drawer_target = Some(target);
-        let scroll = &self.panels.drawer_scroll;
-        let y = match target {
-            DrawerTarget::Draft(..)
-            | DrawerTarget::Resource(_)
-            | DrawerTarget::Group(_)
-            | DrawerTarget::Link("open-period" | "library-directory") => {
-                self.reveal_document_target(target);
-                -scroll.max_offset().y / 2.
-            }
-            DrawerTarget::Link("fold-quick" | "manage-docs" | "quick-items") => {
-                -scroll.max_offset().y * 0.7
-            }
-            DrawerTarget::Scope(id) => {
-                if let Some(i) = self.shown.scopes.iter().position(|scope| scope.id == id) {
-                    self.panels.tree.scroll_to_item(i, ScrollStrategy::Nearest);
-                }
-                -scroll.max_offset().y / 2.
-            }
-            DrawerTarget::Link(
-                "nav-review" | "nav-chat" | "nav-center" | "nav-center-mine" | "rail-identity"
-                | "rail-settings",
-            ) => -scroll.max_offset().y,
-            _ => px(0.),
-        };
-        scroll.set_offset(gpui_kit::point(px(0.), y));
+        match reveal {
+            Reveal::Scope(i) => self.panels.tree.scroll_to_item(i, ScrollStrategy::Nearest),
+            Reveal::Document(i) => self.reveal_document_target(i),
+            Reveal::Recent(i) => self.reveal_recent(i),
+            _ => (),
+        }
+        self.panels.drawer_scroll.scroll_to_item(match reveal {
+            Reveal::Navigation => 0,
+            Reveal::Footer => 2,
+            _ => 1,
+        });
         cx.notify();
     }
 
@@ -367,19 +492,23 @@ impl Workbench {
     fn side_nav_item(
         &self,
         compact: bool,
-        id: &'static str,
+        target: DrawerLink,
         kind: Icon,
         label: &'static str,
         active: bool,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let ink = if active {
             colors().text
         } else {
             colors().subtle
         };
-        self.drawer_mark(DrawerTarget::Link(id), control(id))
+        self.drawer_mark(DrawerTarget::Link(target), control(label))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                app.activate_drawer_target(DrawerTarget::Link(target), w, cx)
+            }))
             .when(!compact, |c| c.justify_start().w_full())
-            .when(compact, |c| c.w(px(layout::ICON_RAIL - 12.)))
+            .when(compact, |c| c.w(px(35.)))
             .h(px(if compact { 26. } else { 34. }))
             .flex_none()
             .px(px(if compact { 0. } else { 10. }))
@@ -398,30 +527,28 @@ impl Workbench {
             })
     }
 
-    fn has_quick_group(&self) -> bool {
-        self.page != Page::Chat
-            && !(self.page == Page::Scopes && self.room.is_journal())
-            && !(self.page == Page::Board && self.nav.in_inbox())
+    fn show_documents(&self) -> bool {
+        !self.task_center_active()
+            && self.page == Page::Scopes
+            && self.room.is_journal()
+            && !self.room.is_resource_map()
     }
 
-    fn fold_group(&mut self, id: &str, cx: &mut Context<Self>) {
-        let collapsed = if id == "fold-scopes" {
-            &mut self.panels.scopes_folded
-        } else {
-            &mut self.panels.quick_folded
-        };
-        *collapsed = !*collapsed;
-        cx.notify();
+    fn has_quick_group(&self) -> bool {
+        self.task_center_active()
+            || (self.page != Page::Chat
+                && !self.show_documents()
+                && !(self.page == Page::Board && self.nav.in_inbox()))
     }
 
     fn rail_group(
         &self,
-        id: &'static str,
+        target: DrawerLink,
         label: &'static str,
         folded: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.drawer_mark(DrawerTarget::Link(id), control(id))
+        self.drawer_mark(DrawerTarget::Link(target), control(label))
             .h(px(29.))
             .justify_start()
             .gap(px(5.))
@@ -433,10 +560,31 @@ impl Workbench {
                 13.,
             ))
             .child(caption(label).text_size(px(11.)))
-            .on_click(cx.listener(move |app, _, _, cx| app.fold_group(id, cx)))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                app.activate_drawer_target(DrawerTarget::Link(target), w, cx)
+            }))
     }
 
-    fn scope_rail(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    // The service returns parents before children. Missing ancestors are
+    // outside this user's visible tree and do not contribute indentation.
+    pub(super) fn scope_depths(&self) -> Vec<usize> {
+        let mut levels = std::collections::HashMap::with_capacity(self.shown.scopes.len());
+        self.shown
+            .scopes
+            .iter()
+            .map(|scope| {
+                let depth = scope
+                    .home
+                    .and_then(|id| levels.get(&id))
+                    .map_or(0, |n| n + 1);
+                levels.insert(scope.id, depth);
+                depth
+            })
+            .collect()
+    }
+
+    fn scope_rows(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let depths = self.scope_depths();
         // The resident already returns visible scopes in tree order. The
         // menu's pending keyboard cursor must never select a row in this tree.
         // Count work, not resource links or unfiled captures. Ownership and
@@ -461,7 +609,7 @@ impl Workbench {
                 }
             }
         }
-        let list = uniform_list(
+        uniform_list(
             "scope-tree",
             self.shown.scopes.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
@@ -475,17 +623,7 @@ impl Workbench {
                         } else {
                             colors().subtle
                         };
-                        let mut indent = 0.;
-                        let mut parent = scope.home;
-                        for ancestor in app.shown.scopes[..i].iter().rev() {
-                            if parent.is_none() || indent >= 66. {
-                                break;
-                            }
-                            if parent == Some(ancestor.id) {
-                                indent += 18.;
-                                parent = ancestor.home;
-                            }
-                        }
+                        let indent = depths.get(i).copied().unwrap_or_default().min(4) as f32 * 18.;
                         let mut entry = row()
                             .id(("tree-scope", i))
                             .cursor_pointer()
@@ -512,23 +650,28 @@ impl Workbench {
                                     .border_1()
                                     .border_color(rgb(colors().muted))
                             })
-                            .child(div().flex_1().truncate().child(scope.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(scope.name.clone()),
+                            )
                             .on_click(cx.listener(move |app, _, w, cx| {
-                                if app.room.editing() {
-                                    app.error = Some("请先保存正文，或按 Esc 取消编辑。".into());
-                                    cx.notify();
-                                    return;
-                                }
-                                app.panels.drawer = false;
-                                app.pick_scope(id, w, cx);
+                                app.activate_drawer_target(DrawerTarget::Scope(id), w, cx)
                             }));
                         entry = app.drawer_mark(DrawerTarget::Scope(id), entry);
                         if let Some(n) = counts.get(&id) {
                             entry =
                                 entry.child(caption(n.to_string()).text_size(px(11.)).flex_none());
                         }
-                        if !selected && app.has_draft(id) {
-                            entry = entry.child(caption("草稿").text_color(rgb(colors().amber)));
+                        if !selected && app.has_draft(id, cx) {
+                            entry = entry.child(
+                                caption("草稿")
+                                    .text_size(px(11.))
+                                    .flex_none()
+                                    .text_color(rgb(colors().amber)),
+                            );
                         }
                         Some(div().h(px(31.)).child(entry))
                     })
@@ -536,68 +679,65 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.panels.tree)
-        .flex_1();
-        let compact = width == layout::ICON_RAIL;
-        let (cal_tab, _) = self.nav.calendar.tab();
-        #[cfg(feature = "team")]
-        let center_active = self.background.viewing();
-        #[cfg(not(feature = "team"))]
-        let center_active = false;
+        .flex_1()
+    }
+
+    fn scope_rail(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let compact = width < crate::components::RAIL_LABELS;
+        let center_active = self.task_center_active();
         let board = self.page == Page::Board && !center_active;
         let inbox = self.nav.in_inbox();
         let top_nav = column()
             .flex_none()
             .gap(px(1.))
-            .px(px(if compact { 5. } else { 10. }))
+            .px(px(if compact { 4. } else { 10. }))
             .pt(px(if compact { 4. } else { 8. }));
         #[cfg(feature = "inbox")]
         let top_nav = top_nav.child(
-            self.side_nav_item(compact, "nav-inbox", Icon::Inbox, "收件箱", board && inbox)
-                .when(!compact, |b| b.child(rail_count(self.inbox_count())))
-                .on_click(cx.listener(|app, _, w, cx| app.open_inbox(None, w, cx))),
+            self.side_nav_item(
+                compact,
+                DrawerLink::Inbox,
+                Icon::Inbox,
+                "收件箱",
+                board && inbox,
+                cx,
+            )
+            .when(!compact, |b| b.child(rail_count(self.inbox_count()))),
         );
         let top_nav = top_nav
-            .child(
-                self.side_nav_item(
-                    compact,
-                    "nav-schedule",
-                    Icon::Calendar,
-                    "日程",
-                    board && self.nav.mode != Mode::Graph && !inbox,
-                )
-                .on_click(cx.listener(move |app, _, w, cx| app.board_tab(cal_tab, w, cx))),
-            )
-            .child(
-                self.side_nav_item(
-                    compact,
-                    "nav-journal",
-                    Icon::Book,
-                    "手账",
-                    !center_active && self.page == Page::Scopes && self.room.is_journal(),
-                )
-                .on_click(
-                    cx.listener(|app, _, w, cx| app.open_room_tab(scopes::Tab::Journal, w, cx)),
-                ),
-            )
-            .child(
-                self.side_nav_item(
-                    compact,
-                    "nav-graph",
-                    Icon::Graph,
-                    "关系图",
-                    board && self.nav.mode == Mode::Graph,
-                )
-                .on_click(cx.listener(|app, _, w, cx| app.board_tab(Mode::Graph, w, cx))),
-            );
-        let directory = self
-            .side_nav_item(
+            .child(self.side_nav_item(
                 compact,
-                "manage-docs",
-                Icon::Layers,
-                "目录与集合",
-                !center_active && self.page == Page::Scopes && !self.room.is_journal(),
-            )
-            .on_click(cx.listener(|app, _, w, cx| app.manage_scopes(w, cx)));
+                DrawerLink::Schedule,
+                Icon::Calendar,
+                "日程",
+                board && self.nav.mode != Mode::Graph && !inbox,
+                cx,
+            ))
+            .child(self.side_nav_item(
+                compact,
+                DrawerLink::Journal,
+                Icon::Book,
+                "手账",
+                !center_active && self.show_documents(),
+                cx,
+            ))
+            .child(self.side_nav_item(
+                compact,
+                DrawerLink::Graph,
+                Icon::Graph,
+                "关系图",
+                (board && self.nav.mode == Mode::Graph)
+                    || (!center_active && self.page == Page::Scopes && self.room.analysis()),
+                cx,
+            ))
+            .child(self.side_nav_item(
+                compact,
+                DrawerLink::Week,
+                Icon::Calendar,
+                "我的一周",
+                self.weekly.is_open(),
+                cx,
+            ));
         let drafts = self
             .shown
             .plans
@@ -607,7 +747,7 @@ impl Workbench {
         let bottom_nav = column()
             .flex_none()
             .gap(px(1.))
-            .mx(px(if compact { 5. } else { 10. }))
+            .mx(px(if compact { 4. } else { 10. }))
             .pt(px(if compact { 4. } else { 9. }))
             .mt(px(if compact { 3. } else { 7. }))
             .border_t_1()
@@ -615,37 +755,40 @@ impl Workbench {
             .child(
                 self.side_nav_item(
                     compact,
-                    "nav-review",
+                    DrawerLink::Review,
                     Icon::Plan,
                     "审阅",
                     !center_active && self.page == Page::Review,
+                    cx,
                 )
-                .when(!compact, |b| b.child(rail_count(Some(drafts))))
-                .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Plans, w, cx))),
-            );
-        let bottom_nav = bottom_nav.child(
-            self.side_nav_item(
+                .when(!compact, |b| b.child(rail_count(Some(drafts)))),
+            )
+            .child(self.side_nav_item(
                 compact,
-                "nav-chat",
+                DrawerLink::Chat,
                 Icon::Chat,
                 "会话",
                 !center_active && self.page == Page::Chat,
-            )
-            .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Chat, w, cx))),
-        );
+                cx,
+            ));
         #[cfg(feature = "team")]
         let bottom_nav = {
             // Separate hit areas: a bubbling click on the count must never
             // reopen the all-items queue via the parent navigation action.
-            let center = self
-                .side_nav_item(compact, "nav-center", Icon::Run, "任务中心", center_active)
-                .on_click(cx.listener(|app, _, w, cx| app.open_center(w, cx)));
+            let center = self.side_nav_item(
+                compact,
+                DrawerLink::Center,
+                Icon::Run,
+                "任务中心",
+                center_active,
+                cx,
+            );
             if compact {
                 bottom_nav.child(center)
             } else {
                 let count = self.review_count();
                 let mine = self.drawer_mark(
-                    DrawerTarget::Link("nav-center-mine"),
+                    DrawerTarget::Link(DrawerLink::MyReviews),
                     control("nav-center-mine")
                         .size(px(32.))
                         .px_0()
@@ -660,7 +803,13 @@ impl Workbench {
                         .tooltip(|w, cx| {
                             Tooltip::new("查看本人待复核，横线表示尚未核对").build(w, cx)
                         })
-                        .on_click(cx.listener(|app, _, w, cx| app.open_my_reviews(w, cx))),
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            app.activate_drawer_target(
+                                DrawerTarget::Link(DrawerLink::MyReviews),
+                                w,
+                                cx,
+                            )
+                        })),
                 );
                 bottom_nav.child(
                     row()
@@ -687,10 +836,13 @@ impl Workbench {
                 .child(avatar)
                 .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx));
             #[cfg(all(feature = "team", target_os = "linux"))]
-            let profile = profile.on_click(cx.listener(|app, _, w, cx| app.accounts(w, cx)));
+            let profile = profile.on_click(cx.listener(|app, _, w, cx| {
+                app.activate_drawer_target(DrawerTarget::Link(DrawerLink::Identity), w, cx)
+            }));
             #[cfg(not(all(feature = "team", target_os = "linux")))]
-            let profile =
-                profile.on_click(cx.listener(|app, _, w, cx| app.open_preferences(w, cx)));
+            let profile = profile.on_click(cx.listener(|app, _, w, cx| {
+                app.activate_drawer_target(DrawerTarget::Link(DrawerLink::Settings), w, cx)
+            }));
             let icons = column()
                 .id("icon-navigation")
                 .flex_1()
@@ -699,21 +851,35 @@ impl Workbench {
                 .gap(px(1.))
                 .items_center()
                 .child(top_nav)
-                .child(directory)
-                .child(
-                    control("mini-scopes")
-                        .h(px(26.))
-                        .flex_none()
-                        .child(icon(Icon::Scope, colors().subtle))
-                        .tooltip(|w, cx| Tooltip::new("切换范围").build(w, cx))
-                        .on_click(cx.listener(|app, _, w, cx| app.open_scopes(w, cx))),
-                )
-                .child(
-                    control("mini-week")
-                        .child(icon(Icon::Calendar, colors().subtle))
-                        .tooltip(|w, cx| Tooltip::new("我的一周    Ctrl Shift W").build(w, cx))
-                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
-                )
+                .mt(px(4.))
+                .child(self.side_nav_item(
+                    true,
+                    DrawerLink::SwitchScope,
+                    Icon::Folder,
+                    "工作范围",
+                    false,
+                    cx,
+                ))
+                .when(self.show_documents(), |rail| {
+                    rail.child(self.side_nav_item(
+                        true,
+                        DrawerLink::BrowseDocuments,
+                        Icon::File,
+                        "浏览文档",
+                        false,
+                        cx,
+                    ))
+                })
+                .when(!center_active && self.page == Page::Chat, |rail| {
+                    rail.child(self.side_nav_item(
+                        true,
+                        DrawerLink::Sessions,
+                        Icon::Chat,
+                        "会话列表",
+                        false,
+                        cx,
+                    ))
+                })
                 .child(div().flex_1())
                 .child(bottom_nav)
                 .child(profile.flex_none());
@@ -758,7 +924,11 @@ impl Workbench {
         #[cfg(all(feature = "team", target_os = "linux"))]
         let identity = identity
             .cursor_pointer()
-            .on_click(cx.listener(|app, _, w, cx| app.accounts(w, cx)));
+            .on_click(cx.listener(|app, _, w, cx| {
+                app.activate_drawer_target(DrawerTarget::Link(DrawerLink::Identity), w, cx)
+            }));
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let identity = self.drawer_mark(DrawerTarget::Link(DrawerLink::Identity), identity);
         let profile = row()
             .flex_none()
             .gap_1()
@@ -768,111 +938,139 @@ impl Workbench {
             .mt(px(7.))
             .border_t_1()
             .border_color(rgb(colors().border))
-            .child(self.drawer_mark(DrawerTarget::Link("rail-identity"), identity))
+            .child(identity)
             .when(!self.panels.drawer, |p| p.child(fold))
             .child(
                 self.drawer_mark(
-                    DrawerTarget::Link("rail-settings"),
+                    DrawerTarget::Link(DrawerLink::Settings),
                     control("rail-settings"),
                 )
                 .px_1()
                 .child(icon(Icon::Settings, colors().subtle))
                 .tooltip(|w, cx| Tooltip::new("设置    Ctrl ,").build(w, cx))
-                .on_click(cx.listener(|app, _, w, cx| app.open_preferences(w, cx))),
+                .on_click(cx.listener(|app, _, w, cx| {
+                    app.activate_drawer_target(DrawerTarget::Link(DrawerLink::Settings), w, cx)
+                })),
             );
-        let journal = self.page == Page::Scopes && self.room.is_journal();
+        let documents = self.show_documents();
         let mut tree = column().flex_1().min_h_0();
-        if journal {
-            tree = tree.child(self.resource_tree(cx));
-        } else {
-            let mut head = row()
-                .flex_none()
-                .mx(px(10.))
-                .mt(px(21.))
-                .mb(px(3.))
-                .child(self.rail_group("fold-scopes", "工作范围", self.panels.scopes_folded, cx));
-            if self.has_quick_group() {
-                head = head.child(
-                    control("group-directory")
-                        .size(px(26.))
-                        .px_0()
-                        .tooltip(|w, cx| Tooltip::new("目录与集合").build(w, cx))
-                        .child(icons::icon_at(Icon::Layers, colors().muted, 13.))
-                        .on_click(cx.listener(|app, _, w, cx| app.manage_scopes(w, cx))),
-                );
-            }
-            tree = tree.child(head);
-            if !self.panels.scopes_folded {
-                tree = tree.child(
-                    column()
-                        .mx(px(10.))
-                        .min_h_0()
-                        .h(px(self.shown.scopes.len() as f32 * 31.))
-                        .child(list),
-                );
-            }
-            if self.has_quick_group() {
-                let mut quick = column()
-                    .flex_none()
-                    .gap(px(1.))
-                    .px(px(10.))
-                    .mt(px(8.))
-                    .child(row().h(px(29.)).mb(px(3.)).child(self.rail_group(
-                        "fold-quick",
-                        "常用",
-                        self.panels.quick_folded,
-                        cx,
-                    )));
-                if !self.panels.quick_folded {
-                    quick = quick.child(directory).child(
-                        self.side_nav_item(false, "quick-items", Icon::List, "工作项", false)
-                            .on_click(
-                                cx.listener(|app, _, w, cx| app.board_tab(Mode::Items, w, cx)),
-                            ),
-                    );
-                }
-                tree = tree.child(quick);
-            } else {
-                tree = tree.child(div().px(px(10.)).child(directory));
-            }
+        let head = row()
+            .flex_none()
+            .mx(px(10.))
+            .mt(px(21.))
+            .mb(px(3.))
+            .child(self.rail_group(
+                DrawerLink::FoldScopes,
+                "工作范围",
+                self.panels.scopes_folded,
+                cx,
+            ));
+        tree = tree.child(head);
+        if !self.panels.scopes_folded {
             tree = tree.child(
-                div().px(px(10.)).child(
-                    self.side_nav_item(false, "my-week", Icon::Calendar, "我的一周", false)
-                        .on_click(cx.listener(|app, _, w, cx| app.open_week(w, cx))),
-                ),
+                column()
+                    .mx(px(10.))
+                    .min_h_0()
+                    .h(px(self.shown.scopes.len() as f32 * 31.))
+                    .when(
+                        documents || (!center_active && self.page == Page::Chat),
+                        |tree| tree.max_h(px(3. * 31.)),
+                    )
+                    .child(self.scope_rows(cx)),
             );
-            if self.page == Page::Chat {
-                tree = tree.child(self.recent_chats(cx));
-            }
         }
-        let rail = column()
+        if documents {
+            tree = tree.child(self.resource_tree(cx));
+        } else if self.has_quick_group() {
+            let mut quick = column()
+                .flex_none()
+                .gap(px(1.))
+                .px(px(10.))
+                .mt(px(8.))
+                .child(row().h(px(29.)).mb(px(3.)).child(self.rail_group(
+                    DrawerLink::FoldQuick,
+                    "常用",
+                    self.panels.quick_folded,
+                    cx,
+                )));
+            if !self.panels.quick_folded {
+                quick = quick
+                    .child(self.side_nav_item(
+                        false,
+                        DrawerLink::Directory,
+                        Icon::Layers,
+                        "目录",
+                        !center_active
+                            && self.page == Page::Scopes
+                            && self.room.tab() == scopes::Tab::Directory,
+                        cx,
+                    ))
+                    .child(
+                        self.side_nav_item(
+                            false,
+                            DrawerLink::Items,
+                            Icon::List,
+                            "工作项",
+                            false,
+                            cx,
+                        )
+                        .tooltip(|w, cx| Tooltip::new("日程 · 工作项    F8").build(w, cx)),
+                    );
+            }
+            tree = tree.child(quick);
+        }
+        if !self.task_center_active() && self.has_recent_group() {
+            tree = tree.child(self.recent_chats(cx));
+        }
+        // Account and settings stay attached to the window. Only the
+        // navigation scrolls if a short window cannot fit all three groups.
+        let tree_min: f32 = if documents {
+            238.
+        } else if !center_active && self.page == Page::Chat {
+            216.
+        } else {
+            184.
+        };
+        let content = column()
+            .id("rail-scroll")
+            .track_scroll(&self.panels.drawer_scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(top_nav)
+            .child(tree.min_h(px(tree_min.min(height))))
+            .child(bottom_nav);
+        column()
             .w(px(width))
             .flex_none()
             .overflow_hidden()
             .pb(px(GUTTER))
-            .child(top_nav)
-            .child(tree)
-            .child(bottom_nav)
-            .child(profile);
-        self.fit_rail(rail, width, height)
+            .child(content)
+            .child(profile)
     }
 
-    fn fit_rail(&self, rail: Div, width: f32, height: f32) -> Div {
-        // Keep the scope tree visible and scroll the rail as a unit before
-        // fixed navigation groups can squeeze the tree to zero lines.
-        const TREE_RAIL_MIN: f32 = 666.;
-        if height < TREE_RAIL_MIN {
-            column().w(px(width)).flex_none().child(
-                div()
-                    .id("rail-scroll")
-                    .track_scroll(&self.panels.drawer_scroll)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(rail.h(px(TREE_RAIL_MIN))),
-            )
+    // A temporary document browser reuses the exact same tree, scroll handle
+    // and keyboard targets. Do not change the user's icon-only preference.
+    fn show_drawer(&mut self, documents: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.completing = None;
+        self.panels.drawer = true;
+        self.panels.drawer_focus = w.focused(cx);
+        self.panels.drawer_scroll.set_offset(Default::default());
+        self.panels.drawer_target = if documents {
+            self.panels.drawer_scroll.scroll_to_item(1);
+            self.document_targets()
+                .into_iter()
+                .next()
+                .map(|(row, target)| {
+                    self.reveal_document_target(row);
+                    target
+                })
+                .or(Some(DrawerTarget::Link(DrawerLink::FoldScopes)))
         } else {
-            rail
-        }
+            NAVIGATION.first().copied().map(DrawerTarget::Link)
+        };
+        w.focus(&self.focus, cx);
+        cx.notify();
     }
 
     pub(super) fn dismiss_drawer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -901,11 +1099,9 @@ impl Workbench {
 
     fn corner(&self, left: bool, width: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (active, name) = if self.page == Page::Chat && !left {
-            (self.chat_panel(false, self.chat_width(width)), "会话上下文")
+            (self.chat_panel(false, width), "会话上下文")
         } else if left {
             (self.panels.drawer, "侧栏")
-        } else if self.page == Page::Review {
-            (true, "审阅")
         } else if self.page == Page::Scopes
             && self.room.is_journal()
             && self.panels.journal_work.is_none()
@@ -947,8 +1143,15 @@ impl Workbench {
                 .w(px(28.))
                 .rounded(px(6.))
                 .bg(rgb(if left { colors().bg } else { colors().panel }))
+                .when(!active && !left, |b| {
+                    b.border_1()
+                        .border_color(rgb(colors().border))
+                        .shadow(paper_shadow())
+                })
                 .px_0()
-                .when(left, |b| b.left(px(11.)))
+                .when(left, |b| {
+                    b.left(px((crate::components::rail_width(width, true) - 28.) / 2.))
+                })
                 .when(!left, |b| b.right(px(11.)))
                 .child(icon(glyph, ink))
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
@@ -958,36 +1161,19 @@ impl Workbench {
                         app.toggle_chat_panel(left, w, cx)
                     } else if left {
                         let width = w.viewport_size().width.to_f64() as f32;
-                        if width < layout::SIDEBAR {
-                            if app.panels.drawer {
-                                app.dismiss_drawer(w, cx);
-                                return;
-                            }
-                            app.completing = None;
-                            let first = app.drawer_links().next();
-                            app.panels.drawer_target = first;
-                            app.panels.drawer_scroll.set_offset(Default::default());
-                            app.panels.drawer_focus = w.focused(cx);
-                            w.focus(&app.focus, cx);
+                        if app.panels.drawer {
+                            app.dismiss_drawer(w, cx);
+                            return;
                         }
-                        let result =
-                            if width >= layout::SIDEBAR && app.panels.sidebar && app.panels.compact
-                            {
-                                app.panels.compact_sidebar()
-                            } else {
-                                app.panels.toggle(width)
-                            };
+                        if width < layout::SIDEBAR {
+                            app.show_drawer(false, w, cx);
+                            return;
+                        }
+                        let result = app.panels.set_sidebar(true, false);
                         if let Err(e) = result {
                             app.error = Some(format!("未能记住侧栏偏好。{e}"));
                         }
                         cx.notify()
-                    } else if app.page == Page::Review {
-                        if app.form.is_none() {
-                            app.close_review(w, cx)
-                        } else {
-                            app.error = Some("请先保存或取消编辑。".into());
-                            cx.notify()
-                        }
                     } else {
                         app.panels.drawer = false;
                         app.details(w, cx);
@@ -1105,8 +1291,8 @@ impl Workbench {
                     ),
             );
         }
-        // Draw the receipt above a restored floating inspector so its Undo
-        // action stays visible and clickable after a successful drop.
+        // A full sheet hosts its own receipt. On a split view keep Undo in
+        // the center pane, clear of all editable inspector fields.
         let folded =
             self.panels.fold_form && self.form.as_ref().is_some_and(|f| f.page == self.page);
         if folded {
@@ -1155,17 +1341,37 @@ impl Workbench {
                             ),
                     ),
             );
-        } else if !calendar_drag && let Some(feedback) = self.notice_bar(width - 102., cx) {
+        } else if !calendar_drag
+            && !panes.floating
+            && !(panes.inspector && panes.center == 0.)
+            && let Some(feedback) = self.notice_bar(
+                width - 102. - if panes.inspector { panes.right } else { 0. },
+                cx,
+            )
+        {
+            let reserved = if panes.inspector { panes.right } else { 0. };
             root = root.child(
                 row()
                     .absolute()
                     .bottom(px(9.))
                     .left(px(51.))
-                    .right(px(51.))
+                    .right(px(51. + reserved))
                     .justify_center()
                     .child(feedback),
             );
         }
+        self.decorate_navigation(root, width, height, calendar_drag, cx)
+    }
+
+    pub(super) fn decorate_navigation(
+        &self,
+        mut root: Div,
+        width: f32,
+        height: f32,
+        calendar_drag: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panes = self.panes(width);
         if panes.drawer {
             root = root.child(
                 div()
@@ -1182,7 +1388,7 @@ impl Workbench {
                             .h_full()
                             .flex_none()
                             .gap_0()
-                            .bg(frosted_surface())
+                            .bg(popup_surface())
                             .shadow(flyout_shadow())
                             .child(div().flex_1().min_h_0().flex().overflow_hidden().child(
                                 self.scope_rail(RAIL_WIDTH, height - HEADER_HEIGHT - 46., cx),
@@ -1216,14 +1422,19 @@ impl Workbench {
         for left in [true, false] {
             // A sheet owns its footer, including its leftmost action. Keep the
             // drawer toggle available inside an already-open drawer.
-            let covered = panes.inspector && (panes.center == 0. || panes.floating);
+            let covered = !self.task_center_active()
+                && panes.inspector
+                && (panes.center == 0. || panes.floating);
             if (!left
                 && (panes.drawer
+                    || self.task_center_active()
                     || self.page == Page::Review
-                    || panes.inspector && (covered || self.form.is_none())))
-                || (left
-                    && !panes.drawer
-                    && (covered || panes.rail > 0. && panes.rail != layout::ICON_RAIL))
+                    || panes.inspector
+                    || self.page == Page::Scopes
+                        && self.room.is_journal()
+                        && self.resource_details_open()
+                    || self.page == Page::Chat && self.chat_panel(true, width)))
+                || (left && !panes.drawer && (covered || panes.rail > layout::ICON_RAIL))
             {
                 continue;
             }
@@ -1297,7 +1508,28 @@ fn identity_label(owner: bool, session: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::identity_label;
+    use super::{FOOTER, NAVIGATION, drawer_index, identity_label};
+
+    #[test]
+    fn drawer_navigation_wraps_and_recovers_after_a_target_disappears() {
+        assert_eq!(drawer_index("backtab", Some(0), 4), Some(3));
+        assert_eq!(drawer_index("tab", Some(3), 4), Some(0));
+        assert_eq!(drawer_index("down", None, 4), Some(0));
+        assert_eq!(drawer_index("up", None, 4), Some(3));
+        assert_eq!(drawer_index("end", Some(1), 4), Some(3));
+        assert_eq!(drawer_index("home", Some(1), 4), Some(0));
+        assert_eq!(drawer_index("down", None, 0), None);
+        assert_eq!(drawer_index("enter", None, 4), None);
+    }
+
+    #[test]
+    fn drawer_navigation_and_footer_have_unique_targets() {
+        let links = [NAVIGATION, FOOTER].concat();
+        for (i, link) in links.iter().enumerate() {
+            assert!(!links[..i].contains(link), "duplicate {link:?}");
+        }
+    }
+
     #[test]
     fn local_owner_requires_both_owner_and_no_session() {
         assert_eq!(identity_label(true, false), "本机库主");

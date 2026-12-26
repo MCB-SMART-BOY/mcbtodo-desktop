@@ -258,6 +258,9 @@ pub fn gui(
         "--skip",
         "measure_frames",
     ]);
+    // A second archive is an opt-in integration fixture, never a CI credential.
+    // The synthetic, in-workspace Vault journey always runs.
+    cmd.args(["--skip", "linked_source_via_service"]);
     let desktop = if let Some(bundle) = archive {
         let extracted = work.path().join("desktop");
         release::unpack_desktop(bundle, &extracted, cpu)?;

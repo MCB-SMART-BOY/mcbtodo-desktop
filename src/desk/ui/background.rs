@@ -128,7 +128,11 @@ impl Workbench {
         window_content()
             .relative()
             .track_focus(&self.focus)
-            .key_context("DailyBackground")
+            .key_context(if self.background.viewing() {
+                "DailyBackground DailyTaskCenter"
+            } else {
+                "DailyBackground"
+            })
             .on_action(cx.listener(|app, _: &Exit, w, cx| {
                 if app.can_close(w, cx) {
                     w.remove_window();

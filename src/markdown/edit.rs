@@ -1,7 +1,7 @@
 //! A dialog owns its draft and the revision seen when it opened. Background
 //! reads can replace the inspector without silently rebasing the user's intent.
 use super::*;
-use gpui_kit::{Entity, component::input::InputState};
+use gpui_kit::{Entity, Focusable, component::input::InputState};
 use mcbtodo_client::daemon_client::{Edit, EditReceipt, RemoteError};
 use mcbtodo_client::model::ErrorCode;
 use mcbtodo_client::model::{
@@ -43,7 +43,36 @@ pub(super) enum Form {
     Done(Target),
 }
 
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum DraftKey {
+    Work(Option<Id>),
+    Capture,
+}
+
+/// Window-local draft: input selections are UTF-8 byte offsets into
+/// precisely these values, not into the defaults of a new form.
+pub(super) struct Draft {
+    values: Vec<String>,
+    field: usize,
+    range: std::ops::Range<usize>,
+    reversed: bool,
+    expanded: bool,
+}
+
+impl Form {
+    pub fn draft_key(&self) -> Option<DraftKey> {
+        match self {
+            Self::Add(after) => Some(DraftKey::Work(after.as_ref().map(|(id, _)| *id))),
+            Self::Capture => Some(DraftKey::Capture),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Editor {
+    pub(super) initial: Vec<String>,
+    pub expanded: bool,
+    pub restored: bool,
     pub form: Form,
     pub fields: Vec<(&'static str, Entity<InputState>)>,
     pub preview: Option<EditReceipt>,
@@ -227,32 +256,6 @@ impl WorkspaceApp {
         }));
     }
 
-    pub(super) fn jump(&mut self, day: NaiveDate, next: Location, cx: &mut Context<Self>) {
-        if (self.day, self.location) != (day, next) {
-            self.forward.clear();
-            self.history.push((self.day, self.location));
-            self.restore(day, next, cx);
-        }
-    }
-
-    pub(super) fn restore(&mut self, day: NaiveDate, next: Location, cx: &mut Context<Self>) {
-        let old = self.grid_start();
-        if self.day != day {
-            self.review.clear();
-            self.review_task = None;
-            self.live_day = None;
-        }
-        self.day = day;
-        if old != self.grid_start() && !matches!(next, Location::Inbox(_)) {
-            self.location = next;
-            self.details = None;
-            self.detail_task = None;
-            self.reload(cx);
-        } else {
-            self.locate(next, cx);
-        }
-    }
-
     pub(super) fn note(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.notice = Some(Notice {
             text: text.into(),
@@ -271,7 +274,10 @@ impl WorkspaceApp {
                 revision: self.board.data.as_ref()?.revisions.get(&item.id)?.clone(),
             });
         }
-        let d = self.details.as_ref()?;
+        let d = self
+            .details
+            .as_ref()
+            .filter(|d| Some(d.item.id) == self.selected_work())?;
         Some(Target {
             title: d.item.title.clone(),
             id: d.item.id,
@@ -469,22 +475,33 @@ impl WorkspaceApp {
     }
 
     pub(super) fn open_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_after_read = false;
         if self.editor.is_some() {
             return;
         }
-        if matches!(form, Form::Schedule(..) | Form::Dependency(..))
+        if let Form::Schedule(target, _) | Form::Dependency(target, _) = &form
             && self.details.as_ref().is_some_and(|d| {
-                matches!(
-                    d.item.status,
-                    WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
-                )
+                d.item.id == target.id && {
+                    matches!(
+                        d.item.status,
+                        WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+                    )
+                }
             })
         {
             self.note("请先按 O 重新打开工作项，再编辑时段或前置", cx);
             return;
         }
         let mut fields = Vec::new();
+        let draft = form.draft_key().and_then(|key| self.drafts.remove(&key));
+        let mut defaults = Vec::new();
         let mut field = |label, hint: &'static str, initial: String| {
+            defaults.push(initial.clone());
+            let initial = draft
+                .as_ref()
+                .and_then(|d| d.values.get(fields.len()))
+                .cloned()
+                .unwrap_or(initial);
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(hint)
@@ -513,13 +530,7 @@ impl WorkspaceApp {
             Form::Dependency(_, add) => {
                 let mut initial = String::new();
                 if !*add && let Some(d) = &self.details {
-                    let picked = match self.location {
-                        Location::Graph { edge: Some(id), .. } => {
-                            d.prerequisites.iter().find(|item| item.id == id)
-                        }
-                        _ if d.prerequisites.len() == 1 => d.prerequisites.first(),
-                        _ => None,
-                    };
+                    let picked = (d.prerequisites.len() == 1).then(|| &d.prerequisites[0]);
                     if let Some(item) = picked {
                         initial = item.id.to_string();
                     }
@@ -549,10 +560,15 @@ impl WorkspaceApp {
             }
             _ => {}
         }
-        if let Some((_, input)) = fields.first() {
+        let focus = draft.as_ref().map_or(0, |d| d.field);
+        if let Some((_, input)) = fields.get(focus) {
             input.update(cx, |s, cx| {
                 s.focus(window, cx);
-                s.select_all(window, cx);
+                if let Some(draft) = &draft {
+                    s.set_selected_range_with_direction(draft.range.clone(), draft.reversed, cx);
+                } else {
+                    s.select_all(window, cx);
+                }
             });
         } else {
             window.focus(&self.focus_handle, cx);
@@ -562,6 +578,9 @@ impl WorkspaceApp {
         }
         let preview_undo = matches!(form, Form::Undo(_));
         self.editor = Some(Editor {
+            initial: defaults,
+            expanded: draft.as_ref().is_some_and(|d| d.expanded),
+            restored: draft.is_some(),
             form,
             undo: None,
             fields,
@@ -578,11 +597,72 @@ impl WorkspaceApp {
     }
 
     pub(super) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.as_ref().is_some_and(|e| e.busy) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        if editor.busy
+            || editor
+                .fields
+                .iter()
+                .any(|(_, input)| input.read(cx).is_composing())
+        {
             return;
         }
+        let values: Vec<_> = editor
+            .fields
+            .iter()
+            .map(|(_, input)| input.read(cx).value().to_string())
+            .collect();
+        if values != editor.initial && !editor.locked {
+            if let Some(key) = editor.form.draft_key() {
+                let field = editor
+                    .fields
+                    .iter()
+                    .position(|(_, input)| input.read(cx).focus_handle(cx).is_focused(window));
+                let (field, range, reversed) = if let Some(index) = field {
+                    let state = editor.fields[index].1.read(cx);
+                    (index, state.selected_range(), state.is_selection_reversed())
+                } else {
+                    let end = values[0].len();
+                    (0, end..end, false)
+                };
+                self.drafts.insert(
+                    key,
+                    Draft {
+                        values,
+                        field,
+                        range,
+                        reversed,
+                        expanded: editor.expanded,
+                    },
+                );
+            } else {
+                self.ask_discard(CloseAction::Editor, window, cx);
+                return;
+            }
+        }
+        self.dismiss_editor(window, cx);
+    }
+
+    pub(super) fn dismiss_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
         window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn more_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .editor
+            .as_mut()
+            .filter(|e| !e.busy && !e.locked && matches!(e.form, Form::Add(_)))
+        else {
+            return;
+        };
+        editor.expanded = !editor.expanded;
+        let index = usize::from(editor.expanded);
+        editor.fields[index]
+            .1
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -640,7 +720,13 @@ impl WorkspaceApp {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if editor.busy || editor.locked {
+        if editor.busy
+            || editor.locked
+            || editor
+                .fields
+                .iter()
+                .any(|(_, input)| input.read(cx).is_composing())
+        {
             return;
         }
         if matches!(editor.form, Form::Pick { .. }) {
@@ -741,7 +827,7 @@ impl WorkspaceApp {
     fn saved(&mut self, form: Form, receipt: Receipt, cx: &mut Context<Self>) {
         // Use the receipt's UUID or occurrence only after reloading, even when
         // the item has just been created and isn't present in the old cache.
-        let previous = (self.day, self.location);
+        let previous = self.visit();
         let mut unlocked = vec![];
         let mut conflicts = 0;
         let (mut text, updated) = match receipt {
@@ -850,10 +936,11 @@ impl WorkspaceApp {
             unlocked,
             warning: !updated || conflicts > 0,
         });
-        if previous.0 != self.day {
+        if previous.day != self.day {
             self.live_day = None;
         }
-        if previous != (self.day, self.location) {
+        if previous != self.visit() {
+            self.inspectors.navigate();
             self.forward.clear();
             self.history.push(previous);
         }

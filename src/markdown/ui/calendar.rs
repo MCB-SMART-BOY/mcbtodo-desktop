@@ -1,12 +1,14 @@
 //! A date and a selected occurrence have one identity across all three
 //! projections. Changing the projection never sends a scheduling command.
+mod placement;
 use super::*;
 use chrono::{Days, Months};
-use gpui_kit::{ScrollHandle, Stateful, point, relative};
+use gpui_kit::{ScrollHandle, Stateful, point};
 use mcbtodo_client::model::workspace::TimeBlock;
+use placement::Drag;
 use time_grid::{DayAxis, Event, MonthLayout, STANDARD_HOUR, WEEK_AXIS, date_badge};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(in crate::markdown) enum View {
     Day,
     #[default]
@@ -19,8 +21,6 @@ struct Anchor {
     day: NaiveDate,
     view: View,
     slot: Option<Slot>,
-    width: u32,
-    height: u32,
 }
 
 struct TimedEntry {
@@ -32,25 +32,57 @@ struct TimedEntry {
 
 #[derive(Default)]
 pub(in crate::markdown) struct Calendar {
-    pub(super) view: View,
+    pub(in crate::markdown) view: View,
     horizontal: ScrollHandle,
+    preparing: Option<gpui_kit::Task<()>>,
+    all_pending: bool,
+    grab: Option<(Slot, NaiveDate, Option<u32>)>,
     week: ScrollHandle,
     month: ScrollHandle,
     anchor: std::cell::Cell<Option<Anchor>>,
 }
 
+impl Calendar {
+    fn minute_at(&self, pointer_y: gpui_kit::Pixels) -> u32 {
+        let y = pointer_y - self.week.bounds().top() - self.week.offset().y;
+        (f32::from(y) * 60. / STANDARD_HOUR).floor() as u32
+    }
+}
+
 impl WorkspaceApp {
     pub(super) fn calendar_view(&mut self, view: View, cx: &mut Context<Self>) {
-        if !matches!(self.location, Location::Day(_)) {
-            self.jump(
-                self.day,
-                Location::Day(self.selected_work().map(Slot::work)),
-                cx,
-            );
-        }
-        self.calendar.view = view;
-        self.reveal();
-        cx.notify();
+        let location = match self.location {
+            Location::Day(_) => self.location,
+            Location::Board(_, Some(slot)) => Location::Day(Some(slot)),
+            _ => {
+                let selected = self.selected_work();
+                let previous =
+                    self.history
+                        .iter()
+                        .rev()
+                        .find_map(|visit| match visit.location {
+                            Location::Day(Some(slot))
+                                if visit.day == self.day
+                                    && selected.is_none_or(|id| id == slot.work_id())
+                                    && self.schedule.day(visit.day).iter().any(|&i| {
+                                        Slot::from(&self.cache.calendar()[i]) == slot
+                                    }) =>
+                            {
+                                Some(slot)
+                            }
+                            _ => None,
+                        });
+                Location::Day(previous.or_else(|| selected.map(Slot::Work)))
+            }
+        };
+        self.navigate(
+            Visit {
+                day: self.day,
+                location,
+                view,
+            },
+            cx,
+        );
     }
 
     fn page_date(&self, next: bool) -> Option<NaiveDate> {
@@ -71,6 +103,7 @@ impl WorkspaceApp {
         let current = self.calendar.view;
         let label = match current {
             View::Day => self.day.format("%-m 月 %-d 日").to_string(),
+            View::Week => crate::components::time_grid::week_label(self.day),
             _ if self.day.year() != self.today().year() => {
                 self.day.format("%Y 年 %-m 月").to_string()
             }
@@ -81,7 +114,11 @@ impl WorkspaceApp {
                 .px_0()
                 .text_color(rgb(colors().text))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(15.))
+                .text_size(px(if label.len() > 18 && self.content_width() < px(555.) {
+                    11.
+                } else {
+                    15.
+                }))
                 .child(label)
                 .tooltip(|w, cx| Tooltip::new("回到今天    T").build(w, cx))
                 .on_click(|_, w, cx| w.dispatch_action(Today.boxed_clone(), cx)),
@@ -118,18 +155,47 @@ impl WorkspaceApp {
                     .on_click(cx.listener(move |app, _, _, cx| app.calendar_view(mode, cx))),
             );
         }
-        bar.child(div().flex_1())
-            .child(tabs)
-            .child(self.page_actions())
+        bar.when(current == View::Day, |b| {
+            b.child(
+                caption(self.timezone.name())
+                    .text_size(px(11.))
+                    .min_w_0()
+                    .truncate(),
+            )
+        })
+        .child(div().flex_1())
+        .child(tabs)
+        .child(self.page_actions())
     }
 
     fn show_date_list(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
-        self.calendar.view = View::Day;
-        if day != self.day {
-            self.select_day(day, cx);
-        }
-        self.reveal();
-        cx.notify();
+        self.navigate(
+            Visit {
+                day,
+                location: if day == self.day {
+                    self.location
+                } else {
+                    Location::Day(None)
+                },
+                view: View::Day,
+            },
+            cx,
+        );
+    }
+
+    // GPUI keeps a pending tooltip alive while its original bounds contain
+    // the pointer, even after a dialog occludes the cell. Removing the builder
+    // cancels both its timer and any active tooltip at the next prepaint.
+    fn calendar_hover(&self, cx: &App) -> bool {
+        !cx.has_active_drag()
+            && self.calendar.preparing.is_none()
+            && self.editor.is_none()
+            && self.search.is_none()
+            && self.reminders.is_none()
+            && self.board.panel.is_none()
+            && self.close_focus.is_none()
+            && !self.rail_open
+            && !self.inspectors.overlay
     }
 
     fn calendar_entry(
@@ -166,7 +232,9 @@ impl WorkspaceApp {
             .flex_none()
             .overflow_hidden()
             .cursor_pointer()
-            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .when(self.calendar_hover(cx), |card| {
+                card.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            })
             .rounded(px(5.))
             .bg(rgb(if selected {
                 colors().select
@@ -188,11 +256,21 @@ impl WorkspaceApp {
                     .iter()
                     .any(|&i| Slot::from(&app.cache.calendar()[i]) == slot)
                 {
-                    app.jump(day, Location::Day(Some(slot)), cx);
-                    app.details_open = (!app.can_dock()).then_some(true);
+                    app.navigate(
+                        Visit {
+                            day,
+                            location: Location::Day(Some(slot)),
+                            view: app.calendar.view,
+                        },
+                        cx,
+                    );
+                    app.set_inspector(true);
                     cx.notify();
                 }
             }));
+        if !done && status.is_some() && slot.when().is_some() {
+            card = self.draggable(card, slot, &row.title, Some(day), cx);
+        }
         let title = if row.kind == CalendarKind::Deadline {
             format!("◇ {}", row.title)
         } else {
@@ -211,14 +289,22 @@ impl WorkspaceApp {
             shifted,
         }) = block
         else {
+            let month = self.calendar.view == View::Month;
             return card
                 .justify_center()
                 .px(px(4.))
+                .when(!selected, |s| s.border_0())
                 .text_color(rgb(colors().subtle))
                 .child(
                     name.line_height(px(15.))
                         .text_size(px(11.))
-                        .truncate()
+                        .map(|label| {
+                            if month {
+                                label.whitespace_normal().line_clamp(2).text_ellipsis()
+                            } else {
+                                label.truncate()
+                            }
+                        })
                         .child(title),
                 );
         };
@@ -227,11 +313,10 @@ impl WorkspaceApp {
                 .border_0()
                 .bg(if selected { rgb(colors().focus) } else { ink });
         }
-        let padding = time_grid::card_padding(width);
-        let available = width - padding * 2. - 8.;
+        let (padding, available) = time_grid::card_spacing(width);
         let compact = width < 78. || height < 25.;
         let size = time_grid::card_font(available, height, compact);
-        let line = (size + if compact { 2. } else { 5. }).min(height);
+        let line = (size + 5.).min(height);
         let (lines, timed) = time_grid::card_text(&title, available, height, size, line);
         let clock = start
             .with_timezone(&self.timezone)
@@ -256,10 +341,10 @@ impl WorkspaceApp {
             .child(if !timed && lines == 1 && available >= 66. {
                 format!("{clock}  {title}")
             } else {
-                title
+                time_grid::card_title(title, available, size, lines)
             });
         card = card
-            .rounded(px(if compact { 4. } else { 5. }))
+            .when(selected, |s| s.border(px(1.5)))
             .px(px(padding))
             .pt(px(inset))
             .border_color(rgb(if selected {
@@ -270,15 +355,17 @@ impl WorkspaceApp {
                 colors().event_rule
             }))
             .relative()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(px(2.))
-                    .bg(if done { rgb(colors().edge) } else { ink }),
-            )
+            .when(!selected, |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(if done { rgb(colors().edge) } else { ink }),
+                )
+            })
             .child(name);
         if timed {
             card = card.child(
@@ -298,17 +385,17 @@ impl WorkspaceApp {
             .text_size(px(11.))
             .text_color(rgb(colors().accent))
             .child(format!("+{count}"))
-            .tooltip(|w, cx| Tooltip::new("展开当天的全部日程").build(w, cx))
+            .when(self.calendar_hover(cx), |button| {
+                button.tooltip(|w, cx| Tooltip::new("展开当天的全部日程").build(w, cx))
+            })
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.show_date_list(day, cx)
             }))
     }
 
-    fn month_days(&self, width: f32, height: f32, reveal: bool, cx: &mut Context<Self>) -> Div {
+    fn month_days(&self, width: f32, reveal: bool, cx: &mut Context<Self>) -> Div {
         let start = self.grid_start();
-        let visible = ((height - 56.) / 100.).floor().clamp(1., 6.);
-        let layout = MonthLayout::new(((height - 56.) / visible).max(100.), 0, width);
         if reveal {
             self.calendar
                 .month
@@ -333,11 +420,16 @@ impl WorkspaceApp {
             .flex_1()
             .overflow_y_scroll();
         for week in 0..6 {
+            let max_items = (0..7)
+                .map(|d| self.schedule.day(start + Days::new(week * 7 + d)).len())
+                .max()
+                .unwrap_or_default();
+            let layout = MonthLayout::for_week(0, max_items, width);
             let mut line = row()
-                .h(relative(1. / visible))
                 .gap_0()
                 .items_stretch()
-                .flex_none()
+                .flex_grow(1.)
+                .flex_shrink_0()
                 .min_h(px(layout.min_height()))
                 .border_b_1()
                 .border_color(rgb(colors().rule));
@@ -348,12 +440,6 @@ impl WorkspaceApp {
                 let mut head = row()
                     .flex_none()
                     .h(px(layout.header_height))
-                    .border_t_2()
-                    .border_color(rgb(if selected {
-                        colors().focus
-                    } else {
-                        colors().panel
-                    }))
                     .justify_between()
                     .child(
                         div()
@@ -383,13 +469,19 @@ impl WorkspaceApp {
                 }
                 let mut cell = column()
                     .id(format!("month-{date}"))
+                    .min_w_0()
                     .flex_1()
+                    .pb(px(7.))
                     .px(px(6.))
                     .border_l_1()
                     .border_color(rgb(colors().rule))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(colors().hover)))
                     .child(head)
+                    .drag_over::<Drag>(|s, _, _, _| s.bg(rgb(colors().select)))
+                    .on_drop(cx.listener(move |app, item: &Drag, w, cx| {
+                        app.drop_on(item, date, None, w, cx)
+                    }))
                     .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, _, cx| {
                         if e.click_count() == 2 {
                             app.show_date_list(date, cx)
@@ -401,7 +493,8 @@ impl WorkspaceApp {
                     cell = cell.child(
                         self.calendar_entry(date, i, None, cx)
                             .mt(px(layout.gap))
-                            .h(px(layout.item_height)),
+                            .py(px(4.))
+                            .min_h(px(layout.item_height)),
                     );
                 }
                 line = line.child(cell);
@@ -413,7 +506,7 @@ impl WorkspaceApp {
             .w(px(width))
             .flex_none()
             .child(header)
-            .child(weeks)
+            .child(weeks.children(self.pending_work(cx)))
     }
 
     fn week_days(&self, width: f32, reveal: bool, cx: &mut Context<Self>) -> Div {
@@ -504,8 +597,10 @@ impl WorkspaceApp {
                 .h_full()
                 .child(caption(format!("周{}", WEEK[n])).text_size(px(11.)))
                 .child(date_badge(day, today, day == self.day))
-                .tooltip(move |w, cx| {
-                    Tooltip::new(format!("{day} · 双击查看当天日程")).build(w, cx)
+                .when(self.calendar_hover(cx), |button| {
+                    button.tooltip(move |w, cx| {
+                        Tooltip::new(format!("{day} · 双击查看当天日程")).build(w, cx)
+                    })
                 })
                 .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, _, cx| {
                     if e.click_count() == 2 {
@@ -578,12 +673,14 @@ impl WorkspaceApp {
                 }
                 // There can be several occurrences of the same work in one day.
                 let i = *event.row;
+                let gutter = time_grid::card_gutter(lane_width);
+                let width = lane_width - 2. * gutter;
                 let block = self
                     .calendar_entry(
                         day,
                         i,
                         Some(TimedEntry {
-                            width: lane_width - 6.,
+                            width,
                             height: h,
                             start: event.interval.start,
                             shifted,
@@ -592,25 +689,36 @@ impl WorkspaceApp {
                     )
                     .absolute()
                     .top(px(y))
-                    .left(px(event.lane as f32 * lane_width + 3.))
-                    .w(px(lane_width - 6.))
+                    .left(px(event.lane as f32 * lane_width + gutter))
+                    .w(px(width))
                     .h(px(h));
                 col = col.child(block);
             }
-            axis_row = axis_row.child(col);
+            axis_row = axis_row.child(
+                col.id(format!("timeline-{day}"))
+                    .drag_over::<Drag>(|s, _, _, _| s.bg(rgb(colors().soft)))
+                    .on_drop(cx.listener(move |app, item: &Drag, w, cx| {
+                        let minute = app.calendar.minute_at(w.mouse_position().y);
+                        app.drop_on(item, day, Some(minute), w, cx);
+                    })),
+            );
         }
-        if reveal {
-            let start = focus.unwrap_or(first.min(9 * 60));
+        if reveal && !matches!(self.location, Location::Day(Some(Slot::Pending(_)))) {
             let scroll = &self.calendar.week;
-            let top = -f32::from(scroll.offset().y);
             let height = f32::from(scroll.bounds().size.height);
-            let y = start as f32 * STANDARD_HOUR / 60.;
-            if height <= 0. || y < top || y + STANDARD_HOUR.min(height) > top + height {
-                scroll.set_offset(point(
-                    px(0.),
-                    px(-((start / 60).saturating_sub(1) as f32) * STANDARD_HOUR),
-                ));
-            }
+            let target = focus.unwrap_or(first.min(9 * 60));
+            let visible_hours = (if height > 0. {
+                height
+            } else {
+                (f32::from(self.viewport.height) - 190.).max(60.)
+            }) / STANDARD_HOUR;
+            let hour = target as f32 / 60.;
+            let top = if (8. ..8. + visible_hours - 0.5).contains(&hour) {
+                8.
+            } else {
+                (hour.floor() - 1.).max(0.)
+            };
+            scroll.set_offset(point(px(0.), px(-top * STANDARD_HOUR)));
         }
         column()
             .w(px(width))
@@ -624,18 +732,18 @@ impl WorkspaceApp {
                     .track_scroll(&self.calendar.week)
                     .overflow_y_scroll()
                     .flex_1()
-                    .child(axis_row),
+                    .child(axis_row)
+                    .children(self.pending_work(cx)),
             )
     }
 
     pub(super) fn calendar_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         let viewport = f32::from(self.content_width())
             - if self.inspector_visible() && self.can_dock() {
-                shell::INSPECTOR
+                self.inspector_width()
             } else {
                 0.
             };
-        let height = f32::from(self.viewport.height) - HEADER_HEIGHT - PAGE_BAR - GUTTER - 2.;
         let day = self.day.weekday().num_days_from_monday() as usize;
         let anchor = Some(Anchor {
             day: self.day,
@@ -644,9 +752,9 @@ impl WorkspaceApp {
                 Location::Day(slot) => slot,
                 _ => None,
             },
-            width: viewport.round() as u32,
-            height: height.round() as u32,
         });
+        // Geometry changes must not undo an explicit wheel/trackpad scroll.
+        // The handles clamp offsets for a new viewport without needing a reveal.
         let reveal = self.calendar.anchor.replace(anchor) != anchor;
         let (_, stride) = time_grid::week_columns(viewport);
         let width = (WEEK_AXIS + 7. * stride).max(viewport);
@@ -661,11 +769,11 @@ impl WorkspaceApp {
                 .set_offset(point(px(-shift), px(0.)));
         }
         let grid = if self.calendar.view == View::Month {
-            self.month_days(width, height, reveal, cx)
+            self.month_days(width, reveal, cx)
         } else {
             self.week_days(width, reveal, cx)
         };
-        row()
+        let grid = row()
             .id("date-grid")
             .gap_0()
             .items_stretch()
@@ -674,7 +782,15 @@ impl WorkspaceApp {
             .min_h_0()
             .min_w_0()
             .overflow_x_scroll()
-            .child(grid)
+            .child(grid);
+        let body = row()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .child(grid);
+        time_grid::with_horizontal_scrollbar(body, &self.calendar.horizontal, width, viewport)
             .into_any_element()
     }
 }

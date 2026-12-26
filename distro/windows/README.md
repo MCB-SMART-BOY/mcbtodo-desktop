@@ -39,6 +39,8 @@ winget install --manifest .\mcbtodo-cli-windows-aarch64.winget.yaml
 
 ## 升级、修复和移除
 
+MSI 只更新程序文件。转换旧库前先保留旧程序和完整数据，核对待提交的更改并退出所有相关进程。启动新版桌面，选择旧库或受支持的备份，按[工作区向导](../../docs/gui-daily.md#打开已有工作区)核对新位置和恢复结果后再切换。SQLite 工作区、冷备份及恢复副本都须位于本机 NTFS 卷。
+
 先关闭所有使用该工作区的窗口，等待私有子进程退出。运行新版同架构 MSI 完成升级。Desktop 的私有核心归 Desktop 管理，位于 `%ProgramFiles%\mcbtodo Desktop`，不要手动覆盖。独立核心和 Desktop 分别安装、升级、卸载。切换到独立核心后只要工作区接口与协议不变，升级核心无需更新 Desktop。
 
 保留原始 MSI，重新运行可选择 **Repair**。卸载时在 Windows 的“已安装的应用”中分别选择 **mcbtodo Desktop** 或 **mcbtodo**。工作区、设置和用户状态保留在安装目录之外。若移除正在使用的外部核心，需重新选择可用核心或恢复私有核心后再打开工作区。

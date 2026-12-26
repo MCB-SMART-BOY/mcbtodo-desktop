@@ -2,6 +2,12 @@ use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
 impl Workbench {
+    fn lookup_composing(&self, cx: &App) -> bool {
+        self.lookup
+            .as_ref()
+            .is_some_and(|p| p.input.read(cx).is_composing())
+    }
+
     pub(in crate::desk::ui) fn lookup_view(
         &self,
         p: &Lookup,
@@ -11,31 +17,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let generation = p.generation;
-        let compact = width < 660. || height < 460.;
-        let (search_x, search_width) = search_bounds(width);
-        let popup_w = if compact {
-            width - 16.
-        } else {
-            search_width.max(420.)
-        };
-        let field_width = if compact { popup_w } else { search_width };
-        // Keep the same active input through preedit, pagination and selection.
-        // The top bar omits its passive search affordance during a lookup.
-        let field = row()
-            .occlude()
-            .flex_none()
-            .w(px(field_width))
-            .h(px(29.))
-            .px_2()
-            .rounded(px(7.))
-            .border_1()
-            .border_color(rgb(if p.part == LookupPart::Results {
-                colors().focus
-            } else {
-                colors().border
-            }))
-            .bg(rgb(colors().field))
-            .child(icon(Icon::Find, colors().accent))
+        let (_, popup_w) = crate::components::search_popup_bounds(width);
+        // InputState keeps focus through preedit, pagination and resize.
+        let field = search_field(width, p.part == LookupPart::Results)
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&p.input)
@@ -52,39 +36,54 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.close_lookup(w, cx))),
             );
         let coverage = p.coverage.clone();
-        let mut card = column()
-            .w_full()
-            .rounded(px(11.))
-            .when(!compact, |s| {
-                s.shadow(crate::components::flyout_shadow())
-                    .bg(crate::components::frosted_surface())
-            })
-            .when(compact, |s| s.flex_1().min_h_0().bg(rgb(colors().panel)))
-            .p_2()
-            .border_1()
-            .border_color(rgb(colors().border))
-            .child(
-                row()
-                    .px_2()
-                    .h(px(28.))
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex_1()
+        let mut card = search_panel(width).p_2().child(
+            row()
+                .px_2()
+                .h(px(28.))
+                .flex_none()
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.shown.scope_label()),
+                )
+                .when(!p.show_coverage, |s| {
+                    s.child(
+                        caption(coverage.clone())
+                            .max_w(px(popup_w * 0.70))
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.shown.scope_label()),
+                            .text_size(px(11.)),
                     )
-                    .when(!p.show_coverage, |s| {
-                        s.child(
-                            caption(coverage.clone())
-                                .max_w(px(popup_w * 0.70))
-                                .truncate()
-                                .text_size(px(11.)),
-                        )
-                    }),
+                }),
+        );
+        let query = p.input.read(cx).value().to_string();
+        let commands = palette::matches(&query);
+        let show_commands = self.form.is_none() && !self.sending && !commands.is_empty();
+        if show_commands {
+            let hint = if query.trim().is_empty() {
+                "查找命令与快捷键".to_owned()
+            } else {
+                format!("在命令面板中查看 · {}", commands[0].label(&self.shown))
+            };
+            card = card.child(
+                control("lookup-commands")
+                    .w_full()
+                    .gap_2()
+                    .child(icon(Icon::Command, colors().subtle))
+                    .child(div().truncate().flex_1().child(hint))
+                    .child(chrome::key("Ctrl Shift P"))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        app.close_lookup(w, cx);
+                        app.open_panel(Panel::Actions, w, cx);
+                        if app.palette.is_some() && !query.trim().is_empty() {
+                            app.command_input
+                                .update(cx, |s, cx| s.set_value(query.clone(), w, cx));
+                        }
+                    })),
             );
-        if p.show_coverage {
+        }
+        if p.show_coverage || p.hits.is_empty() && !p.pending {
             card = card.child(
                 caption(coverage)
                     .whitespace_normal()
@@ -94,14 +93,15 @@ impl Workbench {
                     .pb_2(),
             );
         }
-        let reserved = if p.show_coverage { 226. } else { 158. };
+        let reserved = if p.show_coverage || p.hits.is_empty() && !p.pending {
+            226.
+        } else {
+            158.
+        } + if show_commands { 36. } else { 0. };
         let mut results = column()
             .id("lookup-results")
             .overflow_y_scroll()
-            .when(compact, |s| s.flex_1().min_h_0())
-            .when(!compact, |s| {
-                s.max_h(px((height - reserved).clamp(84., 470.)))
-            })
+            .max_h(px((height - reserved).clamp(84., 470.)))
             .track_scroll(&p.scroll);
         if p.hits.is_empty() {
             results = results.child(
@@ -142,35 +142,37 @@ impl Workbench {
             let mut line = row()
                 .id(("search-result", i))
                 .w_full()
-                .h(px(54.))
-                .px_3()
+                .h(px(29.))
+                .px_2()
+                .gap_2()
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(selected, |s| s.bg(rgb(colors().selected_tint)))
                 .child(icon(kind, ink))
                 .child(
-                    column()
+                    div()
+                        .min_w_0()
                         .flex_1()
-                        .gap_0()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .line_height(px(21.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(ink))
-                                .truncate()
-                                .child(hit.title.clone()),
-                        )
-                        .child(
-                            row()
-                                .gap_1()
-                                .child(caption(hit.note.clone()).text_size(px(11.)).truncate())
-                                .child(
-                                    caption(format!("·  #{:.8}", id.to_string()))
-                                        .text_size(px(11.))
-                                        .flex_none(),
-                                ),
-                        ),
+                        .text_size(px(13.))
+                        .text_color(rgb(ink))
+                        .truncate()
+                        .child(hit.title.clone()),
+                )
+                .when(!hit.note.is_empty(), |r| {
+                    r.child(
+                        caption(hit.note.clone())
+                            .max_w(px(112.))
+                            .text_size(px(11.))
+                            .truncate(),
+                    )
+                })
+                .child(
+                    caption(match target {
+                        Target::Work(id) => agenda::short_code(id),
+                        _ => format!("#{:.8}", id.to_string()),
+                    })
+                    .text_size(px(11.))
+                    .flex_none(),
                 )
                 .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
                 .on_click(cx.listener(move |app, _, w, cx| {
@@ -181,7 +183,15 @@ impl Workbench {
             } else {
                 line = line.hover(|s| s.bg(rgb(colors().hover)));
             }
-            results = results.child(block.child(line));
+            let block = block.child(line);
+            results = results.child(block.when(selected && !hit.note.is_empty(), |b| {
+                b.child(
+                    caption(hit.note.clone())
+                        .px_2()
+                        .text_size(px(11.))
+                        .truncate(),
+                )
+            }));
         }
         let mut footer = row()
             .flex_none()
@@ -252,11 +262,7 @@ impl Workbench {
             .key_context("DailyLookup")
             .track_focus(&self.focus)
             .capture_action(cx.listener(|app, _: &Dismiss, w, cx| {
-                if app
-                    .lookup
-                    .as_ref()
-                    .is_some_and(|p| p.input.read(cx).is_composing())
-                {
+                if app.lookup_composing(cx) {
                     cx.propagate();
                     return;
                 }
@@ -264,32 +270,44 @@ impl Workbench {
                 app.close_lookup(w, cx);
             }))
             .capture_action(cx.listener(|app, _: &DrawerNext, _, cx| {
+                if app.lookup_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 app.cycle_lookup(false, cx)
             }))
             .capture_action(cx.listener(|app, _: &DrawerPrev, _, cx| {
+                if app.lookup_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 app.cycle_lookup(true, cx)
             }))
             .capture_action(cx.listener(|app, _: &PickPrev, _, cx| {
+                if app.lookup_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 app.step_hit(-1, cx)
             }))
             .capture_action(cx.listener(|app, _: &PickNext, _, cx| {
+                if app.lookup_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 app.step_hit(1, cx)
             }))
-            .when(!compact, |s| s.child(self.header(width, cx)).child(body))
-            .when(compact, |s| s.bg(rgb(colors().panel)))
+            .child(self.header(width, cx))
+            .child(body)
             .child(
                 div()
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .flex()
-                    .justify_center()
-                    .pt(px(7.))
-                    .when(compact, |s| s.pb(px(8.)))
                     .child(
                         div()
                             .absolute()
@@ -297,17 +315,8 @@ impl Workbench {
                             .id("lookup-dismiss")
                             .on_click(cx.listener(|app, _, w, cx| app.close_lookup(w, cx))),
                     )
-                    .child(
-                        column()
-                            .w(px(popup_w))
-                            .items_center()
-                            .when(!compact, |c| {
-                                c.ml(px((search_x + search_width * 0.5 - width * 0.5) * 2.))
-                            })
-                            .gap(px(7.))
-                            .child(field)
-                            .child(card.w_full().occlude()),
-                    ),
+                    .child(field)
+                    .child(card),
             )
     }
 }

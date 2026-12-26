@@ -3,6 +3,7 @@
 use super::*;
 use mcbtodo_client::desk::RemoteLogin;
 
+#[cfg(not(target_os = "android"))]
 pub fn run_remote(
     paths: WorkspacePaths,
     login: Option<RemoteLogin>,
@@ -14,7 +15,7 @@ pub fn run_remote(
         Some(zone) => zone,
         None => paths.workspace_timezone()?,
     };
-    launch(bind_keys, move |w, cx| {
+    crate::launch(bind_keys, move |w, cx| {
         let mut view = Remote::new(paths, zone, scope, opening, w, cx);
         if let Some(login) = login {
             view.login = Some(login);

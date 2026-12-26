@@ -5,9 +5,49 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 use layout::DrawerTarget;
 
+pub(super) const GROUPS: [&str; 5] = ["置顶", "范围说明", "项目资料", "日常记录", "收录"];
+
+// Project categories once per validated inventory, not once per painted row.
+pub(super) fn document_groups(
+    env: &Environment,
+    scope: Id,
+    dates: &BTreeMap<Id, chrono::NaiveDate>,
+) -> BTreeMap<Id, &'static str> {
+    let descriptions = env
+        .relations
+        .iter()
+        .filter(|r| r.source == scope && r.kind == RelationKind::Describes)
+        .map(|r| r.target)
+        .collect::<BTreeSet<_>>();
+    env.resources
+        .iter()
+        .map(|d| {
+            let group = if d.home != scope {
+                4
+            } else if descriptions.contains(&d.id) {
+                1
+            } else if dates.contains_key(&d.id) {
+                3
+            } else {
+                2
+            };
+            (d.id, GROUPS[group])
+        })
+        .collect()
+}
+
 impl Workbench {
+    pub(super) fn document_group(&self, id: Id) -> &'static str {
+        self.room
+            .library
+            .categories
+            .get(&id)
+            .copied()
+            .unwrap_or("资料")
+    }
+
     // Derive keyboard targets and painted rows from exactly the same inventory,
-    // fold state and display limit. Non-interactive captions count for scrolling.
+    // fold state and group order. Non-interactive captions count for scrolling.
     fn document_rows(&self) -> Vec<(Option<DrawerTarget>, String)> {
         let Some(env) = self.room.visible_env(&self.shown) else {
             return vec![(None, "正在核对资料…".into())];
@@ -15,7 +55,7 @@ impl Workbench {
         let mut rows = Vec::new();
         let scope = self.shown.scope;
         let shelf = &self.room.library.shelf;
-        let mut groups: [Vec<(Id, String)>; 5] = Default::default();
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for &(home, id) in self.room.library.drafts.keys() {
             let name = if home == scope && env.resources.iter().any(|r| r.id == id) {
                 label(env, id)
@@ -28,90 +68,62 @@ impl Workbench {
             };
             rows.push((Some(DrawerTarget::Draft(home, id)), name));
         }
-        let descriptions = env
-            .relations
-            .iter()
-            .filter(|r| r.kind == RelationKind::Describes && r.source == scope)
-            .map(|r| r.target)
-            .collect::<BTreeSet<_>>();
-        let home = env
-            .resources
-            .iter()
-            .map(|r| (r.id, r.home))
-            .collect::<BTreeMap<_, _>>();
         let mut missing = 0;
         for (id, mut name) in self.resource_titles() {
             if !env.labels.contains_key(&id) {
                 missing += 1;
             }
-            let group = if shelf.pinned.contains(&id) {
-                0
-            } else if home.get(&id) != Some(&scope) {
-                4
-            } else if descriptions.contains(&id) {
-                1
-            } else if let Some(date) = self.room.library.entry_dates.get(&id) {
-                name = format!("{} · {name}", date.format("%m-%d"));
-                3
-            } else {
-                2
-            };
-            groups[group].push((id, name));
-        }
-
-        rows.push((Some(DrawerTarget::Link("open-period")), "周期手账".into()));
-        for (group, docs) in ["置顶", "范围说明", "资料", "每日记录", "收录"]
-            .into_iter()
-            .zip(groups)
-        {
-            if docs.is_empty() {
-                continue;
+            let group = self.document_group(id);
+            if shelf.pinned.contains(&id) {
+                groups
+                    .entry(GROUPS[0])
+                    .or_default()
+                    .push((DrawerTarget::Pinned(id), name.clone()));
             }
+            if let Some(date) = self.room.library.entry_dates.get(&id) {
+                name = format!("{} · {name}", date.format("%m-%d"));
+            }
+            groups
+                .entry(group)
+                .or_default()
+                .push((DrawerTarget::Resource(id), name));
+        }
+        rows.push((
+            Some(DrawerTarget::Link(crate::desk::ui::DrawerLink::OpenPeriod)),
+            "周期手账".into(),
+        ));
+        for group in GROUPS {
+            let Some(docs) = groups.remove(group) else {
+                continue;
+            };
             rows.push((
                 Some(DrawerTarget::Group(group)),
                 format!("{group}  {}", docs.len()),
             ));
-            if self.room.library.folded.contains(group) {
-                continue;
-            }
-            let more = docs.len() > 40;
-            rows.extend(
-                docs.into_iter()
-                    .take(40)
-                    .map(|(id, name)| (Some(DrawerTarget::Resource(id)), name)),
-            );
-            if more {
-                rows.push((None, "前 40 篇 · 目录查看全部".into()));
+            if !self.room.library.folded.contains(group) {
+                rows.extend(docs.into_iter().map(|(target, name)| (Some(target), name)));
             }
         }
         if missing > 0 {
             rows.push((None, format!("有 {missing} 篇未载入标题，暂以编号显示。")));
         }
-        rows.push((
-            Some(DrawerTarget::Link("library-directory")),
-            "目录与集合".into(),
-        ));
+
         rows
     }
 
-    pub(in crate::desk::ui) fn document_targets(&self) -> Vec<DrawerTarget> {
-        if self.page != Page::Scopes || !self.room.is_journal() {
-            return vec![];
-        }
+    pub(in crate::desk::ui) fn document_targets(&self) -> Vec<(usize, DrawerTarget)> {
         self.document_rows()
             .into_iter()
-            .filter_map(|(target, _)| target)
+            .enumerate()
+            .filter_map(|(index, (target, _))| target.map(|t| (index, t)))
             .collect()
     }
 
-    pub(in crate::desk::ui) fn reveal_document_target(&self, target: DrawerTarget) {
-        if let Some(i) = self
-            .document_rows()
-            .iter()
-            .position(|(t, _)| *t == Some(target))
-        {
-            self.room.library.tree_scroll.scroll_to_item(i);
-        }
+    pub(in crate::desk::ui) fn reveal_document_target(&self, index: usize) {
+        self.room
+            .library
+            .tree_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
     }
 
     pub(in crate::desk::ui) fn activate_document_target(
@@ -150,9 +162,13 @@ impl Workbench {
                     cx.notify();
                 }
             }
-            DrawerTarget::Resource(id) => self.preview_resource(id, fix, w, cx),
-            DrawerTarget::Link("open-period") => self.open_room_tab(Tab::Journal, w, cx),
-            DrawerTarget::Link("library-directory") => self.manage_scopes(w, cx),
+            DrawerTarget::Resource(id) | DrawerTarget::Pinned(id) => {
+                self.preview_resource(id, fix, w, cx)
+            }
+            DrawerTarget::Link(crate::desk::ui::DrawerLink::OpenPeriod) => {
+                self.open_room_tab(Tab::Journal, w, cx)
+            }
+
             DrawerTarget::Group(group) => {
                 let folded = &mut self.room.library.folded;
                 if !folded.remove(group) {
@@ -165,73 +181,102 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn resource_tree(&self, cx: &mut Context<Self>) -> Div {
-        let mut tree = column()
-            .id("document-tree")
-            .flex_1()
-            .gap(px(1.))
-            .px_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.room.library.tree_scroll);
-        for (index, (target, name)) in self.document_rows().into_iter().enumerate() {
-            let Some(target) = target else {
-                tree = tree.child(caption(name).flex_none().px_2().text_size(px(11.)));
-                continue;
-            };
-            let button = control(("tree-row", index))
-                .flex_none()
-                .justify_start()
-                .h(px(29.))
-                .px_1();
-            let button = match target {
-                DrawerTarget::Draft(_, _) => button
-                    .child(caption("草稿").text_color(rgb(colors().amber)))
-                    .child(div().flex_1().truncate().child(name)),
-                DrawerTarget::Resource(id) => {
-                    let active = self.room.document == Some(id);
-                    let dirty = self
-                        .room
-                        .library
-                        .drafts
-                        .contains_key(&(self.shown.scope, id));
-                    button
-                        .gap_1()
-                        .pl_3()
-                        .when(active, |b| b.bg(rgb(colors().select)))
-                        .child(icon(
-                            Icon::Book,
-                            if active {
-                                colors().accent
-                            } else {
-                                colors().muted
-                            },
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .child(
-                            caption(if dirty { "●" } else { "" }).text_color(rgb(colors().amber)),
+        let rows = self.document_rows();
+        let tree = uniform_list(
+            "document-tree",
+            rows.len(),
+            cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| {
+                        let (target, name) = rows[index].clone();
+                        let Some(target) = target else {
+                            return caption(name)
+                                .flex_none()
+                                .h(px(30.))
+                                .px_2()
+                                .text_size(px(11.));
+                        };
+                        let button = control(("tree-row", index))
+                            .flex_none()
+                            .w_full()
+                            .text_size(px(12.))
+                            .justify_start()
+                            .h(px(29.))
+                            .px_1();
+                        let button = match target {
+                            DrawerTarget::Draft(_, _) => button
+                                .child(caption("草稿").text_color(rgb(colors().amber)))
+                                .child(div().flex_1().truncate().child(name)),
+                            DrawerTarget::Resource(id) | DrawerTarget::Pinned(id) => {
+                                let active = app.room.document == Some(id)
+                                    && !matches!(target, DrawerTarget::Pinned(_));
+                                let dirty =
+                                    app.room.library.drafts.contains_key(&(app.shown.scope, id));
+                                button
+                                    .gap_1()
+                                    .pl(px(37.))
+                                    .when(active, |b| b.bg(rgb(colors().select)))
+                                    .child(crate::icons::icon_at(
+                                        if matches!(target, DrawerTarget::Pinned(_)) {
+                                            Icon::Pin
+                                        } else {
+                                            Icon::File
+                                        },
+                                        if active {
+                                            colors().accent
+                                        } else {
+                                            colors().muted
+                                        },
+                                        14.,
+                                    ))
+                                    .child(div().flex_1().min_w_0().truncate().child(name))
+                                    .child(
+                                        caption(if dirty { "●" } else { "" })
+                                            .text_color(rgb(colors().amber)),
+                                    )
+                            }
+                            DrawerTarget::Group(group) => button
+                                .child(icon(
+                                    if app.room.library.folded.contains(group) {
+                                        Icon::Right
+                                    } else {
+                                        Icon::Down
+                                    },
+                                    colors().muted,
+                                ))
+                                .when(group != GROUPS[0], |v| {
+                                    v.child(crate::icons::icon_at(
+                                        Icon::Folder,
+                                        colors().muted,
+                                        14.,
+                                    ))
+                                })
+                                .child(caption(name).text_size(px(12.))),
+                            DrawerTarget::Link(crate::desk::ui::DrawerLink::OpenPeriod) => button
+                                .child(icon(Icon::Calendar, colors().muted))
+                                .child(name),
+                            _ => button.child(icon(Icon::Folder, colors().muted)).child(name),
+                        };
+                        div().h(px(30.)).px(px(10.)).child(
+                            app.drawer_mark(target, button).on_click(cx.listener(
+                                move |app, e: &gpui_kit::ClickEvent, w, cx| {
+                                    app.activate_document_target(
+                                        target,
+                                        e.click_count() >= 2,
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            )),
                         )
-                }
-                DrawerTarget::Group(group) => button
-                    .child(icon(
-                        if self.room.library.folded.contains(group) {
-                            Icon::Right
-                        } else {
-                            Icon::Down
-                        },
-                        colors().muted,
-                    ))
-                    .child(caption(name).text_size(px(12.))),
-                DrawerTarget::Link("open-period") => button
-                    .child(icon(Icon::Calendar, colors().muted))
-                    .child(name),
-                _ => button.child(icon(Icon::Folder, colors().muted)).child(name),
-            };
-            tree = tree.child(self.drawer_mark(target, button).on_click(cx.listener(
-                move |app, e: &gpui_kit::ClickEvent, w, cx| {
-                    app.activate_document_target(target, e.click_count() >= 2, w, cx);
-                },
-            )));
-        }
-        column().flex_1().child(tree)
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.room.library.tree_scroll)
+        .flex_1()
+        .w_full();
+        column().flex_1().min_h_0().child(tree)
     }
 
     pub(in crate::desk::ui::scopes) fn document_tabs(
@@ -257,23 +302,25 @@ impl Workbench {
             .gap_0()
             .overflow_x_scroll()
             .track_scroll(&lib.strip)
-            .child(
-                control("period-tab")
-                    .rounded_none()
-                    .relative()
-                    .h(px(TAB_HEIGHT - 1.))
-                    .px(px(12.))
-                    .text_size(px(12.))
-                    .text_color(rgb(colors().subtle))
-                    .when(self.room.document.is_none(), |v| {
-                        v.text_color(rgb(colors().text))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(underline())
-                    })
-                    .child(icon_at(Icon::Book, colors().muted, 14.))
-                    .child("手账")
-                    .on_click(cx.listener(|a, _, w, cx| a.open_room_tab(Tab::Journal, w, cx))),
-            );
+            .when(self.room.document.is_none(), |strip| {
+                strip.child(
+                    control("period-tab")
+                        .rounded_none()
+                        .relative()
+                        .h(px(TAB_HEIGHT - 1.))
+                        .px(px(12.))
+                        .text_size(px(12.))
+                        .text_color(rgb(colors().subtle))
+                        .when(self.room.document.is_none(), |v| {
+                            v.text_color(rgb(colors().text))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(underline())
+                        })
+                        .child(icon_at(Icon::Book, colors().muted, 14.))
+                        .child("周期手账")
+                        .on_click(cx.listener(|a, _, w, cx| a.open_room_tab(Tab::Journal, w, cx))),
+                )
+            });
         if let Some(env) = self.room.visible_env(&self.shown) {
             for &id in &lib.shelf.tabs {
                 let dirty = lib.drafts.contains_key(&(self.shown.scope, id))
@@ -296,7 +343,7 @@ impl Workbench {
                     .h(px(TAB_HEIGHT - 1.))
                     .gap(px(7.))
                     .text_size(px(12.))
-                    .child(icon_at(Icon::Book, colors().muted, 14.))
+                    .child(icon_at(Icon::File, colors().muted, 14.))
                     .text_color(rgb(if selected {
                         colors().text
                     } else if preview {
@@ -368,37 +415,68 @@ impl Workbench {
             .pl(px(4.))
             .pr(px(11.))
             .child(strip);
-        if !self.room.editing() && self.form.is_none() {
+        if let Some(edit) = &self.room.editor {
+            if edit.in_reader(&self.room, &self.shown) {
+                if matches!(edit.document, DocumentEdit::Checklist(_)) && width > 630. {
+                    bar = bar.child(caption("清单待保存").text_color(rgb(colors().amber)));
+                }
+                bar = bar.child(self.edit_actions(edit, cx));
+            }
+        } else if self.form.is_none() && self.room.decision.is_none() {
             if width > 520. {
-                bar = bar.child(
-                    control("documents-home")
-                        .child("目录")
-                        .on_click(cx.listener(|a, _, w, cx| a.manage_scopes(w, cx))),
-                );
+                bar = bar.child(control("journal-today").child("今天").on_click(cx.listener(
+                    |a, _, w, cx| {
+                        a.open_room_tab(Tab::Journal, w, cx);
+                        a.room.show_home();
+                        a.journal_key("t", w, cx);
+                    },
+                )));
             }
-            if self
-                .room
-                .visible_env(&self.shown)
-                .is_some_and(|e| e.editable)
-            {
-                bar = bar.child(
-                    control("new-document")
-                        .aria_label("新建资料")
-                        .px_1()
-                        .child(icon(Icon::Plus, colors().muted))
-                        .on_click(cx.listener(|a, _, w, cx| a.new_document(None, w, cx))),
-                );
-            }
-            if self.panels.journal_work.is_none() {
-                bar = bar.child(
-                    control("document-pane")
-                        .aria_label("资料与大纲 · F4")
-                        .px_1()
-                        .child(icon(Icon::Pane, colors().muted))
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.toggle_resource_details(cx);
-                        })),
-                );
+            if let Some(env) = self.room.visible_env(&self.shown) {
+                let writable = env.editable && self.can_write() && self.offline.is_none();
+                if let Some(id) = self.room.document {
+                    let draft = lib.drafts.contains_key(&(self.shown.scope, id));
+                    if draft
+                        || (writable
+                            && env
+                                .resources
+                                .iter()
+                                .any(|r| r.id == id && r.home == self.shown.scope))
+                    {
+                        bar = bar.child(
+                            control("revise")
+                                .aria_label("编辑文档")
+                                .child(icon(Icon::Edit, colors().subtle))
+                                .when(width > 520., |b| {
+                                    b.child(if draft { "继续草稿" } else { "编辑" })
+                                })
+                                .on_click(
+                                    cx.listener(move |a, _, w, cx| a.revise_document(id, w, cx)),
+                                ),
+                        );
+                    }
+                }
+                if writable {
+                    bar = bar.child(
+                        control("new-document")
+                            .aria_label("新建笔记")
+                            .px_1()
+                            .child(icon(Icon::Plus, colors().muted))
+                            .on_click(cx.listener(|a, _, w, cx| a.new_document(None, w, cx))),
+                    );
+                }
+                if self.room.document.is_some() {
+                    bar = bar.child(
+                        control("document-more")
+                            .aria_label("文档操作")
+                            .keep_text_selection("document-actions-selection")
+                            .child(icon(Icon::More, colors().muted))
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.room.library.menu = Some(Menu::Actions);
+                                cx.notify();
+                            })),
+                    );
+                }
             }
         }
         bar

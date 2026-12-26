@@ -10,6 +10,8 @@ mod session;
 mod team;
 mod travel;
 mod ui;
+#[cfg(target_os = "android")]
+pub(crate) mod views;
 use navigation::{Filter, Mode, Navigation};
 
 use crate::{
@@ -85,6 +87,8 @@ actions!(
 #[cfg(all(target_os = "linux", feature = "inbox"))]
 actions!(daily_mail, [PrivateMail]);
 pub fn bind_keys(cx: &mut App) {
+    #[cfg(target_os = "android")]
+    views::bind_keys(cx);
     #[cfg(feature = "team")]
     cx.bind_keys(
         ["ctrl-q", "ctrl-w", "cmd-q", "cmd-w"]
@@ -93,6 +97,10 @@ pub fn bind_keys(cx: &mut App) {
     #[cfg(all(target_os = "linux", feature = "inbox"))]
     cx.bind_keys([KeyBinding::new("ctrl-shift-i", PrivateMail, Some(CONTEXT))]);
     cx.bind_keys([
+        #[cfg(feature = "team")]
+        KeyBinding::new("ctrl-k", Find, Some("DailyTaskCenter")),
+        #[cfg(feature = "team")]
+        KeyBinding::new("ctrl-shift-s", PickScope, Some("DailyTaskCenter")),
         KeyBinding::new("escape", Back, Some("DailyDrawer")),
         KeyBinding::new("tab", DrawerNext, Some("DailyDrawer")),
         KeyBinding::new("escape", Dismiss, Some("DailyLookup")),
@@ -140,6 +148,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", RepeatEdit, Some("DailyScopes")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyReschedule")),
         KeyBinding::new("ctrl-k", Find, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-k", Find, Some(CONTEXT)),
         KeyBinding::new("ctrl-q", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-w", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-n", SpawnView, Some(CONTEXT)),
@@ -163,13 +173,31 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("s", Scopes, Some(BOARD)),
         KeyBinding::new("ctrl-s", Scopes, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-s", PickScope, Some(CONTEXT)),
+        KeyBinding::new("escape", Back, Some("DailySessions")),
+        KeyBinding::new("up", PickPrev, Some("DailySessions")),
+        KeyBinding::new("down", PickNext, Some("DailySessions")),
+        KeyBinding::new("ctrl-s", Scopes, Some("DailyScopePicker")),
+        KeyBinding::new("ctrl-k", Find, Some("DailyScopePicker")),
+        KeyBinding::new("ctrl-f", Find, Some("DailyScopePicker")),
+        KeyBinding::new("ctrl-q", Exit, Some("DailySessions")),
+        KeyBinding::new("ctrl-w", Exit, Some("DailySessions")),
+        KeyBinding::new("ctrl-q", Exit, Some("DailyRoomMenu")),
+        KeyBinding::new("ctrl-w", Exit, Some("DailyRoomMenu")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopePicker")),
+        KeyBinding::new("ctrl-w", Exit, Some("DailyScopePicker")),
+        KeyBinding::new("tab", ScopeNext, Some("DailyScopePicker")),
+        KeyBinding::new("shift-tab", ScopePrev, Some("DailyScopePicker")),
+        KeyBinding::new("ctrl-shift-p", OpenPanel, Some("DailyDrawer")),
+        KeyBinding::new("ctrl-k", Find, Some("DailyDrawer")),
+        KeyBinding::new("ctrl-shift-s", PickScope, Some("DailyDrawer")),
         KeyBinding::new("up", ScopePrev, Some("DailyScopes")),
         KeyBinding::new("down", ScopeNext, Some("DailyScopes")),
         KeyBinding::new("tab", ScopeNext, Some("DailyReferences")),
         KeyBinding::new("shift-tab", ScopePrev, Some("DailyReferences")),
         KeyBinding::new("enter", ScopeEnter, Some("DailyScopes")),
+        KeyBinding::new("ctrl-k", Find, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-enter", ScopeSave, Some("DailyScopeEditor")),
+        KeyBinding::new("ctrl-s", ScopeSave, Some("DailyScopeEditor")),
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-n", NewConversation, Some("DailyChat")),
@@ -186,6 +214,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 struct Submission {
+    // Compare the original draft, not the expanded message containing references.
+    original: Option<String>,
     transcript: bool,
     source: Source,
 }
@@ -229,6 +259,7 @@ enum Source {
 #[derive(Clone)]
 enum InboxAction {
     Capture(String),
+    Import(String),
     File { id: Id, schedule: Option<TimeBlock> },
     Move { id: Id, home: Id },
 }
@@ -491,12 +522,14 @@ impl RecentEdit {
 
 pub struct Workbench {
     segment_alert: Option<segments::Alert>,
+    #[cfg(target_os = "android")]
+    view: views::Placement,
     trail: travel::Trail,
     palette: Option<ui::Palette>,
     command_input: Entity<InputState>,
     weekly: ui::weekly::Planner,
     #[cfg(all(target_os = "linux", feature = "inbox"))]
-    mail: Option<ui::mail::Mail>,
+    private_mail: Option<ui::mail::Mail>,
     lookup: Option<ui::Lookup>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
@@ -508,7 +541,7 @@ pub struct Workbench {
     members: team::Members,
     #[cfg(feature = "team")]
     background: ui::Background,
-    #[cfg(all(feature = "team", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     agents: ui::AgentKit,
     #[cfg(all(feature = "team", target_os = "linux"))]
     account: Option<ui::AccountMenu>,
@@ -521,12 +554,17 @@ pub struct Workbench {
     #[cfg(feature = "inbox")]
     inbox_drafts: HashMap<Id, Entity<InputState>>,
     #[cfg(feature = "inbox")]
+    mail: ui::MailState,
+    #[cfg(feature = "inbox")]
     pending_capture: Option<Pending>,
     page: Page,
     window_title: String,
     unsent: HashMap<Id, Unsent>,
     picker_scope: Id,
     scope_picker: bool,
+    scope_filter: Entity<InputState>,
+    workspace_open: bool,
+    materials: ui::Materials,
     review_picker: bool,
     review_scroll: ScrollHandle,
     comparison_scroll: ScrollHandle,
@@ -610,6 +648,25 @@ impl Workbench {
             });
             nav.hide_details = !visible;
         }
+        let scope_filter = cx.new(|cx| InputState::new(window, cx).placeholder("筛选范围名称"));
+        cx.subscribe_in(
+            &scope_filter,
+            window,
+            |app: &mut Self, field, event: &InputEvent, w, cx| {
+                if !app.scope_picker || field.read(cx).is_composing() {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => {
+                        app.move_scope(isize::MIN, cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => app.accept_scope(w, cx),
+                    _ => {}
+                }
+            },
+        )
+        .detach();
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索操作，或输入 date +2d"));
         cx.subscribe_in(
@@ -699,6 +756,10 @@ impl Workbench {
                 InputEvent::Change => {
                     app.input_version = app.input_version.wrapping_add(1);
                     app.chat_panels.cancel_timing();
+                    if !input.read(cx).is_composing() && app.intercept_material_command(window, cx)
+                    {
+                        return;
+                    }
                     if input.read(cx).value().is_empty() {
                         app.draft = None;
                     } else if app.draft.is_none() {
@@ -718,6 +779,10 @@ impl Workbench {
                     .update_in(cx, |app, window, cx| {
                         #[cfg(all(feature = "team", target_os = "linux"))]
                         if app.identities.starting() {
+                            return;
+                        }
+                        #[cfg(target_os = "android")]
+                        if !app.view.visible {
                             return;
                         }
                         if app
@@ -755,12 +820,16 @@ impl Workbench {
             }
         })
         .detach();
+        #[cfg(not(target_os = "android"))]
         let this = cx.weak_entity();
+        #[cfg(not(target_os = "android"))]
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |app, cx| app.can_close(window, cx))
                 .unwrap_or(true)
         });
         let mut app = Self {
+            #[cfg(target_os = "android")]
+            view: views::Placement::default(),
             review_scroll: ScrollHandle::new(),
             segment_alert: None,
             comparison_scroll: ScrollHandle::new(),
@@ -768,13 +837,15 @@ impl Workbench {
             unsent: HashMap::new(),
             #[cfg(feature = "inbox")]
             inbox_drafts: HashMap::new(),
+            #[cfg(feature = "inbox")]
+            mail: Default::default(),
             #[cfg(feature = "team")]
             team_panel: Default::default(),
             #[cfg(feature = "team")]
             members: Default::default(),
             #[cfg(feature = "team")]
             background: Default::default(),
-            #[cfg(all(feature = "team", target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             agents: Default::default(),
             #[cfg(all(feature = "team", target_os = "linux"))]
             account: None,
@@ -786,6 +857,9 @@ impl Workbench {
             pending_capture: None,
             picker_scope: desk.scope,
             scope_picker: false,
+            scope_filter,
+            workspace_open: false,
+            materials: Default::default(),
             review_picker: false,
             room: Default::default(),
             scope_scroll: Default::default(),
@@ -832,7 +906,7 @@ impl Workbench {
             command_input,
             weekly: Default::default(),
             #[cfg(all(target_os = "linux", feature = "inbox"))]
-            mail: None,
+            private_mail: None,
             lookup: None,
             activity_focus: None,
             queued: None,
@@ -846,7 +920,7 @@ impl Workbench {
         };
         #[cfg(feature = "team")]
         app.sync_members(cx);
-        #[cfg(all(feature = "team", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         app.load_programs(cx);
         if app.needs_inventory() {
             app.refresh_room(window, cx);
@@ -939,24 +1013,34 @@ impl Workbench {
         if self.sending {
             return;
         }
+        // Keep the actual editor (including focus and selection) until the
+        // user saves or explicitly cancels it. Both the button and Ctrl+P land here.
         if self.form.is_some() {
-            self.cancel_form(w, cx);
+            use gpui_kit::Focusable as _;
+            if !self.end.focus_handle(cx).is_focused(w)
+                && !self.field.focus_handle(cx).is_focused(w)
+            {
+                self.field.update(cx, |s, cx| s.focus(w, cx));
+            }
+            self.error = Some("请先保存调整，或按 Esc 放弃本次输入。".into());
+            cx.notify();
+            return;
         }
         self.navigate(Page::Board, w, cx);
     }
 
     fn move_scope(&mut self, by: isize, cx: &mut Context<Self>) {
-        let scopes = &self.shown.scopes;
+        let scopes = self.filtered_scopes(cx);
         if scopes.is_empty() {
             return;
         }
         let index = scopes
             .iter()
-            .position(|s| s.id == self.picker_scope)
+            .position(|&i| self.shown.scopes[i].id == self.picker_scope)
             .unwrap_or(0)
             .saturating_add_signed(by)
             .min(scopes.len() - 1);
-        self.picker_scope = scopes[index].id;
+        self.picker_scope = self.shown.scopes[scopes[index]].id;
         self.scope_scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
         cx.notify();
@@ -971,8 +1055,19 @@ impl Workbench {
         }
     }
 
-    fn has_draft(&self, scope: Id) -> bool {
-        self.unsent.contains_key(&scope) || self.drafts.0.keys().any(|(s, _)| *s == scope)
+    fn has_draft(&self, scope: Id, cx: &App) -> bool {
+        #[cfg(feature = "inbox")]
+        if self.inbox_drafts.get(&scope).is_some_and(|input| {
+            let draft = input.read(cx);
+            !draft.value().is_empty() || draft.is_composing()
+        }) {
+            return true;
+        }
+        self.unsent
+            .get(&scope)
+            .is_some_and(|draft| draft.form.is_some())
+            || self.drafts.0.keys().any(|(s, _)| *s == scope)
+            || self.room.has_draft(scope, cx)
     }
 
     fn swap_drafts(&mut self, next: &Desk, window: &mut Window, cx: &mut Context<Self>) {
@@ -1101,6 +1196,7 @@ mod tests {
         assert_eq!(block.end - block.start, chrono::TimeDelta::minutes(45));
         Arc::make_mut(&mut desk.view).cursor.seq += 1;
         let submission = Submission {
+            original: None,
             source: form.submission("10:00", "10:45", desk.zone).unwrap(),
             transcript: false,
         };

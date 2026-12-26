@@ -38,10 +38,10 @@ struct BoardPosition {
     compact: bool,
     hide: bool,
     detail_expanded: bool,
-    plan_items: bool,
+    plan_timeline: bool,
     review_board: bool,
     #[cfg(feature = "inbox")]
-    inbox: Option<(Option<Id>, Point<Pixels>)>,
+    inbox: Option<(Option<Id>, Option<ui::Origin>, Point<Pixels>)>,
     multi: bool,
     marked: Vec<Id>,
     list_y: Point<Pixels>,
@@ -72,12 +72,13 @@ impl BoardPosition {
             compact: nav.compact_details,
             hide: nav.hide_details,
             detail_expanded: nav.detail_expanded,
-            plan_items: nav.plan_items,
+            plan_timeline: nav.plan_timeline,
             review_board: nav.review_board,
             #[cfg(feature = "inbox")]
             inbox: nav.in_inbox().then(|| {
                 (
                     nav.inbox_focus,
+                    nav.origin,
                     nav.inbox_list.0.borrow().base_handle.offset(),
                 )
             }),
@@ -106,11 +107,12 @@ impl BoardPosition {
         nav.item_sort = self.item_sort;
         nav.hide_details = self.hide;
         nav.detail_expanded = self.detail_expanded;
-        nav.plan_items = self.plan_items;
+        nav.plan_timeline = self.plan_timeline;
         nav.review_board = self.review_board;
         #[cfg(feature = "inbox")]
         {
-            let (focus, offset) = self.inbox.unwrap_or_default();
+            let (focus, origin, offset) = self.inbox.unwrap_or_default();
+            nav.origin = origin;
             nav.inbox_focus = focus;
             nav.inbox_list = UniformListScrollHandle::new();
             nav.inbox_list.0.borrow().base_handle.set_offset(offset);
@@ -329,7 +331,7 @@ impl Workbench {
         {
             self.review_scroll = ScrollHandle::new();
             self.comparison_scroll = ScrollHandle::new();
-            self.nav.plan_items = false;
+            self.nav.plan_timeline = false;
             self.nav.review_board = false;
         }
         if self.shown.focus != desk.focus {
@@ -577,7 +579,7 @@ impl Workbench {
                     self.review_scroll.set_offset(offset);
                     self.comparison_scroll.set_offset(comparison);
                 } else {
-                    self.nav.plan_items = false;
+                    self.nav.plan_timeline = false;
                     self.nav.review_board = false;
                     self.notice = Some("工作区已变化，请从头核对计划。".into());
                 }
@@ -597,37 +599,41 @@ impl Workbench {
 impl Workbench {
     /// Carry the current place across windows, without cloning editor entities,
     /// an in-flight request or either side of the browser history.
-    pub(super) fn spawn_view(&self, cx: &mut Context<Self>) {
+    pub(super) fn independent_builder(
+        &self,
+    ) -> impl FnOnce(&mut Window, &mut Context<Self>) -> Self + 'static + use<> {
         let desk = self.shown.independent_view();
         let position = BoardPosition::capture(&self.nav, &self.shown, &self.week_scroll);
         let opening = Opening {
             chat: self.page == Page::Chat,
             ..Default::default()
         };
+        move |w, cx| {
+            let mut app = Workbench::new(desk, opening, w, cx);
+            app.notice = position.restore(
+                &mut app.nav,
+                Arc::make_mut(&mut app.shown),
+                &app.week_scroll,
+            );
+            app.nav.clear_marks();
+            if app.nav.mode == Mode::Graph && !opening.chat {
+                app.refresh_room(w, cx);
+            }
+            app
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn spawn_view(&self, cx: &mut Context<Self>) {
+        let build = self.independent_builder();
         let origin = cx.weak_entity();
         cx.defer(move |cx| {
-            crate::windows::open(
-                cx,
-                move |w, cx| {
-                    let mut app = Workbench::new(desk, opening, w, cx);
-                    app.notice = position.restore(
-                        &mut app.nav,
-                        Arc::make_mut(&mut app.shown),
-                        &app.week_scroll,
-                    );
-                    app.nav.clear_marks();
-                    if app.nav.mode == Mode::Graph && !opening.chat {
-                        app.refresh_room(w, cx);
-                    }
-                    app
-                },
-                move |error, cx| {
-                    let _ = origin.update(cx, |app, cx| {
-                        app.error = Some(format!("无法打开新窗口 · {error}"));
-                        cx.notify();
-                    });
-                },
-            );
+            crate::windows::open(cx, build, move |error, cx| {
+                let _ = origin.update(cx, |app, cx| {
+                    app.error = Some(format!("无法打开新窗口 · {error}"));
+                    cx.notify();
+                });
+            });
         });
     }
 }

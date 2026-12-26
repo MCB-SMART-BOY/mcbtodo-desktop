@@ -191,7 +191,7 @@ impl Workbench {
             || self.palette.is_some()
             || self.settings.is_some()
             || self.weekly.is_open()
-            || self.mail.is_some()
+            || self.private_mail.is_some()
         {
             return;
         }
@@ -201,7 +201,7 @@ impl Workbench {
         }
         match Mail::new(&self.shown, w, cx) {
             Ok(data) => {
-                self.mail = Some(data);
+                self.private_mail = Some(data);
                 w.focus(&self.focus, cx);
             }
             Err(e) => self.notice = Some(e.to_string()),
@@ -215,7 +215,9 @@ impl Workbench {
         run: impl FnOnce(Arc<Desk>) -> Result<T> + Send + 'static,
         done: impl FnOnce(&mut Mail, T, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
     ) {
-        let Some(m) = self.mail.as_mut() else { return };
+        let Some(m) = self.private_mail.as_mut() else {
+            return;
+        };
         let token = Id::new_v4();
         m.busy = Some(token);
         m.notice = "正在核对…".into();
@@ -223,7 +225,9 @@ impl Workbench {
         cx.spawn_in(w, async move |this, cx| {
             let result = cx.background_spawn(async move { run(desk) }).await;
             let _ = this.update_in(cx, |app, w, cx| {
-                let Some(m) = app.mail.as_mut() else { return };
+                let Some(m) = app.private_mail.as_mut() else {
+                    return;
+                };
                 if m.busy != Some(token) || !m.seen.same_scope(&app.shown) || app.read_denied {
                     return;
                 }
@@ -244,9 +248,11 @@ impl Workbench {
     // While a source is displayed, periodically verify access. Reread
     // only the page and the single explicitly opened document.
     pub(in crate::desk) fn check_mail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(m) = self.mail.as_mut() else { return };
+        let Some(m) = self.private_mail.as_mut() else {
+            return;
+        };
         if !m.seen.same_scope(&self.shown) || self.read_denied {
-            self.mail = None;
+            self.private_mail = None;
             cx.notify();
             return;
         }
@@ -274,7 +280,9 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update_in(cx, |app, w, cx| {
-                let Some(m) = &mut app.mail else { return };
+                let Some(m) = &mut app.private_mail else {
+                    return;
+                };
                 let PageState::Source(live) = &mut m.page else {
                     return;
                 };
@@ -300,7 +308,7 @@ impl Workbench {
     }
     fn mail_intent(&mut self, action: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.handle_mail(action, w, cx)
-            && let Some(m) = &mut self.mail
+            && let Some(m) = &mut self.private_mail
         {
             m.notice = e.to_string();
         }
@@ -316,11 +324,11 @@ impl Workbench {
         let current = Observation::capture(&self.shown);
         let connected = self.offline.is_none() && !self.read_denied;
         let online = self.can_write() && connected;
-        let Some(m) = &mut self.mail else {
+        let Some(m) = &mut self.private_mail else {
             return Ok(());
         };
         if !m.seen.same_scope(&self.shown) || self.read_denied {
-            self.mail = None;
+            self.private_mail = None;
             return Ok(());
         }
         if matches!(action, Close) && m.confirm.is_some() {
@@ -330,7 +338,7 @@ impl Workbench {
         if m.busy.is_some() {
             if matches!(action, Close) && matches!(m.page, PageState::Source(_)) {
                 self.shown.cancel_agent();
-                self.mail = None;
+                self.private_mail = None;
                 w.focus(&self.focus, cx);
             }
             return Ok(());
@@ -355,7 +363,7 @@ impl Workbench {
                 if matches!(action, Discard) && !matches!(m.confirm, Some(Confirm::Discard)) {
                     return Ok(());
                 }
-                self.mail = None;
+                self.private_mail = None;
                 w.focus(&self.focus, cx);
             }
             Library => m.reload(None, w, cx)?,

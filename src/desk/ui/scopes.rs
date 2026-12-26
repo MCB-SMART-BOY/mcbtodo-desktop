@@ -48,6 +48,16 @@ enum Operation {
     Entry(journal::Entry),
     Extract(Id, Id),
 }
+#[derive(Default)]
+enum DocumentEdit {
+    #[default]
+    Raw,
+    Title {
+        daily: bool,
+    },
+    Body(String),
+    Checklist(String),
+}
 struct Editor {
     source: directory::EditSource,
     base: Cursor,
@@ -55,11 +65,32 @@ struct Editor {
     op: Operation,
     field: Entity<TextareaState>,
     initial: String,
+    document: DocumentEdit,
     discard: bool,
 }
 impl Editor {
     fn dirty(&self, cx: &App) -> bool {
-        self.field.read(cx).value().as_ref() != self.initial.as_str()
+        let value = self.field.read(cx).value();
+        match &self.document {
+            DocumentEdit::Checklist(pending) => pending != &self.initial,
+            DocumentEdit::Body(prefix) => self.initial.strip_prefix(prefix) != Some(value.as_str()),
+            _ => value.as_str() != self.initial,
+        }
+    }
+    fn text(&self, cx: &App) -> String {
+        let value = self.field.read(cx).value();
+        match &self.document {
+            DocumentEdit::Checklist(pending) => pending.clone(),
+            DocumentEdit::Body(prefix) => format!("{prefix}{value}"),
+            _ => value.to_string(),
+        }
+    }
+    fn in_reader(&self, room: &Room, desk: &Desk) -> bool {
+        matches!(self.op,Operation::Revise(id) if room.document==Some(id))
+            && self.base == desk.view.cursor
+            && self.scope == desk.scope
+            && room.visible_env(desk).is_some()
+            && !room.is_resource_map()
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -73,8 +104,7 @@ pub(in crate::desk) struct Position {
     directory_focus: Option<(Id, Id)>,
     matrix: gpui_kit::Point<gpui_kit::Pixels>,
     references: gpui_kit::Point<gpui_kit::Pixels>,
-    map: bool,
-    details: Option<bool>,
+    map: Option<documents::MapPlace>,
 }
 #[derive(Default)]
 pub(in crate::desk) struct Room {
@@ -92,6 +122,7 @@ pub(in crate::desk) struct Room {
     pub(in crate::desk) load: u64,
     editor: Option<Editor>,
     picker: Option<Option<Id>>,
+    directory_menu: Option<directory::Menu>,
     directory_focus: Option<(Id, Id)>,
     // History only carries an object ID. The current environment must
     // independently authorize the revision before any content is shown.
@@ -172,8 +203,7 @@ impl Room {
             directory_focus: self.directory_focus,
             matrix: self.matrix_scroll.offset(),
             references: self.reference_scroll.offset(),
-            map: self.library.map,
-            details: self.library.details,
+            map: self.library.map_place(),
         }
     }
     pub(in crate::desk) fn restore(&mut self, pos: Position) {
@@ -187,13 +217,18 @@ impl Room {
         if let Some(id) = pos.document {
             self.select_document(id, true);
             self.library.restore_place(pos.resource_place);
-            self.library.map = pos.map;
+            self.library.restore_map(pos.map);
         }
-        self.library.details = pos.details;
         self.directory_focus = pos.directory_focus;
         self.matrix_scroll.set_offset(pos.matrix);
         self.reference_scroll.set_offset(pos.references);
         self.journal.restore(pos.sheet, pos.scroll);
+    }
+    pub(in crate::desk) fn is_resource_map(&self) -> bool {
+        self.is_journal() && self.library.map.is_some()
+    }
+    pub(in crate::desk) fn analysis(&self) -> bool {
+        self.is_resource_map() || !self.browsing()
     }
     pub(in crate::desk) fn is_journal(&self) -> bool {
         self.tab == Tab::Journal
@@ -238,6 +273,15 @@ impl Room {
             .chain(self.active_draft(cx))
             .collect()
     }
+    pub(in crate::desk) fn has_draft(&self, scope: Id, cx: &App) -> bool {
+        self.library.drafts.keys().any(|(home, _)| *home == scope)
+            || self.active_draft(cx) == Some(scope)
+    }
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| e.field.read(cx).is_composing())
+    }
     pub(in crate::desk) fn editing(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         if self.sources.composing() {
@@ -264,6 +308,7 @@ impl Room {
         self.decision = None;
         self.tab = tab;
         self.picker = None;
+        self.directory_menu = None;
         self.document = None;
         self.loading = None;
         self.opened = None;
@@ -277,62 +322,96 @@ impl Room {
         }
     }
 }
-const DETAIL_WIDTH: f32 = 278.;
+use crate::components::{DETAIL_WIDTH, PAGE_BAR as BAR_HEIGHT};
 const TAB_HEIGHT: f32 = 41.;
-const BAR_HEIGHT: f32 = 45.;
 
-fn detail_header(name: &'static str) -> Div {
+// Mouse dismissal follows Escape, including IME and unsaved draft handling.
+fn close_room_dialog(cx: &mut Context<Workbench>) -> Stateful<Div> {
+    control("close-room-dialog")
+        .aria_label("关闭对话框")
+        .child(icon(Icon::Close, colors().muted))
+        .on_click(cx.listener(|app, _, w, cx| {
+            app.dismiss_room(w, cx);
+        }))
+}
+
+fn room_dialog_header(name: &'static str, cx: &mut Context<Workbench>) -> Div {
     row()
-        .h(px(BAR_HEIGHT))
-        .px(px(15.))
-        .gap(px(7.))
         .flex_none()
-        .border_b_1()
-        .border_color(rgb(colors().border))
-        .child(title(name).text_size(px(13.)).flex_1())
+        .child(title(name).flex_1())
+        .child(close_room_dialog(cx))
+}
+
+use crate::components::inspector_header as detail_header;
+
+// Interpolate between the compact and regular measurements of the draft.
+// Use the actual reading column so docking a panel cannot clip the text.
+fn reading_scale(width: f32) -> f32 {
+    ((width - 420.) / 200.).clamp(0., 1.)
+}
+
+fn reading_inset(width: f32) -> f32 {
+    let regular = width.min(975.) * 0.08;
+    let inset = 17. + (regular - 17.) * reading_scale(width);
+    // Keep the text measure constant once the sheet reaches its max-width.
+    inset.max((width - 672.) / 2.)
 }
 
 fn note_sheet(width: f32) -> Div {
-    let compact = width < 620.;
-    let inset = if compact {
-        17.
-    } else {
-        (width - 800.).max(0.) / 2. + width.min(800.) * 0.08
-    };
+    let scale = reading_scale(width);
     column()
         .flex_1()
-        .px(px(inset))
-        .pt(px(if compact { 21. } else { 34. }))
-        .pb(px(if compact { 80. } else { 100. }))
+        .px(px(reading_inset(width)))
+        .pt(px(21. + scale * 13.))
+        .pb(px(80. + scale * 20.))
 }
 
 fn note_title(width: f32) -> Div {
+    let scale = reading_scale(width);
     div()
-        .text_size(px(if width < 620. { 23. } else { 29. }))
-        .line_height(px(if width < 620. { 32. } else { 40. }))
+        .text_size(px(23. + scale * 6.))
+        .line_height(px(32. + scale * 8.))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
 fn page_inset(width: f32) -> f32 {
-    ((width - 792.) / 2.).max(if width < 600. { 19. } else { 42. })
+    ((width - 792.) / 2.).max(19. + 23. * reading_scale(width))
+}
+
+#[test]
+fn expanding_the_reader_never_makes_the_text_column_narrower() {
+    for w in 320..1800 {
+        let w = w as f32;
+        let measure = |n| n - 2. * reading_inset(n);
+        assert!(measure(w + 1.) >= measure(w));
+        assert!((reading_scale(w + 1.) - reading_scale(w)).abs() < 0.006);
+    }
+    assert_eq!(reading_inset(800.), 64.);
+    assert_eq!(reading_inset(420.), 17.);
 }
 
 impl Workbench {
     pub(in crate::desk) fn needs_inventory(&self) -> bool {
+        #[cfg(feature = "inbox")]
+        if self.mail.open() {
+            return !self.read_denied;
+        }
         !self.read_denied
-            && wants_inventory(
-                self.page,
-                self.nav.mode,
-                self.shown.is_owner() && self.shown.session_id().is_none(),
-            )
+            && (self.materials.open
+                || !self.materials.is_empty()
+                || wants_inventory(
+                    self.page,
+                    self.nav.mode,
+                    self.shown.is_owner() && self.shown.session_id().is_none(),
+                ))
     }
 
     fn room_navigation_ready(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.sending || self.nav.shift.is_some() {
+        if self.sending || self.nav.shift.is_some() || self.room.composing(cx) {
             return false;
         }
         if self.room.editor.as_ref().is_some_and(|edit| edit.dirty(cx)) {
-            self.error = Some("还有未保存的文字。按 Ctrl ↵ 保存，或按 Esc 取消。".into());
+            self.error = Some("还有未保存的文字。按 Ctrl S 保存，或按 Esc 取消。".into());
             cx.notify();
             return false;
         }
@@ -395,13 +474,26 @@ impl Workbench {
         self.room.inventory_error = None;
         self.room.loading = None;
         self.room.picker = None;
+        self.room.directory_menu = None;
+        self.room.library.menu = None;
         self.room.sets.trial = None;
         self.room.load += 1;
         let ticket = self.room.load;
         let desk = self.shown.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { desk.environment_if_current() })
+            let (result, _mail) = cx
+                .background_spawn(async move {
+                    let result = desk.environment_if_current();
+                    #[cfg(feature = "inbox")]
+                    let mail = result
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref)
+                        .map(|env| MailState::load(&desk, env));
+                    #[cfg(not(feature = "inbox"))]
+                    let mail = ();
+                    (result, mail)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if !app
@@ -416,6 +508,10 @@ impl Workbench {
                             && env.date == app.shown.view.date =>
                     {
                         app.room.accept_inventory(&app.shown, env);
+                        #[cfg(feature = "inbox")]
+                        if let Some((_, sources)) = _mail {
+                            app.update_inbox(sources);
+                        }
                     }
                     Ok(_) => return,
                     Err(e) if app.page == Page::Scopes || app.nav.mode == Mode::Graph => {
@@ -439,6 +535,7 @@ impl Workbench {
             // Ignore any selection restored from an earlier visit. Only the
             // exact moved ID can resolve in the refreshed destination inventory.
             self.nav.inbox_focus = Some(id);
+            self.nav.origin = None;
             self.nav.query = id.to_string();
             self.nav.inbox_list.scroll_to_item(0, ScrollStrategy::Top);
             self.nav.hide_details = false;
@@ -487,14 +584,14 @@ impl Workbench {
         }
     }
     pub(super) fn dismiss_room(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.sending {
+        if self.sending || self.room.composing(cx) {
             return true;
         }
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         if self.room.tab == Tab::Sources && self.dismiss_source(w, cx) {
             return true;
         }
-        if self.room.decision.take().is_some() {
+        if self.room.directory_menu.take().is_some() || self.room.decision.take().is_some() {
             cx.notify();
             return true;
         }
@@ -506,7 +603,7 @@ impl Workbench {
             && !edit.discard
         {
             edit.discard = true;
-            self.error = Some("还有未保存的文字。再次按 Esc 放弃修改，或按 Ctrl ↵ 保存。".into());
+            self.error = Some("还有未保存的文字。再次按 Esc 放弃修改，或按 Ctrl S 保存。".into());
             cx.notify();
             return true;
         }
@@ -546,12 +643,19 @@ impl Workbench {
         if self.room.editing() || self.form.as_ref().is_some_and(|f| f.page == Page::Scopes) {
             return;
         }
+        if self.room.library.menu.is_some() {
+            return;
+        }
         if self.room.decision.is_some() {
             self.confirm_resource_change(w, cx);
             return;
         }
         if let Some(id) = self.room.document {
-            self.revise_document(id, w, cx);
+            if self.room.is_resource_map() {
+                self.open_resource(id, w, cx);
+            } else {
+                self.revise_document(id, w, cx);
+            }
         } else if self.room.tab == Tab::Journal {
             self.edit_journal_page(self.room.journal.page(), w, cx);
         } else if self.room.tab == Tab::Directory {
@@ -591,7 +695,9 @@ impl Workbench {
             self.room.sets.options = false;
             self.room.sets.detail = false;
         }
-        if self.room.browsing() {
+        if self.room.is_resource_map() {
+            self.step_map(by, w, cx);
+        } else if self.room.browsing() {
             self.select_neighbor(by, w, cx);
         } else if self.room.tab == Tab::References {
             let width = self
@@ -618,7 +724,7 @@ impl Workbench {
         {
             return;
         }
-        if self.room.decision.is_some() {
+        if self.room.decision.is_some() || self.room.library.menu.is_some() {
             return;
         }
         if self.room.document.is_some() && self.document_key(key, w, cx) {
@@ -667,36 +773,59 @@ impl Workbench {
         }
         cx.notify();
     }
-    pub(super) fn fit_sets(&mut self, width: f32) {
-        if self.page == Page::Scopes
-            && self.room.tab == Tab::Boundary
-            && (width < 760.
-                || self
-                    .room
-                    .inventory
-                    .as_ref()
-                    .is_some_and(|e| self.room.sets.dense(e)))
-        {
-            self.room.select(Tab::Matrix);
-        }
+    pub(super) fn room_modal_open(&self) -> bool {
+        self.page == Page::Scopes
+            && self.room.visible_env(&self.shown).is_some()
+            && (self.room.directory_menu.is_some()
+                || self.room.library.menu.is_some()
+                || self.room.editor.as_ref().is_some_and(|editor| {
+                    editor.base == self.shown.view.cursor
+                        && (matches!(editor.document, DocumentEdit::Title { .. })
+                            || matches!(editor.op, Operation::Extract(..)))
+                }))
     }
-    pub(super) fn scopes(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn room_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.room_modal_open() {
+            return None;
+        }
+        let env = self.room.visible_env(&self.shown)?;
+        if let Some(editor) = &self.room.editor {
+            return Some(self.note_dialog(editor, env, cx));
+        }
+        if let Some(menu) = self.room.directory_menu {
+            return Some(self.directory_menu(menu, env, cx));
+        }
+        self.document_menu(env, cx)
+    }
+    pub(super) fn scopes(
+        &mut self,
+        width: f32,
+        height: f32,
+        viewport: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.room.library.resize(width, viewport);
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         if self.room.tab == Tab::Sources {
             self.prepare_sources(cx);
         }
-        self.room.library.narrow = width < 780.;
         self.load_journal(cx);
         self.load_document(cx);
+        self.index_documents(cx);
         if self.room.is_journal() && self.room.document.is_none() {
             self.room.journal.prepare_scroll();
         }
         let root = column().flex_1().w_full().bg(rgb(colors().panel));
-        let documents = self
-            .room
-            .is_journal()
-            .then(|| self.document_tabs(width, cx));
+        let documents = self.room.is_journal().then(|| {
+            if self.room.is_resource_map() {
+                self.map_bar(width, cx)
+            } else {
+                self.document_tabs(width, cx)
+            }
+        });
         if let Some(editor) = &self.room.editor
+            && !self.room_modal_open()
+            && !editor.in_reader(&self.room, &self.shown)
             && (!self
                 .room
                 .journal
@@ -736,40 +865,75 @@ impl Workbench {
         if let Some(tabs) = documents {
             return root.child(self.reading_view(env, tabs, width, height - TAB_HEIGHT, cx));
         }
-        let mut switch = chrome::segments();
-        for (tab, label) in [
-            (Tab::Directory, "目录"),
-            (Tab::Boundary, "边界"),
-            (Tab::Matrix, "成员"),
-            (Tab::References, "引用"),
-            #[cfg(all(target_os = "linux", feature = "vault-sources"))]
-            (Tab::Sources, "来源"),
-        ] {
-            switch = switch.child(
-                chrome::segment(
-                    label,
-                    self.room.tab == tab,
-                    if width < 540. { 49. } else { 74. },
-                )
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if app.room.tab != tab {
-                        app.open_room_tab(tab, w, cx);
-                    }
-                })),
-            );
-        }
+        let analysis = !self.room.browsing();
         let mut tabs = row()
             .h(px(BAR_HEIGHT))
             .px_4()
             .flex_none()
             .border_b_1()
             .border_color(rgb(colors().border));
-        if width >= 540. {
+        if !analysis {
+            #[cfg(all(target_os = "linux", feature = "vault-sources"))]
+            {
+                let sources = self.room.tab != Tab::Sources;
+                tabs = tabs.child(
+                    outline("switch-sources")
+                        .child(if sources { "来源" } else { "返回目录" })
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            a.open_room_tab(
+                                if sources {
+                                    Tab::Sources
+                                } else {
+                                    Tab::Directory
+                                },
+                                w,
+                                cx,
+                            )
+                        })),
+                );
+            }
             tabs = tabs
-                .child(title("目录与集合").text_size(px(15.)))
-                .child(div().w(px(9.)));
+                .child(title("目录").text_size(px(15.)))
+                .child(div().flex_1())
+                .child(
+                    outline("analyse-members")
+                        .child("集合分析")
+                        .on_click(cx.listener(|a, _, w, cx| a.analyse_membership(w, cx))),
+                );
+        } else {
+            if width >= 740. {
+                tabs = tabs.child(title("关系图").text_size(px(15.)));
+            }
+            let mut switch = chrome::segments();
+            for (tab, label) in [
+                (Tab::References, "收录表"),
+                (Tab::Matrix, "对照"),
+                (Tab::Boundary, "边界"),
+            ] {
+                switch = switch.child(
+                    chrome::segment(
+                        label,
+                        self.room.tab == tab,
+                        if width < 590. { 46. } else { 60. },
+                    )
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.room.tab != tab {
+                            app.open_room_tab(tab, w, cx);
+                        }
+                    })),
+                );
+            }
+            tabs = tabs.child(
+                row()
+                    .id("membership-tools")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .child(div().flex_1())
+                    .child(self.analysis_modes(super::canvas::Analysis::Sets, width, cx))
+                    .child(switch),
+            );
         }
-        tabs = tabs.child(switch).child(div().flex_1());
         if !self.room.browsing() && width < 930. {
             let active = self.room.sets.options || self.room.sets.detail;
             tabs = tabs.child(
@@ -796,12 +960,16 @@ impl Workbench {
                 cx,
             ));
         }
-        root.child(self.contents(scope, env, tabs, width, width < 670. || height < 525., cx))
+        root.child(self.contents(scope, env, tabs, width, cx))
     }
     pub(super) fn open_scopes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.room.editing() || self.nav.shift.is_some() {
             return;
         }
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
+        self.scope_filter.update(cx, |s, cx| s.set_value("", w, cx));
         self.picker_scope = self.shown.scope;
         self.scope_picker = true;
         self.completing = None;
@@ -819,9 +987,6 @@ impl Workbench {
             w.focus(&self.focus, cx);
         }
         cx.notify();
-    }
-    fn library_has_draft(&self, id: Id) -> bool {
-        self.room.library.drafts.keys().any(|(home, _)| *home == id)
     }
     pub(super) fn pick_scope(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending || !self.shown.scopes.iter().any(|s| s.id == id) {
@@ -843,30 +1008,67 @@ impl Workbench {
     pub(super) fn manage_scopes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_room_tab(Tab::Directory, w, cx);
     }
+    pub(in crate::desk) fn filtered_scopes(&self, cx: &App) -> Vec<usize> {
+        let q = self.scope_filter.read(cx).value().trim().to_lowercase();
+        self.shown
+            .scopes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (q.is_empty() || s.name.to_lowercase().contains(&q)).then_some(i))
+            .collect()
+    }
+    pub(in crate::desk) fn accept_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scope_picker
+            && !self.scope_filter.read(cx).is_composing()
+            && self
+                .filtered_scopes(cx)
+                .iter()
+                .any(|&i| self.shown.scopes[i].id == self.picker_scope)
+        {
+            self.pick_scope(self.picker_scope, w, cx);
+        }
+    }
     pub(super) fn scope_menu(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let choices = self.scope_options(cx);
-        let panel = column()
-            .absolute()
-            .left(px((width - 364.).clamp(12., 182.)))
-            .top(px(46.))
-            .w(px((width - 24.).min(352.)))
-            .h(px((self.shown.scopes.len() as f32 * 46. + 109.)
-                .min(height - 72.)
-                .min(540.)))
+        let indices = self.filtered_scopes(cx);
+        let choices = if indices.is_empty() {
+            column()
+                .flex_1()
+                .p_3()
+                .child(caption("当前范围树中没有匹配的名称"))
+                .into_any_element()
+        } else {
+            self.scope_options(indices, cx).into_any_element()
+        };
+        let panel = crate::components::dialog_surface("scope-picker")
+            .w(px((width - 32.).min(430.)))
+            .h(px(
+                (self.shown.scopes.len() as f32 * 46. + 182.).min(height * 0.85)
+            ))
+            .p_3()
+            .gap_0()
             .occlude()
-            .bg(crate::components::frosted_surface())
-            .shadow(crate::components::flyout_shadow())
-            .border_1()
-            .border_color(rgb(colors().border))
-            .rounded_xl()
-            .overflow_hidden()
+            .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss_scopes(w, cx)))
             .child(
                 row()
                     .flex_none()
                     .h(px(48.))
                     .px_4()
                     .child(title("切换范围").flex_1())
-                    .child(caption("↑ ↓ 选择    ↵ 进入")),
+                    .child(caption("↑ ↓ 选择    ↵ 进入"))
+                    .child(
+                        control("dismiss-scope-picker")
+                            .aria_label("关闭范围选择器")
+                            .ml_2()
+                            .child(icon(Icon::Close, colors().muted))
+                            .on_click(cx.listener(|app, _, w, cx| app.dismiss_scopes(w, cx))),
+                    ),
+            )
+            .child(
+                div().px_3().pb_2().flex_none().child(
+                    Input::new(&self.scope_filter)
+                        .aria_label("筛选范围名称 Ctrl K")
+                        .w_full(),
+                ),
             )
             .child(choices)
             .child(
@@ -880,43 +1082,23 @@ impl Workbench {
                             .w_full()
                             .text_color(rgb(colors().accent))
                             .child(icon(Icon::Scope, colors().accent))
-                            .child("管理范围、文档和资源")
+                            .child("管理当前范围与资料")
                             .child(div().flex_1())
                             .child(chrome::key("Ctrl S"))
-                            .on_click(cx.listener(|app, _, w, cx| app.manage_scopes(w, cx))),
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                app.dismiss_scopes(w, cx);
+                                app.manage_scopes(w, cx)
+                            })),
                     ),
             );
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .id("dismiss-scopes")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(cx.listener(|app, _, w, cx| app.dismiss_scopes(w, cx))),
-            )
-            .child(panel)
+        crate::components::dialog_overlay(panel)
     }
-    fn scope_option(&self, index: usize, cx: &mut Context<Self>) -> Div {
+    fn scope_option(&self, index: usize, depth: usize, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
         let scope = &desk.scopes[index];
         let id = scope.id;
         let selected = id == self.picker_scope;
-        // The server sends a pre-order traversal. Show only visible parents,
-        // capping visual indentation so deeply nested names still fit.
-        let mut parent = scope.home;
-        let mut indent = 0.;
-        for ancestor in desk.scopes[..index].iter().rev() {
-            if parent.is_none() || indent >= 90. {
-                break;
-            }
-            if Some(ancestor.id) == parent {
-                indent += 18.;
-                parent = ancestor.home;
-            }
-        }
+        let indent = depth.min(5) as f32 * 18.;
         let mut entry = row()
             .id(("scope-entry", index))
             .h(px(42.))
@@ -955,8 +1137,10 @@ impl Workbench {
                 app.pick_scope(id, w, cx);
             }));
         if id == desk.scope {
-            entry = entry.child(icon(Icon::Check, colors().accent));
-        } else if self.has_draft(id) || self.library_has_draft(id) {
+            entry = entry
+                .child(caption("当前"))
+                .child(icon(Icon::Check, colors().accent));
+        } else if self.has_draft(id, cx) {
             entry = entry.child(caption("草稿").text_color(rgb(colors().amber)));
         } else if scope.project.is_some() {
             entry = entry.child(icon(Icon::Calendar, colors().muted));
@@ -964,14 +1148,20 @@ impl Workbench {
         div().h(px(46.)).px_3().child(entry)
     }
 
-    fn scope_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn scope_options(
+        &self,
+        indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let depths = self.scope_depths();
         uniform_list(
             "scope-options",
-            self.shown.scopes.len(),
+            indices.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .filter(|&i| i < app.shown.scopes.len())
-                    .map(|i| app.scope_option(i, cx))
+                    .filter_map(|i| indices.get(i).copied())
+                    .filter(|&i| i < app.shown.scopes.len() && i < depths.len())
+                    .map(|i| app.scope_option(i, depths[i], cx))
                     .collect::<Vec<_>>()
             }),
         )

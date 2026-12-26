@@ -1,4 +1,5 @@
 //! Shared desktop presentation for daily lists and plan differences.
+pub(crate) mod backdrop;
 pub(crate) mod graph_paper;
 pub(crate) mod time_grid;
 pub(crate) use crate::appearance::colors;
@@ -6,38 +7,133 @@ use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Background, BoxShadow, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _,
-    Rgba, Stateful, Styled as _, div, linear_color_stop, linear_gradient, px, rgb, rgba,
+    Rgba, Stateful, Styled as _, div, px, rgb, rgba,
 };
 use mcbtodo_client::model::{Edit, planning::PlanRow};
 pub(crate) const HEADER_HEIGHT: f32 = 43.;
 pub(crate) const PAGE_BAR: f32 = 45.;
 pub(crate) const RAIL_WIDTH: f32 = 224.;
 pub(crate) const ICON_RAIL_WIDTH: f32 = 50.;
+const SMALL_WINDOW: f32 = 620.;
 // On a small canvas the very same navigation opens over its icon column.
 // Only an explicit fold is remembered when resizing a window.
-pub(crate) const RAIL_DOCK: f32 = 1050.;
+// Keep enough room for the work surface. Give the sidebar only the pixels
+// gained while resizing; crossing the label threshold never moves the paper.
+const WORK_SURFACE: f32 = 924.;
+pub(crate) const RAIL_LABELS: f32 = 142.;
+pub(crate) const RAIL_DOCK: f32 = WORK_SURFACE + RAIL_LABELS;
+pub(crate) const COMPACT_RAIL: f32 = 201.;
+const COMPACT_DETAIL: f32 = 246.;
+
+// Use the prototype’s two sets of measurements. Ease the change of density
+// over 100 logical pixels so a single resize step never takes a column away.
+fn panel_width(viewport: f32, compact: f32, full: f32) -> f32 {
+    compact + ((viewport - 1250.) / 100.).clamp(0., 1.) * (full - compact)
+}
+
+pub(crate) fn detail_width(width: f32) -> f32 {
+    panel_width(width, COMPACT_DETAIL, DETAIL_WIDTH)
+}
 
 pub(crate) fn rail_width(window_width: f32, folded: bool) -> f32 {
-    if folded || window_width < RAIL_DOCK {
+    if window_width <= SMALL_WINDOW {
+        43.
+    } else if folded {
         ICON_RAIL_WIDTH
     } else {
-        RAIL_WIDTH
+        panel_width(window_width, COMPACT_RAIL, RAIL_WIDTH)
+            .min((window_width - WORK_SURFACE).max(ICON_RAIL_WIDTH))
     }
 }
 
 pub(crate) const GUTTER: f32 = 7.;
 pub(crate) const DETAIL_WIDTH: f32 = 278.;
 
-/// Keep the active field and its resting button at the same coordinates.
-pub(crate) fn search_bounds(width: f32) -> (f32, f32) {
-    let w = (width * 0.36)
-        .clamp(235., 620.)
-        .min((width - 258.).max(100.));
-    let x = (width * 0.51 - w * 0.5).clamp(126., (width - 118. - w).max(126.));
-    (x, w)
+/// The prototype tightens the trailing margin, leaving the bottom inset unchanged.
+pub(crate) fn trailing_gutter(viewport: f32) -> f32 {
+    if viewport <= SMALL_WINDOW { 4. } else { GUTTER }
 }
 
-pub(crate) fn search_button(id: &'static str, prompt: &'static str, width: f32) -> Stateful<Div> {
+/// Keep the active field and its resting button at the same coordinates.
+pub(crate) fn search_bounds(width: f32) -> (f32, f32) {
+    // Between the 64%, 48% and desktop sizes, let the margins catch up
+    // before growing again. Neither focus nor a one-pixel resize moves tools.
+    let narrow = (width * 0.64).min(371.);
+    let medium = (width * 0.48).min(438.);
+    let field = narrow.max(medium).max(width * 0.36).min(620.);
+    let offset = ((width - 1050.) / 300.).clamp(0., 1.) * width * 0.01;
+    ((width - field) / 2. + offset, field)
+}
+
+// The input never moves when results open, even on the smallest supported window.
+pub(crate) fn search_popup_bounds(width: f32) -> (f32, f32) {
+    let (x, field) = search_bounds(width);
+    let panel = field.max(420.).min((width - 32.).max(0.));
+    let left = (x + (field - panel) / 2.).clamp(12., (width - panel - 12.).max(12.));
+    (left, panel)
+}
+
+pub(crate) fn search_field(width: f32, active: bool) -> Div {
+    let (x, size) = search_bounds(width);
+    row()
+        .absolute()
+        .left(px(x))
+        .top(px(7.))
+        .w(px(size))
+        .h(px(29.))
+        .occlude()
+        .px_2()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(rgb(if active {
+            colors().focus
+        } else {
+            colors().border
+        }))
+        .bg(rgb(colors().field))
+        .child(crate::icons::icon(
+            crate::icons::Icon::Find,
+            colors().accent,
+        ))
+}
+
+pub(crate) fn search_panel(width: f32) -> Div {
+    let (x, size) = search_popup_bounds(width);
+    column()
+        .absolute()
+        .left(px(x))
+        .top(px(HEADER_HEIGHT))
+        .w(px(size))
+        .occlude()
+        .rounded(px(11.))
+        .border_1()
+        .border_color(rgb(colors().border))
+        .shadow(flyout_shadow())
+        .bg(popup_surface())
+}
+
+#[cfg(test)]
+#[test]
+fn search_stays_anchored_across_the_old_breakpoint() {
+    let (x, field) = search_bounds(480.);
+    assert!((x - 86.4).abs() < 0.01 && (field - 307.2).abs() < 0.01);
+    for width in 480..=2048 {
+        let width = width as f32;
+        let (x, field) = search_bounds(width);
+        let (left, panel) = search_popup_bounds(width);
+        assert!(x >= left && x + field <= left + panel + 0.001);
+        assert!(left >= 12. && left + panel <= width - 12.);
+        let (next_left, next_size) = search_popup_bounds(width + 1.);
+        assert!((next_left - left).abs() <= 1. && (next_size - panel).abs() <= 1.);
+    }
+}
+
+pub(crate) fn search_button(
+    id: &'static str,
+    prompt: &'static str,
+    width: f32,
+    viewport: f32,
+) -> Stateful<Div> {
     let c = colors();
     control(id)
         .w(px(width))
@@ -50,65 +146,45 @@ pub(crate) fn search_button(id: &'static str, prompt: &'static str, width: f32) 
         .border_color(rgb(c.border))
         .child(crate::icons::icon(crate::icons::Icon::Find, c.muted))
         .child(caption(prompt).flex_1().min_w_0().truncate())
-        .child(
-            caption(if cfg!(target_os = "macos") {
-                "⌘ K"
-            } else {
-                "Ctrl K"
-            })
-            .text_size(px(11.))
-            .flex_none()
-            .px_1()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgb(c.rule)),
-        )
+        .when(viewport > SMALL_WINDOW, |b| {
+            b.child(
+                caption(if cfg!(target_os = "macos") {
+                    "⌘ K"
+                } else {
+                    "Ctrl K"
+                })
+                .text_size(px(11.))
+                .flex_none()
+                .px_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(c.rule)),
+            )
+        })
 }
 
-/// Two restrained shadows: local edge contact and a broad ambient penumbra.
-/// The GPUI renderer blurs the shadow, not the user's underlying content.
-fn elevation(offset: f32, radius: f32, opacity: u32) -> Vec<BoxShadow> {
-    let c = colors();
-    let shade = |alpha: u32| rgba(c.shadow << 8 | (alpha * c.shadow_strength).min(255));
-    vec![
-        BoxShadow::new(px(0.), px(1.), shade(opacity / 2).into()).blur_radius(px(3.)),
-        BoxShadow::new(px(0.), px(offset), shade(opacity).into())
-            .blur_radius(px(radius))
-            .spread_radius(px(-2.)),
-    ]
+fn shade(y: f32, blur: f32, alpha: u32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(y), rgba(colors().shadow << 8 | alpha).into()).blur_radius(px(blur))
 }
+
 pub(crate) fn paper_shadow() -> Vec<BoxShadow> {
-    elevation(2., 8., 15)
-}
-pub(crate) fn flyout_shadow() -> Vec<BoxShadow> {
-    elevation(9., 28., 36)
+    vec![shade(2., 6., 0x11)]
 }
 
-/// Keep type opaque and nearly cover the background even over a busy calendar.
-/// This tint is restricted to overlays. Reading surfaces stay solid.
-pub(crate) fn frosted_surface() -> Background {
-    let c = colors();
-    linear_gradient(
-        158.,
-        linear_color_stop(rgba(c.overlay << 8 | 0xfa), 0.),
-        linear_color_stop(rgba(c.panel << 8 | 0xf4), 1.),
-    )
+pub(crate) fn flyout_shadow() -> Vec<BoxShadow> {
+    if colors().shadow_strength > 1 {
+        vec![shade(11., 36., 0x55)]
+    } else {
+        vec![shade(11., 36., 0x13), shade(2., 6., 0x0b)]
+    }
+}
+
+pub(crate) fn popup_surface() -> Rgba {
+    rgb(colors().panel)
 }
 
 pub(crate) fn primary_surface() -> Background {
-    let c = colors();
-    linear_gradient(
-        170.,
-        linear_color_stop(
-            rgb(if c.focus == c.ink {
-                c.ink_hover
-            } else {
-                c.focus
-            }),
-            0.,
-        ),
-        linear_color_stop(rgb(c.ink), 1.),
-    )
+    rgb(colors().ink).into()
 }
 
 pub(crate) const APP_ICON: &[u8] = include_bytes!("../distro/mcbtodo.png");
@@ -153,7 +229,7 @@ pub(crate) fn dialog(width: f32) -> Div {
         .shadow(flyout_shadow())
         .border_1()
         .border_color(rgb(colors().border))
-        .bg(frosted_surface())
+        .bg(popup_surface())
         .w(px((width - 24.).min(630.)))
 }
 
@@ -231,7 +307,6 @@ pub(crate) fn primary(button: Stateful<Div>) -> Stateful<Div> {
     button
         .h(px(34.))
         .px(px(12.))
-        .shadow(elevation(1., 4., 19))
         .bg(primary_surface())
         .text_color(rgb(colors().inverse))
         .border_color(rgb(colors().ink))
@@ -316,6 +391,7 @@ pub(crate) enum ProgressMark {
     Review,
     Completed,
     Cancelled,
+    Archived,
 }
 
 pub(crate) fn progress_mark(mark: ProgressMark) -> Div {
@@ -340,7 +416,27 @@ pub(crate) fn progress_mark(mark: ProgressMark) -> Div {
         ProgressMark::Review => circle.child(div().size(px(5.)).rounded_full().bg(ink)),
         ProgressMark::Completed => circle.bg(ink).child(icon_at(Icon::Check, c.panel, 10.)),
         ProgressMark::Cancelled => circle.child(icon_at(Icon::Close, c.muted, 10.)),
+        ProgressMark::Archived => icon_at(Icon::Folder, c.muted, 13.),
     }
+}
+
+/// All inspector shells keep their title and dismissal control outside
+/// the scrolling content, even when presented as a temporary sheet.
+pub(crate) fn inspector_header(label: impl Into<String>) -> Div {
+    row()
+        .h(px(PAGE_BAR))
+        .px(px(15.))
+        .gap(px(7.))
+        .flex_none()
+        .border_b_1()
+        .border_color(rgb(colors().border))
+        .child(
+            title(label)
+                .text_size(px(12.))
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
 }
 
 pub(crate) fn title(label: impl Into<String>) -> Div {
@@ -404,6 +500,51 @@ pub(crate) fn changes(r: &PlanRow, undo: bool) -> (&str, &str) {
     } else {
         (&r.before, &r.after)
     }
+}
+
+// GPUI clips child layers to a rectangle, even when the parent is rounded.
+// Finish the four inside corners after the scroll surfaces, before any sheet.
+// The canvas has no hitbox and covers only the paper's 1px inset.
+pub(crate) fn paper_corners() -> Div {
+    use gpui_kit::{ParentElement as _, PathBuilder, canvas, point};
+    div().absolute().inset_0().child(
+        canvas(
+            |_, _, _| (),
+            |bounds, _, window, _| {
+                let c = colors();
+                let mut mask = PathBuilder::fill();
+                let mut rim = PathBuilder::stroke(px(1.));
+                for (corner, sx, sy) in [
+                    (bounds.origin, 1., 1.),
+                    (bounds.top_right(), -1., 1.),
+                    (bounds.bottom_left(), 1., -1.),
+                    (bounds.bottom_right(), -1., -1.),
+                ] {
+                    let offset = |x: f32, y: f32| corner + point(px(sx * x), px(sy * y));
+                    mask.move_to(corner);
+                    for i in 0..=12 {
+                        let angle = std::f32::consts::FRAC_PI_2 * (i as f32 / 12.);
+                        let (y, x) = angle.sin_cos();
+                        let p = offset(9. - 9.5 * x, 9. - 9.5 * y);
+                        mask.line_to(p);
+                        if i == 0 {
+                            rim.move_to(p)
+                        } else {
+                            rim.line_to(p)
+                        }
+                    }
+                    mask.close();
+                }
+                if let Ok(path) = mask.build() {
+                    window.paint_path(path, rgb(c.bg));
+                }
+                if let Ok(path) = rim.build() {
+                    window.paint_path(path, rgb(c.border));
+                }
+            },
+        )
+        .size_full(),
+    )
 }
 
 #[cfg(test)]

@@ -141,7 +141,6 @@ impl WorkspaceApp {
         };
         let focus = self.focus_handle.clone();
         let has_links = !d.prerequisites.is_empty();
-        let blocked = d.item.blocked;
         let extra = Button::new("more-work-actions")
             .ghost()
             .tab_stop(false)
@@ -152,19 +151,13 @@ impl WorkspaceApp {
                     .action_context(focus.clone())
                     .scrollable(true)
                     .max_h(window.viewport_size().height - px(64.))
-                    .menu("修改标题", Rename.boxed_clone())
-                    .menu("截止日期", Due.boxed_clone())
+                    .when(!closed, |menu| menu.menu("修改标题", Rename.boxed_clone()))
                     .menu("添加后续工作", FollowUp.boxed_clone());
                 if !closed {
                     menu = menu.menu("添加前置工作", Link.boxed_clone());
                     if has_links {
                         menu = menu.menu("移除前置", Unlink.boxed_clone());
                     }
-                    menu = if blocked {
-                        menu.menu("查看前置", Prerequisite.boxed_clone())
-                    } else {
-                        menu.menu("标记为完成", Done.boxed_clone())
-                    };
                 }
                 menu.menu("撤回", Undo.boxed_clone())
             });
@@ -185,9 +178,17 @@ impl WorkspaceApp {
             );
         }
         let main = if closed {
-            button("reopen", "重开工作", Reopen)
+            button("title", "修改标题", Rename)
         } else {
-            button("schedule", "安排时间", ScheduleBlock)
+            button(
+                "schedule",
+                if d.blocks.is_empty() {
+                    "安排时间"
+                } else {
+                    "再加时段"
+                },
+                ScheduleBlock,
+            )
         };
         actions = actions.child(
             row()
@@ -195,7 +196,10 @@ impl WorkspaceApp {
                     main.border_1()
                         .border_color(rgb(colors().border))
                         .text_size(px(12.))
-                        .child(icon(Icon::Calendar, colors().subtle)),
+                        .child(icon(
+                            if closed { Icon::Edit } else { Icon::Calendar },
+                            colors().subtle,
+                        )),
                 )
                 .child(extra),
         );
@@ -360,8 +364,46 @@ impl WorkspaceApp {
             ),
             Form::Done(t) => ("完成工作项", Some(t.title.clone()), "确认完成"),
         };
-        let mut panel =
-            crate::components::dialog_surface("draft").child(title(heading).text_size(px(15.)));
+        let mut panel = dialog_surface("draft").child(
+            row()
+                .flex_none()
+                .h(px(25.))
+                .child(title(heading).text_size(px(15.)).flex_1())
+                .when(editor.restored, |header| {
+                    header
+                        .child(caption("已恢复草稿").text_size(px(11.)))
+                        .child(
+                            control("clear-local-draft")
+                                .h(px(25.))
+                                .text_size(px(12.))
+                                .child("清空")
+                                .on_click(cx.listener(|app, _, w, cx| {
+                                    if let Some(e) = &mut app.editor
+                                        && !e.busy
+                                        && !e.locked
+                                    {
+                                        for (_, input) in &e.fields {
+                                            input.update(cx, |s, cx| s.set_value("", w, cx));
+                                        }
+                                        e.restored = false;
+                                        e.expanded = false;
+                                        e.fields[0].1.update(cx, |s, cx| s.focus(w, cx));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                })
+                .when(!editor.busy, |header| {
+                    header.child(
+                        control("dismiss-draft")
+                            .size(px(25.))
+                            .px_0()
+                            .aria_label("关闭")
+                            .child(icon(Icon::Close, colors().muted))
+                            .on_click(|_, w, cx| w.dispatch_action(Cancel.boxed_clone(), cx)),
+                    )
+                }),
+        );
         if let Some(item) = item {
             panel = panel.child(div().flex_none().text_color(p.accent.gpui()).child(item));
         }
@@ -611,6 +653,45 @@ impl WorkspaceApp {
             }
         } else if !review {
             for (i, (label, input)) in editor.fields.iter().enumerate() {
+                if i == 1 && matches!(editor.form, Form::Add(_)) {
+                    let expanded = editor.expanded;
+                    let has_options = editor
+                        .fields
+                        .iter()
+                        .skip(1)
+                        .any(|(_, f)| !f.read(cx).value().is_empty());
+                    panel = panel.child(
+                        row()
+                            .flex_none()
+                            .child(
+                                caption(if has_options {
+                                    "已填写可选项"
+                                } else {
+                                    "所属任务 · 默认任务"
+                                })
+                                .flex_1(),
+                            )
+                            .child(
+                                button(
+                                    "more-fields",
+                                    if expanded {
+                                        "收起选项"
+                                    } else {
+                                        "更多选项"
+                                    },
+                                    MoreFields,
+                                )
+                                .child(icon(
+                                    if expanded { Icon::Down } else { Icon::Right },
+                                    colors().muted,
+                                ))
+                                .tooltip(|w, cx| Tooltip::new("更多选项   Ctrl M").build(w, cx)),
+                            ),
+                    );
+                    if !expanded {
+                        break;
+                    }
+                }
                 panel = panel.child(
                     column()
                         .gap_2()
@@ -664,6 +745,8 @@ impl WorkspaceApp {
                     "cancel",
                     if editor.locked {
                         "关闭  Esc"
+                    } else if editor.form.draft_key().is_some() {
+                        "暂存并关闭  Esc"
                     } else {
                         "取消  Esc"
                     },

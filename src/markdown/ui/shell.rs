@@ -4,7 +4,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Pixels, Stateful};
 
-pub(super) use crate::components::{DETAIL_WIDTH as INSPECTOR, GUTTER};
+pub(super) const REVIEW_TIMER: &str = "专注计时待复核，请先运行 mcb timer status 核对记录。";
+
 pub(super) fn paper_bar() -> Div {
     row()
         .flex_none()
@@ -14,13 +15,25 @@ pub(super) fn paper_bar() -> Div {
         .border_color(rgb(colors().border))
 }
 
+struct Destination {
+    key: &'static str,
+    icon: Icon,
+    label: &'static str,
+    shortcut: &'static str,
+    active: bool,
+    enabled: bool,
+    action: Box<dyn Action>,
+}
+
 impl WorkspaceApp {
-    fn rail_width(&self) -> Pixels {
+    pub(super) fn rail_width(&self) -> Pixels {
         px(rail_width(f32::from(self.viewport.width), self.rail_folded))
     }
 
     pub(super) fn content_width(&self) -> Pixels {
-        self.viewport.width - self.rail_width() - px(GUTTER + 2.)
+        self.viewport.width
+            - self.rail_width()
+            - px(trailing_gutter(f32::from(self.viewport.width)) + 2.)
     }
 
     pub(super) fn app_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -39,14 +52,29 @@ impl WorkspaceApp {
             ("已连接", p.success)
         };
         let (x, size) = self.search_geometry();
-        let home_width = (x - px(95.)).clamp(px(34.), px(204.));
+        // Keep both history controls operable even beside the 64% search field.
+        let compact = x < px(118.);
+        // Reserve the whole mode name before giving extra space to the
+        // brand. An ellipsis after “Markdow” hides the important distinction.
+        let show_mode = x >= px(339.);
+        let home_width = if compact {
+            px(26.)
+        } else if show_mode {
+            (x - px(226.)).min(px(204.))
+        } else {
+            (x - px(95.)).clamp(px(34.), px(204.))
+        };
         let home = control("home")
-            .px(px(5.))
+            .px(px(if compact { 0. } else { 5. }))
             .justify_start()
             .child(brand(home_width >= px(113.)))
             .aria_label("返回 Markdown 日程")
             .on_click(|_, w, cx| w.dispatch_action(Agenda.boxed_clone(), cx));
-        let mut left = row().gap_1().min_w_0().flex_1().child(home.w(home_width));
+        let mut left = row()
+            .gap(px(if compact { 1. } else { 4. }))
+            .min_w_0()
+            .flex_1()
+            .child(home.w(home_width));
         for (id, glyph, label, action, enabled) in [
             (
                 "back",
@@ -64,7 +92,8 @@ impl WorkspaceApp {
             ),
         ] {
             let nav = control(id)
-                .px_1p5()
+                .w(px(if compact { 22. } else { 28. }))
+                .px_0()
                 .child(icon(glyph, c.subtle))
                 .aria_label(label)
                 .tooltip(move |w, cx| Tooltip::new(label).build(w, cx));
@@ -79,10 +108,10 @@ impl WorkspaceApp {
             .flex_none()
             .relative()
             .h(px(HEADER_HEIGHT))
-            .px(px(13.))
+            .px(px(if compact { 6. } else { 13. }))
             .gap_1()
             .child(
-                left.when(x > home_width + px(144.), |b| {
+                left.when(show_mode, |b| {
                     b.child(
                         row()
                             .min_w_0()
@@ -99,7 +128,7 @@ impl WorkspaceApp {
                             ),
                     )
                 })
-                .max_w(x - px(22.)),
+                .max_w(x - px(if compact { 10. } else { 17. })),
             )
             .child(div().flex_1())
             .child(
@@ -108,16 +137,23 @@ impl WorkspaceApp {
                     .aria_label(tip.clone())
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .child(div().size(px(6.)).rounded_full().bg(tint.gpui()))
-                    .child(status)
+                    .when(self.viewport.width - x - size >= px(126.), |r| {
+                        r.child(status)
+                    })
                     .child(icon(Icon::Refresh, c.muted))
                     .on_click(|_, w, cx| w.dispatch_action(Reload.boxed_clone(), cx)),
             )
             .child(
-                search_button("find-markdown", "搜索工作项或编号", f32::from(size))
-                    .absolute()
-                    .top(px(7.))
-                    .left(x)
-                    .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
+                search_button(
+                    "find-markdown",
+                    "搜索工作项或编号",
+                    f32::from(size),
+                    f32::from(self.viewport.width),
+                )
+                .absolute()
+                .top(px(7.))
+                .left(x)
+                .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
             )
     }
 
@@ -139,7 +175,12 @@ impl WorkspaceApp {
             TimerState::Paused => ("继续", c.amber),
             TimerState::NeedsReview => ("待复核", c.amber),
         };
-        let tip = format!("本机专注  {time}    {op}   Ctrl T");
+        let needs_review = matches!(status.state, TimerState::NeedsReview);
+        let tip = if needs_review {
+            format!("本机专注  {time} · {REVIEW_TIMER}")
+        } else {
+            format!("本机专注  {time}    {op}   Ctrl T")
+        };
         let toggle = control("toggle")
             .flex_1()
             .min_w_0()
@@ -155,7 +196,8 @@ impl WorkspaceApp {
                     .child(div().flex_1())
                     .child(mono(time).text_size(px(11.)).text_color(rgb(color)))
             })
-            .when(!matches!(status.state, TimerState::NeedsReview), |t| {
+            .when(needs_review, |t| t.cursor_default())
+            .when(!needs_review, |t| {
                 t.on_click(|_, w, cx| w.dispatch_action(TimerToggle.boxed_clone(), cx))
             });
         let mut timer = row()
@@ -168,12 +210,128 @@ impl WorkspaceApp {
                 control("stop")
                     .px_2()
                     .aria_label("停止专注")
-                    .tooltip(|w, cx| Tooltip::new("停止专注    Ctrl Shift T").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new("停止专注    Ctrl Alt T").build(w, cx))
                     .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(c.subtle)))
                     .on_click(|_, w, cx| w.dispatch_action(TimerStop.boxed_clone(), cx)),
             );
         }
         timer
+    }
+
+    fn destinations(&self) -> [Destination; 8] {
+        #[cfg(feature = "inbox")]
+        let inbox = Icon::Inbox;
+        #[cfg(not(feature = "inbox"))]
+        let inbox = Icon::Folder;
+        let site = |key, icon, label, shortcut, active, action: Box<dyn Action>| Destination {
+            key,
+            icon,
+            label,
+            shortcut,
+            active,
+            action,
+            enabled: key != "graph" || self.selected_work().is_some(),
+        };
+        let loc = self.location;
+        [
+            site(
+                "board",
+                Icon::Scope,
+                "工作台",
+                "W",
+                matches!(loc, Location::Board(..)),
+                Box::new(Board),
+            ),
+            site(
+                "inbox",
+                inbox,
+                "收件箱",
+                "I",
+                matches!(loc, Location::Inbox(_)),
+                Box::new(Inbox),
+            ),
+            site(
+                "agenda",
+                Icon::Calendar,
+                "日程",
+                "F7",
+                matches!(loc, Location::Day(_)),
+                Box::new(Agenda),
+            ),
+            site(
+                "work",
+                Icon::List,
+                "工作项",
+                "F8",
+                matches!(loc, Location::Work(_)),
+                Box::new(Work),
+            ),
+            site(
+                "graph",
+                Icon::Graph,
+                "关系图",
+                "F9",
+                matches!(loc, Location::Graph { .. }),
+                Box::new(Graph),
+            ),
+            site(
+                "review",
+                Icon::History,
+                "继续工作",
+                "V",
+                matches!(loc, Location::Review(_)),
+                Box::new(Review),
+            ),
+            site("plans", Icon::Plan, "计划", "P", false, Box::new(PlanOpen)),
+            site(
+                "markdown-reminders",
+                Icon::Bell,
+                "提醒收件",
+                "Ctrl R",
+                false,
+                Box::new(Reminders),
+            ),
+        ]
+    }
+
+    fn reveal_rail(&self, entries: &[Destination]) {
+        // The separator is a scroll child, never a selectable destination.
+        let gap = entries[..=self.rail_cursor]
+            .iter()
+            .any(|d| d.key == "review");
+        self.rail_scroll
+            .scroll_to_item(self.rail_cursor + usize::from(gap));
+    }
+
+    pub(super) fn move_rail(&mut self, forward: bool, boundary: bool, cx: &mut Context<Self>) {
+        if !self.rail_open {
+            return;
+        }
+        let entries = self.destinations();
+        self.rail_cursor = step_rail(
+            entries.each_ref().map(|e| e.enabled),
+            self.rail_cursor,
+            forward,
+            boundary,
+        );
+        self.reveal_rail(&entries);
+        cx.notify();
+    }
+
+    pub(super) fn activate_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail_open {
+            return;
+        }
+        if let Some(item) = self
+            .destinations()
+            .into_iter()
+            .nth(self.rail_cursor)
+            .filter(|d| d.enabled)
+        {
+            self.rail_open = false;
+            w.dispatch_action(item.action, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -183,18 +341,33 @@ impl WorkspaceApp {
         } else {
             self.rail_width()
         };
-        let folded = width == px(ICON_RAIL_WIDTH);
-        #[cfg(feature = "inbox")]
-        let inbox = Icon::Inbox;
-        #[cfg(not(feature = "inbox"))]
-        let inbox = Icon::Folder;
-        let entry = |id,
-                     glyph,
-                     label: &'static str,
-                     key: &'static str,
-                     active,
-                     enabled,
-                     action: Box<dyn Action>| {
+        let folded = width < px(crate::components::RAIL_LABELS);
+        let mut nav = column()
+            .id("markdown-nav")
+            .track_scroll(&self.rail_scroll)
+            .overflow_y_scroll()
+            .gap(px(1.))
+            .min_h_0()
+            .flex_1();
+        for (i, item) in self.destinations().into_iter().enumerate() {
+            let Destination {
+                key: id,
+                icon: glyph,
+                label,
+                shortcut: key,
+                active,
+                enabled,
+                action,
+            } = item;
+            if id == "review" {
+                nav = nav.child(
+                    div()
+                        .flex_1()
+                        .min_h(px(if folded { 4. } else { 9. }))
+                        .border_b_1()
+                        .border_color(rgb(c.border)),
+                );
+            }
             let ink = if active { c.text } else { c.subtle };
             let hint = if enabled {
                 format!("{label}    {key}")
@@ -221,8 +394,12 @@ impl WorkspaceApp {
             };
             let b = control(id)
                 .w_full()
+                .flex_none()
+                .when(self.rail_open && self.rail_cursor == i, |s| {
+                    s.border_1().border_color(rgb(c.focus))
+                })
                 .h(px(if folded { 28. } else { 33. }))
-                .px(px(10.))
+                .px(px(if folded { 0. } else { 10. }))
                 .gap(px(10.))
                 .text_size(px(13.))
                 .text_color(rgb(ink))
@@ -231,105 +408,23 @@ impl WorkspaceApp {
                 })
                 .child(icon(glyph, if issue { c.red } else { ink }))
                 .when(!folded, |b| {
-                    b.justify_start()
-                        .child(label)
-                        .when(drafts > 0, |b| {
-                            b.child(caption(drafts.to_string()).text_size(px(11.)))
-                        })
-                        .child(div().flex_1())
-                        .child(caption(key).text_size(px(11.)))
+                    b.justify_start().child(label).when(drafts > 0, |b| {
+                        b.child(caption(drafts.to_string()).text_size(px(11.)))
+                    })
                 })
                 .aria_label(hint.clone())
                 .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx));
-            if enabled {
-                b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
+            nav = nav.child(if enabled {
+                b.on_click(cx.listener(move |app, _, w, cx| {
+                    app.rail_open = false;
+                    w.dispatch_action(action.boxed_clone(), cx);
+                    cx.notify();
+                }))
             } else {
                 b.opacity(0.4).cursor_default()
-            }
-        };
-        let loc = self.location;
-        let nav = column()
-            .flex_none()
-            .gap(px(1.))
-            .child(entry(
-                "board",
-                Icon::Scope,
-                "工作台",
-                "W",
-                matches!(loc, Location::Board(..)),
-                true,
-                Box::new(Board),
-            ))
-            .child(entry(
-                "inbox",
-                inbox,
-                "收件箱",
-                "I",
-                matches!(loc, Location::Inbox(_)),
-                true,
-                Box::new(Inbox),
-            ))
-            .child(entry(
-                "agenda",
-                Icon::Calendar,
-                "日程",
-                "F7",
-                matches!(loc, Location::Day(_)),
-                true,
-                Box::new(Agenda),
-            ))
-            .child(entry(
-                "work",
-                Icon::List,
-                "工作项",
-                "F8",
-                matches!(loc, Location::Work(_)),
-                true,
-                Box::new(Work),
-            ))
-            .child(entry(
-                "graph",
-                Icon::Graph,
-                "关系图",
-                "F9",
-                matches!(loc, Location::Graph { .. }),
-                self.selected_work().is_some(),
-                Box::new(Graph),
-            ));
-        let bottom = column()
-            .flex_none()
-            .gap(px(1.))
-            .border_t_1()
-            .border_color(rgb(c.border))
-            .pt(px(if folded { 4. } else { 9. }))
-            .child(entry(
-                "review",
-                Icon::History,
-                "继续工作",
-                "V",
-                matches!(loc, Location::Review(_)),
-                true,
-                Box::new(Review),
-            ))
-            .child(entry(
-                "plans",
-                Icon::Plan,
-                "计划",
-                "P",
-                false,
-                true,
-                Box::new(PlanOpen),
-            ))
-            .child(entry(
-                "markdown-reminders",
-                Icon::Bell,
-                "提醒收件",
-                "Ctrl R",
-                false,
-                true,
-                Box::new(Reminders),
-            ));
-        let bottom = bottom.child(self.focus_timer(folded));
+            });
+        }
+        let nav = nav.child(self.focus_timer(folded));
         let profile = row()
             .flex_none()
             .mt(px(if folded { 2. } else { 7. }))
@@ -383,10 +478,18 @@ impl WorkspaceApp {
                         cx.stop_propagation();
                         if app.viewport.width < px(RAIL_DOCK) {
                             app.rail_open = !app.rail_open;
+                            if app.rail_open {
+                                let entries = app.destinations();
+                                app.rail_cursor =
+                                    entries.iter().position(|d| d.active).unwrap_or_default();
+                                app.reveal_rail(&entries);
+                            }
                         } else {
                             app.rail_folded = !app.rail_folded;
                         }
-                        app.reveal();
+                        if matches!(app.location, Location::Board(..)) {
+                            app.reveal();
+                        }
                         cx.notify();
                     })),
             );
@@ -397,16 +500,7 @@ impl WorkspaceApp {
             .h_full()
             .px(px(if folded { 5. } else { 10. }))
             .pt(px(8.))
-            .child(
-                column()
-                    .id("markdown-nav")
-                    .overflow_y_scroll()
-                    .min_h_0()
-                    .flex_1()
-                    .child(nav)
-                    .child(div().flex_1())
-                    .child(bottom),
-            )
+            .child(nav)
             .child(profile)
     }
 
@@ -419,11 +513,7 @@ impl WorkspaceApp {
             .flex()
             .pt(px(HEADER_HEIGHT))
             .pb(px(GUTTER))
-            .child(
-                self.sidebar(cx)
-                    .bg(frosted_surface())
-                    .shadow(flyout_shadow()),
-            )
+            .child(self.sidebar(cx).bg(popup_surface()).shadow(flyout_shadow()))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.rail_open = false;
                 cx.notify();
@@ -455,6 +545,15 @@ impl WorkspaceApp {
         ) {
             bar = bar.child(caption(self.len().to_string()).ml_1());
         }
+        if matches!(self.location, Location::Work(_)) {
+            bar = bar.child(
+                caption("包含未排期工作项")
+                    .text_size(px(11.))
+                    .min_w_0()
+                    .truncate()
+                    .ml_2(),
+            );
+        }
         if matches!(self.location, Location::Board(..) | Location::Review(_)) {
             for (id, glyph, tip, action) in [
                 ("prev-day", Icon::Left, "前一天", PrevDay.boxed_clone()),
@@ -479,7 +578,7 @@ impl WorkspaceApp {
     pub(super) fn page_actions(&self) -> Div {
         let width = self.content_width()
             - if self.inspector_visible() && self.can_dock() {
-                px(INSPECTOR)
+                px(self.inspector_width())
             } else {
                 px(0.)
             };
@@ -487,6 +586,10 @@ impl WorkspaceApp {
         row()
             .flex_none()
             .gap_1()
+            .when(
+                !self.inspector_visible() && !matches!(self.location, Location::Board(..)),
+                |r| r.child(self.pane_button()),
+            )
             .child(
                 control("capture")
                     .px_2()
@@ -497,11 +600,48 @@ impl WorkspaceApp {
             )
             .child(
                 primary(clickable("add"))
-                    .h(px(34.))
                     .child(icon(Icon::Plus, colors().inverse))
-                    .when(room, |b| b.child("新建工作"))
+                    .when(room, |b| b.w(px(99.)).child("新建工作"))
                     .tooltip(|w, cx| Tooltip::new("新建工作    A").build(w, cx))
                     .on_click(|_, w, cx| w.dispatch_action(Add.boxed_clone(), cx)),
             )
+    }
+}
+
+fn step_rail<const N: usize>(
+    enabled: [bool; N],
+    current: usize,
+    forward: bool,
+    boundary: bool,
+) -> usize {
+    let start = if boundary {
+        if forward { N - 1 } else { 0 }
+    } else {
+        current
+    };
+    (1..=N)
+        .map(|offset| {
+            if forward {
+                (start + offset) % N
+            } else {
+                (start + N - offset) % N
+            }
+        })
+        .find(|&i| enabled[i])
+        .unwrap_or(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_skips_disabled_graph_and_wraps() {
+        let entries = [true, true, true, true, false, true, true, true];
+        assert_eq!(step_rail(entries, 3, true, false), 5);
+        assert_eq!(step_rail(entries, 5, false, false), 3);
+        assert_eq!(step_rail(entries, 7, true, false), 0);
+        assert_eq!(step_rail(entries, 3, false, true), 7);
+        assert_eq!(step_rail(entries, 3, true, true), 0);
     }
 }

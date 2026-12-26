@@ -61,7 +61,9 @@ pub(in crate::desk::ui) fn overlaps(a: TimeBlock, b: TimeBlock) -> bool {
 #[derive(Default, Clone, Copy)]
 pub(in crate::desk::ui) struct Limits {
     after: Option<DateTime<Utc>>,
+    after_work: Option<Id>,
     before: Option<DateTime<Utc>>,
+    before_work: Option<Id>,
     due: Option<NaiveDate>,
     project: Option<NaiveDate>,
     order: bool,
@@ -79,7 +81,16 @@ impl Limits {
             && self.project.is_none_or(|d| day <= d)
     }
 
-    pub(in crate::desk::ui) fn notes(self, slot: Option<TimeBlock>, zone: Tz) -> Vec<String> {
+    pub(in crate::desk::ui) fn notes(
+        self,
+        slot: Option<TimeBlock>,
+        zone: Tz,
+        visible: &[Row],
+    ) -> Vec<String> {
+        let name = |work: Option<Id>| {
+            work.and_then(|id| visible.iter().find(|r| r.item.id == id))
+                .map_or_else(String::new, |r| format!("「{}」", r.item.title))
+        };
         let mut notes = vec![];
         if self.order {
             notes.push("选中顺序与前置关系冲突".into());
@@ -88,7 +99,8 @@ impl Limits {
             && slot.is_none_or(|s| s.start < t)
         {
             notes.push(format!(
-                "前置 {} 结束",
+                "前置{} {} 结束",
+                name(self.after_work),
                 t.with_timezone(&zone).format("%m/%d %H:%M")
             ));
         }
@@ -96,7 +108,8 @@ impl Limits {
             && slot.is_none_or(|s| s.end > t)
         {
             notes.push(format!(
-                "后续 {} 开始",
+                "后续{} {} 开始",
+                name(self.before_work),
                 t.with_timezone(&zone).format("%m/%d %H:%M")
             ));
         }
@@ -196,10 +209,12 @@ impl Limits {
                 .iter()
                 .filter_map(|&(id, slot)| (id == other).then_some(slot));
             for block in times.retained(item).chain(added) {
-                if prior {
-                    self.after = Some(self.after.map_or(block.end, |t| t.max(block.end)));
-                } else {
-                    self.before = Some(self.before.map_or(block.start, |t| t.min(block.start)));
+                if prior && self.after.is_none_or(|t| block.end > t) {
+                    self.after = Some(block.end);
+                    self.after_work = Some(item.id);
+                } else if !prior && self.before.is_none_or(|t| block.start < t) {
+                    self.before = Some(block.start);
+                    self.before_work = Some(item.id);
                 }
             }
         }
@@ -592,7 +607,7 @@ mod tests {
         assert!(!limits.allows(at(569, 629), Shanghai));
         assert!(!limits.allows(at(571, 631), Shanghai));
         let late = at(28 * 1440 + 420, 28 * 1440 + 480);
-        let notes = limits.notes(Some(late), Shanghai);
+        let notes = limits.notes(Some(late), Shanghai, &[]);
         assert_eq!(notes.len(), 3);
         assert!(notes[0].contains("12/21 10:30"));
         assert!(notes[2].contains("12/25"));

@@ -213,6 +213,10 @@ fn visible_short_ids_match_with_or_without_a_hash_and_keep_collisions() {
         }
     }
     assert_eq!(rank("abcdef1", a, "同名"), None);
+    for id in [Id::from_u128(0x23beef), Id::from_u128(0x56beef)] {
+        assert_eq!(rank(&fold("#BEEF"), id, "同名"), Some(0));
+    }
+    assert_eq!(rank("#beef", a, "同名"), None);
 }
 
 #[test]

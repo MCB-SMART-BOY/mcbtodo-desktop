@@ -5,8 +5,8 @@ mod rhythm;
 mod schedule;
 use super::*;
 use crate::components::time_grid::{
-    self, MonthLayout, STANDARD_HOUR, card_font, card_padding, card_text, date_badge, event_bounds,
-    hhmm, week_columns, week_reveal,
+    self, MonthLayout, STANDARD_HOUR, card_font, card_gutter, card_spacing, card_text, date_badge,
+    event_bounds, hhmm, week_columns, week_reveal,
 };
 use chrome::{control, minutes};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
@@ -62,8 +62,7 @@ impl Workbench {
             return;
         }
         let viewport = f32::from(self.week_scroll.bounds().size.height);
-        // Before GPUI lays out the headers, project strips and optional
-        // tray, estimate the first frame only. The timeline measures itself.
+        // Before GPUI lays out the headers and project strips, estimate the first frame only. The timeline measures itself.
         let viewport = if viewport > 0. {
             viewport
         } else {
@@ -594,7 +593,7 @@ impl Workbench {
         let date = day.date;
         let stats = overview::totals_matching(&self.shown, date, date, |r| self.week_matches(r));
         let weekday = WEEK[date.weekday().num_days_from_monday() as usize];
-        let cell = (width - schedule::axis(width)) / COLUMNS as f32;
+        let cell = (width - WEEK_AXIS) / COLUMNS as f32;
         let shifted = day.axis.filter(|axis| axis.minutes != 1440);
         let day_text = if cell < 68. {
             weekday.to_owned()
@@ -704,7 +703,7 @@ impl Workbench {
         }
         let today = Utc::now().with_timezone(&desk.zone).date_naive();
         let narrow = width < 720.;
-        let axis = schedule::axis(width);
+        let axis = WEEK_AXIS;
         for day in &mut days {
             day.prioritize(desk.focus, (width - axis) / COLUMNS as f32);
         }
@@ -751,7 +750,6 @@ impl Workbench {
                     .flex_none()
                     .child(div().flex_1().min_h_0().child(rhythm.legend(
                         self,
-                        width,
                         height,
                         selection.is_some(),
                         cx,
@@ -854,7 +852,7 @@ impl Workbench {
         }
         grid = grid.child(self.timeline(&days, width, cx));
         // Scroll the date headers and time cells as one surface.
-        let body = column().size_full().overflow_hidden();
+        let body = column().relative().size_full().overflow_hidden();
         let shell = column()
             .id("week-strip")
             .flex_1()
@@ -862,7 +860,7 @@ impl Workbench {
             .overflow_x_scroll()
             .track_scroll(strip_scroll)
             .child(grid.w(px(width)).flex_none());
-        body.child(shell).children(self.to_schedule(viewport, cx))
+        time_grid::with_horizontal_scrollbar(body.child(shell), strip_scroll, width, viewport)
     }
 
     fn open_appointment(
@@ -950,6 +948,7 @@ impl Workbench {
         let (top, height) = event_bounds(event.start, event.visual_end(), self.hour_height());
         let (up, down) = event_padding(top, height, limits.0, limits.1);
         let width = column_width * lanes.fraction;
+        let gutter = card_gutter(width);
         let tiny = height < 12. || width < 24.;
         let compact = width < 78. || height < 25.;
         let short = height < 17.;
@@ -983,23 +982,26 @@ impl Workbench {
         let target = self
             .event_button(row, date, EventKind::Week(event.source), cx)
             .size_full()
-            .aria_label(tip.clone())
-            .tooltip(move |w, cx| hover_note(&tip).build(w, cx));
+            .aria_label(tip.clone());
+        let target = if self.form.is_none() && !cx.has_active_drag() {
+            target.tooltip(move |w, cx| hover_note(&tip).build(w, cx))
+        } else {
+            target
+        };
         let mut card = column()
             .w_full()
             .flex_none()
             .h(px(height))
-            .rounded(px(if compact { 4. } else { 5. }))
+            .rounded(px(5.))
             .bg(fill)
             .hover(|s| s.border_color(rgb(if focus { colors().focus } else { colors().edge })));
         if !tiny {
-            // Keep the ownership stripe separate from selection.
             card = card
                 .relative()
-                .border(px(if short {
-                    0.
-                } else if focus {
+                .border(px(if focus {
                     1.5
+                } else if short {
+                    0.
                 } else {
                     1.
                 }))
@@ -1010,23 +1012,26 @@ impl Workbench {
                 } else {
                     colors().event_rule
                 }))
-                .overflow_hidden()
-                .child(div().absolute().left_0().top_0().h_full().w(px(2.)).bg(rgb(
-                    if short && focus {
-                        colors().focus
-                    } else {
-                        stripe
-                    },
-                )));
+                .overflow_hidden();
+            if !focus {
+                card = card.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(rgb(stripe)),
+                );
+            }
             let label = appointment_label(&row.item.title, date);
-            let padding = card_padding(width);
-            let available = width - padding * 2. - 8.;
+            let (padding, available) = card_spacing(width - gutter * 2.);
             let text_size = if offset && available < 70. && height < 30. {
                 10.5
             } else {
                 card_font(available, height, compact)
             };
-            let line = (text_size + if compact { 2. } else { 5. }).min(height);
+            let line = (text_size + 5.).min(height);
             let (lines, timed) = card_text(label, available, height, text_size, line);
             let start_label = if offset && available < 78. {
                 compact_start(event.interval.start, desk.zone)
@@ -1046,6 +1051,7 @@ impl Workbench {
             } else {
                 label.to_owned()
             };
+            let label = time_grid::card_title(label, available, text_size, lines);
             let mut title = if lines > 1 {
                 div()
                     .whitespace_normal()
@@ -1137,7 +1143,7 @@ impl Workbench {
             .w(relative(lanes.fraction))
             .top(px(top - up))
             .h(px(height + up + down))
-            .px(px(if width < 42. { 1. } else { 3. }))
+            .px(px(gutter))
             .overflow_hidden()
             .child(target.pt(px(up)).child(card))
     }
@@ -1336,7 +1342,13 @@ impl Workbench {
                 .map(|r| icons::icon_at(run_icon(r.status), run_ink(r.status), 12.));
             #[cfg(not(feature = "team"))]
             let run: Option<Div> = None;
-            if let Some(icon) = run {
+            if narrow && run.is_none() {
+                line = line
+                    .border_l_2()
+                    .border_color(rgb(owner.line))
+                    .gap_0()
+                    .px(px(1.));
+            } else if let Some(icon) = run {
                 // A run's status is independent of work completion. Preserve
                 // the owner's color and the struck title through review.
                 line = line.border_l_2().border_color(rgb(owner.line)).child(icon);
@@ -1401,14 +1413,8 @@ impl Workbench {
         let rows = MONTH_WEEKS;
         let today = Utc::now().with_timezone(&desk.zone).date_naive();
         let projects = active_projects(desk);
-        let tray = self.to_schedule(width, cx);
-        let tray_height = if tray.is_some() { 36. } else { 0. };
         let header_height = 56.;
-        let viewport = height - header_height - tray_height;
-        // Use a whole number of visible weeks. Otherwise revealing the
-        // current row can leave a floating band of undated cells above it.
-        let visible = (viewport / 100.).floor().clamp(1., rows as f32);
-        let cell_height = (viewport / visible).max(100.);
+        let viewport = height - header_height;
         let anchor = Some((desk.view.date, viewport.round() as u32));
         if self.panels.month_anchor.replace(anchor) != anchor {
             let target = (desk.view.date - start).num_days() as usize / COLUMNS;
@@ -1435,14 +1441,25 @@ impl Workbench {
         for i in 0..rows {
             let first = start + TimeDelta::days(i as i64 * 7);
             let days = days_from(desk, first);
+            let busiest = days
+                .iter()
+                .map(|day| {
+                    let due = projects
+                        .iter()
+                        .filter(|s| s.project.is_some_and(|p| p.due == Some(day.date)))
+                        .count();
+                    day.items().count() + due
+                })
+                .max()
+                .unwrap_or_default();
             let layout =
-                MonthLayout::new(cell_height, active_in_week(&projects, first).count(), width);
+                MonthLayout::for_week(active_in_week(&projects, first).count(), busiest, width);
             let mut cells = row()
                 .relative()
                 .gap_0()
                 .items_stretch()
-                .flex_none()
-                .h(relative(1. / visible))
+                .flex_grow(1.)
+                .flex_shrink_0()
                 .min_h(px(layout.min_height()))
                 .border_b_1()
                 .border_color(rgb(colors().rule))
@@ -1463,8 +1480,7 @@ impl Workbench {
         column()
             .size_full()
             .child(header)
-            .child(weeks)
-            .children(tray)
+            .child(weeks.children(self.to_schedule(width, cx)))
     }
 
     pub(super) fn calendar_grid(
@@ -1491,8 +1507,9 @@ mod tests {
 
     #[test]
     fn narrow_titles_leave_space_for_ellipsis_and_keep_hour_targets_readable() {
-        let width = (480. - schedule::axis(480.)) / COLUMNS as f32;
-        let available = width * Lanes::for_column(width, 2).fraction - 8.;
+        let width = (480. - WEEK_AXIS) / COLUMNS as f32;
+        let lane = width * Lanes::for_column(width, 2).fraction;
+        let (_, available) = card_spacing(lane - 2. * card_gutter(lane));
         let font = card_font(available, 42., true);
         assert!(font >= 10. && 2. * font < available);
         // Normal weekly blocks use the 12px type scale, even on a wide day.
@@ -1674,18 +1691,31 @@ mod tests {
     }
 
     #[test]
+    fn monthly_gutters_are_chosen_for_the_actual_day_cell() {
+        for paper in [390., 742., 830., 839.] {
+            assert!(MonthLayout::for_week(0, 4, paper).narrow);
+        }
+        assert!(!MonthLayout::for_week(0, 4, 840.).narrow);
+    }
+
+    #[test]
     fn monthly_tracks_never_obscure_the_last_visible_row() {
-        for height in [90., 104., 117., 160., 240.] {
-            for project_count in 0..10 {
-                let layout = MonthLayout::new(height, project_count, 390.);
+        for count in 0..10 {
+            for projects in 0..10 {
+                let layout = MonthLayout::for_week(projects, count, 390.);
                 assert!(layout.narrow);
-                assert!(layout.tracks <= 3 && layout.tracks <= project_count);
-                assert!((1..=3).contains(&layout.slots));
-                assert!(layout.min_height() <= height);
+                assert_eq!(layout.tracks, projects.min(3));
+                assert_eq!(layout.slots, count.min(4));
+                let rows = layout.slots as f32 * (layout.item_height + layout.gap);
+                assert!(
+                    layout.min_height()
+                        >= layout.header_height + layout.tracks as f32 * 21. + rows + 8.
+                );
             }
         }
-        assert_eq!(MonthLayout::new(90., 0, 840.).slots, 2);
-        assert_eq!(MonthLayout::new(90., 8, 840.).slots, 1);
+        assert_eq!(MonthLayout::for_week(0, 0, 840.).min_height(), 100.);
+        assert_eq!(MonthLayout::for_week(0, 4, 840.).min_height(), 152.);
+        assert_eq!(MonthLayout::for_week(0, 5, 840.).min_height(), 152.);
     }
 
     #[test]

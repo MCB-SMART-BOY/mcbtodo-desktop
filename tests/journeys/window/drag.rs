@@ -2,7 +2,12 @@
 //! through a separate client, including gestures that must leave no write.
 use super::*;
 
-fn drag(win: &Window, from: (u32, u32), to: (u32, u32), cancel: bool) -> Result<()> {
+enum Source {
+    Pending,
+    Appointment(u32, u32),
+}
+
+fn drag(win: &Window, source: Source, to: (u32, u32), cancel: bool) -> Result<()> {
     let point = |(x, y): (u32, u32)| {
         win.xdo(&[
             "mousemove",
@@ -12,12 +17,32 @@ fn drag(win: &Window, from: (u32, u32), to: (u32, u32), cancel: bool) -> Result<
             &y.to_string(),
         ])
     };
+    let scroll = |direction| -> Result<()> {
+        point((595, 520))?;
+        let before = win.frame()?;
+        win.xdo(&["click", "--repeat", "40", "--delay", "20", direction])?;
+        win.transition(&before, "scroll week to boundary")
+    };
+    let from = match source {
+        Source::Pending => {
+            // The pending chips follow the final hour. Reach them by scrolling
+            // the same viewport as the schedule.
+            scroll("5")?;
+            (273, 768)
+        }
+        Source::Appointment(x, y) => (x, y),
+    };
     point(from)?;
     win.xdo(&["mousedown", "1"])?;
     // Cross GPUI's drag threshold on the source and let the preview paint.
     let before = win.frame()?;
     point((from.0 + 9, from.1))?;
     win.transition(&before, &format!("drag start at {from:?}"))?;
+    if matches!(source, Source::Pending) {
+        // Keep the button held while scrolling back to midnight. A drop
+        // must use the new clock origin, even after the source left the view.
+        scroll("4")?;
+    }
     let started = win.frame()?;
     point(to)?;
     // Returning to the same snapped slot keeps the existing preview.
@@ -56,14 +81,13 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     win.viewport("1360", "840")?;
     // With day totals in the tooltip, making the first reservation no
     // longer shifts the grid. The 09:00 target must stay under the pointer.
-    let first_chip = (336, 814);
-    let nine = (1110, 281);
-    let scheduled_card = (1110, 294);
+    let nine = (1110, 663);
+    let scheduled_card = Source::Appointment(1110, 672);
     let later = (nine.0, nine.1 + 84);
     let unchanged = head()?;
-    drag(&win, first_chip, nine, true)?;
+    drag(&win, Source::Pending, nine, true)?;
     ensure!(head()? == unchanged, "Escape published the drag");
-    drag(&win, first_chip, nine, false)?;
+    drag(&win, Source::Pending, nine, false)?;
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
     drag(&win, scheduled_card, later, false)?;
@@ -77,7 +101,7 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     check_time("09:00", "10:00")?;
     win.title("工作台")?;
     // The remaining unscheduled chip slid into the first position.
-    drag(&win, first_chip, nine, false)?;
+    drag(&win, Source::Pending, nine, false)?;
     poll("second parallel drop committed", || {
         Ok(item(&b)?["block"] == item(&a)?["block"])
     })?;
@@ -105,14 +129,14 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         win.title("工作台")?;
         win.viewport("1360", "840")?;
         // The Sunday continuation is a handle on the whole appointment.
-        drag(&win, (1026, 186), (1026, 186), false)?;
+        drag(&win, Source::Appointment(1026, 186), (1026, 186), false)?;
         win.title("工作台")?;
         ensure!(
             head()? == before && item()? == old,
             "same week slot changed the block"
         );
         win.key("F7")?;
-        drag(&win, (1026, 420), (982, 420), false)?;
+        drag(&win, Source::Appointment(1026, 420), (982, 420), false)?;
         win.title("工作台")?;
         ensure!(
             head()? == before && item()? == old,
@@ -141,7 +165,7 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         );
         // Moving down one half-hour from the middle of the continuation
         // keeps the original quarter hour and the two-hour duration.
-        drag(&win, (1026, 186), (1026, 214), false)?;
+        drag(&win, Source::Appointment(1026, 186), (1026, 214), false)?;
         poll("one half-hour displacement", || {
             let after = item()?;
             Ok(after["block"]["start"] == "2026-12-19T23:45:00Z"
@@ -155,7 +179,7 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         })?;
         win.title("工作台")?;
         win.key("F7")?;
-        drag(&win, (1026, 420), (892, 420), false)?;
+        drag(&win, Source::Appointment(1026, 420), (892, 420), false)?;
         poll("one-day displacement from the continuation", || {
             let after = item()?;
             Ok(after["block"]["start"] == "2026-12-18T23:15:00Z"
@@ -196,7 +220,7 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
-        drag(&win, (1026, 186), (1026, 214), false)?;
+        drag(&win, Source::Appointment(1026, 186), (1026, 214), false)?;
         poll("move only second interval", || {
             let row = item()?;
             Ok(row["extra_blocks"][0]["start"] == "2026-12-19T23:45:00Z"
@@ -303,6 +327,81 @@ fn drafting_moves_the_selected_second_interval_only_after_approval() -> Result<(
         ensure!(
             undone["block"] == original["block"]
                 && undone["extra_blocks"] == original["extra_blocks"]
+        );
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and private Xvfb"]
+fn graph_double_click_preserves_the_target_and_opens_its_schedule() -> Result<()> {
+    scenario(|ws, gui| {
+        ws.cli(&["workspace", "init", "图与日程"])?;
+        let _service = ws.start()?;
+        let first = ws.cli(&["add", "放映", "--ids"])?;
+        let next = ws.cli(&["add", "访谈", "--ids"])?;
+        ws.cli(&["schedule", first.trim(), "2026-12-19T09:00", "10:00"])?;
+        ws.cli(&["depend", next.trim(), first.trim()])?;
+        let before = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, gui, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        win.key("ctrl+k")?;
+        win.paste(first.trim())?;
+        win.key("Return")?;
+        win.key("F9")?;
+        let open_node = |y| -> Result<()> {
+            let old = win.frame()?;
+            win.xdo(&[
+                "mousemove",
+                "--window",
+                &win.window,
+                "648",
+                y,
+                "click",
+                "--repeat",
+                "2",
+                "--delay",
+                "140",
+                "1",
+            ])?;
+            win.transition(&old, "open dependency node")
+        };
+        let check_selection = |title| -> Result<()> {
+            win.key("e")?;
+            win.xdo(&["key", "--delay", "60", "ctrl+a", "ctrl+c"])?;
+            poll("selected work title", || win.clipboard_matches(title))?;
+            win.key("Escape")
+        };
+        // The upper node has no time. The second click must still land
+        // on it after the first click changes the selection.
+        open_node("172")?;
+        check_selection("访谈")?;
+        win.key("alt+Left")?;
+        // Back restores the selection while the original work stays centered.
+        check_selection("访谈")?;
+        open_node("354")?;
+        check_selection("放映")?;
+        win.title("工作台")?;
+        // Only the week offers creation at an empty point on the time grid.
+        win.click("433", "588")?;
+        win.xdo(&["key", "--delay", "55", "q", "w", "z", "ctrl+a", "ctrl+c"])?;
+        poll("calendar slot editor", || win.clipboard_matches("qwz"))?;
+        win.key("Escape")?;
+        win.key("alt+Left")?;
+        check_selection("放映")?;
+        win.key("i")?;
+        // Reach the second row at the far right, beyond the intrinsic
+        // width of its text. Enter explicitly centers the selected work.
+        win.click("1028", "155")?;
+        check_selection("访谈")?;
+        win.key("Return")?;
+        // Only after recentering is the scheduled prerequisite at the top.
+        win.click("648", "172")?;
+        check_selection("放映")?;
+        ensure!(
+            ws.cli(&["workspace", "head"])? == before,
+            "inspecting dependencies changed work"
         );
         win.quit_with("ctrl+q")
     })

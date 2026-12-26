@@ -1,7 +1,7 @@
 //! Show the selected component of the visible DAG. Keep all layout and
 //! selection local to the window; never ask for hidden prerequisites.
 use super::*;
-use gpui_kit::{PathBuilder, canvas, point};
+use gpui_kit::canvas;
 use std::collections::{HashSet, VecDeque};
 
 const LIMIT: usize = 32;
@@ -24,6 +24,7 @@ fn layers(rows: &[Row], focus: &Row, width: f32) -> Layers {
     let index: HashMap<_, _> = rows
         .iter()
         .enumerate()
+        .filter(|(_, r)| !r.item.inbox)
         .map(|(i, r)| (r.item.id, i))
         .collect();
     let here = index[&focus.item.id];
@@ -31,17 +32,15 @@ fn layers(rows: &[Row], focus: &Row, width: f32) -> Layers {
     // bound the drawing, leaving every neighbour in the scrollable inspector.
     let nearby = || {
         let cap = if width < 530. {
-            if width < 375. { 1 } else { 2 }
+            if width < 375. { 2 } else { 3 }
         } else {
             4
         };
         let side = |ids: &[Id]| {
-            let mut found: Vec<_> = ids
-                .iter()
-                .filter_map(|id| index.get(id).copied())
-                .take(cap)
-                .collect();
+            let mut found: Vec<_> = ids.iter().filter_map(|id| index.get(id).copied()).collect();
             sort(&mut found);
+            found.dedup();
+            found.truncate(cap);
             found
         };
         let mut levels = vec![side(&focus.requires), vec![here], side(&focus.dependents)];
@@ -105,6 +104,7 @@ pub(super) struct Node {
 pub(super) struct Layout {
     pub nodes: Vec<Node>,
     pub card: f32,
+    pub card_h: f32,
     pub width: f32,
     pub height: f32,
     pub vertical: bool,
@@ -127,7 +127,9 @@ impl Layout {
         let mut indices = HashMap::new();
         for (i, row) in rows.iter().enumerate() {
             let id = row.item.id;
-            if id == root || focus.requires.contains(&id) || focus.dependents.contains(&id) {
+            if !row.item.inbox
+                && (id == root || focus.requires.contains(&id) || focus.dependents.contains(&id))
+            {
                 indices.insert(id, i);
             }
         }
@@ -166,6 +168,7 @@ impl Layout {
             width,
             height,
             card: NODE_W,
+            card_h: HEIGHT,
             // Masks are only computed on the layered layout.
             columns: 0,
             cell: [0.; 2],
@@ -177,7 +180,7 @@ impl Layout {
     }
     pub(super) fn new(rows: &[Row], focus: &Row, width: f32) -> Self {
         // Leave enough space around every card for three inset boundaries.
-        let lone = |r: &Row| r.requires.is_empty() && r.dependents.is_empty();
+        let lone = |r: &Row| !r.item.inbox && r.requires.is_empty() && r.dependents.is_empty();
         let isolated = lone(focus);
         let vertical = !isolated && width < 600.;
         let (mut levels, mut local) = if isolated {
@@ -239,11 +242,12 @@ impl Layout {
         } else {
             (levels.len(), breadth)
         };
-        let cw = ((width - 10.) / columns as f32).clamp(182., 264.);
-        // Collection outlines reach 22px into a cell. Allow another 4px beside
-        // the card and reserve extra space above and below for their labels.
-        let ch = HEIGHT + 2. * 42.;
-        let card = (cw - 2. * 26.).min(graph_paper::NODE_W);
+        let cw = ((width - 10.) / columns as f32).clamp(if vertical { 136. } else { 182. }, 264.);
+        // Narrow dependencies use two lines and a vertical gutter. Three
+        // levels always fit the minimum-height viewport at actual size.
+        let card_h = if vertical { 44. } else { HEIGHT };
+        let ch = card_h + if vertical { 26. } else { 84. };
+        let card = (cw - if vertical && cw < 182. { 16. } else { 52. }).min(graph_paper::NODE_W);
         let mut nodes = vec![];
         for (lane, items) in levels.iter().enumerate() {
             let indent = if isolated {
@@ -260,13 +264,14 @@ impl Layout {
                 nodes.push(Node {
                     index,
                     x: cw * x + (cw - card) / 2.,
-                    y: ch * y + (ch - HEIGHT) / 2.,
+                    y: ch * y + (ch - card_h) / 2.,
                 });
             }
         }
         Self {
             nodes,
             card,
+            card_h,
             width: cw * columns as f32,
             height: ch * count as f32,
             vertical,
@@ -279,226 +284,425 @@ impl Layout {
     }
 }
 
+struct Wire {
+    from: usize,
+    to: usize,
+    points: Vec<graph_paper::Vertex>,
+}
+
+impl Layout {
+    /// Put each cross-level edge on its own rail, alternating above and
+    /// below the cards. Every turn sits in a gutter, including joins into
+    /// the same target. Never route by focus: selection changes ink only.
+    fn routes(&self, rows: &[Row], root: Id) -> Vec<Wire> {
+        let positions = self
+            .nodes
+            .iter()
+            .map(|&n| (rows[n.index].item.id, n))
+            .collect::<HashMap<_, _>>();
+        let mut edges = Vec::new();
+        for &to in &self.nodes {
+            let row = &rows[to.index];
+            for &source in &row.requires {
+                if (!self.local || source == root || row.item.id == root)
+                    && let Some(&from) = positions.get(&source)
+                {
+                    edges.push((from, to));
+                }
+            }
+        }
+        let axis = |p: graph_paper::Vertex| if self.vertical { (p.1, p.0) } else { p };
+        let (w, h) = axis((self.card, self.card_h));
+        let step = axis((self.cell[0], self.cell[1])).0;
+        let pos = |n: Node| axis((n.x, n.y));
+        let skip = |a: Node, b: Node| pos(b).0 - pos(a).0 > step * 1.5;
+        let skips = edges.iter().filter(|&&(a, b)| skip(a, b)).count();
+        let mut offset = 0_usize;
+        let rails = edges
+            .iter()
+            .map(|&(from, to)| {
+                if !skip(from, to) {
+                    return 0;
+                }
+                offset += 1;
+                if offset.is_multiple_of(2) { 1 } else { -1 }
+            })
+            .collect::<Vec<i8>>();
+        let mut cross = 0_usize;
+        let mut wires = vec![];
+        for (index, &(a, b)) in edges.iter().enumerate() {
+            let (sx, sy) = pos(a);
+            let (tx, ty) = pos(b);
+            let mut points = if (tx - sx).abs() < 0.1 {
+                vec![(sx + w / 2., sy + h), (tx + w / 2., ty)]
+            } else {
+                // A port per incident edge. The ordering is independent
+                // of the paint order and of the selected card.
+                let spread = |out: bool, room: f32| {
+                    let same =
+                        |&(p, q): &(Node, Node)| if out { pos(p).0 == sx } else { pos(q).0 == tx };
+                    let count = edges.iter().filter(|e| same(e)).count();
+                    let n = edges[..index].iter().filter(|e| same(e)).count();
+                    let spacing = (room / count as f32).min(14.);
+                    (n as f32 - (count - 1) as f32 / 2.) * spacing
+                };
+                // At the same height, unrelated outbound and inbound
+                // stubs can overlap across the gutter. Reserve separate
+                // bands on each side of the centre, keeping the middle
+                // solely for same-row neighbours. Skips leave further out.
+                let port = |out: bool| {
+                    let bypass = rails[index] != 0;
+                    let side = |i: usize| {
+                        let (p, q) = edges[i];
+                        if rails[i] != 0 {
+                            return rails[i];
+                        }
+                        let dy = pos(q).1 - pos(p).1;
+                        if dy.abs() < 0.1 {
+                            0
+                        } else if (dy > 0.) == out {
+                            1
+                        } else {
+                            -1
+                        }
+                    };
+                    let sign = side(index);
+                    if sign == 0 {
+                        return 0.;
+                    }
+                    let mut before = 0;
+                    let mut count = 0;
+                    for (i, (p, q)) in edges.iter().enumerate() {
+                        let same = if out {
+                            p.index == a.index
+                        } else {
+                            q.index == b.index
+                        };
+                        if same && (rails[i] != 0) == bypass && side(i) == sign {
+                            before += usize::from(i < index);
+                            count += 1;
+                        }
+                    }
+                    let rank = (before as f32 + 0.5) / count as f32;
+                    let band = match (bypass, out) {
+                        (false, false) => 0.05,
+                        (false, true) => 0.14,
+                        (true, false) => 0.24,
+                        (true, true) => 0.33,
+                    };
+                    sign as f32 * h * (band + rank * 0.08)
+                };
+                let y = sy + h / 2. + port(true);
+                let ey = ty + h / 2. + port(false);
+                let gap = step - w;
+                let out = sx + w;
+                let start = (out, y);
+                let end = (tx, ey);
+                if skip(a, b) {
+                    let separation = (32. / skips.div_ceil(2) as f32).min(12.);
+                    let inset = 9. + (cross / 2) as f32 * separation;
+                    let lane = if cross.is_multiple_of(2) {
+                        inset
+                    } else {
+                        axis((self.width, self.height)).1 - inset
+                    };
+                    cross += 1;
+                    let x = out + gap * 0.21 + spread(true, gap * 0.18);
+                    let ex = tx - gap * 0.21 + spread(false, gap * 0.18);
+                    vec![start, (x, y), (x, lane), (ex, lane), (ex, ey), end]
+                } else if (y - ey).abs() < 0.5 {
+                    vec![start, end]
+                } else {
+                    let x = out + gap / 2. + spread(true, (gap / 3.).max(1.));
+                    vec![start, (x, y), (x, ey), end]
+                }
+            };
+            if self.vertical {
+                for p in &mut points {
+                    *p = axis(*p);
+                }
+            }
+            wires.push(Wire {
+                from: a.index,
+                to: b.index,
+                points,
+            });
+        }
+        wires
+    }
+}
+
 pub(super) fn links(
     layout: &Layout,
     rows: &[Row],
+    root: Id,
     selected: Id,
     z: f32,
-) -> impl IntoElement + use<> {
-    let mut edges = vec![];
-    let positions: HashMap<_, _> = layout
-        .nodes
-        .iter()
-        .map(|&node| (rows[node.index].item.id, node))
-        .collect();
-    for &to in &layout.nodes {
-        let r = &rows[to.index];
-        // The local view is a star. A link between two neighbours can span
-        // omitted levels and would suggest a false direction in this layout.
-        for id in &r.requires {
-            let active = *id == selected || r.item.id == selected;
-            if (!layout.local || active)
-                && let Some(&from) = positions.get(id)
-            {
-                edges.push((from, to, active));
-            }
+    cx: &mut Context<Workbench>,
+) -> Div {
+    let mut lines = Vec::new();
+    let mut hits = div().absolute().size_full();
+    for (i, wire) in layout.routes(rows, root).into_iter().enumerate() {
+        let (from, to) = (&rows[wire.from].item, &rows[wire.to].item);
+        let active = from.id == selected || to.id == selected;
+        let text = format!("{} 完成后 → {}", from.title, to.title);
+        if let Some(segment) = wire.points.windows(2).max_by(|a, b| {
+            let len = |s: &[graph_paper::Vertex]| (s[0].0 - s[1].0).hypot(s[0].1 - s[1].1);
+            len(a).total_cmp(&len(b))
+        }) {
+            let (a, b) = (segment[0], segment[1]);
+            hits = hits.child(
+                div()
+                    .id(("dependency-wire", i))
+                    .absolute()
+                    .left(px(a.0.min(b.0) * z - 4.))
+                    .top(px(a.1.min(b.1) * z - 4.))
+                    .w(px((a.0 - b.0).abs() * z + 8.))
+                    .h(px((a.1 - b.1).abs() * z + 8.))
+                    .cursor_pointer()
+                    .aria_label(text.clone())
+                    .tooltip({
+                        let text = text.clone();
+                        move |w, cx| calendar::hover_note(&text).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.notice = Some(text.clone());
+                        cx.notify();
+                    })),
+            );
         }
+        lines.push((active, wire.points));
     }
-    edges.sort_by_key(|edge| edge.2);
-    let Layout {
-        vertical,
-        card,
-        width,
-        height,
-        ..
-    } = *layout;
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let left = bounds.origin.x + (bounds.size.width - px(width * z)) * 0.5;
-            let top = bounds.origin.y + (bounds.size.height - px(height * z)) * 0.5;
-            let at = |x: f32, y: f32| {
-                if vertical {
-                    point(left + px(y * z), top + px(x * z))
-                } else {
-                    point(left + px(x * z), top + px(y * z))
-                }
-            };
-            let center = |n: Node| {
-                if vertical {
-                    (n.y + HEIGHT / 2., n.x + card / 2.)
-                } else {
-                    (n.x + card / 2., n.y + HEIGHT / 2.)
-                }
-            };
-            let half = if vertical { HEIGHT / 2. } else { card / 2. };
-            for (from, to, active) in edges {
-                let (x, y) = center(from);
-                let (ex, ey) = center(to);
-                let (x, ex) = (x + half, ex - half - 1.);
-                let color = if active {
-                    colors().accent
-                } else {
-                    colors().edge
-                };
-                let mid = (x + ex) / 2.;
-                let mut line = PathBuilder::stroke(px(z));
-                let skip = ex - x > card && !vertical;
-                let (y, ey) = if skip { (y - 19., ey - 19.) } else { (y, ey) };
-                let folded = !vertical && from.x == to.x;
-                if folded {
-                    let cx = from.x + card / 2.;
-                    let end = to.y - 1.;
-                    line.move_to(at(cx, from.y + HEIGHT));
-                    line.line_to(at(cx, end));
-                    line.move_to(at(cx - 3., end - 6.));
-                    line.line_to(at(cx, end));
-                    line.line_to(at(cx + 3., end - 6.));
-                } else {
-                    line.move_to(at(x, y));
-                    if skip {
-                        // Route an edge that skips a level above the intermediate cards.
-                        let lane = 6.;
-                        line.cubic_bezier_to(at(x + 15., lane), at(x + 12., y), at(x + 3., lane));
-                        line.line_to(at(ex - 15., lane));
-                        line.cubic_bezier_to(at(ex - 5., ey), at(ex - 4., lane), at(ex - 16., ey));
-                    } else if (ey - y).abs() > HEIGHT && !vertical {
-                        // Run through the empty gutter beside one card instead of
-                        // tracing a membership border through the row gap.
-                        let lane = x + 16.;
-                        line.cubic_bezier_to(
-                            at(lane, y + (ey - y).signum() * 15.),
-                            at(lane, y),
-                            at(lane, y),
-                        );
-                        line.line_to(at(lane, ey - (ey - y).signum() * 15.));
-                        line.cubic_bezier_to(at(ex - 5., ey), at(lane, ey), at(lane, ey));
-                    } else {
-                        line.cubic_bezier_to(at(ex - 5., ey), at(mid, y), at(mid, ey));
+    lines.sort_by_key(|l| l.0);
+    div()
+        .absolute()
+        .size_full()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    for (active, line) in lines {
+                        graph_paper::paint_arrow(bounds.origin, &line, false, active, z, window);
                     }
-                    line.line_to(at(ex, ey));
-                    line.move_to(at(ex - 6., ey - 3.));
-                    line.line_to(at(ex, ey));
-                    line.line_to(at(ex - 6., ey + 3.));
-                }
-                if let Ok(p) = line.build() {
-                    window.paint_path(p, rgb(color));
-                }
-            }
-        },
-    )
-    .absolute()
-    .size_full()
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(hits)
 }
+
 // Keep the list independent of the bounded drawing. It must be possible
 // to reach the ninth prerequisite or twenty-fifth isolated item with a key.
-fn listing(rows: &[Row], origin: Id) -> Vec<(usize, &'static str)> {
-    let base = rows.iter().find(|row| row.item.id == origin);
-    let before = base
-        .map(|r| r.requires.iter().copied().collect::<HashSet<_>>())
-        .unwrap_or_default();
-    let after = base
-        .map(|r| r.dependents.iter().copied().collect::<HashSet<_>>())
-        .unwrap_or_default();
-    let rank = |row: &Row| {
-        if row.item.id == origin {
-            0
-        } else if before.contains(&row.item.id) {
-            1
-        } else if after.contains(&row.item.id) {
-            2
-        } else {
-            3
-        }
-    };
-    let mut items: Vec<_> = rows
-        .iter()
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum Relation {
+    Origin,
+    Before,
+    After,
+    Other,
+}
+
+fn relations(rows: &[Row], origin: Id) -> impl Iterator<Item = (usize, Relation)> {
+    let base = rows.iter().find(|r| !r.item.inbox && r.item.id == origin);
+    let before: HashSet<_> = base
+        .into_iter()
+        .flat_map(|row| &row.requires)
+        .copied()
+        .collect();
+    let after: HashSet<_> = base
+        .into_iter()
+        .flat_map(|row| &row.dependents)
+        .copied()
+        .collect();
+    rows.iter()
         .enumerate()
         .filter(|(_, r)| !r.item.inbox)
-        .map(|(i, r)| (i, rank(r)))
-        .collect();
+        .map(move |(i, r)| {
+            let id = r.item.id;
+            let relation = if id == origin {
+                Relation::Origin
+            } else if before.contains(&id) {
+                Relation::Before
+            } else if after.contains(&id) {
+                Relation::After
+            } else {
+                Relation::Other
+            };
+            (i, relation)
+        })
+}
+
+// Counts and list order share the same authorized rows. Include the origin
+// exactly once, even if a prerequisite is outside this scope or repeated.
+pub(super) fn relation_counts(rows: &[Row], origin: Id) -> (usize, usize) {
+    relations(rows, origin).fold((0, 0), |(direct, total), (_, kind)| {
+        (direct + usize::from(kind != Relation::Other), total + 1)
+    })
+}
+
+pub(super) fn listing(rows: &[Row], origin: Id) -> Vec<(usize, &'static str)> {
+    let mut items: Vec<_> = relations(rows, origin).collect();
     items.sort_by_key(|(i, kind)| (*kind, order(&rows[*i])));
     items
         .into_iter()
-        .map(|(i, kind)| (i, ["起点", "前置", "后续", "其他"][kind]))
+        .map(|(i, kind)| {
+            (
+                i,
+                match kind {
+                    Relation::Origin => "起点",
+                    Relation::Before => "前置",
+                    Relation::After => "后续",
+                    Relation::Other => "其他",
+                },
+            )
+        })
         .collect()
 }
 
+fn nearest<'a>(nodes: &'a [Node], at: &Node, key: &str) -> Option<&'a Node> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let (dx, dy) = (node.x - at.x, node.y - at.y);
+            let (ahead, side) = match key {
+                "left" => (-dx, dy),
+                "right" => (dx, dy),
+                "up" => (-dy, dx),
+                _ => (dy, dx),
+            };
+            (ahead > 0.5).then_some((node, ahead + side.abs() * 2.))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|v| v.0)
+}
+
 impl Workbench {
-    pub(super) fn toggle_graph_list(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn graph_focus(&self) -> Option<&Row> {
+        let mut visible = self.shown.view.rows.iter().filter(|r| !r.item.inbox);
+        self.selected()
+            .filter(|r| !r.item.inbox)
+            .or_else(|| {
+                visible
+                    .clone()
+                    .find(|r| !r.requires.is_empty() || !r.dependents.is_empty())
+            })
+            .or_else(|| visible.next())
+    }
+
+    pub(super) fn graph_base(&self) -> Option<&Row> {
+        let focus = self.graph_focus()?;
+        let root = self.nav.canvas.root(focus.item.id);
+        Some(
+            self.shown
+                .view
+                .rows
+                .iter()
+                .find(|r| !r.item.inbox && r.item.id == root)
+                .unwrap_or(focus),
+        )
+    }
+
+    pub(super) fn choose_graph_work(
+        &mut self,
+        root: Id,
+        id: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_some() || self.sending {
+            return;
+        }
+        self.follow(id, w, cx);
+        if self.shown.focus == Some(id) {
+            self.nav.canvas.pin(root, id);
+        }
+    }
+
+    pub(super) fn show_work_list(&mut self, list: bool, cx: &mut Context<Self>) {
         if self.sending || self.form.is_some() {
             return;
         }
-        let rows = &self.shown.view.rows;
-        let Some(origin) = self
-            .selected()
-            .or_else(|| {
-                rows.iter()
-                    .find(|r| !r.requires.is_empty() || !r.dependents.is_empty())
-            })
-            .or_else(|| rows.first())
-            .map(|r| r.item.id)
-        else {
-            return;
-        };
-        if self.shown.focus != Some(origin) {
-            self.select(origin, cx);
+        if self.shown.focus.is_none()
+            && let Some(row) = self.graph_focus()
+        {
+            self.select(row.item.id, cx);
         }
-        self.nav.canvas.list_origin = self.nav.canvas.list_origin.is_none().then_some(origin);
-        self.nav.graph_list = UniformListScrollHandle::new();
+        self.nav.canvas.set_list(list);
         self.completing = None;
         cx.notify();
     }
 
     pub(super) fn graph_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.nav.mode != Mode::Graph || self.page != Page::Board {
+        if self.nav.mode != Mode::Graph || self.page != Page::Board || self.nav.multi {
             return false;
         }
-        match key {
-            "i" => self.toggle_graph_list(cx),
-            "up" | "k" | "down" | "j" if !self.nav.multi => {
-                if self.nav.canvas.list_origin.is_none() {
-                    self.toggle_graph_list(cx);
-                }
-                let Some(origin) = self.nav.canvas.list_origin else {
-                    return true;
-                };
-                let rows = &self.shown.view.rows;
-                let order = listing(rows, origin);
-                let step = if matches!(key, "up" | "k") { -1 } else { 1 };
-                let index = order
-                    .iter()
-                    .position(|&(i, _)| Some(rows[i].item.id) == self.shown.focus)
-                    .map_or(0, |i| i.saturating_add_signed(step).min(order.len() - 1));
-                if let Some(&(i, _)) = order.get(index) {
-                    self.select(rows[i].item.id, cx);
-                    self.nav
-                        .graph_list
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
-            }
-            "enter" if self.nav.canvas.list_origin.is_some() => self.toggle_graph_list(cx),
-            "left" | "right" if !self.nav.multi => {
-                self.jump_related(key == "left", w, cx);
-                if let Some(origin) = self.nav.canvas.list_origin {
-                    let rows = &self.shown.view.rows;
-                    if let Some(index) = listing(rows, origin)
-                        .iter()
-                        .position(|&(i, _)| Some(rows[i].item.id) == self.shown.focus)
-                    {
-                        self.nav
-                            .graph_list
-                            .scroll_to_item(index, ScrollStrategy::Nearest);
-                    }
-                }
-            }
+        let width = self.panes(f32::from(w.viewport_size().width)).paper_width();
+        let list = self.nav.canvas.list(width);
+        if key == "i" {
+            self.show_work_list(!list, cx);
+            return true;
+        }
+        if key == "enter" && self.graph_focus().is_some() {
+            self.nav.canvas.recenter();
+            self.show_work_list(false, cx);
+            return true;
+        }
+        let key = match key {
+            "k" => "up",
+            "j" => "down",
+            "left" | "right" | "up" | "down" => key,
             _ => return false,
+        };
+        let Some(root) = self.graph_base() else {
+            return true;
+        };
+        let origin = root.item.id;
+        let selected = self.graph_focus().map_or(origin, |r| r.item.id);
+        let rows = &self.shown.view.rows;
+        let size = self.nav.graph_viewport.bounds().size;
+        let height = if f32::from(size.height) > 0. {
+            f32::from(size.height)
+        } else {
+            f32::from(w.viewport_size().height) - 120.
+        };
+        let frame = self.graph_drawing(root, selected, width, height);
+        if list {
+            if matches!(key, "left" | "right") {
+                self.jump_related(key == "left", w, cx);
+                return true;
+            }
+            let order = self.graph_entries(&frame, origin);
+            let step = if key == "up" { -1 } else { 1 };
+            let index = order
+                .iter()
+                .position(|&(i, _)| rows[i].item.id == selected)
+                .map_or(0, |i| {
+                    i.saturating_add_signed(step)
+                        .min(order.len().saturating_sub(1))
+                });
+            if let Some(&(i, _)) = order.get(index) {
+                self.choose_graph_work(origin, rows[i].item.id, w, cx);
+                self.nav
+                    .graph_list
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+        } else {
+            let nodes = &frame.layout.nodes;
+            if let Some(at) = nodes.iter().find(|n| rows[n.index].item.id == selected)
+                && let Some(node) = nearest(nodes, at, key)
+            {
+                self.choose_graph_work(origin, rows[node.index].item.id, w, cx);
+            }
         }
         true
     }
-
-    pub(super) fn graph_list(&self, origin: Id, width: f32, cx: &mut Context<Self>) -> Div {
-        let entries = listing(&self.shown.view.rows, origin);
+    pub(super) fn graph_list(
+        &self,
+        origin: Id,
+        entries: Vec<(usize, &'static str)>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let total = entries.len();
         let list = uniform_list(
             "graph-list",
@@ -513,6 +717,7 @@ impl Workbench {
                         let (label, ink) = inspect::status(r);
                         let mut line = row()
                             .id(format!("graph-row-{id}"))
+                            .w_full()
                             .cursor_pointer()
                             .h(px(44.))
                             .px_4()
@@ -545,8 +750,12 @@ impl Workbench {
                                     .w(px(110.)),
                                 )
                                 .child(
-                                    mono(format!("#{:.8}", id.to_string()))
-                                        .text_color(rgb(colors().muted)),
+                                    mono(agenda::short_code(id))
+                                        .id(format!("graph-code-{id}"))
+                                        .text_color(rgb(colors().muted))
+                                        .tooltip(move |w, cx| {
+                                            calendar::hover_note(&id.to_string()).build(w, cx)
+                                        }),
                                 );
                         }
                         Some(
@@ -555,8 +764,7 @@ impl Workbench {
                                     && !a.sending
                                     && a.form.is_none()
                                 {
-                                    a.follow(id, w, cx);
-                                    a.nav.canvas.list_origin = None;
+                                    a.choose_graph_work(origin, id, w, cx);
                                 }
                             }))
                             .into_any_element(),
@@ -566,115 +774,14 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.nav.graph_list)
+        .w_full()
         .flex_1();
-        column()
-            .flex_1()
-            .min_h_0()
-            .child(
-                row()
-                    .h(px(34.))
-                    .px_4()
-                    .child(caption(format!("范围内 {total} 项 · 直接关联优先"))),
-            )
-            .child(list)
-            .child(
-                caption("↑ ↓ 选择    Enter 定位到图    Esc 收起")
-                    .px_4()
-                    .pt_2()
-                    .pb(px(48.)),
-            )
-    }
-
-    pub(super) fn graph_details(&self, focus: &Row, width: f32, cx: &mut Context<Self>) -> Div {
-        let id = focus.item.id;
-        let relation = |ids: &[Id]| {
-            let name = ids
-                .iter()
-                .find_map(|id| self.shown.view.rows.iter().find(|r| r.item.id == *id))
-                .map(|r| format!("{} · {}", r.item.title, inspect::status(r).0))
-                .unwrap_or_else(|| "—".into());
-            if ids.len() > 1 {
-                format!("{name} 等 {} 项", ids.len())
-            } else {
-                name
-            }
-        };
-        let mut pane = column()
-            .flex_none()
-            .px(px(if width < 560. { 18. } else { 32. }))
-            .pt_3()
-            .gap_2()
-            .border_t_1()
-            .border_color(rgb(colors().border));
-        let mut heading = row()
-            .gap_3()
-            .child(title(focus.item.title.clone()).flex_1().truncate());
-        if width >= 520. {
-            heading = heading.child(caption(format!("#{:.8}", id.to_string())));
-        }
-        pane = pane.child(
-            heading.child(
-                button("open-graph-work", "查看工作详情")
-                    .h(px(28.))
-                    .on_click(cx.listener(move |a, _, w, cx| a.inspect_visible_work(id, w, cx))),
-            ),
-        );
-        if width >= 560. {
-            for (label, ids) in [("前置", &focus.requires), ("后续", &focus.dependents)] {
-                pane = pane.child(
-                    row()
-                        .h(px(22.))
-                        .child(caption(label).w(px(56.)))
-                        .child(div().flex_1().truncate().child(relation(ids))),
-                );
-            }
-        }
-        let mut low = row().gap_2().pb(px(12.));
-        if let Some(b) = focus.item.block {
-            let start = b.start.with_timezone(&self.shown.zone);
-            let time = format!(
-                "{}  {}",
-                start.format("%m/%d"),
-                agenda::time_label(&self.shown, b)
-            );
-            low = low.child(
-                control("graph-week")
-                    .text_color(rgb(colors().accent))
-                    .child(icon(Icon::Calendar, colors().accent))
-                    .child(time)
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("在周历中定位").build(w, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.sending
-                            || app.form.is_some()
-                            || app.nav.multi
-                            || app.page != Page::Board
-                            || !app
-                                .shown
-                                .view
-                                .rows
-                                .iter()
-                                .any(|r| r.item.id == id && r.item.block == Some(b))
-                        {
-                            return;
-                        }
-                        app.set_mode(Mode::Week, w, cx);
-                        app.nav.retain_selection = true;
-                        app.select(id, cx);
-                        app.nav.compact_details = false;
-                        app.nav.hide_details = true;
-                        app.reveal_week_time(start, f32::from(w.viewport_size().height));
-                        app.set_date(start.date_naive(), w, cx);
-                    })),
-            );
-        }
-        if width >= 570. {
-            low = low
-                .child(div().flex_1())
-                .child(caption("← → 沿依赖移动    ↑ ↓ 列表    Enter 详情").text_size(px(12.)));
-        }
-        pane.child(low)
+        column().w_full().flex_1().min_h_0().child(list).child(
+            caption("↑ ↓ 选择    Enter 设为中心    I 切换视图")
+                .px_4()
+                .pt_2()
+                .pb_2(),
+        )
     }
 }
 
@@ -716,6 +823,23 @@ pub(super) mod tests {
             rows[sink].ready = false;
         }
         rows
+    }
+
+    #[test]
+    fn graph_counts_are_stable_for_hidden_inbox_and_remote_prerequisites() {
+        let mut rows = fixture(7, &[(0, 1), (1, 2), (1, 3), (1, 4), (4, 5), (1, 6)]);
+        rows[6].item.inbox = true;
+        rows[1]
+            .requires
+            .extend([Id::from_u128(1), Id::from_u128(999)]);
+        let origin = rows[1].item.id;
+        assert_eq!(relation_counts(&rows, origin), (5, 6));
+        let items = listing(&rows, origin);
+        assert_eq!(
+            items.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+            ["起点", "前置", "后续", "后续", "后续", "其他"]
+        );
+        assert_eq!(relation_counts(&rows, Id::nil()), (0, 6));
     }
 
     #[test]
@@ -765,7 +889,7 @@ pub(super) mod tests {
         assert_eq!(compact.levels, vec![vec![1, 2], vec![3], vec![4]]);
         let layout = Layout::new(&rows, &rows[3], 440.);
         assert!(layout.vertical && layout.width <= 440.);
-        assert!(layout.nodes[2].y > layout.nodes[0].y + HEIGHT);
+        assert!(layout.nodes[2].y > layout.nodes[0].y + layout.card_h);
     }
 
     #[test]
@@ -775,5 +899,100 @@ pub(super) mod tests {
         assert!(view.local);
         assert_eq!(view.levels[0].len(), 4);
         assert_eq!(view.levels[1], vec![100]);
+    }
+    fn assert_separate(layout: &Layout, wires: &[Wire]) {
+        for (i, wire) in wires.iter().enumerate() {
+            for segment in wire.points.windows(2) {
+                let (a, b) = (segment[0], segment[1]);
+                for n in &layout.nodes {
+                    let center = (n.x + layout.card / 2., n.y + layout.card_h / 2.);
+                    assert!(
+                        !graph_paper::cuts(
+                            a,
+                            b,
+                            center,
+                            (layout.card / 2. - 0.05, layout.card_h / 2. - 0.05)
+                        ),
+                        "{} -> {} passes through card {} at {:?} ",
+                        wire.from,
+                        wire.to,
+                        n.index,
+                        segment
+                    );
+                }
+                for other in &wires[..i] {
+                    for segment in other.points.windows(2) {
+                        let (c, d) = (segment[0], segment[1]);
+                        let overlap = |p: f32, q: f32, r: f32, s: f32| {
+                            p.max(q).min(r.max(s)) - p.min(q).max(r.min(s))
+                        };
+                        if a.0 == b.0 && c.0 == a.0 && c.0 == d.0 {
+                            assert!(overlap(a.1, b.1, c.1, d.1) < 0.01, "vertical overlap");
+                        }
+                        if a.1 == b.1 && c.1 == a.1 && c.1 == d.1 {
+                            assert!(overlap(a.0, b.0, c.0, d.0) < 0.01, "horizontal overlap");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn four_works_five_links_no_shared_rails_or_false_endpoints() {
+        let pairs = [(0, 1), (1, 2), (2, 3), (0, 2), (1, 3)];
+        let rows = fixture(4, &pairs);
+        for width in [839., 1148.] {
+            let layout = Layout::new(&rows, &rows[0], width);
+            let wires = layout.routes(&rows, rows[0].item.id);
+            assert_eq!(wires.len(), 5);
+            assert_eq!(
+                wires.iter().filter(|line| line.points.len() == 2).count(),
+                3
+            );
+            assert_eq!(
+                wires.iter().map(|w| (w.from, w.to)).collect::<HashSet<_>>(),
+                HashSet::from(pairs)
+            );
+            assert_separate(&layout, &wires);
+        }
+    }
+    #[test]
+    fn three_successors_are_not_dropped_at_minimum_window_width() {
+        let rows = fixture(6, &[(0, 1), (1, 2), (1, 3), (1, 4), (4, 5)]);
+        let layout = Layout::new(&rows, &rows[1], 431.);
+        assert_eq!(layout.nodes.len(), 5);
+        assert!(layout.width <= 431. && layout.height <= 220.);
+        let wires = layout.routes(&rows, rows[1].item.id);
+        assert_eq!(wires.len(), 4);
+        assert_separate(&layout, &wires);
+        let ring = Layout::direct(&rows, &rows[1], 839., 724.).unwrap();
+        let origin = &ring.nodes[0];
+        for (key, index) in [("up", 0), ("right", 2), ("down", 3), ("left", 4)] {
+            assert_eq!(nearest(&ring.nodes, origin, key).unwrap().index, index);
+        }
+    }
+
+    // Exhaust all forward edge subsets for a five-node topological order.
+    // This includes the offset fork 0→2, 0→3, 1→2 whose incoming and
+    // outgoing stubs used to meet in the middle of the same gutter.
+    #[test]
+    fn small_dags_do_not_share_tracks_or_intersect_cards() {
+        let pairs = (0..5)
+            .flat_map(|a| (a + 1..5).map(move |b| (a, b)))
+            .collect::<Vec<_>>();
+        for mask in 1_usize..(1 << pairs.len()) {
+            let selected = pairs
+                .iter()
+                .enumerate()
+                .filter_map(|(n, &p)| ((mask & (1 << n)) != 0).then_some(p))
+                .collect::<Vec<_>>();
+            let rows = fixture(5, &selected);
+            for width in [431., 839., 1148.] {
+                let root = &rows[0];
+                let layout = Layout::new(&rows, root, width);
+                let links = layout.routes(&rows, root.item.id);
+                assert_separate(&layout, &links);
+            }
+        }
     }
 }

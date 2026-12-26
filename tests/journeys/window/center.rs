@@ -21,14 +21,14 @@ fn assignment_text_can_be_copied_when_the_last_work_leaves_the_scope() -> Result
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
-        win.click("1180", "255")?;
-        win.click("1314", "295")?;
+        win.click("1180", "285")?;
+        win.click("1314", "325")?;
         win.xdo(&[
             "mousemove",
             "--window",
             &win.window,
             "1135",
-            "511",
+            "541",
             "click",
             "1",
         ])?;
@@ -93,14 +93,14 @@ fn assignment_draft_survives_selecting_another_work() -> Result<()> {
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
-        win.click("1180", "255")?; // Expand the executor row.
-        win.click("1314", "295")?; // Assign.
+        win.click("1180", "285")?; // Expand the executor row.
+        win.click("1314", "325")?; // Assign.
         win.xdo(&[
             "mousemove",
             "--window",
             &win.window,
             "1135",
-            "511",
+            "541",
             "click",
             "1",
         ])?;
@@ -108,12 +108,12 @@ fn assignment_draft_survives_selecting_another_work() -> Result<()> {
         win.click("392", "152")?;
         // The action that previously replaced A's draft with a fresh editor
         // for B must now return to the existing editor for A.
-        win.click("1314", "295")?;
+        win.click("1314", "325")?;
         ensure!(
             read(&first)? == original && read(&second)? == peer,
             "navigation published an assignment"
         );
-        win.click("1294", "583")?;
+        win.click("1294", "613")?;
         poll("original work and unsent observer label", || {
             let result = read(&first)?;
             let assignment = &result["execution"]["assignment"];
@@ -316,7 +316,7 @@ fn review_pair(inline: bool) -> Result<()> {
                 "1",
             ])?;
         } else {
-            win.click("1118", "551")?; // Approve from the expanded attempt.
+            win.click("1118", "610")?; // Approve from the expanded attempt.
         }
         if inline {
             win.xdo(&["type", "--delay", "45", "abc123"])?;
@@ -342,7 +342,7 @@ fn review_pair(inline: bool) -> Result<()> {
             );
             win.click("1305", "824")?;
         } else {
-            win.click("1298", "581")?;
+            win.click("1298", "640")?;
         }
         poll("approval for the requested pair", || {
             let target = work(second)?;
@@ -471,8 +471,8 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
-        win.click("1176", "255")?;
-        win.click("1125", "413")?;
+        win.click("1176", "285")?;
+        win.click("1125", "417")?;
         win.viewport("480", "380")?;
         win.click("134", "192")?;
         let empty = win.frame()?;
@@ -480,6 +480,12 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
         win.transition(&empty, "background instruction typed without paste")?;
         win.key("Escape")?;
         win.key("Escape")?;
+        // Continuing a draft must restore the caret without another click.
+        win.xdo(&["type", "z"])?;
+        win.xdo(&["key", "--delay", "60", "ctrl+a", "ctrl+c"])?;
+        poll("background draft and caret restored", || {
+            win.clipboard_matches("abc123z")
+        })?;
         win.key("ctrl+q")?;
         win.title("工作台 · 未保存输入")?;
         win.key("Escape")?;
@@ -619,7 +625,7 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         win.click("845", "626")?;
         win.paste("已逐项核对交接清单")?;
         ensure!(runs()? == recorded, "typing a draft published it");
-        win.click("1285", "590")?;
+        win.click("1285", "650")?;
         poll("one checked summary on the original run", || {
             let current = runs()?;
             let shared = &current[0];

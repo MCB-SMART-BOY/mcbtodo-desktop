@@ -371,13 +371,13 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         let notes = format!(
             r#"## 本次更新
 
-本版将第三方声明中的 meros-dag 版本和链接修正为 0.1.1。测试和打包时会根据 Cargo.lock 核对各平台已列出的 Rust 依赖声明。桌面运行依赖和工作区协议保持不变。建议配套核心 0.10.1。
+本版支持跨范围的周视图、多时段排期、远端独立窗口和整组计划核对。Linux 工作台可从 Vault 查阅资料和关联跨库引用，私人摘录需经确认才会共享。安装前请用两端的 `--build-info` 确认工作区 IPC 同为 {ipc}，且 `workspace_contract` 都是 `{contract}`。两个 IPC 11 预览版均不能混用。
 
-使用旧 SQLite 工作区时，请先停服并保留旧程序和完整数据。Linux 桌面将冷备份、离线转换和确认切换分开处理。普通授权和旧票据在新库中失效。请先核对管理授权和团队名册、补做备份后的撤权，再重新授权和签发票据。[升级及回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.10.1.md)
+升级现有 SQLite 工作区前，请先核对未确认写入、停服并保留旧程序和完整数据。Linux、macOS 和 Windows 均可从启动向导升级旧库或恢复备份，请核对新目录和副本信息后再确认切换。Windows 的 SQLite 工作区须位于本机 NTFS 卷。请复核管理授权、名册和备份后的撤权记录，按需重新签发票据。回退时请使用升级前的备份。
 
 ## 选择桌面下载
 
-按系统和处理器选一个文件即可。已经有支持工作区 IPC {ipc} 的核心时，可以直接使用。首次安装还需要[同架构核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases)。
+按系统和处理器选择桌面程序。首次安装或现有核心契约不匹配时，请同时下载[同架构核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases)。
 
 | 系统 | x64 · Intel / AMD | ARM64 |
 | --- | --- | --- |
@@ -395,6 +395,7 @@ Windows 将 `mcbtodo.exe` 放在桌面程序旁，macOS 将 `mcbtodo` 放在 .ap
 
 macOS 和 Windows 使用私有子进程。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。"#,
             ipc = info.workspace_ipc,
+            contract = info.workspace_contract,
             sdk = info.sdk
         );
         run(Command::new("gh")

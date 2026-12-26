@@ -76,9 +76,12 @@ fn rank(q: &str, id: Id, title: &str) -> Option<u8> {
     }
     let key = id.to_string();
     let number = q.strip_prefix('#').unwrap_or(q);
-    // An eight-digit fragment is exactly what the UI displays. Keep every
-    // collision as an independent target, never parse a prefix as a full ID.
-    if number == key || (number.len() == 8 && key.starts_with(number)) {
+    // Lists use the variable end of the UUID. Earlier versions and resource
+    // references show a prefix. Preserve every collision as its own target.
+    if number == key
+        || (number.len() == 8 && key.starts_with(number))
+        || (number.len() == 4 && key.ends_with(number))
+    {
         return Some(0);
     }
     let title = fold(title);
@@ -456,6 +459,9 @@ impl Workbench {
         if self.team_panel.editing() {
             return;
         }
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
         let focus = w.focused(cx);
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("查找工作、正文、计划或编号"));
         cx.subscribe_in(
@@ -525,6 +531,8 @@ impl Workbench {
             #[cfg(feature = "inbox")]
             inbox: self.inbox_rows().unwrap_or_default(),
         };
+        #[cfg(feature = "inbox")]
+        let load_mail = self.room.visible_env(&self.shown).is_none();
         let p = self.lookup.as_mut().unwrap();
         let input = p.input.clone();
         let query = input.read(cx).value().to_string();
@@ -570,7 +578,15 @@ impl Workbench {
                     let inventory = if query.trim().is_empty() {
                         None
                     } else {
-                        Some(sources.full_text(&query, || live.strong_count() == 0)?)
+                        let (env, status) =
+                            sources.full_text(&query, || live.strong_count() == 0)?;
+                        // A lookup can populate the room before its normal refresh.
+                        // Load the device's source index on the same worker.
+                        #[cfg(feature = "inbox")]
+                        let mail = load_mail.then(|| MailState::load(&sources.desk, &env));
+                        #[cfg(not(feature = "inbox"))]
+                        let mail = ();
+                        Some((env, status, mail))
                     };
                     Ok::<_, anyhow::Error>((inventory, sources.scan(&query, limit)))
                 })
@@ -594,17 +610,21 @@ impl Workbench {
                     cx.notify();
                     return;
                 };
-                if let Some((env, status)) = inventory {
-                    if app.room.visible_env(&app.shown).is_none() {
-                        app.room.accept_inventory(&app.shown, env);
-                    }
-                    p.coverage = status;
-                }
                 p.selected = next_hit(&hits, old, request);
                 p.hits = hits;
                 p.pending = false;
                 p.more = more;
                 p.scroll.scroll_to_item(p.selected);
+                if let Some((env, status, _mail)) = inventory {
+                    p.coverage = status;
+                    if app.room.visible_env(&app.shown).is_none() {
+                        app.room.accept_inventory(&app.shown, env);
+                        #[cfg(feature = "inbox")]
+                        if let Some((_, inbox)) = _mail {
+                            app.update_inbox(inbox);
+                        }
+                    }
+                }
                 cx.notify();
             });
         }));

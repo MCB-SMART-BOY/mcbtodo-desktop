@@ -601,13 +601,12 @@ impl Rhythm {
     pub(super) fn legend(
         &self,
         app: &Workbench,
-        width: f32,
         height: f32,
         selected: bool,
         cx: &mut Context<Workbench>,
     ) -> Div {
         let mut legend = column()
-            .w(px(schedule::axis(width)))
+            .w(px(WEEK_AXIS))
             .h_full()
             .flex_none()
             .items_center()
@@ -722,7 +721,7 @@ impl Rhythm {
         if count == 0 {
             return None;
         }
-        let axis = schedule::axis(width);
+        let axis = WEEK_AXIS;
         let cell = (width - axis) / COLUMNS as f32;
         let aggregate = self.aggregate() && selection.is_none();
         let dense = height < 475.;

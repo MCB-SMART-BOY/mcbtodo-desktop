@@ -6,6 +6,34 @@ pub(super) use crate::components::{control, outline};
 
 pub(super) use crate::components::{segment, segments};
 
+// The same measured left slot drives both visible buttons and their overflow
+// actions, including the widths between the compact and regular headers.
+struct HeaderSlots {
+    inset: f32,
+    leading: f32,
+    brand: f32,
+    history: bool,
+    scope_label: bool,
+}
+
+impl HeaderSlots {
+    fn new(width: f32, search_x: f32) -> Self {
+        let inset = if width <= 620. { 6. } else { 13. };
+        let leading = search_x - inset - 5.;
+        let slot = (leading - 166.).clamp(34., 204.);
+        let brand = if slot >= 114. { slot } else { 34. };
+        let history = leading >= brand + 54. + 28.;
+        let scope_label = leading - brand - if history { 54. } else { 2. } >= 76.;
+        Self {
+            inset,
+            leading,
+            brand,
+            history,
+            scope_label,
+        }
+    }
+}
+
 pub(super) fn item_count(visible: usize, total: usize) -> String {
     if visible == total {
         format!("{total} 项")
@@ -91,8 +119,8 @@ impl Workbench {
     }
     pub(super) fn header(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let (search_x, search_width) = search_bounds(width);
-        let slot = (search_x - 184.).clamp(34., 204.);
-        let brand_width = if slot >= 114. { slot } else { 34. };
+        let slots = HeaderSlots::new(width, search_x);
+        let brand_width = slots.brand;
         let tiny = width < 720.;
         let (label, hint) = if let Some(address) = self.shown.remote_address() {
             let user = self.shown.user_name();
@@ -118,7 +146,7 @@ impl Workbench {
                 "主页 · 当前身份的今日手账".to_owned(),
             )
         };
-        let mut leading = row().flex_1().min_w_0().gap_0p5().child(
+        let mut leading = row().w(px(slots.leading)).flex_none().gap_0p5().child(
             control("home")
                 .w(px(brand_width))
                 .px(px(5.))
@@ -127,9 +155,13 @@ impl Workbench {
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                 })
-                .on_click(cx.listener(|app, _, w, cx| app.open_home(w, cx))),
+                .on_click(cx.listener(|app, _, w, cx| {
+                    if app.begin_shell_navigation(w, cx) {
+                        app.open_home(w, cx);
+                    }
+                })),
         );
-        if width >= 600. {
+        if slots.history {
             leading = leading
                 .child(self.tool(Task::Back, cx).px_1())
                 .child(self.tool(Task::Forward, cx).px_1());
@@ -149,26 +181,39 @@ impl Workbench {
                 .px_1()
                 .gap_1p5()
                 .child(icon(Icon::Scope, colors().subtle))
-                .child(div().min_w_0().text_size(px(12.)).truncate().child(label))
-                .child(icon(Icon::Down, colors().muted))
+                .aria_label(format!("工作区 · {path}"))
+                .when(slots.scope_label, |b| {
+                    b.child(div().min_w_0().text_size(px(12.)).truncate().child(label))
+                        .child(icon(Icon::Down, colors().muted))
+                })
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(format!(
-                        "{path}   ·   切换范围   Ctrl Shift S"
+                        "{path}   ·   工作区    /    切换范围 Ctrl Shift S"
                     ))
                     .build(w, cx)
                 })
-                .on_click(cx.listener(|app, _, w, cx| app.open_scopes(w, cx))),
+                .on_click(cx.listener(|app, _, w, cx| {
+                    if app.begin_shell_navigation(w, cx) {
+                        app.workspace_open = true;
+                        w.focus(&app.focus, cx);
+                        cx.notify();
+                    }
+                })),
         );
         let line = row()
             .h(px(HEADER_HEIGHT))
             .flex_none()
-            .px(px(if tiny { 6. } else { 13. }))
+            .px(px(slots.inset))
             .gap_1();
-        if self.nav.finding && self.page == Page::Board && self.lookup.is_none() {
+        if !self.task_center_active()
+            && self.nav.finding
+            && self.page == Page::Board
+            && self.lookup.is_none()
+        {
             return line
                 .child(leading)
                 .child(
-                    div().w(px((width * 0.5).min(470.))).child(
+                    div().w(px(search_width)).flex_none().child(
                         Input::new(&self.search)
                             .aria_label("搜索工作项")
                             .w_full()
@@ -190,9 +235,12 @@ impl Workbench {
                 "在当前范围查找"
             },
             search_width,
+            width,
         )
         .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Find, w, cx)));
-        let search = if self.page == Page::Board && self.nav.review_board {
+        let return_to_review =
+            !self.task_center_active() && self.page == Page::Board && self.nav.review_board;
+        let search = if return_to_review {
             control("return-to-review")
                 .flex_none()
                 .px_2()
@@ -203,7 +251,7 @@ impl Workbench {
         } else {
             search
         };
-        let right = row().flex_1().min_w_0().justify_end().gap_1();
+        let right = row().flex_none().justify_end().gap_1();
         #[cfg(all(target_os = "linux", feature = "inbox"))]
         let right = right.when(width >= 885., |r| {
             r.child(
@@ -218,16 +266,11 @@ impl Workbench {
         });
         let right = right
             .child(self.activity_button(tiny, cx))
-            .child(self.more_views(tiny, cx));
-        #[cfg(all(feature = "team", target_os = "linux"))]
-        let right = right.when(self.panes(width).rail == 0., |r| {
-            r.child(self.account_button(cx))
-        });
-        let inset = if tiny { 6. } else { 13. };
+            .child(self.more_views(!slots.history, return_to_review, cx));
         line.relative()
-            .child(leading.max_w(px(search_x - inset - 5.)))
+            .child(leading)
             .child(div().flex_1())
-            .child(right.max_w(px(width - search_x - search_width - inset)))
+            .child(right)
             .when(self.lookup.is_none(), |r| {
                 r.child(search.absolute().left(px(search_x)).top(px(7.)))
             })
@@ -286,7 +329,7 @@ impl Workbench {
 
     fn can_open_workspace(&self, cx: &App) -> bool {
         #[cfg(feature = "team")]
-        if self.team_panel.editing() {
+        if self.team_panel.editing() || self.background.has_review_draft(cx) {
             return false;
         }
         #[cfg(feature = "inbox")]
@@ -297,7 +340,8 @@ impl Workbench {
         {
             return false;
         }
-        self.shown.is_owner()
+        !cfg!(target_os = "android")
+            && self.shown.is_owner()
             && self.shown.session_id().is_none()
             && self.offline.is_none()
             && !self.read_denied
@@ -312,19 +356,19 @@ impl Workbench {
             && !self.room.unsaved(cx)
     }
 
-    fn more_views(&self, tiny: bool, cx: &mut Context<Self>) -> Div {
+    fn more_views(
+        &self,
+        include_history: bool,
+        include_search: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use gpui_kit::component::{
             IconName, Sizable as _,
             button::{Button, ButtonVariants as _},
             menu::{DropdownMenu as _, PopupMenuItem},
         };
         let owner = cx.weak_entity();
-        let selected = (self.page == Page::Scopes).then(|| self.room.tab());
-        let mut more = div().flex_none().rounded_md();
-        if selected.is_some_and(|s| s != scopes::Tab::Journal) {
-            more = more.bg(rgb(colors().bg))
-        }
-        more.child(
+        div().flex_none().rounded_md().child(
             Button::new("more-views")
                 .small()
                 .ghost()
@@ -335,51 +379,59 @@ impl Workbench {
                     menu = menu
                         .scrollable(true)
                         .max_h(window.viewport_size().height - px(66.));
-                    let view = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("目录与集合")
-                            .checked(selected.is_some_and(|tab| tab != scopes::Tab::Journal))
-                            .on_click(move |_, w, cx| {
-                                let _ = view.update(cx, |app, cx| {
-                                    app.open_room_tab(scopes::Tab::Directory, w, cx)
-                                });
-                            }),
-                    );
                     if let Some(entity) = owner.upgrade()
                         && entity.read(cx).shown.is_owner()
                         && entity.read(cx).shown.session_id().is_none()
                     {
                         let view = owner.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("在新窗口打开其他工作区…")
-                                .disabled(!entity.read(cx).can_open_workspace(cx))
-                                .on_click(move |_, _, cx| {
-                                    if !view
-                                        .upgrade()
-                                        .is_some_and(|e| e.read(cx).can_open_workspace(cx))
-                                    {
-                                        return;
-                                    }
-                                    let origin = view.clone();
-                                    crate::setup::choose_window(cx, move |err, cx| {
-                                        let _ = origin.update(cx, |app, cx| {
-                                            app.error =
-                                                Some(format!("无法打开工作区选择窗口 · {err}"));
-                                            cx.notify();
+                        menu = menu
+                            .item(
+                                PopupMenuItem::new("打开其他工作区…")
+                                    .disabled(!entity.read(cx).can_open_workspace(cx))
+                                    .on_click(move |_, _, cx| {
+                                        if !view
+                                            .upgrade()
+                                            .is_some_and(|e| e.read(cx).can_open_workspace(cx))
+                                        {
+                                            return;
+                                        }
+                                        let origin = view.clone();
+                                        crate::setup::choose_window(cx, move |err, cx| {
+                                            let _ = origin.update(cx, |app, cx| {
+                                                app.error =
+                                                    Some(format!("无法打开工作区选择窗口 · {err}"));
+                                                cx.notify();
+                                            });
                                         });
-                                    });
-                                }),
-                        );
+                                    }),
+                            )
+                            .separator();
                     }
                     let view = owner.clone();
-                    menu = menu.item(PopupMenuItem::new("在新窗口连接远程工作区…").on_click(
-                        move |_, _, cx| {
+                    menu = menu.item(
+                        PopupMenuItem::new(if cfg!(target_os = "android") {
+                            "Android 当前仅支持本机工作区"
+                        } else {
+                            "在新窗口连接远程工作区…"
+                        })
+                        .disabled(cfg!(target_os = "android"))
+                        .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |_, cx| Self::open_remote(cx));
-                        },
-                    ));
+                        }),
+                    );
+                    #[cfg(target_os = "android")]
+                    {
+                        menu =
+                            menu.item(PopupMenuItem::new("后台操作通知…").on_click(|_, _, cx| {
+                                (cx.global::<crate::AndroidHost>().request_notifications)()
+                            }));
+                    }
                     let mut extra = vec![];
-                    if tiny {
-                        extra.extend([Task::Find, Task::Back, Task::Forward]);
+                    if include_search {
+                        extra.push(Task::Find);
+                    }
+                    if include_history {
+                        extra.extend([Task::Back, Task::Forward]);
                     }
                     extra.extend([
                         Task::Preferences,
@@ -388,7 +440,6 @@ impl Workbench {
                         Task::Redo,
                         Task::NewWindow,
                     ]);
-                    menu = menu.separator();
                     for task in extra {
                         let view = owner.clone();
                         let Some(entity) = owner.upgrade() else {
@@ -454,44 +505,44 @@ impl Workbench {
             Mode::Items if self.nav.in_inbox() => "收件箱".to_string(),
             Mode::Items => "工作项".to_string(),
             Mode::Graph => "关系图".to_string(),
-            Mode::Week | Mode::Month => format!("{} 月", date.month()),
+            Mode::Week => crate::components::time_grid::week_label(date),
+            Mode::Month => format!("{} 月", date.month()),
         };
-        if width >= 410. || self.nav.mode != Mode::Items {
-            let label = title(label)
-                .min_w_0()
-                .text_size(px(15.))
-                .id("board-page-name");
-            bar = bar.child(match self.nav.mode {
-                Mode::Month => label
-                    .cursor_pointer()
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(format!(
-                            "{} 年 {} 月 · 点击回到今天",
-                            date.year(),
-                            date.month()
-                        ))
-                        .build(w, cx)
-                    })
-                    .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
-                Mode::Week => label
-                    .cursor_pointer()
-                    .tooltip(move |w, cx| {
-                        let monday = date - Days::new(date.weekday().num_days_from_monday().into());
-                        gpui_kit::component::tooltip::Tooltip::new(format!(
-                            "{} – {} · 点击回到今天",
-                            monday,
-                            monday + Days::new(6)
-                        ))
-                        .build(w, cx)
-                    })
-                    .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
-                Mode::Items if !self.nav.in_inbox() => label.tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(format!("排期参考日 {}", date))
-                        .build(w, cx)
-                }),
-                _ => label,
-            });
-        }
+        let small_label = width < 550. && label.len() > 18;
+        let label = title(label)
+            .min_w_0()
+            .text_size(px(if small_label { 11. } else { 15. }))
+            .id("board-page-name");
+        bar = bar.child(match self.nav.mode {
+            Mode::Month => label
+                .cursor_pointer()
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                        "{} 年 {} 月 · 点击回到今天",
+                        date.year(),
+                        date.month()
+                    ))
+                    .build(w, cx)
+                })
+                .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+            Mode::Week => label
+                .cursor_pointer()
+                .tooltip(move |w, cx| {
+                    let monday = date - Days::new(date.weekday().num_days_from_monday().into());
+                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                        "{} – {} · 点击回到今天",
+                        monday,
+                        monday + Days::new(6)
+                    ))
+                    .build(w, cx)
+                })
+                .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+            Mode::Items if !self.nav.in_inbox() => label.tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(format!("排期参考日 {}", date))
+                    .build(w, cx)
+            }),
+            _ => label,
+        });
         if self.nav.mode == Mode::Items {
             if !self.nav.multi && !self.nav.in_inbox() {
                 bar = bar.child(self.work_filter(cx));
@@ -504,7 +555,8 @@ impl Workbench {
         bar = bar.child(graph_controls.unwrap_or_else(|| div().flex_1()));
         #[cfg(feature = "inbox")]
         if self.nav.in_inbox() {
-            if width >= 460.
+            bar = bar.child(self.sources_button(width, cx));
+            if width >= 550.
                 && let Some(n) = self.inbox_count()
             {
                 bar = bar.child(caption(format!("{n} 项待整理")));
@@ -527,12 +579,12 @@ impl Workbench {
             ] {
                 let b = segment(
                     label,
-                    mode == self.nav.mode && !self.nav.in_inbox(),
+                    mode == self.nav.mode,
                     if mode == Mode::Items { 54. } else { 30. },
                 )
                 .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
                 .on_click(cx.listener(move |app, _, w, cx| {
-                    if app.nav.mode != mode || app.nav.in_inbox() {
+                    if app.nav.mode != mode {
                         app.set_mode(mode, w, cx);
                     }
                 }));
@@ -540,7 +592,7 @@ impl Workbench {
             }
             bar = bar.child(switch);
         }
-        if self.page == Page::Review || self.nav.in_inbox() {
+        if self.page == Page::Review {
             return bar;
         }
         if self.nav.multi && self.nav.mode != Mode::Items {
@@ -554,19 +606,6 @@ impl Workbench {
             );
         }
         if self.shown.can_write_work() && !self.first_work() {
-            if self.nav.multi {
-                bar = bar.child(
-                    control("multi")
-                        .child("取消多选")
-                        .on_click(cx.listener(|app, _, _, cx| app.toggle_selection(cx))),
-                );
-                return bar.child(
-                    control("mark-all")
-                        .ml_1()
-                        .child("全选")
-                        .on_click(cx.listener(|app, _, _, cx| app.mark_all(cx))),
-                );
-            }
             let mut new = clickable("create")
                 .h(px(34.))
                 .px_2()
@@ -583,8 +622,8 @@ impl Workbench {
             if !compact && self.nav.mode != Mode::Graph {
                 new = new
                     .child("新建工作")
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .px_3();
+                    .w(px(99.))
+                    .font_weight(FontWeight::MEDIUM);
             }
             bar = bar.child(new);
         }
@@ -607,7 +646,7 @@ impl Workbench {
                 let indices = self.nav.indices(&self.shown);
                 self.agenda(indices, width, body, inspector_visible, cx)
             }
-            Mode::Graph => return self.graph(width, height, inspector_visible, cx),
+            Mode::Graph => return self.graph(width, height, cx),
             Mode::Week if self.first_work() => self.start_here(cx),
             Mode::Week | Mode::Month => {
                 self.calendar_grid(self.nav.mode == Mode::Month, width, body, cx)
@@ -616,11 +655,21 @@ impl Workbench {
         column()
             .flex_1()
             .overflow_hidden()
-            .child(self.toolbar(width, None, cx))
+            .when(
+                !(self.page == Page::Board
+                    && self.nav.mode == Mode::Items
+                    && self.nav.multi
+                    && !self.nav.in_inbox()),
+                |view| view.child(self.toolbar(width, None, cx)),
+            )
             .child(content)
     }
 
     pub(super) fn details_panel(&self, width: f32, resizable: bool, cx: &mut Context<Self>) -> Div {
+        let mut pane = self.inspector(width, cx);
+        if !resizable && let Some(feedback) = self.notice_bar(width - 24., cx) {
+            pane = pane.child(row().flex_none().justify_center().py_2().child(feedback));
+        }
         row()
             .relative()
             .flex_none()
@@ -628,7 +677,7 @@ impl Workbench {
             .w(px(width))
             .border_l_1()
             .border_color(rgb(colors().border))
-            .child(self.inspector(width, cx))
+            .child(pane)
             .when(resizable, |b| b.child(self.divider(cx)))
     }
     pub(in crate::desk) fn first_work(&self) -> bool {
@@ -688,7 +737,7 @@ impl Workbench {
                 control("agents")
                     .h(px(38.))
                     .child(icon(Icon::Chat, colors().accent))
-                    .child("连接 OpenCode 或 Codex")
+                    .child("连接 Agent 与本机模型")
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
             );
@@ -714,7 +763,24 @@ pub(super) fn key(text: &str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{item_count, scope_tail};
+    use super::{HeaderSlots, item_count, scope_tail, search_bounds};
+    #[test]
+    fn narrow_headers_keep_search_clear_of_both_action_groups() {
+        for width in 480..=2048 {
+            let w = width as f32;
+            let (x, field) = search_bounds(w);
+            let slots = HeaderSlots::new(w, x);
+            let scope = if slots.scope_label { 76. } else { 24. };
+            let history = if slots.history { 54. } else { 2. };
+            assert!(
+                slots.brand + history + scope <= slots.leading,
+                "left at {width}"
+            );
+            assert!(x + field + slots.inset + 68. <= w, "right at {width}");
+        }
+        assert!(HeaderSlots::new(680., search_bounds(680.).0).history);
+    }
+
     #[test]
     fn work_count_distinguishes_no_matches_from_an_empty_workspace() {
         assert_eq!(item_count(0, 0), "0 项");

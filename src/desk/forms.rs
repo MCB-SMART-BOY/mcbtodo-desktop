@@ -54,6 +54,7 @@ impl Workbench {
         self.notice = None;
         self.nav.finding = false;
         self.panels.fold_form = false;
+        self.nav.confirmed_slot = None;
         let initial;
         let value = if kind == FormKind::Slots {
             initial = self.default_time(self.shown.view.date, self.nav.marked.len());
@@ -298,6 +299,13 @@ impl Workbench {
         }
         let field = self.field.read(cx).value();
         match form.submission(&field, &self.end.read(cx).value(), self.shown.zone) {
+            Ok(Source::Slots(_, first))
+                if self.nav.confirmed_slot != Some(first)
+                    && form.changed_durations(&self.shown, first) > 0 =>
+            {
+                self.nav.confirmed_slot = Some(first);
+                cx.notify();
+            }
             Ok(source) => self.submit(source, window, cx),
             Err(msg) => {
                 self.error = Some(msg);
@@ -340,6 +348,19 @@ impl FormKind {
 }
 
 impl Form {
+    pub(super) fn changed_durations(&self, desk: &Desk, first: TimeBlock) -> usize {
+        desk.view
+            .rows
+            .iter()
+            .filter(|r| {
+                self.slots.contains(&r.item.id)
+                    && r.item
+                        .block
+                        .is_some_and(|b| b.end - b.start != first.end - first.start)
+            })
+            .count()
+    }
+
     pub(super) fn created_slot(&self, previous: &Desk, next: &Desk) -> Option<(Id, TimeBlock)> {
         let FormKind::AddAt(at) = self.kind else {
             return None;

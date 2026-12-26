@@ -28,8 +28,8 @@ impl Board {
     pub fn slot(&self, lane: usize, i: usize) -> Option<Slot> {
         let b = self.data.as_ref()?;
         Some(match lane {
-            0 => Slot::work(b.pending.get(i)?.item.id),
-            1 => Slot::work(b.ready.get(i)?.id),
+            0 => Slot::Work(b.pending.get(i)?.item.id),
+            1 => Slot::Work(b.ready.get(i)?.id),
             _ => b.timeline.get(i)?.into(),
         })
     }
@@ -99,6 +99,7 @@ pub(super) struct Change {
     pub title: String,
     pub heading: &'static str,
     pub fields: Vec<(&'static str, Entity<InputState>)>,
+    defaults: Vec<String>,
     original: Option<Edit>,
     index: Option<usize>,
 }
@@ -326,6 +327,23 @@ impl WorkspaceApp {
     }
 
     pub(super) fn close_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.board.panel.as_ref().and_then(|p| p.form.as_ref()) {
+            if form.fields.iter().any(|(_, f)| f.read(cx).is_composing()) {
+                return;
+            }
+            if form
+                .fields
+                .iter()
+                .zip(&form.defaults)
+                .any(|((_, f), s)| f.read(cx).value().as_str() != s)
+            {
+                self.ask_discard(CloseAction::Plan, window, cx);
+                return;
+            }
+        }
+        self.dismiss_plan(window, cx);
+    }
+    pub(super) fn dismiss_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.board.panel.as_mut() else {
             return;
         };
@@ -492,6 +510,10 @@ impl WorkspaceApp {
         let panel = self.board.panel.as_mut().unwrap();
         panel.page.set_offset(Default::default());
         panel.form = Some(Change {
+            defaults: fields
+                .iter()
+                .map(|(_, f)| f.read(cx).value().to_string())
+                .collect(),
             heading,
             title,
             fields,
@@ -739,13 +761,13 @@ mod tests {
             }),
             ..Board::default()
         };
-        let key = Slot::work(item(1).id);
+        let key = Slot::Work(item(1).id);
         assert_eq!(board.index(1, key), Some(1));
         assert_eq!(board.restored(1, Some(key)), Location::Board(1, Some(key)));
         assert_eq!(board.restored(0, Some(key)), Location::Board(1, Some(key)));
         assert_eq!(
             board.restored(0, None),
-            Location::Board(1, Some(Slot::work(item(2).id)))
+            Location::Board(1, Some(Slot::Work(item(2).id)))
         );
     }
 

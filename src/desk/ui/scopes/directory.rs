@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum Menu {
+    Actions,
+    Detail(Id),
+}
+
 // The work-item search only sees regular work. Keep unfiled captures
 // above the potentially very long list of cross-scope references.
 fn local_work_group(inbox: bool) -> usize {
@@ -174,8 +180,27 @@ impl Workbench {
         };
         // GPUI treats rows as a minimum, even on a shorter parent. The
         // editor's actual viewport must drive scrolling and caret reveal.
+        let document = match op {
+            Operation::Note(_) => DocumentEdit::Title { daily: false },
+            Operation::Revise(id)
+                if env
+                    .resources
+                    .iter()
+                    .any(|r| r.id == id && r.media == "text/markdown") =>
+            {
+                documents::header_prefix(&value, env.labels.get(&id).map(String::as_str))
+                    .map_or(DocumentEdit::Raw, |prefix| {
+                        DocumentEdit::Body(prefix.to_owned())
+                    })
+            }
+            _ => DocumentEdit::Raw,
+        };
         let field = cx.new(|cx| TextareaState::new(w, cx).rows(1));
         field.update(cx, |s, cx| {
+            let value = match &document {
+                DocumentEdit::Body(prefix) => value[prefix.len()..].to_owned(),
+                _ => value.clone(),
+            };
             s.set_value(value.clone(), w, cx);
             s.focus(w, cx);
             if !value.is_empty() {
@@ -191,10 +216,11 @@ impl Workbench {
             if matches!(event, InputEvent::Change)
                 && let Some(edit) = &mut app.room.editor
                 && edit.field == field
-                && edit.discard
             {
-                edit.discard = false;
-                app.error = None;
+                if edit.discard {
+                    edit.discard = false;
+                    app.error = None;
+                }
                 cx.notify();
             }
         })
@@ -211,12 +237,16 @@ impl Workbench {
             op,
             field,
             initial: value,
+            document,
             discard: false,
         });
         self.error = None;
         cx.notify();
     }
     pub(in crate::desk::ui) fn save_room(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.room.composing(cx) {
+            return;
+        }
         let Some(form) = &mut self.room.editor else {
             return;
         };
@@ -235,7 +265,31 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let text = form.field.read(cx).value().to_string();
+        let text = form.text(cx);
+        if let DocumentEdit::Title { daily } = form.document {
+            let title = text.trim();
+            if title.is_empty() || title.contains(['\r', '\n']) {
+                self.error = Some("请用一行填写笔记标题。".into());
+                cx.notify();
+                return;
+            }
+            if daily {
+                let Some(id) = journal::daily_entry_id(env, form.scope) else {
+                    self.error = Some("当前日期无法创建手账记录。".into());
+                    cx.notify();
+                    return;
+                };
+                form.op = Operation::Note(id);
+            }
+            form.document = DocumentEdit::Body(format!("# {title}\n\n"));
+            form.field.update(cx, |s, cx| {
+                s.set_value("", w, cx);
+                s.focus(w, cx);
+            });
+            self.error = None;
+            cx.notify();
+            return;
+        }
         if matches!(
             form.op,
             Operation::Write(..) | Operation::Entry(..) | Operation::Revise(_)
@@ -484,7 +538,8 @@ impl Workbench {
                     },
                 ))
                 .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("保存    Ctrl ↵").build(w, cx)
+                    gpui_kit::component::tooltip::Tooltip::new("保存    Ctrl S / Ctrl ↵")
+                        .build(w, cx)
                 })
                 .on_click(cx.listener(|a, _, w, cx| a.save_room(w, cx))),
             )
@@ -511,14 +566,18 @@ impl Workbench {
             edit.op,
             Operation::Child | Operation::Rename | Operation::Extract(..)
         );
-        let subtitle = match edit.op {
-            Operation::Write(period, page) => format!("{} · {}", period.title(), page.label()),
-            Operation::Revise(id) => self
-                .room
-                .inventory
-                .as_ref()
-                .map_or_else(|| heading.to_owned(), |env| label(env, id)),
-            _ => heading.to_owned(),
+        let subtitle = if let DocumentEdit::Body(prefix) = &edit.document {
+            prefix.trim().trim_start_matches("# ").to_owned()
+        } else {
+            match edit.op {
+                Operation::Write(period, page) => format!("{} · {}", period.title(), page.label()),
+                Operation::Revise(id) => self
+                    .room
+                    .inventory
+                    .as_ref()
+                    .map_or_else(|| heading.to_owned(), |env| label(env, id)),
+                _ => heading.to_owned(),
+            }
         };
         let stale = edit.scope != self.shown.scope
             || self
@@ -561,9 +620,14 @@ impl Workbench {
             pane = pane.child(caption("保存后，获准读取范围说明的会话也能看到这篇文档。"));
         }
         if matches!(edit.op, Operation::Note(_)) {
-            pane = pane.child(caption(
-                "保存到当前范围。不会自动关联为范围说明，首行用作标题。",
-            ));
+            pane = pane.child(caption("保存到当前范围，不自动关联为范围说明。"));
+        }
+        if let DocumentEdit::Checklist(ref pending) = edit.document
+            && stale
+        {
+            pane = pane
+                .child(title("待保存的清单"))
+                .child(markdown(pending, false));
         }
         if let Operation::Extract(id, revision) = edit.op
             && let Some(env) = self.room.visible_env(&self.shown)
@@ -603,7 +667,7 @@ impl Workbench {
                         .on_click(cx.listener(|app, _, _, cx| {
                             if let Some(e) = &app.room.editor {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    e.field.read(cx).value().to_string(),
+                                    e.text(cx),
                                 ));
                                 app.notice = Some("草稿已复制。".into());
                                 cx.notify();
@@ -627,7 +691,7 @@ impl Workbench {
                 pane = pane.child(
                     outline("draft-as-new")
                         .child("改为独立 Markdown 草稿…")
-                        .on_click(cx.listener(|a, _, _, cx| {
+                        .on_click(cx.listener(|a, _, w, cx| {
                             if a.sending || a.offline.is_some() || !a.can_write() {
                                 return;
                             }
@@ -650,6 +714,11 @@ impl Workbench {
                                         | Operation::Note(_)
                                 )
                             {
+                                if let DocumentEdit::Checklist(text) = &editor.document {
+                                    let value = text.clone();
+                                    editor.field.update(cx, |s, cx| s.set_value(value, w, cx));
+                                    editor.document = DocumentEdit::Raw;
+                                }
                                 let id = Id::new_v4();
                                 editor.op = Operation::Note(id);
                                 editor.source = EditSource::Document {
@@ -707,14 +776,72 @@ impl Workbench {
     }
     // Resolve the selected object against this frame's authorized inventory.
     // A member link on its own does not imply access to the linked object.
-    fn object_info(&self, env: &Environment, home: Id, id: Id, cx: &mut Context<Self>) -> Div {
+    pub(super) fn directory_menu(
+        &self,
+        menu: Menu,
+        env: &Environment,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut panel = dialog_surface("directory-menu")
+            .occlude()
+            .gap_1()
+            .on_mouse_down_out(cx.listener(|a, _, _, cx| {
+                a.room.directory_menu = None;
+                cx.notify();
+            }));
+        match menu {
+            Menu::Detail(id) => {
+                panel = panel.p_0().h(px(380.)).child(
+                    self.object_info(env, self.shown.scope, id, true, cx)
+                        .w_full()
+                        .border_l_0()
+                        .min_h_0(),
+                );
+            }
+            Menu::Actions => {
+                panel = panel.child(room_dialog_header("范围操作", cx).mb_2());
+                for (name, glyph, op) in [
+                    ("新建子范围", Icon::Folder, Operation::Child),
+                    ("新建范围说明", Icon::File, Operation::Markdown),
+                    ("新建文本资源", Icon::File, Operation::Text),
+                    ("重命名范围", Icon::Edit, Operation::Rename),
+                ] {
+                    panel = panel.child(
+                        control(name)
+                            .justify_start()
+                            .h(px(38.))
+                            .gap_3()
+                            .child(icon(glyph, colors().subtle))
+                            .child(name)
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.room.directory_menu = None;
+                                a.edit_object(op, w, cx);
+                            })),
+                    );
+                }
+            }
+        }
+        dialog_overlay(panel)
+    }
+    fn object_info(
+        &self,
+        env: &Environment,
+        home: Id,
+        id: Id,
+        floating: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut header = detail_header("归属与访问");
+        if floating {
+            header = header.child(close_room_dialog(cx));
+        }
         let info = column()
             .w(px(DETAIL_WIDTH))
             .flex_none()
             .h_full()
             .border_l_1()
             .border_color(rgb(colors().border))
-            .child(detail_header("归属与访问"));
+            .child(header);
         let mut body = column()
             .id(format!("object-info-{id}"))
             .flex_1()
@@ -791,10 +918,12 @@ impl Workbench {
             .line_height(px(21.)),
         );
         let mut actions = row().flex_wrap().flex_none().mt_2();
-        actions = actions.child(
-            primary_button("object-read", "打开")
-                .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
-        );
+        actions = actions.child(primary_button("object-read", "打开").on_click(cx.listener(
+            move |a, _, w, cx| {
+                a.room.directory_menu = None;
+                a.read_object(id, w, cx)
+            },
+        )));
         if !local
             && let Some(owner) = owner
             && env.scopes.iter().any(|s| s.id == owner)
@@ -805,6 +934,7 @@ impl Workbench {
                         .visible_env(&a.shown)
                         .is_some_and(|e| e.scopes.iter().any(|s| s.id == owner))
                     {
+                        a.room.directory_menu = None;
                         a.choose_scope(owner, Page::Scopes, w, cx)
                     }
                 }),
@@ -825,7 +955,6 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let (kind, local) = relation;
-        let collected = env.members.iter().any(|m| m.item == id && m.scope == home);
         let item = env.items.iter().find(|i| i.id == id);
         let scope = env.scopes.iter().any(|s| s.id == id);
         let document = !scope && item.is_none();
@@ -858,7 +987,7 @@ impl Workbench {
                         } else if item.is_some() {
                             Icon::List
                         } else {
-                            Icon::Book
+                            Icon::File
                         },
                         if local {
                             colors().muted
@@ -895,21 +1024,28 @@ impl Workbench {
                 item.block
                     .map_or_else(|| "未排期".into(), |b| agenda::time_label(&self.shown, b))
             } else {
-                "已完成".into()
+                inspect::work_status(item.status).into()
             }));
         }
         if focus.is_some() {
             return line.child(
                 control(format!("open-{id}"))
                     .px_1()
-                    .child("打开")
+                    .aria_label("打开")
+                    .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
             );
         }
-        if env.editable {
-            line = self.object_actions(line, home, id, collected, local, cx);
-        }
-        line
+        line.child(
+            control(format!("menu-{id}"))
+                .aria_label("归属与访问")
+                .px_1()
+                .child(icon(Icon::More, colors().muted))
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.room.directory_menu = Some(Menu::Detail(id));
+                    cx.notify();
+                })),
+        )
     }
     fn object_actions(
         &self,
@@ -946,6 +1082,7 @@ impl Workbench {
                 control(format!("move-{id}"))
                     .child("移动…")
                     .on_click(cx.listener(move |a, _, _, cx| {
+                        a.room.directory_menu = None;
                         a.room.picker = Some(Some(id));
                         cx.notify()
                     })),
@@ -1028,7 +1165,6 @@ impl Workbench {
         env: &Environment,
         tabs: Div,
         width: f32,
-        stacked: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let home = scope.id;
@@ -1046,71 +1182,50 @@ impl Workbench {
             .text_size(px(12.))
             .border_t_1()
             .border_color(rgb(colors().rule))
-            .child(
-                control("directory-journal")
-                    .child(icon(Icon::Book, colors().muted))
-                    .child("手账")
-                    .on_click(cx.listener(|a, _, w, cx| a.open_room_tab(Tab::Journal, w, cx))),
-            )
+            .pr(px(43.))
             .child(
                 control("open-chat")
                     .child(icon(Icon::Chat, colors().muted))
-                    .child("进入会话  ↵")
+                    .child("会话")
                     .on_click(
                         cx.listener(move |a, _, w, cx| a.choose_scope(home, Page::Chat, w, cx)),
                     ),
-            );
-        if env.editable {
-            tools = tools.child(
-                control("rename")
-                    .child("重命名范围")
-                    .on_click(cx.listener(|a, _, w, cx| a.edit_object(Operation::Rename, w, cx))),
-            );
-        }
+            )
+            .child(div().flex_1());
         if self.shown.can_write_work() {
             tools = tools.child(
                 outline("add-work")
-                    .px(px(if stacked { 5. } else { 9. }))
-                    .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
-                    .child(if stacked { "+ 工作" } else { "工作" })
+                    .child(icon(Icon::Plus, colors().subtle))
+                    .child("工作")
                     .on_click(cx.listener(|a, _, w, cx| a.room_add(w, cx))),
-            )
+            );
         }
         if env.editable {
-            tools = tools.child(
-                control("new-note")
-                    .px(px(if stacked { 5. } else { 9. }))
-                    .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
-                    .child("资料")
-                    .on_click(cx.listener(|a, _, w, cx| a.new_document(None, w, cx))),
-            );
-            for (name, op) in [
-                ("子范围", Operation::Child),
-                ("范围说明", Operation::Markdown),
-                ("文本资源", Operation::Text),
-            ] {
-                tools = tools.child(
-                    control(name)
-                        .px(px(if stacked { 5. } else { 9. }))
-                        .children((!stacked).then(|| icon(Icon::Plus, colors().accent)))
-                        .child(name)
-                        .on_click(cx.listener(move |a, _, w, cx| a.edit_object(op, w, cx))),
+            tools = tools
+                .child(
+                    control("new-note")
+                        .child(icon(Icon::Plus, colors().muted))
+                        .child("笔记")
+                        .on_click(cx.listener(|a, _, w, cx| a.new_document(None, w, cx))),
+                )
+                .child(
+                    control("collect")
+                        .child(icon(Icon::Layers, colors().muted))
+                        .child("收录")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.room.picker = Some(None);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    control("scope-tools")
+                        .aria_label("范围操作")
+                        .child(icon(Icon::More, colors().muted))
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.room.directory_menu = Some(Menu::Actions);
+                            cx.notify();
+                        })),
                 );
-            }
-            tools = tools.child(
-                control("collect")
-                    .px(px(if stacked { 5. } else { 9. }))
-                    .children((!stacked).then(|| icon(Icon::Graph, colors().muted)))
-                    .child(if stacked {
-                        "收录…"
-                    } else {
-                        "跨范围收录…"
-                    })
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.room.picker = Some(None);
-                        cx.notify()
-                    })),
-            );
         }
         let mut list = column()
             .id(format!("dir-{home}"))
@@ -1222,7 +1337,7 @@ impl Workbench {
                 .gap_0()
                 .items_stretch()
                 .child(pane)
-                .child(self.object_info(env, home, id, cx))
+                .child(self.object_info(env, home, id, false, cx))
         } else {
             pane
         }
@@ -1323,6 +1438,8 @@ impl Workbench {
         {
             self.error = Some("范围或对象已变化，请重新核对。".into());
         } else {
+            self.room.library.menu = None;
+            self.room.directory_menu = None;
             self.room.decision = Some((base, change));
         }
         cx.notify();

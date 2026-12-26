@@ -5,7 +5,6 @@ use crate::{
     components::*,
     desk::{self, Workbench},
     icons::{Icon, icon},
-    launch,
 };
 use anyhow::Result;
 use chrono_tz::Tz;
@@ -30,14 +29,17 @@ use mcbtodo_client::{
     host::workspace_id,
     model::{Id, WorkspacePaths},
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(not(target_os = "android"), test))]
+use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod migration;
 pub(crate) mod remote;
 
 actions!(onboarding, [Continue, Browse, Quit]);
 
+const CAN_MIGRATE: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 const LINUX: bool = cfg!(target_os = "linux");
 
 fn setup_error(error: &anyhow::Error, member: bool) -> String {
@@ -60,6 +62,16 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
             _ => "成员登录未通过核对，请联系管理者检查登录文件、工作区和授权。",
         }
         .into();
+    }
+    if LINUX
+        && error.chain().any(|cause| {
+            let text = cause.to_string();
+            text.contains("already exists")
+                && text.contains("mcbtodo serve")
+                && text.contains("without overwriting")
+        })
+    {
+        return "检测到已有的后台服务配置，启动命令与当前安装不一致。已保留原配置。请用 mcbtodo doctor 核对服务来源与路径，确认服务使用当前版本的 mcbtodo serve 后再重试。".into();
     }
     match client {
         Some(ClientError::Authentication | ClientError::PermissionDenied) => {
@@ -85,7 +97,7 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
         Some(SetupIssue::RootChanged) => "后台服务的工作区或数据版本已变化。请用 mcbtodo doctor 确认服务正在使用的目录，再重新打开目标工作区。".into(),
         Some(SetupIssue::SourceUnavailable) => "无法读取旧库的数据库或配套 WAL。请保留现场，从同一次备份找回整份原库后重试。".into(),
         Some(SetupIssue::OwnerBusy) => "请先退出使用原库的客户端。用 mcbtodo doctor 确认服务来源。若由用户服务管理，请运行 systemctl --user stop mcbtodo-daemon.service 后重试。".into(),
-        Some(SetupIssue::DestinationExists) => "目标已经存在。请点「选择…」检查已有副本，或重新选择原目录以生成新的位置。".into(),
+        Some(SetupIssue::DestinationExists) => "核对过的目标位置已被占用。请点「选择…」重新选择原目录，核对新的空闲位置后再继续。".into(),
         _ => format!("{error:#}"),
     }
 }
@@ -105,12 +117,12 @@ enum Next {
     Browse,
 }
 
-fn next_step(kind: Kind, purpose: Purpose, linux: bool) -> Next {
+fn next_step(kind: Kind, purpose: Purpose, can_migrate: bool) -> Next {
     match (kind, purpose) {
         (Kind::Current, _) => Next::Connect,
         (_, Purpose::Member) | (Kind::Unavailable, _) => Next::Check,
         (_, Purpose::Separate) | (Kind::Other, _) => Next::Browse,
-        (Kind::Upgrade | Kind::Backup, _) if linux => Next::Prepare,
+        (Kind::Upgrade | Kind::Backup, _) if can_migrate => Next::Prepare,
         (Kind::Upgrade | Kind::Backup, _) => Next::Browse,
         _ => Next::Connect,
     }
@@ -136,6 +148,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run_setup(
     paths: WorkspacePaths,
     requested: Option<PathBuf>,
@@ -143,7 +156,7 @@ pub fn run_setup(
     opening: Opening,
     timezone: Option<Tz>,
 ) -> Result<()> {
-    launch(bind_keys, move |window, cx| {
+    crate::launch(bind_keys, move |window, cx| {
         let purpose = if std::env::var_os("MCB_SESSION").is_some() {
             Purpose::Member
         } else {
@@ -191,7 +204,7 @@ struct Setup {
     target: Target,
     root_id: Option<Id>,
     published: Option<Kind>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     migration: Option<migration::Wizard>,
     focus: FocusHandle,
     error: Option<String>,
@@ -229,7 +242,7 @@ fn connect(
     zone: Tz,
     opening: Opening,
 ) -> (Target, Result<Desk>) {
-    if next_step(target.kind, purpose, LINUX) != Next::Connect {
+    if next_step(target.kind, purpose, CAN_MIGRATE) != Next::Connect {
         return (target, Err(anyhow::anyhow!("请重新选择可用工作区。")));
     }
     if target.kind == Kind::Current {
@@ -300,7 +313,7 @@ impl Setup {
             target: unavailable(None),
             root_id: None,
             published: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             migration: None,
             focus,
             error: None,
@@ -316,13 +329,13 @@ impl Setup {
     fn choose(&mut self, path: Option<&Path>) {
         self.published = None;
         self.root_id = None;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.migration = None;
         }
         match Target::discover(&self.paths, path).and_then(|t| {
-            #[cfg(target_os = "linux")]
-            if next_step(t.kind, self.purpose, LINUX) == Next::Prepare {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if next_step(t.kind, self.purpose, CAN_MIGRATE) == Next::Prepare {
                 self.migration = Some(migration::Wizard::plan(&t, &self.paths)?);
             }
             Ok((inspect_root(&t)?, t))
@@ -350,7 +363,7 @@ impl Setup {
             prompt: Some(
                 if self.purpose == Purpose::Separate {
                     "选择已有工作区"
-                } else if LINUX {
+                } else if CAN_MIGRATE {
                     "选择工作区、空目录或备份"
                 } else {
                     "选择工作区或空目录"
@@ -385,7 +398,7 @@ impl Setup {
             return;
         }
         let purpose = self.purpose;
-        let step = next_step(self.target.kind, purpose, LINUX);
+        let step = next_step(self.target.kind, purpose, CAN_MIGRATE);
         if self.waiting_for_path() || step == Next::Browse {
             self.browse(cx);
             return;
@@ -396,7 +409,7 @@ impl Setup {
             cx.notify();
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if step == Next::Prepare {
             self.prepare_copy(window, cx);
             return;
@@ -415,7 +428,7 @@ impl Setup {
         };
         let target = self.target.clone();
         let previous = target.kind;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let prepared = self.migration.as_ref().and_then(|m| m.ready.clone());
         let paths = self.paths.clone();
         let opening = self.opening;
@@ -428,7 +441,7 @@ impl Setup {
             // fails. Retrying must never repeat an import or initialize again.
             let (ready, result) = cx
                 .background_spawn(async move {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     if let Some(prepared) = prepared {
                         return (target, prepared.connect(&paths, timezone, opening.date));
                     }
@@ -444,7 +457,7 @@ impl Setup {
                 app.target = ready;
                 match result {
                     Ok(desk) => {
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         {
                             app.migration = None;
                         }
@@ -472,7 +485,7 @@ impl Render for Setup {
         let member = self.purpose == Purpose::Member;
         let owner = !member;
         let separate = self.purpose == Purpose::Separate;
-        let step = next_step(kind, self.purpose, LINUX);
+        let step = next_step(kind, self.purpose, CAN_MIGRATE);
         let (heading, copy, action) = if member {
             if kind == Kind::Current {
                 (
@@ -499,10 +512,10 @@ impl Render for Setup {
                 "此窗口仅可连接当前格式的工作区。新建、升级或恢复请从独立启动入口操作。",
                 "选择其他目录…",
             )
-        } else if !LINUX && matches!(kind, Kind::Backup | Kind::Upgrade) {
+        } else if !CAN_MIGRATE && matches!(kind, Kind::Backup | Kind::Upgrade) {
             (
                 "此设备不能转换或恢复",
-                "请在 Linux 上完成升级或恢复，再选择已生成的工作区。",
+                "请使用桌面客户端核对旧库或备份并转换到新目录。",
                 "选择其他目录…",
             )
         } else {
@@ -606,6 +619,11 @@ impl Render for Setup {
                     .text_color(rgb(c.subtle))
                     .child(copy),
             );
+        if cfg!(windows) && owner {
+            panel = panel.child(caption(
+                "请使用本机 NTFS 卷存放 SQLite 工作区、冷备份及恢复副本。",
+            ));
+        }
         if separate {
             panel = panel.child(caption("同一个核心服务一次只能使用一个工作区。若另一工作区正在使用中，本窗口不会停止服务或切走原窗口。").text_color(rgb(c.amber)));
         }
@@ -614,7 +632,7 @@ impl Render for Setup {
                 .child(div().child(format!("已保留 {} 的文件，不会自动导入。", old.display())));
         }
         if owner && !self.target.root.as_os_str().is_empty() {
-            let path = if self.target.root == self.paths.vault_root() {
+            let path = if !cfg!(windows) && self.target.root == self.paths.vault_root() {
                 "~/.mcbtodo/vault".to_owned()
             } else {
                 self.target.root.display().to_string()
@@ -662,7 +680,7 @@ impl Render for Setup {
             }
             panel = panel.child(names);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(migration) = &mut self.migration {
             panel = panel.child(migration.details(self.busy.is_some(), window, cx));
         }
@@ -758,7 +776,7 @@ impl Render for Setup {
             if owner && !self.waiting_for_path() && step != Next::Browse && !migrating {
                 actions = actions.child(
                     control("browse")
-                        .child(if !separate && LINUX {
+                        .child(if !separate && CAN_MIGRATE {
                             "选择已有工作区、空目录或从备份恢复"
                         } else {
                             "选择其他目录…"
@@ -839,27 +857,60 @@ impl Render for Setup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conflicting_service_is_explained_only_to_the_owner() {
+        let error = anyhow::anyhow!(
+            "private config already exists. Expected /bin/mcbtodo serve. Review the mcbtodo serve unit without overwriting it"
+        );
+        assert!(!super::setup_error(&error, true).contains("private"));
+        if super::LINUX {
+            let summary = super::setup_error(&error, false);
+            assert!(summary.contains("已保留原配置") && summary.contains("mcbtodo doctor"));
+        }
+    }
+
     use super::*;
 
     #[test]
     fn all_six_directory_states_have_a_platform_and_identity_specific_action() {
-        for linux in [true, false] {
+        for can_migrate in [true, false] {
             for role in [Purpose::Start, Purpose::Separate, Purpose::Member] {
-                assert_eq!(next_step(Kind::Current, role, linux), Next::Connect);
-                assert_eq!(next_step(Kind::Unavailable, role, linux), Next::Check);
+                assert_eq!(next_step(Kind::Current, role, can_migrate), Next::Connect);
+                assert_eq!(next_step(Kind::Unavailable, role, can_migrate), Next::Check);
             }
             for kind in [Kind::Other, Kind::Empty, Kind::Backup, Kind::Upgrade] {
-                assert_eq!(next_step(kind, Purpose::Separate, linux), Next::Browse);
-                assert_eq!(next_step(kind, Purpose::Member, linux), Next::Check);
+                assert_eq!(
+                    next_step(kind, Purpose::Separate, can_migrate),
+                    Next::Browse
+                );
+                assert_eq!(next_step(kind, Purpose::Member, can_migrate), Next::Check);
             }
-            assert_eq!(next_step(Kind::Other, Purpose::Start, linux), Next::Browse);
-            assert_eq!(next_step(Kind::Empty, Purpose::Start, linux), Next::Connect);
+            assert_eq!(
+                next_step(Kind::Other, Purpose::Start, can_migrate),
+                Next::Browse
+            );
+            assert_eq!(
+                next_step(Kind::Empty, Purpose::Start, can_migrate),
+                Next::Connect
+            );
             for kind in [Kind::Backup, Kind::Upgrade] {
                 assert_eq!(
-                    next_step(kind, Purpose::Start, linux),
-                    if linux { Next::Prepare } else { Next::Browse }
+                    next_step(kind, Purpose::Start, can_migrate),
+                    if can_migrate {
+                        Next::Prepare
+                    } else {
+                        Next::Browse
+                    }
                 );
             }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn desktop_owner_must_review_the_copy_before_connecting() {
+        for kind in [Kind::Upgrade, Kind::Backup] {
+            assert_eq!(next_step(kind, Purpose::Start, CAN_MIGRATE), Next::Prepare);
         }
     }
 

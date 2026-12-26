@@ -4,7 +4,7 @@
 
 ## 配套构建
 
-这项预览使用工作区 IPC 11 和 SDK 的 `vault-service` 功能。先在配套核心检出目录构建 `cargo build --locked -p mcbtodo`，再在 Desktop 检出目录运行以下命令。
+Linux 默认启用 SDK 的 `vault-service` 功能。联调本地源码时，先在配套核心检出目录构建 `cargo build --locked -p mcbtodo`，再在 Desktop 检出目录运行以下命令。
 
 ```bash
 export MCB_RUNTIME_DIR=/path/to/mcbtodo/target/debug
@@ -13,7 +13,7 @@ cargo xtask sources /path/to/mcbtodo --test
 target/sources/debug/mcbtodo-desktop --build-info
 ```
 
-两端的 `workspace_ipc` 应为 11。构建工具在临时项目中解析本机 SDK，使用单独的锁文件。可用 `MCB_SOURCES_TARGET_DIR` 选择其他输出目录。常规 `cargo build --locked` 仍使用已发布的 IPC 9 SDK。预览请使用单独的 HOME 和工作区，以配套核心的 `docs/vault-sources.md` 为准完成服务启动、签发票据及旧库迁移。请保留原有安装和备份。
+两端的 `workspace_ipc` 应为 12，`workspace_contract` 应为 `segments-v2.plan-set-v1.vault-v1`。构建工具在临时副本中解析本机 SDK，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。正式构建使用注册表 SDK。联调时请使用独立的 HOME 和工作区，按[核心资料来源指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/vault-sources.md)启动服务并签发测试票据。
 
 ## 配置连接
 
@@ -35,7 +35,7 @@ ticket = "/absolute/private/library.ticket"
 
 | 要做的事 | 操作 |
 |---|---|
-| 进入资料来源 | F2，再按 4 |
+| 进入资料来源 | F2 打开关系图，再按 4 |
 | 切换来源、刷新本机连接 | H / L、R |
 | 选择、翻页、打开、返回 | ↑ / ↓、P / N、Enter、Esc |
 | 关联当前范围或选中工作 | 阅读时按 S 或 W，再按 Enter 确认 |

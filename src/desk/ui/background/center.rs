@@ -1,7 +1,8 @@
-//! Workbench overlay. Current work never waits for the separate Agent history
+//! Workbench task center. Current work never waits for the separate Agent history
 //! query. Opening a record only navigates, it cannot submit a decision.
 use super::queue::{Entry, Segment, SourceView, Viewer};
 use super::*;
+use gpui_kit::Focusable as _;
 mod cards;
 mod render;
 const PAGE_SIZE: usize = 40;
@@ -22,18 +23,30 @@ pub(super) struct Center {
     message: Option<String>,
     submitting: bool,
     order: Vec<RunKey>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     history: History,
+}
+
+fn review_in_progress(text: &str, composing: bool, confirming: bool) -> bool {
+    !text.is_empty() || composing || confirming
 }
 
 impl Center {
     pub(super) fn editing_review(&self, cx: &App) -> bool {
         let feedback = self.feedback.read(cx);
-        !feedback.value().is_empty() || feedback.is_composing() || self.confirming.is_some()
+        review_in_progress(
+            &feedback.value(),
+            feedback.is_composing(),
+            self.confirming.is_some(),
+        )
     }
     #[cfg(target_os = "linux")]
     pub(super) fn shows_recovery(&self, key: RunKey) -> bool {
         self.source == SourceView::Scope && self.expanded == Some(key)
+    }
+
+    fn composing(&self, cx: &App) -> bool {
+        self.query.read(cx).is_composing() || self.feedback.read(cx).is_composing()
     }
 
     fn can_leave(&mut self, cx: &App) -> bool {
@@ -63,7 +76,7 @@ pub(super) struct ReturnTo {
 
 // background_rows may return a newer view than the one from which we started.
 // The key invalidates the cache only. It is never presented as a response cursor.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[derive(Default)]
 struct History {
     ticket: Option<Id>,
@@ -159,7 +172,13 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let origin = w.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let origin = self
+            .background
+            .center
+            .as_ref()
+            .map(|panel| panel.origin.clone())
+            .or_else(|| w.focused(cx))
+            .unwrap_or_else(|| self.focus.clone());
         #[cfg(target_os = "linux")]
         {
             self.background.recovery = None;
@@ -174,7 +193,7 @@ impl Workbench {
                 .placeholder("可补充说明，退回时请说明原因")
         });
         cx.observe(&feedback, |_, _, cx| cx.notify()).detach();
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder("查工作、归属、执行者或编号"));
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder("筛选执行记录"));
         cx.subscribe_in(&query, w, |app, query, event: &InputEvent, w, cx| {
             if !app
                 .background
@@ -236,7 +255,7 @@ impl Workbench {
             expanded: selected.or(target.map(|t| t.0)),
             scroll: ScrollHandle::new(),
             limit: PAGE_SIZE,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             history: History::default(),
         });
         self.background.returning = None;
@@ -245,10 +264,18 @@ impl Workbench {
         cx.notify();
     }
 
-    fn close_center(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desk::ui) fn close_center(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.background.center.as_mut()
             && !p.can_leave(cx)
         {
+            // A stale record may expose only Copy/Discard. Never focus a
+            // hidden text field or the disabled field of a confirmation.
+            let feedback = p.feedback.focus_handle(cx);
+            if p.confirming.is_none() && feedback.is_rendered(w) {
+                w.focus(&feedback, cx);
+            } else {
+                w.focus(&self.focus, cx);
+            }
             cx.notify();
             return;
         }
@@ -321,7 +348,7 @@ impl Workbench {
         if panel.source != SourceView::Agents {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let history = &mut panel.history;
             if self.offline.is_some() || self.read_denied {
@@ -415,7 +442,7 @@ impl Workbench {
         let seen = Observation::capture(&self.shown);
         if let Some(mut center) = self.background.center.take() {
             // Do not retain independent snapshots while the task center is closed.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 center.history = History::default();
             }
@@ -524,5 +551,18 @@ impl Workbench {
                     cx.notify();
                 })),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::review_in_progress;
+    #[test]
+    fn review_navigation_guards_text_preedit_and_pending_confirmation() {
+        assert!(!review_in_progress("", false, false));
+        assert!(review_in_progress("复核意见", false, false));
+        assert!(review_in_progress(" ", false, false));
+        assert!(review_in_progress("", true, false));
+        assert!(review_in_progress("", false, true));
     }
 }

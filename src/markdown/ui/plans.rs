@@ -123,17 +123,13 @@ impl WorkspaceApp {
     pub(super) fn render_plan(&self, panel: &Panel, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let small = self.viewport.width < px(670.);
-        let frame = column()
-            .w(px(790.))
-            .max_w_full()
-            .max_h_full()
-            .gap_3()
-            .p_5()
-            .rounded_xl()
-            .shadow(crate::components::flyout_shadow())
-            .bg(rgb(colors().panel))
-            .border_1()
-            .border_color(rgb(colors().border));
+        let frame = dialog_surface("markdown-plan").w(px(
+            if panel.plan.is_some() && panel.form.is_none() {
+                790.
+            } else {
+                430.
+            },
+        ));
         let mut body = column()
             .id("plan-content")
             .overflow_y_scroll()
@@ -232,7 +228,10 @@ impl WorkspaceApp {
                         .child(button("older", "›", PlanNext).text_size(px(20.)));
                 }
                 header = header
-                    .child(button("plan-reload", "刷新 R", PlanReload).bg(rgb(colors().card)));
+                    .child(button("plan-reload", "刷新 R", PlanReload).bg(rgb(colors().card)))
+                    .when(panel.error.is_none(), |r| {
+                        r.child(primary_action("start-plan", "起草计划  A", PlanAppend))
+                    });
             }
             body = body.child(header).child(
                 self.muted(format!(
@@ -339,12 +338,19 @@ impl WorkspaceApp {
                 }
             }
         } else if !panel.busy {
-            body = body
-                .child(title("还没有计划"))
-                .child(self.muted("关闭后按 Z 起草，或让 Agent 准备草稿。"));
+            if panel.error.is_none() {
+                body = body
+                    .child(title("还没有计划").text_size(px(15.)))
+                    .child(caption("可先起草第一项变更，核对后再提交。"));
+            } else {
+                body = body.child(title("无法读取计划").text_size(px(15.)));
+            }
             footer = footer
                 .child(div().flex_1())
-                .child(button("plan-reload", "刷新 R", PlanReload).bg(rgb(colors().card)));
+                .child(button("plan-reload", "刷新 R", PlanReload).bg(rgb(colors().card)))
+                .when(panel.error.is_none(), |r| {
+                    r.child(primary_action("start-plan", "起草计划  A", PlanAppend))
+                });
         }
         if panel.busy {
             footer = footer.child(self.muted("正在处理…"));
@@ -357,15 +363,6 @@ impl WorkspaceApp {
                     .child(error.clone()),
             );
         }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_3()
-            .bg(gpui_kit::rgba(colors().scrim))
-            .child(frame.child(body).child(footer))
+        dialog_overlay(frame.child(body).child(footer))
     }
 }

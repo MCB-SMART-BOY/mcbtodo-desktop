@@ -81,7 +81,7 @@ impl Wizard {
                     "新位置  {}",
                     self.plan.destination().display()
                 )))
-                .child(caption("请停止旧服务和其他写入，先核对待提交的更改。新库将关闭旧会话、撤销普通授权，保留根管理授权。")
+                .child(caption("先核对未决提交，退出原库的所有客户端，停止服务和同步。请核对新位置，已有目录会保留。新库将关闭旧会话、撤销普通授权，保留根管理授权。")
                     .text_color(rgb(c.amber)))
                 .child(caption("本机根管理员"))
                 .child(Input::new(input)

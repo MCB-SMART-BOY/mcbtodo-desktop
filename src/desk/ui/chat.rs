@@ -6,6 +6,8 @@ use gpui_kit::{
     ClipboardItem,
     component::input::{IndentInline, Textarea},
 };
+use gpui_kit::{Focusable as _, prelude::FluentBuilder as _};
+use layout::DrawerTarget;
 
 use mcbtodo_client::desk::{Conversation, Tool};
 mod approval;
@@ -18,41 +20,33 @@ pub(in crate::desk::ui) use composer::agent_label;
 use composer::prompt_text;
 pub(in crate::desk) use picker::ModelPicker;
 
-const SESSIONS: f32 = 218.;
-const CONTEXT_WIDTH: f32 = 278.;
-const MIN_THREAD: f32 = 500.;
-const DRAWER: f32 = CONTEXT_WIDTH + MIN_THREAD;
+const FLOATING_CONTEXT_MAX: f32 = 850.;
 
-/// Preserve both preferences when only a single pane fits. A temporary
-/// drawer has no bearing on the user's regular-width layout.
+fn context_width(viewport: f32, paper: f32) -> f32 {
+    if viewport <= 620. {
+        paper
+    } else if viewport <= FLOATING_CONTEXT_MAX {
+        paper.min(330.)
+    } else {
+        crate::components::detail_width(viewport)
+    }
+}
+
+/// Sessions are a transient picker. Only the context panel reserves space.
+#[derive(Default)]
 pub(in crate::desk) struct ChatPanels {
-    sessions: bool,
+    search: Option<Entity<InputState>>,
+    session_cursor: Option<Id>,
+    session_scroll: UniformListScrollHandle,
     recent_folded: bool,
+    recent_scroll: gpui_kit::ScrollHandle,
     context: bool,
-    prefer_sessions: bool,
     drawer: Option<bool>,
     permission: Option<vault::Panel>,
     expanded_write: Option<u64>,
     pinned: std::collections::HashSet<(Id, Id)>,
     #[cfg(all(feature = "team", target_os = "linux"))]
     confirm_time: Option<Box<turn::Confirmation>>,
-}
-
-impl Default for ChatPanels {
-    fn default() -> Self {
-        Self {
-            sessions: true,
-            recent_folded: false,
-            context: false,
-            prefer_sessions: true,
-            drawer: None,
-            permission: None,
-            expanded_write: None,
-            pinned: Default::default(),
-            #[cfg(all(feature = "team", target_os = "linux"))]
-            confirm_time: None,
-        }
-    }
 }
 
 impl ChatPanels {
@@ -70,46 +64,40 @@ impl ChatPanels {
     pub(in crate::desk) fn with_context(context: bool) -> Self {
         Self {
             context,
-            // The workbench sidebar already offers recent conversations.
-            // Keep the pinnable session list behind the header button.
-            sessions: false,
-            prefer_sessions: !context,
             ..Self::default()
         }
     }
     fn visible(&self, left: bool, width: f32) -> bool {
-        if width < DRAWER {
-            return self.drawer == Some(left);
+        if left || width <= FLOATING_CONTEXT_MAX {
+            self.drawer == Some(left)
+        } else {
+            self.context
         }
-        if width < DRAWER + SESSIONS && self.sessions && self.context {
-            return left == self.prefer_sessions;
-        }
-        if left { self.sessions } else { self.context }
     }
 
     fn toggle(&mut self, left: bool, width: f32) {
         let show = !self.visible(left, width);
-        if width < DRAWER {
-            self.drawer = show.then_some(left);
-            return;
-        }
-        self.drawer = None;
-        self.prefer_sessions = left;
-        if left {
-            self.sessions = show
+        self.search = None;
+        self.session_cursor = None;
+        self.drawer = if left || width <= FLOATING_CONTEXT_MAX {
+            show.then_some(left)
         } else {
-            self.context = show
-        }
+            self.context = show;
+            None
+        };
     }
 }
 
 const PROMPTS: &[(&str, &str)] = &[
     ("/today", "当日安排与截止"),
+    ("/attach", "引用本轮材料"),
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
     ("/focus ", "选择工作项"),
     #[cfg(target_os = "linux")]
     ("/agent ", "查看或选择输入程序"),
+    #[cfg(target_os = "linux")]
+    ("/agent-tui ", "以系统账号打开独立终端，不传入工作内容"),
     #[cfg(target_os = "linux")]
     ("/agent-root", "核对 Vault 根目录访问"),
     #[cfg(target_os = "linux")]
@@ -244,10 +232,19 @@ fn completions(text: &str) -> impl Iterator<Item = (&'static str, &'static str)>
         .filter(move |(command, _)| eligible && command.starts_with(prefix) && *command != prefix)
 }
 
+// Keep selection attached to a conversation across sorting and pinning.
+// A vanished selection must not silently open a different conversation.
+fn session_index(items: &[Conversation], selected: Option<Id>) -> Option<usize> {
+    match selected {
+        Some(id) => items.iter().position(|s| s.id == id),
+        None => (!items.is_empty()).then_some(0),
+    }
+}
+
 impl Workbench {
     pub(super) fn chat_width(&self, width: f32) -> f32 {
         let panes = self.panes(width);
-        (width - panes.rail - GUTTER - 2.).max(1.)
+        (width - panes.rail - panes.trailing - 2.).max(1.)
     }
     pub(in crate::desk) fn chat_panel(&self, left: bool, width: f32) -> bool {
         self.chat_panels.visible(left, width)
@@ -256,7 +253,7 @@ impl Workbench {
     pub(in crate::desk) fn chat_drawer(&self, w: &Window) -> Option<bool> {
         self.chat_panels
             .drawer
-            .filter(|_| self.chat_width(w.viewport_size().width.to_f64() as f32) < DRAWER)
+            .filter(|left| *left || w.viewport_size().width.to_f64() as f32 <= FLOATING_CONTEXT_MAX)
     }
 
     pub(in crate::desk) fn toggle_chat_panel(
@@ -268,10 +265,37 @@ impl Workbench {
         if self.page != Page::Chat || self.settings.is_some() || self.model_picker.is_some() {
             return;
         }
-        let width = self.chat_width(w.viewport_size().width.to_f64() as f32);
+        let width = w.viewport_size().width.to_f64() as f32;
         self.panels.drawer = false;
         self.chat_panels.toggle(left, width);
-        if width < DRAWER {
+        if self.chat_panels.drawer == Some(true) {
+            self.chat_panels.session_scroll = UniformListScrollHandle::default();
+            let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索会话标题"));
+            cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
+                if app.chat_panels.search.as_ref() != Some(field) || field.read(cx).is_composing() {
+                    return;
+                }
+                match e {
+                    InputEvent::Change => {
+                        app.chat_panels.session_cursor = None;
+                        app.chat_panels
+                            .session_scroll
+                            .scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let items = app.matching_sessions(cx);
+                        if let Some(i) = session_index(&items, app.chat_panels.session_cursor) {
+                            app.select_conversation(app.shown.scope, items[i].id, w, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            })
+            .detach();
+            input.update(cx, |s, cx| s.focus(w, cx));
+            self.chat_panels.search = Some(input);
+        } else if left || width <= FLOATING_CONTEXT_MAX {
             if self.chat_panels.drawer.is_some() || self.live.is_some() {
                 w.focus(&self.focus, cx);
             } else if let Some(name) = &self.chat_rename {
@@ -306,8 +330,9 @@ impl Workbench {
     // An independent settings page hides temporary overlays but keeps the
     // pending title edit and composer alive in the original conversation.
     pub(super) fn close_chat_popovers(&mut self, window: &Window) -> bool {
-        let drawer = self.chat_panels.drawer.take().is_some()
-            && self.chat_width(window.viewport_size().width.to_f64() as f32) < DRAWER;
+        let drawer = self.chat_drawer(window).is_some();
+        self.chat_panels.drawer = None;
+        self.chat_panels.search = None;
         let permission = self.chat_panels.permission.take().is_some();
         let timing = self.chat_panels.cancel_timing();
         self.model_picker.take().is_some() || drawer || permission || timing
@@ -410,27 +435,115 @@ impl Workbench {
         header
     }
 
-    fn ordered_sessions(&self) -> Vec<Conversation> {
+    fn ordered_sessions(&self, limit: usize) -> Vec<Conversation> {
         let mut sessions = self.shown.conversations();
-        sessions.sort_by_key(|s| {
+        let rank = |s: &Conversation| {
             (
                 !self.chat_panels.pinned.contains(&(self.shown.scope, s.id)),
                 std::cmp::Reverse(s.updated),
+                s.id != self.shown.conversation_id(),
+                s.id,
             )
-        });
+        };
+        // Only the full picker needs all rows ordered. Keep recent sessions in
+        // the same deterministic order even when timestamps coincide.
+        if limit < sessions.len() {
+            sessions.select_nth_unstable_by_key(limit, rank);
+            sessions.truncate(limit);
+        }
+        sessions.sort_unstable_by_key(rank);
         sessions
+    }
+
+    fn matching_sessions(&self, cx: &Context<Self>) -> Vec<Conversation> {
+        let mut items = self.ordered_sessions(usize::MAX);
+        if let Some(field) = &self.chat_panels.search {
+            let query = field.read(cx).value().trim().to_lowercase();
+            if !query.is_empty() {
+                items.retain(|s| s.title.to_lowercase().contains(&query));
+            }
+        }
+        items
+    }
+
+    pub(super) fn session_composing(&self, cx: &App) -> bool {
+        self.chat_panels
+            .search
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing())
+    }
+
+    pub(super) fn step_session(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let items = self.matching_sessions(cx);
+        let Some(last) = items.len().checked_sub(1) else {
+            return;
+        };
+        // A refresh can remove a selected conversation. Only an explicit
+        // navigation key may pick a replacement, never Enter alone.
+        let next = session_index(&items, self.chat_panels.session_cursor)
+            .map(|i| i.saturating_add_signed(delta).min(last))
+            .unwrap_or(if delta < 0 { last } else { 0 });
+        self.chat_panels.session_cursor = Some(items[next].id);
+        self.chat_panels
+            .session_scroll
+            .scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    pub(super) fn has_recent_group(&self) -> bool {
+        self.page == Page::Chat && self.chat_panels.drawer != Some(true)
+    }
+
+    pub(super) fn recent_targets(&self) -> Vec<Id> {
+        if self.chat_panels.recent_folded {
+            return Vec::new();
+        }
+        self.ordered_sessions(5).into_iter().map(|s| s.id).collect()
+    }
+
+    pub(super) fn reveal_recent(&self, index: usize) {
+        self.chat_panels.recent_scroll.scroll_to_item(index);
+    }
+
+    pub(super) fn fold_recent(&mut self, cx: &mut Context<Self>) {
+        self.chat_panels.recent_folded = !self.chat_panels.recent_folded;
+        cx.notify();
+    }
+
+    pub(super) fn select_conversation(
+        &mut self,
+        scope: Id,
+        id: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending || self.shown.scope != scope || self.page != Page::Chat {
+            return;
+        }
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
+        if self.shown.conversation_id() != id {
+            self.dismiss_chat_controls(w, cx);
+            self.submit(Source::Button(DeskAction::Switch(id)), w, cx);
+        } else if self.chat_drawer(w) == Some(true) {
+            self.toggle_chat_panel(true, w, cx);
+            return;
+        }
+        self.input.update(cx, |s, cx| s.focus(w, cx));
     }
 
     fn session_item(
         &self,
         session: &Conversation,
-        full_list: bool,
+        picker_selected: Option<bool>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let desk = &self.shown;
         let current = desk.conversation_id();
         let scope = desk.scope;
         let id = session.id;
+        let full_list = picker_selected.is_some();
         let active = current == id;
         let pinned = self.chat_panels.pinned.contains(&(scope, id));
         let draft = self.drafts.0.contains_key(&(scope, id))
@@ -459,7 +572,7 @@ impl Workbench {
             .id(line_id)
             .cursor_pointer()
             .flex_none()
-            .h(px(56.))
+            .h(px(if full_list { 46. } else { 31. }))
             .w_full()
             .px(px(10.))
             .rounded(px(6.))
@@ -481,17 +594,28 @@ impl Workbench {
                             .text_color(rgb(colors().text))
                             .child(session.title.clone()),
                     )
-                    .child(
-                        caption(summary)
-                            .truncate()
-                            .text_size(px(10.))
-                            .line_height(px(15.)),
-                    ),
-            );
-        if active {
-            line = line.bg(rgb(colors().hover));
+                    .when(full_list, |r| {
+                        r.child(
+                            caption(summary)
+                                .truncate()
+                                .text_size(px(10.))
+                                .line_height(px(15.)),
+                        )
+                    }),
+            )
+            .when(!full_list && draft, |r| {
+                r.child(caption("草稿").text_size(px(11.)))
+            })
+            .when(!full_list && pinned, |r| {
+                r.child(caption("置顶").text_size(px(11.)))
+            });
+        if picker_selected.unwrap_or(active) {
+            line = line.bg(rgb(colors().select));
         }
         if full_list {
+            if active {
+                line = line.child(icon(Icon::Check, colors().muted));
+            }
             line = line.child(
                 control(format!("pin-chat-{id}"))
                     .px_1()
@@ -506,32 +630,24 @@ impl Workbench {
                             if !app.chat_panels.pinned.remove(&(scope, id)) {
                                 app.chat_panels.pinned.insert((scope, id));
                             }
+                            app.chat_panels.session_cursor = Some(id);
+                            if let Some(i) = session_index(&app.matching_sessions(cx), Some(id)) {
+                                app.chat_panels
+                                    .session_scroll
+                                    .scroll_to_item(i, ScrollStrategy::Nearest);
+                            }
                             cx.notify();
                         }
                     })),
             );
         }
+        if !full_list {
+            line = self.drawer_mark(DrawerTarget::Conversation(scope, id), line);
+        }
         line.on_click(cx.listener(move |app, _, w, cx| {
-            if app.sending
-                || app.shown.scope != scope
-                || app.shown.conversation_id() != current
-                || app.page != Page::Chat
-            {
-                return;
+            if app.shown.conversation_id() == current {
+                app.select_conversation(scope, id, w, cx);
             }
-            if app.panels.drawer {
-                app.dismiss_drawer(w, cx);
-            }
-            if !active {
-                app.dismiss_chat_controls(w, cx);
-                app.submit(Source::Button(DeskAction::Switch(id)), w, cx);
-            } else if full_list {
-                if let Some(left) = app.chat_drawer(w) {
-                    app.toggle_chat_panel(left, w, cx);
-                }
-                return;
-            }
-            app.input.update(cx, |s, cx| s.focus(w, cx));
         }))
     }
 
@@ -558,72 +674,142 @@ impl Workbench {
             .flex_none()
             .h(px(29.))
             .child(
-                control("fold-recent-chats")
-                    .flex_1()
-                    .justify_start()
-                    .h(px(29.))
-                    .px(px(6.))
-                    .gap(px(5.))
-                    .child(icons::icon_at(
-                        if folded { Icon::Right } else { Icon::Down },
-                        colors().muted,
-                        13.,
-                    ))
-                    .child(caption("最近会话").text_size(px(11.)))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.chat_panels.recent_folded = !app.chat_panels.recent_folded;
-                        cx.notify();
-                    })),
+                self.drawer_mark(
+                    DrawerTarget::Link(DrawerLink::FoldRecent),
+                    control("fold-recent-chats"),
+                )
+                .flex_1()
+                .justify_start()
+                .h(px(29.))
+                .px(px(6.))
+                .gap(px(5.))
+                .child(icons::icon_at(
+                    if folded { Icon::Right } else { Icon::Down },
+                    colors().muted,
+                    13.,
+                ))
+                .child(caption("最近会话").text_size(px(11.)))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.fold_recent(cx);
+                })),
             )
-            .child(Self::new_chat_button("recent-chat-new", 13., cx));
-        let rail = column().px(px(10.)).gap(px(3.)).mt(px(8.)).child(heading);
+            .child(self.drawer_mark(
+                DrawerTarget::Link(DrawerLink::NewChat),
+                Self::new_chat_button("recent-chat-new", 13., cx),
+            ));
+        let rail = column()
+            .min_h_0()
+            .px(px(10.))
+            .gap(px(3.))
+            .mt(px(8.))
+            .child(heading);
         if folded {
             return rail;
         }
         let mut list = column()
             .id("recent-thread-list")
+            .track_scroll(&self.chat_panels.recent_scroll)
+            .min_h_0()
             .overflow_y_scroll()
             .gap(px(2.));
-        for session in self.ordered_sessions() {
-            list = list.child(self.session_item(&session, false, cx));
+        for session in self.ordered_sessions(5) {
+            list = list.child(self.session_item(&session, None, cx));
         }
         rail.child(list)
     }
 
-    fn conversation_rail(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn session_overlay(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::rgba(colors().scrim))
+            .child(
+                div()
+                    .id("close-session-picker")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx))),
+            )
+            .child(
+                self.conversation_picker(cx)
+                    .occlude()
+                    .shadow(flyout_shadow()),
+            )
+    }
+
+    fn conversation_picker(&self, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
-        let mut list = column()
+        let items = self.matching_sessions(cx);
+        let cursor = session_index(&items, self.chat_panels.session_cursor);
+        let picker_height = 176. + items.len().clamp(2, 7) as f32 * 46.;
+        let list = column()
+            .min_h_0()
             .flex_1()
-            .id("chat-threads")
-            .overflow_y_scroll()
-            .gap(px(2.))
-            .px(px(10.))
-            .py_1();
-        for session in self.ordered_sessions() {
-            list = list.child(self.session_item(&session, true, cx));
-        }
+            .px_2()
+            .py_1()
+            .when(items.is_empty(), |l| {
+                l.child(caption("没有匹配的会话").p_2())
+            })
+            .when(!items.is_empty(), |l| {
+                l.child(
+                    uniform_list(
+                        "chat-threads",
+                        items.len(),
+                        cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .filter_map(|i| {
+                                    items
+                                        .get(i)
+                                        .map(|s| app.session_item(s, Some(cursor == Some(i)), cx))
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.chat_panels.session_scroll)
+                    .flex_1(),
+                )
+            });
         let heading = row()
-            .h(px(45.))
+            .h(px(PAGE_BAR))
             .flex_none()
             .px(px(15.))
             .border_b_1()
             .border_color(rgb(colors().border))
             .child(section("全部会话"))
             .child(div().flex_1())
-            .child(Self::new_chat_button("chat-new", 16., cx));
+            .child(caption("↑ ↓ 选择    ↵ 打开").text_size(px(11.)))
+            .child(Self::new_chat_button("chat-new", 16., cx))
+            .child(
+                control("chat-picker-close")
+                    .aria_label("关闭会话列表")
+                    .child(icon(Icon::Close, colors().muted))
+                    .on_click(cx.listener(|a, _, w, cx| a.toggle_chat_panel(true, w, cx))),
+            );
         column()
-            .w(px(SESSIONS))
+            .w(px(430.))
+            .max_w(gpui_kit::relative(0.92))
+            .h(px(picker_height))
+            .max_h(gpui_kit::relative(0.85))
             .flex_none()
-            .border_r_1()
+            .rounded(px(12.))
+            .overflow_hidden()
+            .border_1()
             .border_color(rgb(colors().border))
             .bg(rgb(colors().panel))
             .child(heading)
+            .when_some(self.chat_panels.search.as_ref(), |p, input| {
+                p.child(div().px_3().pt_2().child(Input::new(input)))
+            })
             .child(list)
             .child(
                 column()
                     .flex_none()
                     .px_2()
-                    .pb(px(46.))
+                    .pb_2()
                     .child(caption("本机保留最近 100 条消息").px_2().text_size(px(12.)))
                     .child(
                         control("chat-identity")
@@ -673,7 +859,7 @@ impl Workbench {
             .on_click(cx.listener(move |app, _, w, cx| app.inspect_visible_work(work, w, cx)))
     }
 
-    fn chat_context(&self, cx: &mut Context<Self>) -> Div {
+    fn chat_context(&self, width: f32, floating: bool, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
         // External recipients and commands keep their disclosure at the top.
         let local_note = desk.agent_name() == "local"
@@ -706,7 +892,11 @@ impl Workbench {
         if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule().my(px(10.)));
         }
-        rail = rail.child(section("当前工作"));
+        rail = rail.child(section(if self.chat_share.is_some() {
+            "当前工作 · 已附上"
+        } else {
+            "当前工作 · 可引用"
+        }));
         if let Some(r) = self.selected() {
             let (status, ink) = inspect::status(r);
             let item = &r.item;
@@ -889,7 +1079,7 @@ impl Workbench {
             rail = rail.child(rule().my(px(10.))).child(self.turn_preview(cx));
         }
         column()
-            .w(px(CONTEXT_WIDTH))
+            .w(px(width))
             .flex_none()
             .border_l_1()
             .border_color(rgb(colors().border))
@@ -897,11 +1087,24 @@ impl Workbench {
             .child(
                 row()
                     .flex_none()
-                    .h(px(45.))
+                    .h(px(PAGE_BAR))
                     .px(px(15.))
                     .border_b_1()
                     .border_color(rgb(colors().border))
-                    .child(section("会话上下文")),
+                    .child(section("会话上下文").flex_1())
+                    .child(self.add_material_button("context-materials", !floating, cx))
+                    .when(floating, |head| {
+                        head.child(
+                            control("back-to-conversation")
+                                .child(icon(Icon::Left, colors().muted))
+                                .child("返回会话")
+                                .on_click(
+                                    cx.listener(|app, _, w, cx| {
+                                        app.toggle_chat_panel(false, w, cx)
+                                    }),
+                                ),
+                        )
+                    }),
             )
             .child(rail)
     }
@@ -1170,7 +1373,7 @@ impl Workbench {
         let mut block = column().flex_none().gap(px(10.));
         if user {
             block = block
-                .w(gpui_kit::relative(0.88))
+                .max_w(gpui_kit::relative(0.88))
                 .bg(rgb(colors().hover))
                 .px(px(15.))
                 .py(px(12.))
@@ -1445,7 +1648,7 @@ impl Workbench {
         thread
     }
 
-    fn complete(&mut self, command: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn complete(&mut self, command: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
@@ -1502,7 +1705,6 @@ impl Workbench {
         }
         if options.show_context != self.chat_options.show_context {
             self.chat_panels.context = options.show_context;
-            self.chat_panels.prefer_sessions = !options.show_context;
         }
         if options.expand_tools != self.chat_options.expand_tools {
             self.tool_overrides.clear();
@@ -1512,18 +1714,18 @@ impl Workbench {
 
     pub(super) fn dialogue(
         &self,
-        width: f32,
+        viewport: f32,
         height: f32,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let desk = &self.shown;
-        let left = self.chat_panel(true, width);
-        let right = self.chat_panel(false, width);
-        let drawer = width < DRAWER;
-        let center = width
-            - if left && !drawer { SESSIONS } else { 0. }
-            - if right && !drawer { CONTEXT_WIDTH } else { 0. };
+        let width = self.chat_width(viewport);
+        let left = self.chat_panel(true, viewport);
+        let right = self.chat_panel(false, viewport);
+        let drawer = viewport <= FLOATING_CONTEXT_MAX;
+        let context = context_width(viewport, width);
+        let center = width - if right && !drawer { context } else { 0. };
         let compact = center < 600.;
         let short = height < 610.;
         let sessions = desk.conversations();
@@ -1534,14 +1736,11 @@ impl Workbench {
             .min_h_0()
             .flex_1()
             .overflow_hidden();
-        if left && !drawer {
-            body = body.child(self.conversation_rail(cx));
-        }
         let name = sessions.first().map_or("新会话", |t| t.title.as_str());
         let mut head = row()
             .flex_none()
             .gap(px(if compact { 5. } else { 8. }))
-            .h(px(45.))
+            .h(px(PAGE_BAR))
             .px(px(if compact { 9. } else { 16. }))
             .border_b_1()
             .border_color(rgb(colors().border));
@@ -1660,6 +1859,9 @@ impl Workbench {
             page = page.child(error);
         }
         if !hide_composer
+            && !left
+            && self.model_picker.is_none()
+            && self.input.focus_handle(cx).is_focused(w)
             && !self.sending
             && let Some(suggestions) = self.chat_suggestions(&line, short, cx)
         {
@@ -1685,8 +1887,11 @@ impl Workbench {
                 .child(head)
                 .child(column().items_center().flex_1().child(page)),
         );
-        if drawer && (left || right) {
-            let mut overlay = row()
+        if right && !drawer {
+            body = body.child(self.chat_context(context, false, cx));
+        }
+        if drawer && right {
+            let overlay = row()
                 .absolute()
                 .inset_0()
                 .items_stretch()
@@ -1701,22 +1906,12 @@ impl Workbench {
                             cx.listener(move |app, _, w, cx| app.toggle_chat_panel(left, w, cx)),
                         ),
                 );
-            overlay = if left {
-                overlay.child(
-                    self.conversation_rail(cx)
-                        .occlude()
-                        .shadow(crate::components::flyout_shadow()),
-                )
-            } else {
-                overlay.justify_end().child(
-                    self.chat_context(cx)
-                        .occlude()
-                        .shadow(crate::components::flyout_shadow()),
-                )
-            };
+            let overlay = overlay.justify_end().child(
+                self.chat_context(context, true, cx)
+                    .occlude()
+                    .shadow(flyout_shadow()),
+            );
             body = body.child(overlay);
-        } else if right {
-            body = body.child(self.chat_context(cx));
         }
         body
     }
@@ -1727,21 +1922,45 @@ mod tests {
     use super::{completions, plan_source, reply_text, request_text, tool_status};
 
     #[test]
-    fn single_pane_width_uses_last_choice_without_forgetting_other_pane() {
-        let mut panes = super::ChatPanels::default();
-        assert!(panes.visible(true, 1300.));
-        assert!(!panes.visible(false, 1300.));
-        panes.toggle(false, 1300.);
-        for left in [true, false] {
-            assert!(panes.visible(left, 1300.));
-            assert!(!panes.visible(left, 640.));
+    fn narrow_chat_context_covers_only_the_paper_and_matches_the_docked_inspector() {
+        use super::context_width;
+        assert_eq!(context_width(480., 421.), 421.);
+        assert_eq!(context_width(620., 561.), 561.);
+        assert_eq!(context_width(850., 791.), 330.);
+        assert_eq!(context_width(1051., 841.), 246.);
+        assert_eq!(context_width(1350., 1117.), 278.);
+    }
+
+    #[test]
+    fn session_picker_tracks_identity_across_duplicate_titles_and_reordering() {
+        use super::{Conversation, Id, session_index};
+        let session = |id| Conversation {
+            id: Id::from_u128(id),
+            title: "同名".into(),
+            count: 1,
+            updated: 0,
+        };
+        let mut items = vec![session(1), session(2)];
+        assert_eq!(session_index(&items, None), Some(0));
+        let selected = Some(items[1].id);
+        assert_eq!(session_index(&items, selected), Some(1));
+        items.reverse();
+        assert_eq!(session_index(&items, selected), Some(0));
+        items.remove(0);
+        assert_eq!(session_index(&items, selected), None);
+        assert_eq!(session_index(&[], None), None);
+    }
+
+    #[test]
+    fn opening_the_session_picker_keeps_the_context_docked() {
+        let mut panes = super::ChatPanels::with_context(true);
+        assert!(!panes.visible(true, 1300.));
+        for width in [900., 1300.] {
+            panes.toggle(true, width);
+            assert!(panes.visible(true, width) && panes.visible(false, width));
+            panes.toggle(true, width);
+            assert!(!panes.visible(true, width) && panes.visible(false, width));
         }
-        assert!(panes.visible(false, 900.));
-        assert!(!panes.visible(true, 900.));
-        panes.toggle(true, 900.);
-        assert!(panes.visible(true, 900.));
-        assert!(!panes.visible(false, 900.));
-        assert!(panes.visible(false, 1300.));
     }
 
     #[test]
@@ -1754,7 +1973,7 @@ mod tests {
         assert!(!panes.visible(false, 500.));
         panes.toggle(true, 500.);
         assert!(!panes.visible(true, 500.));
-        assert!(panes.visible(true, 1300.));
+        assert!(!panes.visible(true, 1300.));
         assert!(!panes.visible(false, 1300.));
     }
 

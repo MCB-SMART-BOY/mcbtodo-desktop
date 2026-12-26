@@ -38,11 +38,11 @@ fn launch() -> Result<i32> {
     for (name, expected) in [
         (
             "mcbtodo",
-            r#"{"program":"mcbtodo","version":"0.11.0-rc.3","workspace_contract":"segments-v2.plan-set-v1","workspace_ipc":11}"#,
+            r#"{"program":"mcbtodo","version":"0.11.0","workspace_contract":"segments-v2.plan-set-v1.vault-v1","workspace_ipc":12}"#,
         ),
         (
             "mcbtodo-desktop",
-            r#"{"version":"0.12.0-rc.3","sdk":"0.12.0-rc.3","workspace_ipc":11,"workspace_contract":"segments-v2.plan-set-v1"}"#,
+            r#"{"version":"0.12.0","sdk":"0.12.0","workspace_ipc":12,"workspace_contract":"segments-v2.plan-set-v1.vault-v1"}"#,
         ),
     ] {
         let probe = Command::new(bin.join(name))
@@ -51,7 +51,7 @@ fn launch() -> Result<i32> {
             .output()?;
         if !probe.status.success() || std::str::from_utf8(&probe.stdout)?.trim() != expected {
             return Err(format!(
-                "预览包组件不匹配，请重新安装整套 rc.3（{name}，IPC 11，segments-v2.plan-set-v1）"
+                "预览包组件不匹配，请重新安装整套 0.12.0（{name}，IPC 12，segments-v2.plan-set-v1.vault-v1）"
             )
             .into());
         }

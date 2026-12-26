@@ -31,11 +31,6 @@ fn assignable_agent(name: &str, known: bool) -> bool {
     builtin(name) || (cfg!(target_os = "linux") && name != "local" && known)
 }
 
-#[cfg(target_os = "linux")]
-fn extra_profile(name: &str) -> bool {
-    !matches!(name, "codex" | "opencode" | "local") && !builtin(name)
-}
-
 fn observers(previous: &[Performer], text: &str) -> Result<Vec<Performer>, &'static str> {
     let mut list = previous.to_vec();
     for name in text
@@ -283,26 +278,17 @@ impl Workbench {
                     .child(caption("姓名标签由指派者代记，不绑定账号。"));
             }
             Performer::Agent(name) => {
-                for pair in [
-                    #[cfg(target_os = "linux")]
-                    [("Codex", "codex"), ("OpenCode", "opencode")],
-                    [
-                        (team::DEPENDENCIES, team::DEPENDENCIES),
-                        (team::SCHEDULE, team::SCHEDULE),
-                    ],
-                ] {
-                    let mut choices = row().gap_1();
-                    for (label, program) in pair {
-                        choices = choices.child(choice(
-                            token,
-                            label,
-                            program == name,
-                            move |r, _, _| r.executor = Performer::Agent(program.into()),
-                            cx,
-                        ));
-                    }
-                    body = body.child(choices);
+                let mut choices = row().gap_1();
+                for program in [team::DEPENDENCIES, team::SCHEDULE] {
+                    choices = choices.child(choice(
+                        token,
+                        program,
+                        program == name,
+                        move |r, _, _| r.executor = Performer::Agent(program.into()),
+                        cx,
+                    ));
                 }
+                body = body.child(choices);
                 #[cfg(target_os = "linux")]
                 {
                     let mut installed = column()
@@ -312,12 +298,7 @@ impl Workbench {
                         .max_h(px(92.))
                         .overflow_y_scroll();
                     let mut any = false;
-                    for profile in self
-                        .agents
-                        .programs
-                        .iter()
-                        .filter(|p| extra_profile(&p.name))
-                    {
+                    for profile in self.agents.recipients().filter(|p| !builtin(&p.name)) {
                         any = true;
                         let program = profile.name.clone();
                         let display = crate::desk::ui::chat::agent_label(&program);
@@ -498,19 +479,8 @@ mod tests {
         }
         assert!(!assignable_agent("local", true));
         assert!(!assignable_agent("removed-profile", false));
-        #[cfg(target_os = "linux")]
-        {
-            for name in [
-                "local",
-                "codex",
-                "opencode",
-                team::DEPENDENCIES,
-                team::SCHEDULE,
-            ] {
-                assert!(!extra_profile(name));
-            }
-            assert!(extra_profile("pi-dev"));
-        }
+        assert!(!assignable_agent("codex", false));
+        assert!(!assignable_agent("opencode", false));
     }
 
     #[test]

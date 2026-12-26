@@ -36,7 +36,7 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
             ws.json(&["inbox"])?["cursor"] == before["cursor"],
             "preview wrote work"
         );
-        win.click("436", "115")?; // Capture in the current scope
+        win.click("1290", "68")?; // The inbox page bar owns capture at every width.
         win.paste("同名")?;
         // Refocusing an already active field need not repaint a single pixel.
         // Verify the original prefix and the subsequently typed suffix together.

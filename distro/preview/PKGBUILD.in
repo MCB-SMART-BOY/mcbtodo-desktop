@@ -1,7 +1,7 @@
 pkgname=mcbtodo-p3-preview
-pkgver=0.12.0rc3
+pkgver=0.12.0
 pkgrel=1
-pkgdesc='Side-by-side mcbtodo Desktop and core preview, isolated IPC 11 workspace'
+pkgdesc='Side-by-side mcbtodo Desktop and core preview, isolated IPC 12 workspace'
 arch=('aarch64')
 url='https://github.com/MCB-SMART-BOY/mcbtodo-desktop'
 license=('Apache-2.0')

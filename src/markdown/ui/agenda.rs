@@ -28,10 +28,19 @@ impl WorkspaceApp {
                 (
                     node.id,
                     &node.title,
-                    format!(
-                        "前置 {}  后续 {}",
-                        node.prerequisites.len(),
-                        node.dependents.len()
+                    self.scheduled_slot(node.id).map_or_else(
+                        || "本期未排期".to_owned(),
+                        |(day, slot)| {
+                            format!(
+                                "{}  {}",
+                                day.format("%m-%d"),
+                                slot.when()
+                                    .unwrap()
+                                    .start()
+                                    .with_timezone(&self.timezone)
+                                    .format("%H:%M")
+                            )
+                        },
                     ),
                     tag,
                     Some(node.status),
@@ -123,7 +132,19 @@ impl WorkspaceApp {
         let mut body = work_line(ElementId::named_usize("list-row", i), selected)
             .when(compact, |line| line.gap(px(7.)).px(px(10.)))
             .child(progress_mark(status, blocked));
-        if room >= px(520.) || matches!(self.location, Location::Work(_) | Location::Inbox(_)) {
+        if day {
+            body = body.child(
+                mono(detail.clone())
+                    .w(px(if compact { 90. } else { 165. }))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(p.muted.gpui())
+                    .flex_none(),
+            );
+        }
+        if (!day && room >= px(520.))
+            || matches!(self.location, Location::Work(_) | Location::Inbox(_))
+        {
             body = body.child(
                 mono(abbreviated(id))
                     .text_size(px(11.))
@@ -141,11 +162,9 @@ impl WorkspaceApp {
                     .truncate()
                     .child(label.clone()),
             )
-            .child(meta(detail).flex_none().max_w(gpui_kit::relative(if day {
-                0.46
-            } else {
-                0.36
-            })));
+            .when(!day, |line| {
+                line.child(meta(detail).flex_none().max_w(gpui_kit::relative(0.36)))
+            });
         let extra = match status {
             Some(s @ (WorkUnitStatus::Completed | WorkUnitStatus::Cancelled)) if day => {
                 Some(self.state_label(s, blocked))
@@ -164,6 +183,8 @@ impl WorkspaceApp {
                     if app.index() != Some(i) {
                         app.select_index(i, cx);
                     }
+                    app.set_inspector(true);
+                    cx.notify();
                     if event.click_count() == 2 && app.selected_work() == Some(id) {
                         app.show_graph(id, cx);
                     } else if event.click_count() == 2 && matches!(app.location, Location::Inbox(_))
@@ -209,7 +230,7 @@ impl WorkspaceApp {
             let width = self.content_width();
             let mut room = width;
             if self.inspector_visible() && self.can_dock() {
-                room -= px(shell::INSPECTOR);
+                room -= px(self.inspector_width());
             }
             list = list.child(
                 uniform_list(
@@ -286,6 +307,9 @@ impl WorkspaceApp {
             }
             list = list.child(empty);
         }
+        if !review && !inbox {
+            return list.into_any_element();
+        }
         let note = if review && error.is_none() && n > 0 {
             let [overdue, yesterday, unscheduled] = self.review_counts;
             format!(
@@ -294,26 +318,17 @@ impl WorkspaceApp {
             )
         } else if review {
             self.workspace_zone.name().to_owned()
-        } else if inbox {
-            format!("{}    转为工作项后可以排期", self.timezone.name())
-        } else if work {
-            "包含未排期工作项".to_owned()
         } else {
-            self.timezone.name().to_owned()
+            format!("{}    转为工作项后可以排期", self.timezone.name())
         };
         list.child(
-            row()
-                .flex_none()
-                .px(px(12.))
-                .h(px(39.))
-                .child(
-                    self.muted(note)
-                        .flex_1()
-                        .min_w_0()
-                        .pl(px(5.))
-                        .text_size(px(11.)),
-                )
-                .when(!self.inspector_visible(), |r| r.child(self.pane_button())),
+            row().flex_none().px(px(12.)).h(px(39.)).child(
+                self.muted(note)
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(5.))
+                    .text_size(px(11.)),
+            ),
         )
         .into_any_element()
     }

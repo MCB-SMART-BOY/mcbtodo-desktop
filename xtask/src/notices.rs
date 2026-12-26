@@ -9,6 +9,7 @@ const FILE: &str = "THIRD-PARTY-NOTICES.md";
 const CRATES: &[&str] = &[
     "gpui-kit",
     "gpui-kit-assets",
+    "gpui_renderer_wgpu",
     "option-ext",
     "ureq",
     "ureq-proto",

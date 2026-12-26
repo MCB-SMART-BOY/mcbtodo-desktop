@@ -102,7 +102,7 @@ mod native {
         format!(
             r#"# mcbtodo Desktop {version} · {OS} {ARCH}
 
-本包提供 SQLite 桌面工作台，核心需要另行安装。团队名册交接需核心 0.10.1 或支持核对名册版本的更新核心。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)选择支持工作区 IPC {ipc} 的版本，下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。
+本包提供 SQLite 桌面工作台，核心需要另行安装。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。运行核心的 `--build-info` 时，`workspace_ipc` 应为 {ipc}，`workspace_contract` 应为 `{contract}`。
 
 把解压出的 `{core}` 放在 `{app}` 旁边，或将环境变量 `MCB_RUNTIME_DIR` 设为包含核心程序的目录。双击 `{app}`，在首次启动页创建工作区或选择现有的 SQLite 工作区。也可在解压目录中打开终端，替换示例路径后执行以下命令。
 
@@ -116,7 +116,8 @@ mod native {
 本包默认支持收件整理、工作指派、实际执行记录和复核。同窗切换账号、常驻服务、原生与后台 Agent、Markdown 服务和桌面升级恢复限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
 "#,
             version = info.version,
-            ipc = info.workspace_ipc
+            ipc = info.workspace_ipc,
+            contract = info.workspace_contract
         )
     }
 

@@ -5,11 +5,6 @@
 use super::*;
 use gpui_kit::{Pixels, Point, WeakEntity, rgba};
 
-pub(super) fn axis(_width: f32) -> f32 {
-    // Keep the header, actor picker, ruler and pointer coordinates aligned.
-    WEEK_AXIS
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum EventKind {
     Week(TimeBlock),
@@ -108,7 +103,7 @@ fn hit(
         return None;
     }
     let available = bounds.size.width.to_f64() as f32;
-    let gutter = axis(available);
+    let gutter = WEEK_AXIS;
     let width = (available - gutter) / COLUMNS as f32;
     if width <= 0. || unit <= 0. {
         return None;
@@ -256,7 +251,7 @@ impl Render for Preview {
                         tint = colors().amber;
                     }
                     let viewport = app.panels.week_strip.bounds();
-                    let left = slot.origin.x.max(viewport.left() + px(axis(0.)));
+                    let left = slot.origin.x.max(viewport.left() + px(WEEK_AXIS));
                     let right = (slot.origin.x + px(slot.width)).min(viewport.right());
                     view = view.child(
                         div()
@@ -618,7 +613,7 @@ impl Workbench {
         let scroll = &self.week_scroll;
         // The pinned ruler occludes scrolled content. Never place through it.
         let viewport = self.panels.week_strip.bounds();
-        if pointer.x < viewport.left() + px(axis(0.)) || pointer.x >= viewport.right() {
+        if pointer.x < viewport.left() + px(WEEK_AXIS) || pointer.x >= viewport.right() {
             return None;
         }
         hit(
@@ -639,7 +634,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let unit = self.hour_height();
-        let axis = axis(width);
+        let axis = WEEK_AXIS;
         let col_width = (width - axis) / days.len() as f32;
         let strip = &self.panels.week_strip;
         let length = days
@@ -729,8 +724,8 @@ impl Workbench {
                     .flex_none();
                 // Draw one rule per hour. Each half still has an independent
                 // hit area, including both copies of a repeated civil hour.
-                if half.is_multiple_of(2) {
-                    slot = slot.border_t_1().border_color(rgb(colors().rule));
+                if !half.is_multiple_of(2) {
+                    slot = slot.border_b_1().border_color(rgb(colors().rule));
                 }
                 slot = slot
                     .cursor_pointer()
@@ -849,6 +844,7 @@ impl Workbench {
                 }
             }))
             .child(timeline.child(ruler))
+            .children(self.to_schedule(width, cx))
     }
 
     pub(super) fn to_schedule(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
@@ -858,23 +854,15 @@ impl Workbench {
         if work.is_empty() {
             return None;
         }
-        // Keep both outer controls clear even when the window's sidebar
-        // and inspector are collapsed. The tray is only one row tall.
-        let available = (width - 2. * shell::CORNER_INSET - 148.).max(70.);
         let total = work.len();
-        let count = work
-            .len()
-            .min((available / 126.).floor().clamp(1., 5.) as usize);
-        let tag_width = (available / count as f32 - 6.).min(192.);
-        let mut tray = row()
-            .h(px(36.))
-            .gap(px(4.))
-            .px(px(shell::CORNER_INSET))
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(colors().border))
-            .child(caption("待安排").w(px(38.)).flex_none().text_size(px(12.)));
-        for item in work.into_iter().take(count) {
+        let mut heading = row()
+            .justify_between()
+            .child(title("待安排").text_size(px(13.)));
+        let mut tags = row().gap(px(8.)).flex_wrap();
+        // Bound initial layout work in very large workspaces. The heading
+        // opens the full filtered list, even when all chips fit.
+        let limit = if self.page == Page::Board { 24 } else { total };
+        for item in work.into_iter().take(limit) {
             let due = item.item.due;
             let urgent = due.is_some_and(|date| date <= desk.view.date);
             let mut hint = self.appointment_note(item);
@@ -885,17 +873,19 @@ impl Workbench {
                     "\n可拖到周历"
                 });
             }
-            tray = tray.child(
+            tags = tags.child(
                 self.event_button(item, desk.view.date, EventKind::Pending, cx)
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .max_w(px(tag_width))
+                    .max_w(px((width - 34.).min(300.)))
                     .flex_none()
-                    .h(px(24.))
+                    .h(px(30.))
                     .justify_center()
                     .px_2()
                     .rounded_md()
+                    .border_1()
+                    .border_color(rgb(colors().border))
                     .bg(rgb(colors().panel))
                     .hover(|s| s.bg(rgb(colors().hover)))
                     .text_size(px(12.))
@@ -916,10 +906,9 @@ impl Workbench {
                     .child(div().truncate().child(item.item.title.clone())),
             );
         }
-        tray = tray.child(div().flex_1());
         if self.page == Page::Board && !self.nav.multi && self.form.is_none() && !self.shown.confirm
         {
-            tray = tray.child(
+            heading = heading.child(
                 control("all-unscheduled")
                     .h(px(26.))
                     .text_size(px(12.))
@@ -935,7 +924,18 @@ impl Workbench {
                     })),
             );
         }
-        Some(tray)
+        Some(
+            column()
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(colors().border))
+                .gap(px(9.))
+                .px(px(17.))
+                .pt(px(14.))
+                .pb(px(shell::CORNER_INSET))
+                .child(heading)
+                .child(tags),
+        )
     }
 }
 
@@ -1027,8 +1027,8 @@ mod tests {
             )
         };
         // Column edges follow the same gutter as the day header.
-        let col = (764. - axis(764.)) / 7.;
-        let x0 = 30. + axis(764.);
+        let col = (764. - WEEK_AXIS) / 7.;
+        let x0 = 30. + WEEK_AXIS;
         let mid = |i| x0 + (i as f32 + 0.5) * col;
         assert_eq!(at(Mode::Week, mid(0), 89.), None);
         assert_eq!(at(Mode::Week, mid(0), 90.).unwrap().minute, 8 * 60);
@@ -1067,9 +1067,9 @@ mod tests {
         let first = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
         for width in [390., 629., 630., 926.] {
             let bounds = Bounds::new(point(px(17.), px(42.)), size(px(width), px(520.)));
-            let column = (width - axis(width)) / 7.;
+            let column = (width - WEEK_AXIS) / 7.;
             for i in 0..7 {
-                let x = 17. + axis(width) + (i as f32 + 0.5) * column;
+                let x = 17. + WEEK_AXIS + (i as f32 + 0.5) * column;
                 let slot = hit(
                     Mode::Week,
                     date,
@@ -1098,12 +1098,12 @@ mod tests {
             let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
             for choice in [None, Some(6), Some(7), Some(8), Some(10), Some(12)] {
                 let unit = week_unit(height, choice);
-                let col = (width - axis(width)) / 7.;
+                let col = (width - WEEK_AXIS) / 7.;
                 for half in [0, 17, 47] {
                     let top = half as f32 * unit / 2.;
                     let scroll = (top - height / 2.).clamp(0., unit * 24. - height);
                     for day in 0..7 {
-                        let left = x + axis(width) + day as f32 * col;
+                        let left = x + WEEK_AXIS + day as f32 * col;
                         let pointer = point(px(left + col / 2.), px(y + top - scroll + unit / 4.));
                         let slot = hit(
                             Mode::Week,

@@ -321,11 +321,6 @@ impl Workbench {
         if let Some(edit) = draft.filter(|edit| matches!(edit.draft, Draft::Assign(_))) {
             return body.child(self.execution_editor(edit, r.item.rev, cx));
         }
-        if a.executor.is_some() {
-            body = body.child(self.role_line("执行者", a.executor.as_slice(), e.assigned_by));
-        } else {
-            body = body.child(line("执行者", "未指派"));
-        }
         if a.reviewer.is_some() {
             body = body.child(self.role_line("复核人", a.reviewer.as_slice(), e.assigned_by));
         } else if a.executor.is_some() || current_run(e).is_some() {
@@ -347,7 +342,11 @@ impl Workbench {
                 body.child(self.role_line("指派者", &[Performer::Member(issuer)], e.assigned_by));
         }
         if r.item.home != self.shown.scope {
-            body = body.child(caption("请从上方「归属」进入原范围，再指派、执行或复核。"));
+            let home = r.item.home;
+            body = body.child(
+                button("follow-execution-home", "到归属范围查看分工")
+                    .on_click(cx.listener(move |app, _, w, cx| app.follow_work(home, item, w, cx))),
+            );
         } else if !self.shown.can_write_work() {
             body = body.child(caption("当前范围没有工作写入权限。"));
         } else if let Some(reason) = self.center_blocker()
@@ -399,7 +398,11 @@ impl Workbench {
         body
     }
 
-    fn execution_actions(&self, r: &Row, cx: &mut Context<Self>) -> Div {
+    pub(in crate::desk::ui::inspect) fn execution_actions(
+        &self,
+        r: &Row,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let e = &r.item.execution;
         let actions = row().gap_1().flex_wrap().mt_1();
         let me = self.shown.user_id();
@@ -431,7 +434,11 @@ impl Workbench {
                 );
                 return actions
                     .child(self.team_button(
-                        if delegated { "登记通过" } else { "通过" },
+                        if delegated {
+                            "登记通过"
+                        } else {
+                            "通过本次执行"
+                        },
                         command(Outcome::Approve),
                         true,
                         cx,

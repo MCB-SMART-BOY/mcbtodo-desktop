@@ -11,9 +11,9 @@ mod install;
 mod journal;
 #[cfg(feature = "team")]
 mod rail;
+mod remote;
 #[cfg(feature = "vault-sources")]
 mod sources;
-mod remote;
 mod windows;
 
 use super::*;
@@ -887,7 +887,7 @@ fn multiline_document_keeps_the_caret_visible_after_resizing() -> Result<()> {
         let _daemon = ws.start()?;
         let win = Window::open(ws, binary, &[])?;
         win.key("ctrl+s")?;
-        win.title("目录与集合")?;
+        win.title("目录")?;
         win.key("m")?;
         let lines = (1..=24)
             .map(|n| format!("第 {n:02} 行  影展交接与放映检查。"))
@@ -934,7 +934,7 @@ fn multiline_document_keeps_the_caret_visible_after_resizing() -> Result<()> {
             Ok(state["cursor"]["seq"] == 1
                 && ws.cli(&["workspace", "resource", "read", text(&doc["id"])?])? == expected)
         })?;
-        win.title("目录与集合")?;
+        win.title("目录")?;
         win.quit_with("ctrl+q")
     })
 }
@@ -946,7 +946,7 @@ fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
         || -> Result<Value> { Ok(serde_json::from_str(&ws.cli(&["workspace", "show"])?)?) };
     let win = Window::open(ws, binary, &[])?;
     win.key("ctrl+s")?;
-    win.title("目录与集合")?;
+    win.title("目录")?;
     let markdown = "# 研究室\n\n核对同一对象在多个集合中的身份。";
     for (key, value, seq) in [("n", "验证集", 1), ("m", markdown, 2)] {
         win.key(key)?;
@@ -955,7 +955,7 @@ fn environment(ws: &Workspace, binary: &Path) -> Result<()> {
         poll("Scope edit published", || {
             Ok(snapshot()?["cursor"]["seq"] == seq)
         })?;
-        win.title("目录与集合")?;
+        win.title("目录")?;
     }
     let state = snapshot()?;
     let root = &state["cursor"]["root"];
@@ -1181,6 +1181,29 @@ fn markdown_calendar_switches_views_without_modifying_the_selected_block() -> Re
             win.key(key)?;
             win.title("工作详情")?;
         }
+        // Compare the seven day labels across real history traversals. The
+        // viewport excludes the toolbar hover state and the live clock.
+        let days = || -> Result<Vec<u8>> {
+            Ok(win.frame()?.as_chunks::<240>().0[18..25]
+                .iter()
+                .flat_map(|row| row[51..187].iter().copied())
+                .collect())
+        };
+        let week = days()?;
+        win.click("328", "65")?;
+        let next = days()?;
+        ensure!(week != next, "week navigation left the same date labels");
+        for (key, expected) in [
+            ("alt+Left", &week),
+            ("alt+Right", &next),
+            ("alt+Left", &week),
+        ] {
+            win.key(key)?;
+            poll("calendar date labels after history navigation", || {
+                Ok(&days()? == expected)
+            })?;
+        }
+        win.title("工作详情")?;
         win.viewport("480", "380")?;
         win.key("F4")?;
         win.key("Escape")?;

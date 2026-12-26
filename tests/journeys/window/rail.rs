@@ -320,3 +320,86 @@ fn lookup_can_open_the_ninth_same_name_by_keyboard_on_a_small_display() -> Resul
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn scope_picker_owns_end_and_enter_above_a_drawer() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "范围隔离"])?;
+        let _daemon = ws.start()?;
+        ws.cli(&["workspace", "scope", "设计"])?;
+        ws.cli(&["workspace", "scope", "放映"])?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.viewport("800", "700")?;
+        win.click("25", "678")?;
+        // The title now opens the workspace menu. Its first action opens
+        // the picker and transfers focus away from the drawer.
+        win.click("132", "21")?;
+        win.click("324", "338")?;
+        win.xdo(&["key", "--delay", "80", "End", "Home", "Return"])?;
+        win.window_title(&win.window, "工作台", Some("范围隔离"))?;
+        // Starting at the root, End must select a child, never rail-settings.
+        win.click("25", "678")?;
+        // The direct shortcut must deliver End to the same picker.
+        win.key("ctrl+shift+s")?;
+        win.key("End")?;
+        win.key("Return")?;
+        poll("switched to a child scope", || {
+            Ok(win
+                .window_name(&win.window)?
+                .contains("工作台 — 范围隔离 / "))
+        })?;
+        ensure!(
+            head == ws.cli(&["workspace", "head"])?,
+            "picker changed business data"
+        );
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn review_cannot_drop_an_unsubmitted_adjustment() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "计划输入保护"])?;
+        let _daemon = ws.start()?;
+        let work = ws.cli(&["add", "保留修改", "--ids"])?;
+        let plan = ws.cli(&["plan", "draft", "--due", work.trim(), DATE, "--ids"])?;
+        let original = ws.json(&["plan", "show", plan.trim()])?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台 · 草案")?;
+        win.viewport("1350", "838")?;
+        win.key("ctrl+p")?;
+        win.title("共享计划 · 草案")?;
+        win.click("992", "237")?;
+        win.paste("2031-04-27")?;
+        win.key("ctrl+p")?;
+        win.title("共享计划 · 需处理")?;
+        win.xdo(&[
+            "mousemove",
+            "--window",
+            &win.window,
+            "1314",
+            "68",
+            "click",
+            "1",
+        ])?;
+        win.key("ctrl+w")?;
+        win.title("共享计划 · 未保存输入")?;
+        win.key("Escape")?;
+        win.xdo(&["key", "--delay", "60", "ctrl+a", "ctrl+c"])?;
+        poll("restored plan field and focus", || {
+            win.clipboard_matches("2031-04-27")
+        })?;
+        ensure!(
+            head == ws.cli(&["workspace", "head"])?
+                && original == ws.json(&["plan", "show", plan.trim()])?,
+            "leaving the editor submitted the draft"
+        );
+        win.key("Escape")?;
+        win.quit_with("ctrl+q")
+    })
+}

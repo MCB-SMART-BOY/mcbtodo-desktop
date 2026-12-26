@@ -199,7 +199,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .px_3()
-            .pb(px(shell::CORNER_INSET))
+            .pb(px(16.))
             .gap_0p5();
         if parallel.is_none() {
             content = content.overflow_y_scroll();

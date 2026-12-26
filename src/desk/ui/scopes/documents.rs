@@ -4,9 +4,39 @@ use super::*;
 use directory::{label, short};
 use gpui_kit::base::{ElementExt as _, SelectableText};
 
+mod actions;
+mod index;
 mod links;
+mod map;
 mod tabs;
+pub(super) use actions::{Menu, header_prefix};
 use links::{Outline, outline_of};
+pub(super) use map::MapPlace;
+
+#[derive(Default)]
+struct Inspector {
+    expanded: [Option<Id>; 4],
+    hidden: bool,
+    dock: Option<f32>,
+    overlay: bool,
+}
+
+impl Inspector {
+    fn visible(&self) -> bool {
+        if self.dock.is_none() {
+            self.overlay
+        } else {
+            !self.hidden
+        }
+    }
+    fn toggle(&mut self) {
+        if self.dock.is_none() {
+            self.overlay = !self.overlay;
+        } else {
+            self.hidden = !self.hidden;
+        }
+    }
+}
 
 const PAGE_LINES: usize = 320;
 #[derive(Clone, Copy, PartialEq)]
@@ -19,12 +49,14 @@ pub(super) struct ReadingPlace {
 #[derive(Default)]
 pub(super) struct Shelf {
     tabs: Vec<Id>,
+    recent: Option<Id>,
     preview: Option<Id>,
     pinned: BTreeSet<Id>,
     offsets: BTreeMap<Id, ReadingPlace>,
 }
 impl Shelf {
     fn open(&mut self, id: Id, fix: bool) {
+        self.recent = Some(id);
         if !self.tabs.contains(&id) {
             if !fix && let Some(replace) = self.preview.take() {
                 self.remove(replace);
@@ -63,15 +95,20 @@ pub(super) struct Library {
     pub(super) scroll: ScrollHandle,
     place: Option<ReadingPlace>,
     strip: ScrollHandle,
-    tree_scroll: ScrollHandle,
-    pub(super) details: Option<bool>,
-    pub(super) map: bool,
+    tree_scroll: UniformListScrollHandle,
+    inspector: Inspector,
+    pub(super) map: Option<map::ReferenceMap>,
     current_index: Outline,
     pub(super) entry_dates: BTreeMap<Id, chrono::NaiveDate>,
-    mentions: BTreeMap<Id, (Id, Vec<String>)>,
+    mentions: BTreeMap<Id, index::Mentions>,
+    indexing: Option<(u64, Id, Id)>,
+    failed: BTreeMap<Id, Id>,
+    pending_index: Vec<(Id, Id)>,
+    categories: BTreeMap<Id, &'static str>,
+
+    pub(super) menu: Option<Menu>,
     folded: BTreeSet<&'static str>,
     pending_home: Option<(Id, Id)>,
-    pub(super) narrow: bool,
 }
 
 impl Library {
@@ -91,7 +128,8 @@ impl Library {
             self.shelf.offsets.insert(id, place);
         }
         self.place = None;
-        self.map = false;
+        self.close_map();
+        self.menu = None;
         self.current_index = Outline::default();
         self.scroll = ScrollHandle::new();
     }
@@ -106,8 +144,25 @@ impl Library {
         self.shelf
             .offsets
             .retain(|id, place| available.get(id) == Some(&place.revision));
+        let visible = visible_documents(env, scope)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
         self.mentions
-            .retain(|id, (rev, _)| available.get(id) == Some(rev));
+            .retain(|id, entry| visible.contains(id) && available.get(id) == Some(&entry.revision));
+        self.indexing = None;
+        self.failed.clear();
+        self.categories = tabs::document_groups(env, scope, &self.entry_dates);
+        self.pending_index = env
+            .resources
+            .iter()
+            .rev()
+            .filter(|d| {
+                d.media == "text/markdown"
+                    && visible.contains(&d.id)
+                    && !self.mentions.contains_key(&d.id)
+            })
+            .map(|d| (d.id, d.revision))
+            .collect();
     }
     pub(super) fn loaded(&mut self, id: Id, revision: Id, text: &str, markdown: bool) {
         if self.place.is_none_or(|p| p.revision != revision) {
@@ -118,8 +173,11 @@ impl Library {
             }));
         }
         self.current_index = outline_of(text, markdown);
-        self.mentions
-            .insert(id, (revision, self.current_index.links.clone()));
+        self.mentions.insert(
+            id,
+            index::Mentions::from_outline(revision, &self.current_index),
+        );
+        self.failed.remove(&id);
     }
     fn go_to_line(&mut self, index: usize) {
         if let Some(place) = &mut self.place {
@@ -129,8 +187,18 @@ impl Library {
                 .scroll_to_top_of_item(if line == 0 { 0 } else { line + 1 });
         }
     }
-    fn show_details(&self) -> bool {
-        self.details.unwrap_or(!self.narrow)
+    fn close_map(&mut self) {
+        self.map = None;
+        self.inspector.overlay = false;
+    }
+    // All three views share the same dock. Neither switching from the reader
+    // to its graph nor shrinking the window may replace the content.
+    pub(super) fn resize(&mut self, width: f32, viewport: f32) {
+        let detail = crate::components::detail_width(viewport);
+        self.inspector.dock = (width - detail >= map::MIN_CANVAS).then_some(detail);
+        if self.inspector.dock.is_some() {
+            self.inspector.overlay = false;
+        }
     }
 }
 
@@ -151,6 +219,10 @@ impl Room {
         }
         self.library.shelf = self.library.other.remove(&scope).unwrap_or_default();
         self.library.mentions.clear();
+        self.library.indexing = None;
+        self.library.failed.clear();
+        self.library.pending_index.clear();
+        self.library.categories.clear();
         self.library.entry_dates.clear();
         if let Some((home, id)) = self.library.pending_home.take()
             && home == scope
@@ -167,12 +239,33 @@ impl Room {
         }
         self.library.shelf.open(id, fix);
         if let Some(n) = self.library.shelf.tabs.iter().position(|t| *t == id) {
-            self.library.strip.scroll_to_item(n + 1);
+            self.library.strip.scroll_to_item(n);
         }
     }
 }
 
 use mcbtodo_client::desk::environment::visible_documents;
+/// Directory membership is independent of both ownership and read permission.
+/// Only the resident's already authorized resources can enter this set.
+struct VisibleDocument {
+    id: Id,
+    revision: Id,
+    markdown: bool,
+}
+
+fn visible_entries(env: &Environment, scope: Id) -> impl Iterator<Item = VisibleDocument> {
+    let visible = visible_documents(env, scope)
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    env.resources
+        .iter()
+        .filter(move |r| visible.contains(&r.id))
+        .map(|r| VisibleDocument {
+            id: r.id,
+            revision: r.revision,
+            markdown: r.media == "text/markdown",
+        })
+}
 
 impl Workbench {
     pub(in crate::desk) fn resource_titles(&self) -> Vec<(Id, String)> {
@@ -206,7 +299,11 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || self.form.is_some() || self.room.decision.is_some() {
+        if self.sending
+            || self.form.is_some()
+            || self.room.decision.is_some()
+            || self.room.composing(cx)
+        {
             return;
         }
         if !self
@@ -232,13 +329,54 @@ impl Workbench {
         self.remember();
         self.panels.journal_work = None;
         self.room.select_document(id, fix);
-        self.room.library.map = false;
+        self.room.library.close_map();
+        if let Some((row, _)) = self
+            .document_targets()
+            .into_iter()
+            .find(|(_, target)| *target == layout::DrawerTarget::Resource(id))
+        {
+            self.reveal_document_target(row);
+        }
         self.error = None;
         self.navigate(Page::Scopes, w, cx);
         cx.notify();
     }
+    pub(in crate::desk) fn open_journal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let shelf = &self.room.library.shelf;
+        let docs = self.resource_titles();
+        if let Some(id) = shelf
+            .recent
+            .filter(|id| shelf.tabs.contains(id) && docs.iter().any(|x| x.0 == *id))
+            .or_else(|| docs.first().map(|x| x.0))
+        {
+            self.open_resource(id, w, cx);
+        } else {
+            self.open_room_tab(Tab::Journal, w, cx);
+        }
+    }
     pub(in crate::desk) fn open_resource_map(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let documents = self.resource_titles();
+        let work = if self.page == Page::Board && self.nav.mode == Mode::Graph {
+            self.graph_focus().map(|r| r.item.id)
+        } else {
+            None
+        };
+        if let (Some(work), Some(env)) = (work, self.room.visible_env(&self.shown)) {
+            let linked = env
+                .relations
+                .iter()
+                .filter(|r| r.kind == RelationKind::Describes && r.source == work)
+                .map(|r| r.target)
+                .collect::<BTreeSet<_>>();
+            let mut sources = documents
+                .iter()
+                .map(|v| v.0)
+                .filter(|id| linked.contains(id));
+            if let Some(id) = sources.next() {
+                self.map_for_work(work, id, sources.next().is_some(), w, cx);
+                return;
+            }
+        }
         let selected = self
             .room
             .document
@@ -255,21 +393,21 @@ impl Workbench {
             })
             .or_else(|| documents.first().map(|r| r.0));
         let Some(id) = selected else {
-            self.notice = Some("当前范围暂无已载入的资料。请从目录与集合打开原文。".into());
+            self.notice = Some("当前范围暂无已载入的资料。请从目录打开原文。".into());
             cx.notify();
             return;
         };
         if self.sending || self.form.is_some() || self.room.decision.is_some() {
             return;
         }
-        self.open_resource(id, w, cx);
-        if self.room.document == Some(id) && !self.room.editing() {
-            self.room.library.map = true;
+        self.select_map_node(id, w, cx);
+        if work.is_some() {
+            self.notice = Some("这项工作没有当前范围内的关联资料，已显示当前范围的引用图。".into());
         }
         cx.notify();
     }
     pub(in crate::desk::ui) fn resource_details_open(&self) -> bool {
-        self.room.library.show_details()
+        self.room.library.inspector.visible()
     }
 
     pub(in crate::desk) fn toggle_resource_details(&mut self, cx: &mut Context<Self>) -> bool {
@@ -282,8 +420,7 @@ impl Workbench {
         {
             return false;
         }
-        let lib = &mut self.room.library;
-        lib.details = Some(!lib.show_details());
+        self.room.library.inspector.toggle();
         cx.notify();
         true
     }
@@ -292,10 +429,14 @@ impl Workbench {
             return false;
         }
         let lib = &mut self.room.library;
-        if lib.narrow && lib.show_details() {
-            lib.details = Some(false);
-        } else if lib.map {
-            lib.map = false;
+        if lib.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if lib.inspector.overlay {
+            lib.inspector.overlay = false;
+        } else if lib.map.is_some() {
+            lib.close_map();
         } else {
             return false;
         }
@@ -321,10 +462,9 @@ impl Workbench {
                     self.edit_object(Operation::Extract(id, *revision), w, cx);
                 }
             }
-            "g" => {
-                self.remember();
-                self.room.library.map = !self.room.library.map;
-            }
+            "i" if self.room.is_resource_map() => self.toggle_map_list(cx),
+            "g" if self.room.is_resource_map() => self.open_resource(id, w, cx),
+            "g" => self.open_resource_map(w, cx),
             "x" => self.close_document(id, w, cx),
             "[" | "]" => {
                 let tabs = &self.room.library.shelf.tabs;
@@ -343,7 +483,7 @@ impl Workbench {
         true
     }
     pub(super) fn hold_document(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
+        if self.sending || self.room.composing(cx) {
             return;
         }
         if let Some(editor) = self.room.editor.as_ref()
@@ -368,10 +508,10 @@ impl Workbench {
         {
             return;
         }
+        self.room.library.close_map();
         if let Some(editor) = self.room.library.drafts.remove(&(self.shown.scope, id)) {
             editor.field.update(cx, |s, cx| s.focus(w, cx));
             self.room.editor = Some(editor);
-            self.room.library.map = false;
             self.notice = None;
             cx.notify();
         } else {
@@ -392,7 +532,7 @@ impl Workbench {
         if let Some(edit) = &self.room.editor
             && let Some(title) = heading
         {
-            let value = format!("# {title}\n\n");
+            let value = title;
             edit.field.update(cx, |s, cx| {
                 s.set_value(value.clone(), w, cx);
                 s.set_cursor_position(end_of_input(&value), w, cx);
@@ -437,6 +577,10 @@ impl Workbench {
         let Some(env) = self.room.visible_env(&self.shown) else {
             return links;
         };
+        #[cfg(feature = "inbox")]
+        if let Some(actions) = self.filed_mail_controls(item, cx) {
+            links = links.child(actions);
+        }
         for relation in env
             .relations
             .iter()
@@ -457,7 +601,7 @@ impl Workbench {
                     .tooltip(|w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("查看手账来源").build(w, cx)
                     })
-                    .child(icon(Icon::Book, colors().subtle))
+                    .child(icon(Icon::File, colors().subtle))
                     .child(
                         div()
                             .flex_1()
@@ -468,7 +612,7 @@ impl Workbench {
                     )
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(move |a, _, w, cx| {
-                        if a.shown.focus == Some(item)
+                        if (a.shown.focus == Some(item) || a.inbox_selected(item))
                             && a.form.is_none()
                             && !a.shown.confirm
                             && a.offline.is_none()
@@ -491,10 +635,12 @@ impl Workbench {
         &self,
         env: &Environment,
         id: Id,
+        titles: &links::Titles,
         center: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let lib = &self.room.library;
+
         let Some((opened, rev, text)) = &self.room.opened else {
             return column().p_5().child(caption("正在读取原文…"));
         };
@@ -505,59 +651,55 @@ impl Workbench {
         else {
             return column().p_5().child(caption("正在核对当前版本…"));
         };
-        let editable = env.editable && doc.home == self.shown.scope && self.offline.is_none();
+        let editor = self
+            .room
+            .editor
+            .as_ref()
+            .filter(|e| e.in_reader(&self.room, &self.shown));
+        let text = match editor.map(|e| &e.document) {
+            Some(DocumentEdit::Checklist(pending)) => pending,
+            _ => text,
+        };
+        let editable = env.editable
+            && doc.home == self.shown.scope
+            && self.offline.is_none()
+            && self.can_write()
+            && !lib.drafts.contains_key(&(self.shown.scope, id));
         let mut actions = row()
             .flex_none()
             .gap(px(7.))
             .text_size(px(12.))
             .flex_wrap()
             .child(
-                control("return-to-period")
-                    .px_1()
-                    .child(icon(Icon::Left, colors().muted))
-                    .child("手账")
-                    .on_click(cx.listener(|a, _, w, cx| a.open_room_tab(Tab::Journal, w, cx))),
-            )
-            .child(
-                caption(format!(" /   {}", scope_caption(&self.shown, doc.home)))
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(11.)),
+                caption(format!(
+                    "{}　/　{}",
+                    self.document_group(id),
+                    scope_caption(&self.shown, doc.home)
+                ))
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(11.)),
             );
         let pinned = lib.shelf.pinned.contains(&id);
         actions = actions.child(
             control("pin-doc")
-                .child(if pinned { "取消置顶" } else { "置顶" })
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    if a.room.document == Some(id) {
-                        let shelf = &mut a.room.library.shelf;
-                        shelf.fix(id);
-                        if !shelf.pinned.remove(&id) {
-                            shelf.pinned.insert(id);
-                        }
-                        cx.notify();
-                    }
-                })),
+                .h(px(28.))
+                .aria_label(if pinned {
+                    "取消置顶"
+                } else {
+                    "置顶文档"
+                })
+                .child(self.pin_icon(pinned))
+                .on_click(cx.listener(move |a, _, _, cx| a.toggle_pin(id, cx))),
         );
         let map_button = control("document-map")
             .child(icon(Icon::Graph, colors().accent))
-            .child(if lib.map {
-                "返回原文"
-            } else {
-                "资料链接"
-            })
+            .child("知识图谱")
             .on_click(cx.listener(|a, _, w, cx| {
                 a.document_key("g", w, cx);
             }));
-        if editable || lib.drafts.contains_key(&(self.shown.scope, id)) {
-            let editing = lib.drafts.contains_key(&(self.shown.scope, id));
-            actions = actions.child(
-                outline("revise")
-                    .child(if editing { "继续草稿" } else { "编辑" })
-                    .on_click(cx.listener(move |a, _, w, cx| a.revise_document(id, w, cx))),
-            );
-        } else if doc.home != self.shown.scope && env.scopes.iter().any(|s| s.id == doc.home) {
+        if doc.home != self.shown.scope && env.scopes.iter().any(|s| s.id == doc.home) {
             let origin = doc.home;
             actions = actions.child(outline("open-home").child("前往归属范围").on_click(
                 cx.listener(move |a, _, w, cx| {
@@ -590,18 +732,18 @@ impl Workbench {
             );
         }
         let paper = column().flex_1();
-        if lib.map {
-            return paper
-                .child(actions.px_4().pt_3().child(map_button))
-                .child(self.resource_map(env, id, center, cx))
-                .child(footer.px_4().pb_4());
-        }
         footer = footer
             .mt(px(18.))
             .pt(px(18.))
             .border_t_1()
             .border_color(rgb(colors().rule))
-            .child(map_button);
+            .child(map_button)
+            .child(
+                control("ask-document")
+                    .child(icon(Icon::Chat, colors().subtle))
+                    .child("询问文档")
+                    .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
+            );
         let first = lib.place.map_or(0, |p| p.first);
         let lines = lib.current_index.lines;
         let heading = lib
@@ -612,6 +754,11 @@ impl Workbench {
             .map(|(_, name)| name.to_owned())
             .or_else(|| env.labels.get(&id).cloned())
             .unwrap_or_else(|| format!("资料 · {}", short(id)));
+        if let Some(editor) = editor
+            && !matches!(editor.document, DocumentEdit::Checklist(_))
+        {
+            return self.document_editor(editor, actions, center, cx);
+        }
         // The heading occupies one child. Outline targets retain one child per source line.
         let mut reading = note_sheet(center)
             .id(format!("reading-{id}"))
@@ -622,7 +769,6 @@ impl Workbench {
             .child(
                 column()
                     .flex_none()
-                    .mb(px(5.))
                     .child(actions)
                     .child(
                         note_title(center)
@@ -632,10 +778,10 @@ impl Workbench {
                     )
                     .child(
                         caption(format!(
-                            "{}    ·    第 {} 版    ·    {} 字节    ·    {}",
+                            "{}    ·    第 {} 版    ·    {} 字    ·    {}",
                             directory::revision_label(&doc.media),
                             doc.rev,
-                            doc.len,
+                            text.chars().count(),
                             if editable {
                                 "归属范围"
                             } else if doc.home == self.shown.scope {
@@ -648,11 +794,6 @@ impl Workbench {
                         .line_height(px(16.)),
                     ),
             );
-        let titles = if lib.current_index.links.is_empty() {
-            links::Titles::new()
-        } else {
-            links::titles(env, self.shown.scope)
-        };
         for (index, line) in text.lines().enumerate().skip(first).take(PAGE_LINES) {
             // A journal may use its first plain line as the display title.
             // Keep its original line slot for the outline and revision offsets.
@@ -663,7 +804,7 @@ impl Workbench {
             {
                 reading = reading.child(div().flex_none());
             } else {
-                reading = reading.child(self.document_line(index, line, &titles, editable, cx));
+                reading = reading.child(self.document_line(index, line, titles, editable, cx));
             }
         }
         if text.is_empty() {
@@ -671,7 +812,7 @@ impl Workbench {
         }
         let mut paper = paper.child(
             reading
-                .child(footer)
+                .children(editor.is_none().then_some(footer))
                 .contain_text_selection(format!("document-{id}-{rev}-{first}")),
         );
         if lines > PAGE_LINES {
@@ -719,21 +860,40 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let lib = &self.room.library;
-        let show = (self.room.document.is_none() || self.room.opened.is_some())
-            && lib.show_details()
+        let show = !(lib.inspector.dock.is_none() && self.room.editing())
+            && lib.inspector.visible()
             && self.panels.journal_work.is_none()
             && self.form.is_none()
-            && !self.room.editing();
-        let split = show && !lib.narrow;
-        let center = if split { width - DETAIL_WIDTH } else { width };
-        let mut main = column().flex_1().child(tabs);
-        if !show || split {
-            main = main.child(if let Some(id) = self.room.document {
-                self.resource_sheet(env, id, center, cx)
-            } else {
-                self.journal_view(env, center, height, cx)
-            });
+            && (!self.room.editing()
+                || self.room_modal_open()
+                || self
+                    .room
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.in_reader(&self.room, &self.shown)));
+        let split = show && lib.inspector.dock.is_some();
+        let dock_width = lib.inspector.dock.unwrap_or_default();
+        let center = if split { width - dock_width } else { width };
+        let mut main = column().flex_1().min_w_0().child(tabs);
+        if !show
+            && lib.map.is_none()
+            && let Some(id) = self.room.document
+        {
+            // A standalone reader needs link targets but no reverse index.
+            let titles = links::titles(env, &visible_documents(env, self.shown.scope));
+            return main.child(self.resource_sheet(env, id, &titles, center, cx));
         }
+        let references = self
+            .room
+            .document
+            .map(|_| lib.references(env, self.shown.scope));
+        main = main.child(match (self.room.document, references.as_ref()) {
+            (Some(id), Some(index)) => match &lib.map {
+                Some(map) => self.resource_map(env, index, map, id, center, cx),
+                None => self.resource_sheet(env, id, &index.titles, center, cx),
+            },
+            _ => self.journal_view(env, center, height, cx),
+        });
         if !show {
             return main;
         }
@@ -742,35 +902,62 @@ impl Workbench {
         } else {
             "本期概览"
         };
-        let heading = detail_header(name).child(
-            control("close-document-panel")
+        let mut heading = detail_header(name);
+        if let Some(id) = self.room.document {
+            heading = heading.child(
+                control("discuss-document")
+                    .px_1()
+                    .aria_label("在会话中询问文档")
+                    .child(icon(Icon::Chat, colors().subtle))
+                    .child(caption("询问"))
+                    .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
+            );
+        }
+        heading = heading.child(
+            control("close-inspector")
                 .px_1()
-                .aria_label("收起侧栏 · F4")
-                .child(icon(Icon::Close, colors().muted))
-                .on_click(cx.listener(|a, _, _, cx| {
-                    a.toggle_resource_details(cx);
+                .aria_label("收起文档检查器 F4")
+                .child(icon(Icon::Pane, colors().muted))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.toggle_resource_details(cx);
                 })),
         );
         let contents = column()
-            .id("document-details")
+            .id(format!("document-details-{:?}", self.room.document))
             .flex_1()
             .overflow_y_scroll()
             .p(px(17.));
-        let details = if let Some(id) = self.room.document {
-            self.document_info(env, id, cx)
+        let details = if let (Some(id), Some(index)) = (self.room.document, references.as_ref()) {
+            self.document_info(env, index, id, cx)
         } else {
             self.period_info(env, cx)
         };
-        if !split {
-            return main.child(contents.child(heading.px_0().mb_3()).child(details));
-        }
         let panel = column()
             .flex_none()
-            .w(px(DETAIL_WIDTH))
             .border_l_1()
             .border_color(rgb(colors().border))
+            .bg(rgb(colors().panel))
             .child(heading)
             .child(contents.child(details));
+        if !split {
+            let overlap = if width < 560. { width } else { 330. };
+            return main.relative().child(
+                panel
+                    .id("temporary-document-inspector")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(overlap))
+                    .shadow(flyout_shadow())
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|a, _, _, cx| {
+                        a.room.library.inspector.overlay = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        let panel = panel.w(px(dock_width));
         row()
             .flex_1()
             .items_stretch()
@@ -818,22 +1005,51 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_navigation_and_excludes_body_and_confirmation() {
-        let [id, rev] = [1, 2].map(Id::from_u128);
-        let mut room = Room::default();
-        room.select_document(id, true);
-        room.library.details = Some(true);
-        room.library.map = true;
-        room.opened = Some((id, rev, "old".into()));
-        let pos = room.position();
-        room.home();
-        room.restore(pos);
-        assert_eq!(room.document, Some(id));
-        assert_eq!(room.library.details, Some(true));
-        assert!(room.library.map);
-        assert!(room.opened.is_none());
-        assert!(room.decision.is_none());
-        assert!(room.loading.is_none());
+    fn a_docked_inspector_always_leaves_a_complete_graph_and_the_same_size_reader() {
+        let mut library = Library::default();
+        for width in 480..=1550 {
+            let viewport = width as f32;
+            let rail = crate::components::rail_width(viewport, false);
+            let paper = viewport - rail - crate::components::trailing_gutter(viewport) - 2.;
+            library.resize(paper, viewport);
+            let dock = library.inspector.dock;
+            assert!(dock.is_none_or(|d| paper - d >= map::MIN_CANVAS));
+            if matches!(width, 838 | 839) {
+                assert!(dock.is_none());
+            }
+            if matches!(width, 956 | 957 | 967 | 968 | 1350) {
+                assert_eq!(dock, Some(crate::components::detail_width(viewport)));
+            }
+            library.map = Some(map::ReferenceMap::default());
+            library.resize(paper, viewport);
+            assert_eq!(library.inspector.dock, dock);
+            library.close_map();
+        }
+    }
+
+    #[test]
+    fn temporary_inspector_never_changes_the_docked_preference() {
+        let mut lib = Library::default();
+        lib.resize(1100., 1350.);
+        assert!(lib.inspector.visible());
+        lib.map = Some(map::ReferenceMap::default());
+        for width in [779., 780., 810.] {
+            lib.resize(width, width + 59.);
+            assert!(!lib.inspector.visible());
+            lib.inspector.toggle();
+            assert!(lib.inspector.visible());
+            lib.inspector.toggle();
+        }
+        lib.inspector.toggle();
+        lib.close_map();
+        assert!(!lib.inspector.visible());
+        lib.resize(1100., 1350.);
+        assert!(lib.inspector.visible());
+        lib.inspector.toggle();
+        lib.resize(500., 559.);
+        lib.inspector.toggle();
+        lib.resize(1100., 1350.);
+        assert!(!lib.inspector.visible());
     }
 
     #[test]

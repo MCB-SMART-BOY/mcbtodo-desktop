@@ -6,40 +6,27 @@ use graph_paper::{NODE_H, NODE_W};
 const STEP: f32 = NODE_H + 14.;
 use graph_paper::{BOX_H, BOX_W, RING_LIMIT, RING_MIN_W, connectors, position};
 
+// Anchor an edge at the midpoint of the visible part of its node. A
+// partially clipped node remains connected as its center leaves the viewport.
+fn visible_anchor(y: f32, top: f32, bottom: f32) -> Option<f32> {
+    let a = (y - NODE_H * 0.5).max(top);
+    let b = (y + NODE_H * 0.5).min(bottom);
+    (a < b).then_some((a + b) * 0.5)
+}
+
 impl WorkspaceApp {
     fn block_label(&self, id: Id) -> String {
-        let selected = self
-            .history
-            .iter()
-            .rev()
-            .find_map(|(_, location)| match location {
-                Location::Day(Some(key)) | Location::Board(2, Some(key))
-                    if location.id() == Some(id) =>
-                {
-                    self.rows()
-                        .iter()
-                        .map(|&i| &self.cache.calendar()[i])
-                        .find(|row| row.kind == CalendarKind::TimeBlock && Slot::from(*row) == *key)
-                }
-                _ => None,
-            });
-        if let Some(row) = selected.or_else(|| {
-            self.schedule
-                .blocks
-                .get(&id)
-                .map(|&i| &self.cache.calendar()[i])
-        }) && let Occurrence::Span(Span::DateTimeSpan(span)) = row.occurrence
+        if let Some((_, slot)) = self.scheduled_slot(id)
+            && let Some(span) = slot.when()
         {
-            if span.start().with_timezone(&self.timezone).date_naive()
-                != span.end().with_timezone(&self.timezone).date_naive()
-            {
-                return time_text(row, self.timezone);
-            }
-            return format!(
-                "{}   {}",
-                span.start().with_timezone(&self.timezone).format("%m-%d"),
-                time_text(row, self.timezone)
-            );
+            let start = span.start().with_timezone(&self.timezone);
+            let end = span.end().with_timezone(&self.timezone);
+            let fmt = if end.date_naive() == start.date_naive() {
+                "%H:%M"
+            } else {
+                "%m-%d %H:%M"
+            };
+            return format!("{}–{}", start.format("%m-%d  %H:%M"), end.format(fmt));
         }
         "本期未排时间块".into()
     }
@@ -47,8 +34,7 @@ impl WorkspaceApp {
     fn graph_node(&self, item: &WorkSummary, root: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = colors();
         let id = item.id;
-        let focused = !root
-            && matches!(self.location, Location::Graph { edge: Some(edge), .. } if edge == id);
+        let focused = self.selected_work() == Some(id);
         let (status, ink) = if item.blocked {
             ("受阻", self.palette.warning.gpui())
         } else {
@@ -71,10 +57,10 @@ impl WorkspaceApp {
             .justify_center()
             .gap(px(6.))
             .rounded(px(8.))
-            .bg(rgb(if root { c.soft } else { c.card }))
+            .bg(rgb(if focused { c.soft } else { c.card }))
             .shadow(graph_paper::node_shadow(1.))
-            .border_1()
-            .border_color(rgb(if root {
+            .border(px(if focused { 1.5 } else { 1. }))
+            .border_color(rgb(if focused && root {
                 c.text
             } else if focused {
                 c.focus
@@ -98,27 +84,25 @@ impl WorkspaceApp {
                     .child(item.title.clone()),
             )
             .child(caption(block).text_size(px(11.)).truncate());
-        if root {
-            return card
-                .cursor_pointer()
-                .on_click(|event, w, cx| {
-                    if event.click_count() == 2 {
-                        w.dispatch_action(Work.boxed_clone(), cx);
-                    }
-                })
-                .into_any_element();
-        }
         card.cursor_pointer()
             .hover(|s| s.bg(rgb(colors().hover)).border_color(rgb(colors().accent)))
             .on_click(
                 cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
-                    if let Location::Graph { edge, .. } = &mut app.location {
-                        *edge = Some(id);
-                        if event.click_count() == 2 {
-                            app.show_graph(id, cx);
-                        } else {
-                            cx.notify();
-                        }
+                    let Location::Graph { root, .. } = app.location else {
+                        return;
+                    };
+                    // Respect F4. Reopening the inspector on the first click
+                    // would shift the graph out from under the second click.
+                    match event.click_count() {
+                        1 if app.selected_work() != Some(id) => app.locate(
+                            Location::Graph {
+                                root,
+                                edge: (root != id).then_some(id),
+                            },
+                            cx,
+                        ),
+                        2 if app.selected_work() == Some(id) => app.locate_work(id, cx),
+                        _ => {}
                     }
                 }),
             )
@@ -153,6 +137,7 @@ impl WorkspaceApp {
 
     fn edges(&self, side: usize, len: usize, cx: &mut Context<Self>) -> AnyElement {
         let list = column()
+            .relative()
             .flex_1()
             .h_full()
             .justify_center()
@@ -165,7 +150,7 @@ impl WorkspaceApp {
                 if side == 0 { "incoming" } else { "outgoing" },
                 len,
                 cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                    let Some(d) = app.details.as_ref() else {
+                    let Some(d) = app.graph_details() else {
                         return Vec::new();
                     };
                     let items = if side == 0 {
@@ -188,6 +173,11 @@ impl WorkspaceApp {
             .max_h_full()
             .track_scroll(&self.edges_scroll[side]),
         )
+        .child(
+            Scrollbar::vertical(&self.edges_scroll[side])
+                .id(("edges-scroll", side))
+                .mode(ScrollbarMode::Always),
+        )
         .into_any_element()
     }
 
@@ -195,7 +185,7 @@ impl WorkspaceApp {
         let scroll = self.edges_scroll[side].clone();
         let p = self.palette;
         let focus = self.index().and_then(|i| {
-            let split = self.details.as_ref()?.prerequisites.len();
+            let split = self.graph_details()?.prerequisites.len();
             if side == 0 {
                 (i < split).then_some(i)
             } else {
@@ -217,9 +207,10 @@ impl WorkspaceApp {
                 let visible = (f32::from(bounds.size.height) / STEP).ceil() as usize + 1;
                 for i in first..len.min(first + visible) {
                     let y = y0 + px((i as f32 + 0.5) * STEP);
-                    if y < top || y > bottom {
+                    let Some(y) = visible_anchor(y.into(), top.into(), bottom.into()).map(px)
+                    else {
                         continue;
-                    }
+                    };
                     let (from, to) = if side == 0 { (y, mid) } else { (mid, y) };
                     let selected = focus == Some(i);
                     let mut line = PathBuilder::stroke(px(if selected { 1.4 } else { 1. }));
@@ -257,7 +248,7 @@ impl WorkspaceApp {
             .items_center()
             .overflow_hidden()
             .child(graph_paper::dots());
-        let Some(d) = self.details.as_ref() else {
+        let Some(d) = self.graph_details() else {
             return pane
                 .justify_center()
                 .gap_3()
@@ -273,7 +264,8 @@ impl WorkspaceApp {
         };
         let n = d.prerequisites.len();
         let m = d.dependents.len();
-        let width = f32::from(self.content_width()) - if docked { shell::INSPECTOR } else { 0. };
+        let width =
+            f32::from(self.content_width()) - if docked { self.inspector_width() } else { 0. };
         // Reserve the hint row, footer and feedback area before placing a ring.
         if n + m <= RING_LIMIT && width >= RING_MIN_W && self.viewport.height >= px(595.) {
             pane = pane.child(self.graph_ring(d, cx));
@@ -317,11 +309,23 @@ impl WorkspaceApp {
                 .child(if n + m == 0 {
                     "暂无直接依赖 · 双击打开工作项".into()
                 } else {
-                    format!("单击选择 · 双击打开 · {} 个对象", n + m + 1)
+                    let action = if self.index().is_some() {
+                        "Enter 设为中心"
+                    } else {
+                        "单击选择"
+                    };
+                    format!("全图 {} 项 · {action} · 双击打开", n + m + 1)
                 })
                 .tooltip(move |w, cx| Tooltip::new(range.clone()).build(w, cx)),
         );
-        if n > 0 {
+        // The objects count describes the entire canvas. The actions, like
+        // their gd/gr shortcuts, refer only to the current selection.
+        if let Some(d) = self
+            .details
+            .as_ref()
+            .filter(|d| !d.prerequisites.is_empty())
+        {
+            let n = d.prerequisites.len();
             hint = hint.child(
                 button("first", "前置", Prerequisite)
                     .px_1()
@@ -332,7 +336,8 @@ impl WorkspaceApp {
                     }),
             );
         }
-        if m > 0 {
+        if let Some(d) = self.details.as_ref().filter(|d| !d.dependents.is_empty()) {
+            let m = d.dependents.len();
             hint = hint.child(
                 button("first-child", "后续", Dependent)
                     .px_1()
@@ -341,9 +346,20 @@ impl WorkspaceApp {
                     .tooltip(|w, cx| Tooltip::new("查看后续  gr").build(w, cx)),
             );
         }
-        if !self.inspector_visible() {
-            hint = hint.child(self.pane_button());
-        }
         pane.child(hint).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_nodes_stay_connected_until_their_last_pixel_disappears() {
+        let r = NODE_H * 0.5;
+        assert_eq!(visible_anchor(100., 0., 200.), Some(100.));
+        assert_eq!(visible_anchor(200. + r - 6., 0., 200.), Some(197.));
+        assert_eq!(visible_anchor(6. - r, 0., 200.), Some(3.));
+        assert_eq!(visible_anchor(200. + r, 0., 200.), None);
     }
 }

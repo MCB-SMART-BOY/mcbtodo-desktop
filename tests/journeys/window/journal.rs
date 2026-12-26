@@ -15,11 +15,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
         win.key(key)?;
         // The room can paint its controls before the requested page arrives.
         thread::sleep(Duration::from_millis(150));
-        win.title(if key == "ctrl+s" {
-            "目录与集合"
-        } else {
-            "手账"
-        })
+        win.title(if key == "ctrl+s" { "目录" } else { "手账" })
     };
     let save = |key: &str, content: &str, seq: u64| -> Result<()> {
         win.key(key)?;
@@ -143,7 +139,7 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     // entry must preserve the first entry and its source link.
     let reopened = Window::open(ws, binary, &["--timezone", "UTC"])?;
     reopened.key("ctrl+s")?;
-    reopened.title("目录与集合")?;
+    reopened.title("目录")?;
     reopened.key("b")?;
     reopened.title("手账")?;
     reopened.key("Down")?;
@@ -237,7 +233,7 @@ fn lookup_opens_unread_text_and_preserves_a_concurrent_edit() -> Result<()> {
         thread::sleep(Duration::from_millis(200));
         win.key("e")?;
         let first = "# 名录\n核对后保存";
-        win.paste(first)?;
+        win.paste("核对后保存")?;
         ws.cli(&["add", "无关工作"])?;
         win.key("ctrl+Return")?;
         poll("unrelated work should not block saving a note", || {
@@ -245,7 +241,7 @@ fn lookup_opens_unread_text_and_preserves_a_concurrent_edit() -> Result<()> {
         })?;
         thread::sleep(Duration::from_millis(250));
         win.key("e")?;
-        let second = "# 名录\n有冲突的本地草稿";
+        let second = "有冲突的本地草稿";
         win.paste(second)?;
         let state: Value = serde_json::from_str(&ws.cli(&["workspace", "show"])?)?;
         let revision = text(&state["resources"][0]["revision"])?;

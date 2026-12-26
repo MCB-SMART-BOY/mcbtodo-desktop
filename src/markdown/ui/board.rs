@@ -264,7 +264,14 @@ impl WorkspaceApp {
                 item.status,
                 WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
             );
-            selection = selection.child(title(item.title.clone()).text_size(px(12.)).flex_1());
+            let tip = format!("{} · {}", item.title, item.id);
+            selection = selection.child(
+                title(item.title.clone())
+                    .id("board-selection")
+                    .text_size(px(12.))
+                    .flex_1()
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+            );
             if item.blocked {
                 selection = selection.child(self.muted("有前置").flex_none().text_size(px(11.)));
             }

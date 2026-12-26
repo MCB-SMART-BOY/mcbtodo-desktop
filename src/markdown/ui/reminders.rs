@@ -29,70 +29,19 @@ impl WorkspaceApp {
     pub(super) fn reminder_panel(&self, inbox: &ReminderInbox, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let c = colors();
-        let review = matches!(inbox.state, State::Review(..));
-        let compact = self.viewport.width < px(560.) || self.viewport.height < px(465.);
-        let mut header = row()
-            .flex_none()
-            .child(caption("Markdown  /  独立模式").font_weight(FontWeight::MEDIUM))
-            .child(div().flex_1());
-        if !review && !compact {
-            header = header.child(
-                self.muted(format!("工作区时间 · {}", self.workspace_zone))
-                    .text_size(px(12.)),
-            );
-        }
-        if !matches!(inbox.state, State::Sending(..)) {
-            let label = match inbox.state {
-                State::Review(..)
-                | State::Receipt(
-                    _,
-                    Err(WriteFailure::Rejected(_) | WriteFailure::StaleRevision),
-                    _,
-                ) => "返回修改  Esc",
-                State::Edit(_) => "取消编辑  Esc",
-                _ => "关闭提醒  Esc",
-            };
-            header = header.child(
-                control("reminder-back")
-                    .size(px(24.))
-                    .px_0()
-                    .aria_label(label)
-                    .child(icon(Icon::Close, c.subtle))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(ReminderClose.boxed_clone(), cx)
-                    }),
-            );
-        }
-        let mut pane = column()
-            .id("markdown-reminder-sheet")
-            .w(px(if matches!(inbox.state, State::List) {
+        let mut pane = dialog_surface("markdown-reminder-sheet").w(px(
+            if matches!(inbox.state, State::List) {
                 594.
             } else {
-                486.
-            }))
-            .max_w_full()
-            .max_h_full()
-            .overflow_y_scroll()
-            .px(px(if compact { 18. } else { 30. }))
-            .pt(px(if compact { 14. } else { 22. }))
-            .pb(px(if compact { 16. } else { 30. }))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(c.rule))
-            .bg(frosted_surface())
-            .gap(px(if review && !compact { 18. } else { 12. }))
-            .shadow(crate::components::flyout_shadow())
-            .child(header);
-        if !review && compact {
-            pane = pane.child(caption(format!("工作区时间 · {}", self.workspace_zone)));
-        }
+                430.
+            },
+        ));
         let mut footer = row()
             .flex_wrap()
             .flex_none()
-            .pt(px(if review && !compact { 23. } else { 14. }))
-            .mt(px(if review && !compact { 17. } else { 4. }))
+            .pt_3()
             .border_t_1()
-            .border_color(rgb(c.rule));
+            .border_color(rgb(c.border));
         let back = |name| {
             button("reminder-close", name, ReminderClose)
                 .h(px(30.))
@@ -107,7 +56,7 @@ impl WorkspaceApp {
                         row()
                             .flex_wrap()
                             .flex_none()
-                            .child(title("提醒收件").flex_1())
+                            .child(title("提醒收件").text_size(px(15.)).flex_1())
                             .child(button("reminder-refresh", "刷新  R", ReminderRefresh))
                             .child(primary_action("reminder-new", "新建提醒  A", ReminderNew)),
                     )
@@ -169,7 +118,7 @@ impl WorkspaceApp {
             }
             State::Edit(fields) => {
                 pane = pane
-                    .child(title("新建一次性提醒"))
+                    .child(title("新建一次性提醒").text_size(px(15.)))
                     .child(caption(
                         "仅写入当前 Markdown 工作区。不会修改工作、专注计时或日程。",
                     ))
@@ -182,7 +131,7 @@ impl WorkspaceApp {
                             .h(px(39.))
                             .w_full(),
                     )
-                    .child(self.muted("提醒时间"))
+                    .child(self.muted(format!("提醒时间  ·  {}", self.workspace_zone)))
                     .child(
                         Input::new(&fields.date)
                             .bg(gpui_kit::rgb(crate::appearance::colors().field))
@@ -315,16 +264,7 @@ impl WorkspaceApp {
         if !matches!(inbox.state, State::Sending(..)) {
             pane = pane.child(footer);
         }
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
-            .bg(gpui_kit::rgba(colors().scrim))
-            .child(pane)
+        dialog_overlay(pane)
     }
 }
 

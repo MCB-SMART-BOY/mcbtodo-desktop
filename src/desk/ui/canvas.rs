@@ -4,11 +4,20 @@ use super::*;
 pub(super) mod camera;
 use camera::Frame;
 use chrono::NaiveDate;
-use graph::{HEIGHT, Layout, Node};
+use graph::{Layout, Node};
 use mcbtodo_client::model::workspace::Member;
-use scopes::{boundary::outlines, sets::reachable};
+use scopes::{
+    boundary::outlines,
+    sets::{Membership, reachable},
+};
 use std::collections::{BTreeMap, HashSet};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Analysis {
+    Work,
+    Documents,
+    Sets,
+}
 const MARKS: [&str; 3] = ["▲", "■", "◆"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,16 +30,49 @@ enum Group {
 #[derive(Clone, Default, PartialEq)]
 pub(in crate::desk) struct Lens {
     pub(in crate::desk) camera: camera::Camera,
-    pub(in crate::desk) list_origin: Option<Id>,
+    list: Option<bool>,
+    anchor: Option<(Id, Id)>,
+    all: bool,
     overlay: bool,
     pair: Vec<Group>,
-    operation: usize,
+    operation: Membership,
     references: bool,
     // Record the work revision so an edit invalidates an old trial.
     trial: Option<(Id, u64, NaiveDate)>,
 }
 
 impl Lens {
+    pub(super) fn root(&self, id: Id) -> Id {
+        self.anchor
+            .filter(|(_, target)| *target == id)
+            .map_or(id, |(root, _)| root)
+    }
+    pub(super) fn pin(&mut self, root: Id, id: Id) {
+        self.anchor = Some((root, id));
+    }
+    pub(super) fn list(&self, width: f32) -> bool {
+        self.list.unwrap_or(width < 530.)
+    }
+    pub(super) fn set_list(&mut self, yes: bool) {
+        self.list = Some(yes);
+        if !yes && self.all {
+            self.recenter();
+        }
+    }
+    pub(in crate::desk) fn recenter(&mut self) {
+        self.anchor = None;
+        self.camera = Default::default();
+        self.all = false;
+    }
+    pub(super) fn collection_filter(&self) -> Option<Id> {
+        if !self.overlay {
+            return None;
+        }
+        self.pair.iter().find_map(|g| match g {
+            Group::Collection(id) => Some(*id),
+            _ => None,
+        })
+    }
     pub(in crate::desk) fn forget_trial(&mut self) {
         self.trial = None;
     }
@@ -46,7 +88,8 @@ impl Lens {
             && self.trial == Some((row.item.id, row.item.rev, day))
     }
     pub(in crate::desk) fn clear(&mut self) -> bool {
-        if self.list_origin.take().is_some() {
+        if self.list == Some(true) {
+            self.set_list(false);
             return true;
         }
         if !self.overlay {
@@ -60,7 +103,7 @@ impl Lens {
         }
         self.pair.clear();
         self.references = false;
-        self.operation = 0;
+        self.operation = Membership::Both;
         true
     }
     fn toggle(&mut self, key: Group) {
@@ -73,7 +116,7 @@ impl Lens {
             self.pair.push(key);
         }
         self.references = false;
-        self.operation = 0;
+        self.operation = Membership::Both;
         self.overlay = true;
     }
     fn accepts(&self, id: Id, groups: &Groups) -> bool {
@@ -82,12 +125,7 @@ impl Lens {
         }
         let has = |key| groups.get(key).is_some_and(|s| s.contains(&id));
         match &self.pair[..] {
-            [a, b] => match self.operation {
-                1 => has(a) || has(b),
-                2 => has(a) && !has(b),
-                3 => has(b) && !has(a),
-                _ => has(a) && has(b),
-            },
+            [a, b] => self.operation.matches(has(a), has(b)),
             [a] => has(a),
             _ => true,
         }
@@ -103,7 +141,7 @@ impl Layout {
         let mut bits = vec![0; stride * 2 * (self.height / ch).round() as usize];
         for n in &self.nodes {
             let x = ((n.x - (cw - self.card) / 2.) * 2. / cw).round() as usize;
-            let y = ((n.y - (ch - HEIGHT) / 2.) * 2. / ch).round() as usize;
+            let y = ((n.y - (ch - self.card_h) / 2.) * 2. / ch).round() as usize;
             let i = y * stride + x;
             for (j, key) in painted.iter().enumerate() {
                 if groups[key].contains(&rows[n.index].item.id) {
@@ -238,8 +276,9 @@ fn group_order(groups: &Groups, lens: &Lens, visible: usize) -> (Vec<Group>, Vec
     (keys, painted)
 }
 
-struct Drawing {
-    layout: Layout,
+pub(super) struct Drawing {
+    pub(super) layout: Layout,
+    keys: Vec<Group>,
     groups: Groups,
     lens: Lens,
     painted: Vec<Group>,
@@ -271,19 +310,70 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn graph(
+    pub(super) fn graph_drawing(
         &self,
+        anchor: &Row,
+        selection: Id,
         width: f32,
-        height: f32,
-        inspector_visible: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+        body: f32,
+    ) -> Drawing {
         let rows = &self.shown.view.rows;
-        let Some(focus) = self.selected().or_else(|| {
-            rows.iter()
-                .find(|r| !r.requires.is_empty() || !r.dependents.is_empty())
-                .or_else(|| rows.first())
-        }) else {
+        let mut lens = self.nav.canvas.clone();
+        let layout = Layout::direct(rows, anchor, width, body)
+            .unwrap_or_else(|| Layout::new(rows, anchor, width));
+        let frame = Frame::new(self, &layout, selection);
+        let (groups, keys, painted) = if lens.overlay {
+            let members = self
+                .room
+                .visible_env(&self.shown)
+                .map_or(&[][..], |env| env.members.as_slice());
+            let visible = layout.nodes.iter().map(|n| &rows[n.index]);
+            let groups = groups(visible, members, &lens, self.shown.view.date);
+            lens.pair.retain(|g| groups.contains_key(g));
+            let (keys, painted) = group_order(&groups, &lens, layout.nodes.len());
+            (groups, keys, painted)
+        } else {
+            (Groups::new(), vec![], vec![])
+        };
+        Drawing {
+            frame,
+            layout,
+            groups,
+            lens,
+            keys,
+            painted,
+        }
+    }
+
+    pub(super) fn graph_entries(&self, view: &Drawing, origin: Id) -> Vec<(usize, &'static str)> {
+        let rows = &self.shown.view.rows;
+        let node_ids = view
+            .layout
+            .nodes
+            .iter()
+            .map(|node| node.index)
+            .collect::<HashSet<_>>();
+        graph::listing(rows, origin)
+            .into_iter()
+            .filter(|&(i, label)| {
+                if view.lens.overlay && !view.lens.pair.is_empty() {
+                    node_ids.contains(&i) && view.lens.accepts(rows[i].item.id, &view.groups)
+                } else {
+                    view.lens.all
+                        || node_ids.contains(&i)
+                        || label != "其他"
+                        || view.layout.lone
+                            && rows[i].requires.is_empty()
+                            && rows[i].dependents.is_empty()
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn graph(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let rows = &self.shown.view.rows;
+        let Some(focus) = self.graph_focus() else {
+            let controls = self.analysis_modes(Analysis::Work, width, cx);
             let mut blank = column()
                 .flex_1()
                 .items_center()
@@ -300,53 +390,30 @@ impl Workbench {
             }
             return column()
                 .flex_1()
-                .child(self.toolbar(width, None, cx))
+                .child(self.toolbar(width, Some(controls), cx))
                 .child(blank);
         };
-        let mut lens = self.nav.canvas.clone();
-        let direct = if lens.overlay || lens.list_origin.is_some() {
-            None
-        } else {
-            Layout::direct(rows, focus, width, height - PAGE_BAR - 2.)
-        };
-        let layout = direct.unwrap_or_else(|| Layout::new(rows, focus, width));
-        let frame = Frame::new(self, &layout, focus.item.id);
-        let (groups, keys, painted) = if lens.overlay {
-            let members = self
-                .room
-                .visible_env(&self.shown)
-                .map_or(&[][..], |env| env.members.as_slice());
-            let visible = layout.nodes.iter().map(|n| &rows[n.index]);
-            let groups = groups(visible, members, &lens, self.shown.view.date);
-            lens.pair.retain(|g| groups.contains_key(g));
-            let (keys, painted) = group_order(&groups, &lens, layout.nodes.len());
-            (groups, keys, painted)
-        } else {
-            (Groups::new(), vec![], vec![])
-        };
-        let view = Drawing {
-            frame,
-            layout,
-            groups,
-            lens,
-            painted,
-        };
+        let anchor = self.graph_base().unwrap_or(focus);
+        let view = self.graph_drawing(anchor, focus.item.id, width, height - PAGE_BAR - 2.);
         let layout = &view.layout;
-        let controls = self.graph_controls(&view, focus, width, cx);
+        let frame = view.frame;
+        let controls = self.graph_controls(&view, anchor, width, cx);
         let panel =
             column()
                 .flex_1()
                 .overflow_hidden()
                 .child(self.toolbar(width, Some(controls), cx));
-        if let Some(origin) = view.lens.list_origin {
-            return panel.child(self.graph_list(origin, width, cx));
+        if view.lens.list(width) {
+            let entries = self.graph_entries(&view, anchor.item.id);
+            let panel = panel.child(self.graph_list(anchor.item.id, entries, width, cx));
+            return self.with_legend(panel, &view, cx);
         }
         let mut plane = div()
             .relative()
             .w(px(layout.width * frame.scale()))
             .h(px(layout.height * frame.scale()));
-        if view.lens.overlay {
-            plane = plane.child(self.collection_regions(&view, cx));
+        if view.lens.overlay && layout.ring_incoming.is_none() && !layout.vertical {
+            plane = plane.child(self.collection_regions(&view));
         }
         if let Some(incoming) = layout.ring_incoming {
             let count = layout.nodes.len() - 1;
@@ -361,7 +428,11 @@ impl Workbench {
                         .child(graph_paper::connectors(
                             count,
                             incoming,
-                            None,
+                            layout
+                                .nodes
+                                .iter()
+                                .position(|n| rows[n.index].item.id == focus.item.id)
+                                .and_then(|i| i.checked_sub(1)),
                             frame.scale(),
                         )),
                 )
@@ -372,11 +443,31 @@ impl Workbench {
                         .left(px(4.))
                         .text_size(px(11.)),
                 );
+        } else if layout.lone && !view.lens.overlay {
+            let label = if focus.outside_blockers.unwrap_or_default() > 0 {
+                "范围内无直接关联，另有范围外前置"
+            } else {
+                "无直接关联 · 此处列出独立工作"
+            };
+            plane = plane.child(
+                caption(label)
+                    .absolute()
+                    .top(px(10. * frame.scale()))
+                    .left(px(24. * frame.scale()))
+                    .text_size(px(11. * frame.scale())),
+            );
         } else {
-            plane = plane.child(graph::links(layout, rows, focus.item.id, frame.scale()));
+            plane = plane.child(graph::links(
+                layout,
+                rows,
+                anchor.item.id,
+                focus.item.id,
+                frame.scale(),
+                cx,
+            ));
         }
         for n in &layout.nodes {
-            plane = plane.child(self.graph_card(&view, n, cx));
+            plane = plane.child(self.graph_card(&view, n, anchor.item.id, cx));
         }
         // The paper belongs to the viewport. Only the contents pan and zoom.
         let panel = panel.child(
@@ -402,27 +493,63 @@ impl Workbench {
                         .bg(rgb(colors().panel)),
                 ),
         );
+        self.with_legend(panel, &view, cx)
+    }
+
+    fn with_legend(&self, panel: Div, view: &Drawing, cx: &mut Context<Self>) -> Div {
         if view.lens.overlay {
-            let (tags, actions) = self.collection_legend(&view, &keys, cx);
+            let (tags, actions) = self.collection_legend(view, &view.keys, cx);
             panel.child(
                 column()
                     .flex_none()
-                    .h(px(80.))
+                    .h(px(if actions.is_some() { 80. } else { 40. }))
                     .justify_center()
                     .border_t_1()
                     .border_color(rgb(colors().rule))
                     .child(tags)
                     .children(actions),
             )
-        } else if !inspector_visible
-            && height >= 485.
-            && self.page == Page::Board
-            && !self.nav.multi
-        {
-            panel.child(self.graph_details(focus, width, cx))
         } else {
             panel
         }
+    }
+
+    pub(super) fn analysis_modes(&self, mode: Analysis, width: f32, cx: &mut Context<Self>) -> Div {
+        let compact = width < 650.;
+        let mut tabs = chrome::segments();
+        for (target, name, short) in [
+            (Analysis::Work, "工作依赖", "依赖"),
+            (Analysis::Documents, "资料引用", "引用"),
+            (Analysis::Sets, "集合收录", "收录"),
+        ] {
+            if self.page == Page::Review && target != Analysis::Work {
+                continue;
+            }
+            tabs = tabs.child(
+                chrome::segment(
+                    if compact { short } else { name },
+                    target == mode,
+                    if compact { 40. } else { 68. },
+                )
+                .aria_label(name)
+                .on_click(cx.listener(move |a, _, w, cx| {
+                    if mode == target {
+                        return;
+                    }
+                    if mode == Analysis::Sets
+                        && a.follow_member_projection(target == Analysis::Work, w, cx)
+                    {
+                        return;
+                    }
+                    match target {
+                        Analysis::Work => a.set_mode(Mode::Graph, w, cx),
+                        Analysis::Documents => a.open_resource_map(w, cx),
+                        Analysis::Sets => a.analyse_membership(w, cx),
+                    }
+                })),
+            );
+        }
+        tabs
     }
 
     fn graph_controls(
@@ -432,117 +559,85 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let layout = &view.layout;
         let lens = &view.lens;
-        let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
-        let trial = visible().find(|r| lens.trial_for(r, self.shown.view.date));
-        let showing_list = lens.list_origin.is_some();
+        let showing_list = lens.list(width);
+        let (direct, total) = graph::relation_counts(&self.shown.view.rows, focus.item.id);
+        let compact = width < 650.;
+        let layout = &view.layout;
         let displayed = layout.nodes.len();
-        let total = self
-            .shown
-            .view
-            .rows
-            .iter()
-            .filter(|r| !r.item.inbox)
-            .count();
-        let omitted = total.saturating_sub(displayed);
-        let compact = width < 760.;
-        let tab = if compact { 38. } else { 44. };
-        let direction = if layout.ring_incoming.is_some() {
-            "中心为所选工作，箭头由前置工作指向后续工作"
-        } else if layout.vertical {
-            "前置 ↓ 后续"
+        let counts = if layout.lone {
+            format!("独立工作 · 图中 {displayed}")
+        } else if displayed < direct {
+            format!("入图 {displayed} · 直接相关 {direct}，列表查看全部")
         } else {
-            "前置 → 后续"
+            format!("入图 {displayed} · 全部 {total}")
         };
-        let mut modes = chrome::segments().child(
-            chrome::segment("依赖", !lens.overlay && !showing_list, tab)
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(direction).build(w, cx)
-                })
-                .on_click(cx.listener(|a, _, _, cx| {
-                    a.nav.canvas.list_origin = None;
-                    a.nav.canvas.overlay = false;
-                    a.nav.canvas.forget_trial();
-                    cx.notify();
-                })),
-        );
-        if self.page == Page::Board {
-            modes = modes.child(
-                chrome::segment("资料引用", false, tab + 24.)
-                    .on_click(cx.listener(|a, _, w, cx| a.open_resource_map(w, cx))),
-            );
-        }
-        modes = modes.child(
-            chrome::segment("集合", lens.overlay && !showing_list, tab).on_click(cx.listener(
-                |a, _, _, cx| {
-                    a.canvas_change(
-                        |lens| {
-                            lens.overlay = lens.list_origin.take().is_some() || !lens.overlay;
-                            if !lens.overlay {
-                                lens.forget_trial();
-                            }
-                        },
-                        cx,
-                    )
-                },
-            )),
-        );
-        let list_tip = if showing_list {
-            "收起列表 · I".to_owned()
-        } else if omitted > 0 {
-            format!("范围内全部可见工作 · 另有 {omitted} 项未在图中显示 · I")
-        } else {
-            "范围内全部可见工作 · I".to_owned()
-        };
-        modes = modes.child(
-            chrome::segment("列表", showing_list, tab)
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(list_tip.clone()).build(w, cx)
-                })
-                .on_click(cx.listener(|a, _, _, cx| a.toggle_graph_list(cx))),
-        );
-        // Scroll only the controls on small windows. The title and create
-        // action remain anchored at the sides of the shared page bar.
         let slot = row().flex_1().min_w_0();
         let mut bar = row()
             .id("graph-controls")
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
-            .gap(px(if compact { 4. } else { 8. }))
+            .gap(px(if compact { 3. } else { 7. }))
             .child(div().flex_1())
-            .child(modes);
-        if showing_list {
-            return slot.child(bar);
+            .child(self.analysis_modes(Analysis::Work, width, cx))
+            .child(
+                chrome::segments()
+                    .child(
+                        chrome::segment("图", !showing_list, 32.)
+                            .on_click(cx.listener(|a, _, _, cx| a.show_work_list(false, cx))),
+                    )
+                    .child(
+                        chrome::segment("列表", showing_list, 43.)
+                            .on_click(cx.listener(|a, _, _, cx| a.show_work_list(true, cx))),
+                    ),
+            )
+            .child(
+                chrome::segment(
+                    if compact { "筛选" } else { "集合筛选" },
+                    lens.overlay,
+                    if compact { 40. } else { 68. },
+                )
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.canvas_change(
+                        |lens| {
+                            lens.overlay = !lens.overlay;
+                            lens.all = false;
+                            if !lens.overlay {
+                                lens.forget_trial();
+                            }
+                        },
+                        cx,
+                    )
+                })),
+            );
+        if showing_list && (!lens.overlay || lens.pair.is_empty()) {
+            bar = bar.child(
+                chrome::segment(
+                    if compact { "全部" } else { "全部工作" },
+                    lens.all,
+                    if compact { 40. } else { 68. },
+                )
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.canvas_change(|lens| lens.all = !lens.all, cx);
+                    a.nav.graph_list.scroll_to_item(0, ScrollStrategy::Top);
+                })),
+            );
         }
-        if width >= 930. {
-            let mut label = if focus.outside_blockers.unwrap_or(0) > 0 {
-                format!("此图 {displayed} 项 · 另有范围外前置")
-            } else if layout.lone {
-                format!("此图 {displayed} 项 · 独立工作")
-            } else {
-                let ids = visible().map(|r| r.item.id).collect::<HashSet<_>>();
-                let edges: usize = visible()
-                    .map(|r| {
-                        r.requires
-                            .iter()
-                            .filter(|id| {
-                                ids.contains(id)
-                                    && (!layout.local
-                                        || **id == focus.item.id
-                                        || r.item.id == focus.item.id)
-                            })
-                            .count()
-                    })
-                    .sum();
-                format!("此图 {displayed} 项 · {edges} 条依赖")
-            };
-            if omitted > 0 {
-                label.push_str(&format!(" · 另 {omitted} 项"));
-            }
-            bar = bar.child(caption(label).text_size(px(11.)).truncate().min_w_0());
+        if self.shown.focus.is_some_and(|id| id != focus.item.id) {
+            bar = bar.child(
+                control("center-selected")
+                    .child("设为中心")
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.canvas_change(Lens::recenter, cx);
+                    })),
+            );
         }
+        if !compact || displayed < direct {
+            bar = bar.child(caption(counts).text_size(px(11.)).flex_none());
+        }
+        let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
+        let trial = visible().find(|r| lens.trial_for(r, self.shown.view.date));
         // A trial is always tied to the indicated card, never a different
         // unscheduled work item chosen on the user's behalf.
         if let Some(r) = trial.or_else(|| {
@@ -617,13 +712,13 @@ impl Workbench {
         slot.child(bar)
     }
 
-    fn collection_regions(&self, view: &Drawing, cx: &mut Context<Self>) -> Div {
+    fn collection_regions(&self, view: &Drawing) -> Div {
         let Drawing {
             layout,
-            lens,
             painted,
             groups,
             frame,
+            ..
         } = view;
         let z = frame.scale();
         let rows = &self.shown.view.rows;
@@ -643,71 +738,25 @@ impl Workbench {
             order,
             std::array::from_fn(|i| view.ink(i)),
         ));
-        // Place each label on a member cell, never over another label.
-        let mut occupied = HashSet::new();
-        for (rank, &j) in order.iter().enumerate() {
-            let Some(&key) = painted.get(j) else { continue };
-            let mut choices = layout
-                .nodes
-                .iter()
-                .filter(|n| groups[&key].contains(&rows[n.index].item.id))
-                .collect::<Vec<_>>();
-            choices.sort_by_key(|n| (n.y as usize, n.x as usize));
-            let Some(node) = choices.into_iter().find(|n| occupied.insert(n.index)) else {
-                continue;
-            };
-            let short = key.name(&self.shown);
-            let color = view.ink(j);
-            let hint = key.hint(&self.shown);
-            let current = lens.pair.clone();
-            plane = plane.child(
-                control(("canvas-label", j))
-                    .absolute()
-                    .left(px((node.x + 4.) * z))
-                    .top(px((node.y - (layout.cell[1] - HEIGHT) / 2.
-                        + 9. * rank as f32
-                        - 9.)
-                        * z))
-                    .h(px(26. * z))
-                    .px(px(8. * z))
-                    .gap(px(6. * z))
-                    .line_height(px(17. * z))
-                    .max_w(px((layout.card - 8.) * z))
-                    .border_1()
-                    .border_color(rgb(color))
-                    .bg(rgb(colors().panel))
-                    .text_color(rgb(color))
-                    .text_size(px(12. * z))
-                    .child(MARKS[j])
-                    .child(
-                        div()
-                            .truncate()
-                            .child(format!("{short}  {}", groups[&key].len())),
-                    )
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                    })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.canvas_change(
-                            |s| {
-                                s.pair = current.clone();
-                                s.toggle(key)
-                            },
-                            cx,
-                        )
-                    })),
-            );
-        }
+        // The legend carries the labels. In-canvas badges occupied the
+        // same pixels as the long edges above a dependency lane.
         plane
     }
 
-    fn graph_card(&self, view: &Drawing, n: &Node, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn graph_card(
+        &self,
+        view: &Drawing,
+        n: &Node,
+        origin: Id,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let Drawing {
             layout,
             lens,
             painted,
             groups,
             frame,
+            ..
         } = view;
         let z = frame.scale();
         let rows = &self.shown.view.rows;
@@ -717,21 +766,14 @@ impl Workbench {
         let marked = self.nav.marked.iter().position(|&v| v == id);
         let hit = lens.accepts(id, groups);
         let c = colors();
-        let (status, _) = inspect::status(r);
+        let (status, ink) = inspect::status(r);
         let active = r.item.status.is_active();
         let mut head = row()
             .min_w_0()
             .gap(px(2. * z))
-            .child(icons::icon_at(Icon::Calendar, c.text, 16. * z))
-            .child(
-                caption(status)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .text_size(px(11. * z))
-                    .text_color(rgb(if active { c.muted } else { c.positive })),
-            );
+            .child(icons::icon_at(Icon::Calendar, ink, 14. * z))
+            .child(caption(status).text_size(px(11. * z)).text_color(rgb(ink)))
+            .child(div().flex_1());
         if let Some(i) = marked {
             head = head.child(
                 mono(format!("{}", i + 1))
@@ -779,29 +821,35 @@ impl Workbench {
         } else {
             c.border
         };
-        let tip = format!("{}  ·  {status}  ·  {time}", r.item.title);
+        let block = r.item.block;
+        let tip = format!("{}  ·  {status}  ·  {time}\n#{id}", r.item.title);
+        let time = if !trial_here && let Some(block) = block {
+            block
+                .start
+                .with_timezone(&self.shown.zone)
+                .format("%-m 月 %-d 日")
+                .to_string()
+        } else {
+            time
+        };
         column()
             .id(format!("graph-node-{id}"))
             .absolute()
             .left(px(n.x * z))
             .top(px(n.y * z))
             .w(px(layout.card * z))
-            .h(px(HEIGHT * z))
+            .h(px(layout.card_h * z))
             .px(px(11. * z))
             .line_height(px(18. * z))
             .overflow_hidden()
             .justify_center()
-            .gap(px(6. * z))
+            .gap(px(if layout.vertical { 0. } else { 6. * z }))
             .rounded(px(8. * z))
             .border(px(if selected { 1.5 * z } else { z }))
             .border_color(rgb(border))
             .bg(rgb(if selected { c.soft } else { c.card }))
             .shadow(graph_paper::node_shadow(z))
-            .opacity(if hit || selected || marked.is_some() {
-                1.
-            } else {
-                0.52
-            })
+            .opacity(if hit { 1. } else { 0.52 })
             .cursor_pointer()
             .hover(move |s| {
                 s.bg(rgb(c.hover)).border_color(rgb(if border == c.border {
@@ -817,14 +865,18 @@ impl Workbench {
             .child(head)
             .child(
                 div()
-                    .truncate()
+                    .whitespace_normal()
+                    .line_clamp(if layout.vertical { 1 } else { 2 })
+                    .text_ellipsis()
+                    .max_h(px(if layout.vertical { 19. * z } else { 38. * z }))
+                    .overflow_hidden()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12. * z))
                     .line_height(px(19. * z))
                     .text_color(rgb(c.text))
                     .child(r.item.title.clone()),
             )
-            .child(
+            .children((!layout.vertical).then(|| {
                 caption(time)
                     .truncate()
                     .text_size(px(11. * z))
@@ -834,8 +886,8 @@ impl Workbench {
                         } else {
                             c.muted
                         },
-                    )),
-            )
+                    ))
+            }))
             .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
                 if app.form.is_some() || app.sending {
                     return;
@@ -852,10 +904,13 @@ impl Workbench {
                         }
                     }
                     app.mark(id, cx);
-                } else if e.click_count() == 2 {
-                    app.inspect_visible_work(id, w, cx);
+                } else if e.click_count() == 2
+                    && app.shown.focus == Some(id)
+                    && app.nav.canvas.anchor == Some((origin, id))
+                {
+                    app.locate_work(id, block, w, cx);
                 } else {
-                    app.follow(id, w, cx);
+                    app.choose_graph_work(origin, id, w, cx);
                 }
             }))
     }
@@ -885,22 +940,32 @@ impl Workbench {
             let rank = painted.iter().position(|&k| k == key);
             let tone = rank.map_or(colors().muted, |j| view.ink(j));
             let mut tag = control(("canvas-group", i))
-                .max_w(px(202.))
+                .max_w(px(304.))
                 .text_size(px(13.))
                 .text_color(rgb(tone));
             if let Some(k) = lens.pair.iter().position(|&g| g == key) {
                 tag = tag
                     .bg(rgb(tone))
                     .text_color(rgb(colors().bg))
-                    .child(if k == 0 { "A" } else { "B" });
+                    .child(if k == 0 { "①" } else { "②" });
             } else if let Some(j) = rank {
                 tag = tag.child(MARKS[j]);
             }
             let hint = key.hint(&self.shown);
+            let shown = groups[&key].len();
+            let count = if let Group::Collection(scope) = key
+                && !lens.references
+                && let Some(env) = self.room.visible_env(&self.shown)
+            {
+                let total = env.members.iter().filter(|m| m.scope == scope).count();
+                format!("入图 {shown} · 可见 {total}")
+            } else {
+                format!("入图 {shown}")
+            };
             let current = lens.pair.clone();
             tags = tags.child(
                 tag.child(div().truncate().child(key.name(&self.shown)))
-                    .child(mono(groups[&key].len().to_string()))
+                    .child(mono(count))
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     })
@@ -927,14 +992,14 @@ impl Workbench {
             .px_3()
             .overflow_x_scroll();
         if lens.pair.len() == 2 {
-            for (i, name) in ["交集", "并集", "A − B", "B − A"].into_iter().enumerate() {
+            for (i, (op, name)) in Membership::CHOICES.into_iter().enumerate() {
                 let mut b = control(("canvas-op", i)).child(name);
-                if i == lens.operation {
+                if op == lens.operation {
                     b = b.bg(rgb(colors().select)).text_color(rgb(colors().info))
                 }
                 bottom =
                     bottom.child(b.on_click(cx.listener(move |app, _, _, cx| {
-                        app.canvas_change(|s| s.operation = i, cx)
+                        app.canvas_change(|s| s.operation = op, cx)
                     })));
             }
         }
@@ -969,7 +1034,10 @@ impl Workbench {
                 .filter(|r| lens.accepts(r.item.id, groups))
                 .count();
             bottom = bottom
-                .child(caption(format!("图中 {matched} 项")).text_color(rgb(colors().jade)))
+                .child(
+                    caption(format!("命中 {matched} · 已选 {}", self.nav.marked.len()))
+                        .text_color(rgb(colors().jade)),
+                )
                 .child(
                     control("canvas-clear")
                         .child(icon(Icon::Close, colors().muted))
@@ -977,7 +1045,9 @@ impl Workbench {
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.canvas_change(
                                 |s| {
-                                    s.clear();
+                                    s.pair.clear();
+                                    s.references = false;
+                                    s.operation = Membership::Both;
                                 },
                                 cx,
                             )
@@ -1112,7 +1182,7 @@ mod tests {
         assert!(lens.accepts(a, &refs));
         assert!(!lens.accepts(b, &refs));
         assert!(refs.values().all(|s| !s.contains(&hidden)));
-        lens.operation = 2;
+        lens.operation = Membership::Left;
         assert!(!lens.accepts(a, &refs));
         assert!(lens.accepts(b, &refs));
         assert!(lens.clear());
@@ -1152,7 +1222,7 @@ mod tests {
         let n = &flow.nodes;
         assert_eq!(n.len(), 6);
         assert_eq!(n[4].x, n[5].x);
-        assert!(n[4].y + HEIGHT < n[5].y);
+        assert!(n[4].y + flow.card_h < n[5].y);
         assert!(n[1].y < n[3].y && n[3].y < n[2].y);
         let joined = fixture(6, &[(0, 1), (0, 2), (1, 3), (2, 3), (3, 4), (4, 5), (2, 5)]);
         assert_eq!(Layout::new(&joined, &joined[3], 1120.).columns, 5);

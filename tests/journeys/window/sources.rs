@@ -23,7 +23,7 @@ fn select(win: &Window, key: &str, title: &str) -> Result<()> {
 }
 
 fn sources(win: &Window) -> Result<()> {
-    select(win, "F2", "目录与集合")?;
+    select(win, "F2", "关系图")?;
     select(win, "4", "资料来源")
 }
 

@@ -36,7 +36,7 @@ pub(super) struct Lens {
     scopes: [Option<Id>; 4],
     pub trial: Option<Id>,
     pub pair: (usize, usize),
-    op: usize,
+    op: Membership,
     exact: bool,
     grouped: bool,
     expanded: Option<u8>,
@@ -46,6 +46,7 @@ pub(super) struct Lens {
     pub selected: Option<Id>,
     recursive: bool,
     reference_parent: Option<Id>,
+    reference_scope: Option<Id>,
 }
 
 enum ReferenceRow {
@@ -101,17 +102,45 @@ pub(super) fn bits(t: &Table, id: Id) -> u8 {
 fn union(t: &Table, n: usize) -> Set {
     t[..n].iter().flatten().copied().collect()
 }
-fn compare(t: &Table, (a, b): (usize, usize), op: usize, exact: bool) -> Set {
-    match op {
-        1 => &t[a] | &t[b],
-        2 => &t[a] - &t[b],
-        3 => &t[b] - &t[a],
-        _ => t[a]
-            .intersection(&t[b])
-            .copied()
-            .filter(|&id| !exact || bits(t, id) & 7 == (1 << a | 1 << b))
-            .collect(),
+/// Shared interpretation of member pairs on a graph projection or in the
+/// full inventory. The caller chooses the authorised set of candidate ids.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(in crate::desk::ui) enum Membership {
+    #[default]
+    Both,
+    Either,
+    Left,
+    Right,
+}
+impl Membership {
+    pub(in crate::desk::ui) const CHOICES: [(Self, &'static str); 4] = [
+        (Self::Both, "共同收录"),
+        (Self::Either, "任一收录"),
+        (Self::Left, "仅第一组"),
+        (Self::Right, "仅第二组"),
+    ];
+    pub(in crate::desk::ui) fn matches(self, a: bool, b: bool) -> bool {
+        match self {
+            Self::Both => a && b,
+            Self::Either => a || b,
+            Self::Left => a && !b,
+            Self::Right => b && !a,
+        }
     }
+    fn step(self, back: bool) -> Self {
+        let i = Self::CHOICES
+            .iter()
+            .position(|(op, _)| *op == self)
+            .unwrap_or_default();
+        Self::CHOICES[(i + if back { 3 } else { 1 }) % 4].0
+    }
+}
+fn compare(t: &Table, (a, b): (usize, usize), op: Membership, exact: bool) -> Set {
+    t[a].union(&t[b])
+        .copied()
+        .filter(|id| op.matches(t[a].contains(id), t[b].contains(id)))
+        .filter(|&id| op != Membership::Both || !exact || bits(t, id) & 7 == (1 << a | 1 << b))
+        .collect()
 }
 impl Lens {
     pub(super) fn bookmark(&self) -> Self {
@@ -147,6 +176,11 @@ impl Lens {
                     .copied();
             }
         }
+        if !self.reference_scope.is_some_and(|id| choices.contains(&id)) {
+            self.reference_scope = Some(scope);
+            self.reference_parent = None;
+            self.recursive = false;
+        }
         let table = self.table(env);
         if !self.detail
             && self.selected.is_some_and(|id| {
@@ -162,20 +196,20 @@ impl Lens {
             self.group_focus = None;
         }
     }
-    pub(super) fn dense(&self, e: &Environment) -> bool {
-        union(&self.table(e), 3).len() > 36
+    // Browsing the members of a scope must not swap columns or destroy
+    // the pair used for an advanced comparison.
+    fn choose_reference(&mut self, next: Id) {
+        self.reference_scope = Some(next);
+        self.reference_parent = None;
+        self.recursive = false;
+        self.selected = None;
+        self.detail = false;
+        self.trial = None;
+        self.group_focus = None;
     }
-    fn cycle(&mut self, n: usize, e: &Environment) {
-        let len = e.scopes.len();
-        if len == 0 {
-            return;
-        }
-        let start = e
-            .scopes
-            .iter()
-            .position(|s| Some(s.id) == self.scopes[n])
-            .map_or(0, |i| i + 1);
-        let next = e.scopes[start % len].id;
+    fn choose(&mut self, n: usize, next: Id) {
+        self.reference_parent = None;
+        self.recursive = false;
         if let Some(i) = self.scopes.iter().position(|s| *s == Some(next)) {
             self.scopes.swap(n, i)
         } else {
@@ -205,26 +239,33 @@ impl Lens {
         t[1].extend(self.trial);
         t
     }
+    fn expandable(&self, env: &Environment) -> bool {
+        self.reference_scope.is_some_and(|scope| {
+            env.members.iter().any(|m| {
+                m.scope == scope && m.item != scope && env.scopes.iter().any(|s| s.id == m.item)
+            })
+        })
+    }
     fn refs(&self, env: &Environment) -> Set {
         if self.recursive
-            && let Some(s) = self.scopes[3]
+            && let Some(s) = self.reference_scope
         {
             reachable(s, &env.members)
         } else {
-            members(env, self.scopes[3])
+            members(env, self.reference_scope)
         }
     }
     // Layout and keyboard traversal share the same path order, including
     // repeated objects reached through different collections.
     fn reference_rows(&self, env: &Environment, width: f32) -> Vec<ReferenceRow> {
         let columns = reference_columns(width);
-        let mut paths = vec![(3, self.scopes[3])];
+        let mut paths = vec![(3, self.reference_scope)];
         if self.recursive {
             let scopes: Set = env.scopes.iter().map(|s| s.id).collect();
             paths.extend(
                 self.refs(env)
                     .into_iter()
-                    .filter(|&id| Some(id) != self.scopes[3] && scopes.contains(&id))
+                    .filter(|&id| Some(id) != self.reference_scope && scopes.contains(&id))
                     .map(|id| (2, Some(id))),
             );
         }
@@ -244,7 +285,7 @@ impl Lens {
                 ids.chunks(columns)
                     .map(|ids| ReferenceRow::Members(parent, ids.to_vec())),
             );
-            if n == 3 {
+            if n == 3 && self.expandable(env) {
                 rows.push(ReferenceRow::Expand);
             }
         }
@@ -359,16 +400,7 @@ impl Lens {
         if let Some(id) = self.trial {
             return Some(id);
         }
-        if self.grouped && self.selected.is_none() {
-            return None;
-        }
-        if let Some(id) = self.selected {
-            return active(id).then_some(id);
-        }
-        [2, 0]
-            .into_iter()
-            .flat_map(|n| members(env, self.scopes[n]))
-            .find(|id| active(*id))
+        self.selected.filter(|&id| active(id))
     }
 }
 fn segment(id: impl Into<ElementId>, name: impl Into<String>, active: bool) -> Stateful<Div> {
@@ -391,7 +423,7 @@ fn segment(id: impl Into<ElementId>, name: impl Into<String>, active: bool) -> S
 pub(super) fn moment(d: &Desk, e: &Environment, id: Id) -> String {
     if let Some(i) = e.items.iter().find(|i| i.id == id) {
         if !i.status.is_active() {
-            return "已完成".into();
+            return inspect::work_status(i.status).into();
         }
         if let Some(b) = i.block {
             let local = b.start.with_timezone(&d.zone);
@@ -414,6 +446,161 @@ pub(super) fn moment(d: &Desk, e: &Environment, id: Id) -> String {
     }
 }
 impl Workbench {
+    fn set_selector(
+        &self,
+        e: &Environment,
+        n: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use gpui_kit::component::{
+            Sizable as _,
+            button::{Button, ButtonVariants as _},
+            menu::{DropdownMenu as _, PopupMenuItem},
+        };
+        let lens = self.room.sets;
+        let references = self.room.tab == Tab::References;
+        let current = if references {
+            lens.reference_scope
+        } else {
+            lens.scopes[n]
+        };
+        let name = if references {
+            current.map_or_else(|| "请选择集合".into(), |id| label(e, id))
+        } else {
+            lens.name(n, e)
+        };
+        let scope = self.shown.scope;
+        let options = e
+            .scopes
+            .iter()
+            .map(|s| {
+                let id = s.id;
+                let count = e.members.iter().filter(|m| m.scope == id).count();
+                let suffix =
+                    if !references && current != Some(id) && lens.scopes.contains(&Some(id)) {
+                        " · 交换位置"
+                    } else {
+                        ""
+                    };
+                (id, format!("{} · {count}{suffix}", label(e, id)))
+            })
+            .collect::<Vec<_>>();
+        let view = cx.weak_entity();
+        Button::new(("set-selector", n))
+            .small()
+            .ghost()
+            .tab_stop(false)
+            .label(name.chars().take(14).collect::<String>())
+            .dropdown_caret(true)
+            .tooltip("直接选择集合")
+            .dropdown_menu(move |mut menu, _, _| {
+                if lens.trial.is_some() {
+                    menu = menu.item(PopupMenuItem::new("更换集合将退出试排").disabled(true));
+                }
+                for (id, text) in &options {
+                    let id = *id;
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(text.clone())
+                            .checked(current == Some(id))
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |app, cx| {
+                                    if app.page != Page::Scopes
+                                        || app.room.browsing()
+                                        || (app.room.tab == Tab::References) != references
+                                        || app.sending
+                                        || app.form.is_some()
+                                        || app.shown.scope != scope
+                                        || app.room.sets != lens
+                                        || !app.room.visible_env(&app.shown).is_some_and(|env| {
+                                            env.scopes.iter().any(|s| s.id == id)
+                                        })
+                                    {
+                                        app.notice =
+                                            Some("当前范围或选择已变，请重新选择。".into());
+                                    } else if current != Some(id) {
+                                        app.remember();
+                                        if references {
+                                            app.room.sets.choose_reference(id);
+                                        } else {
+                                            app.room.sets.choose(n, id);
+                                        }
+                                        app.room.reference_scroll.set_offset(Default::default());
+                                        app.room.matrix_scroll.set_offset(Default::default());
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+    pub(in crate::desk::ui) fn analyse_membership(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (selection, filter) = if self.page == Page::Board {
+            (self.shown.focus, self.nav.canvas.collection_filter())
+        } else {
+            (self.room.document, None)
+        };
+        // Ownership does not imply that a collection lists this object.
+        // Prefer a pinned filter or an actual membership of the selection.
+        let scope = filter
+            .or_else(|| {
+                let id = selection?;
+                self.room
+                    .visible_env(&self.shown)?
+                    .members
+                    .iter()
+                    .filter(|m| m.item == id)
+                    .min_by_key(|m| m.scope != self.shown.scope)
+                    .map(|m| m.scope)
+            })
+            .unwrap_or(self.shown.scope);
+        self.open_room_tab(Tab::References, w, cx);
+        if self.page != Page::Scopes || self.room.tab != Tab::References {
+            return;
+        }
+        if let Some(env) = self.room.visible_env(&self.shown)
+            && env.scopes.iter().any(|s| s.id == scope)
+        {
+            let selected = selection
+                .filter(|&id| env.members.iter().any(|m| m.scope == scope && m.item == id));
+            self.room.sets.choose_reference(scope);
+            self.room.sets.selected = selected;
+            self.room.reference_scroll.set_offset(Default::default());
+        }
+        cx.notify();
+    }
+
+    pub(in crate::desk::ui) fn follow_member_projection(
+        &mut self,
+        work: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page != Page::Scopes || self.room.browsing() {
+            return false;
+        }
+        let Some(id) = self.room.sets.selected else {
+            return false;
+        };
+        if self.room.visible_env(&self.shown).is_some_and(|e| {
+            if work {
+                e.items.iter().any(|item| item.id == id && !item.inbox)
+            } else {
+                e.resources.iter().any(|r| r.id == id)
+            }
+        }) {
+            self.open_member(id, true, w, cx);
+            return true;
+        }
+        false
+    }
+
     fn open_member(&mut self, id: Id, graph: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending
             || self.room.editing()
@@ -432,7 +619,28 @@ impl Workbench {
             return;
         };
         if env.items.iter().any(|item| item.id == id) {
+            if graph && env.items.iter().any(|item| item.id == id && item.inbox) {
+                self.notice = Some("先将收件整理为工作，再查看依赖。".into());
+                cx.notify();
+                return;
+            }
             self.open_item(id, graph, w, cx);
+            if graph && self.nav.mode == Mode::Graph && self.page == Page::Board {
+                self.nav.canvas.recenter();
+                self.show_work_list(false, cx);
+            }
+        } else if graph && env.resources.iter().any(|r| r.id == id) {
+            if self.resource_titles().iter().any(|r| r.0 == id) {
+                self.select_map_node(id, w, cx);
+            } else {
+                self.notice = Some("该资料不在当前引用范围，请从原归属打开。".into());
+                cx.notify();
+            }
+        } else if graph {
+            self.open_room_tab(Tab::References, w, cx);
+            self.room.sets.choose_reference(id);
+            self.room.reference_scroll.set_offset(Default::default());
+            cx.notify();
         } else {
             self.remember();
             self.room.home();
@@ -468,7 +676,7 @@ impl Workbench {
         let lens = &mut self.room.sets;
         match key {
             "h" | "l" => {
-                lens.op = (lens.op + if key == "h" { 3 } else { 1 }) % 4;
+                lens.op = lens.op.step(key == "h");
                 lens.detail = false;
             }
             "space" if self.room.tab == Tab::Matrix && lens.grouped => {
@@ -485,7 +693,11 @@ impl Workbench {
                     None => {}
                 }
             }
-            "space" if self.room.tab == Tab::References => lens.recursive = !lens.recursive,
+            "space" if self.room.tab == Tab::References => {
+                if lens.expandable(env) {
+                    lens.recursive = !lens.recursive;
+                }
+            }
             "space" => {
                 lens.trial = if lens.trial.is_some() {
                     None
@@ -651,45 +863,44 @@ impl Workbench {
                     )))
                 }
             }
-            return side.child(
+            let (open, graph) = if let Some(item) = e.items.iter().find(|r| r.id == id) {
+                if item.inbox {
+                    ("打开收件", None)
+                } else {
+                    ("打开工作", Some("查看依赖图"))
+                }
+            } else if e.resources.iter().any(|r| r.id == id) {
+                ("打开正文", Some("查看引用图"))
+            } else {
+                ("进入范围", Some("查看收录关系"))
+            };
+            let mut actions =
                 row()
                     .flex_wrap()
-                    .child(primary_button("inspect-selected", "打开对象").on_click(
+                    .child(primary_button("inspect-selected", open).on_click(
                         cx.listener(move |a, _, w, cx| a.open_member_detail(id, false, w, cx)),
-                    ))
-                    .child(outline("graph-selected").child("关系图").on_click(
-                        cx.listener(move |a, _, w, cx| a.open_member_detail(id, true, w, cx)),
-                    )),
-            );
+                    ));
+            if let Some(graph) = graph {
+                actions = actions.child(outline("graph-selected").child(graph).on_click(
+                    cx.listener(move |a, _, w, cx| a.open_member_detail(id, true, w, cx)),
+                ));
+            }
+            return side.child(actions);
         }
         let expr = if refs {
             side = side
-                .child(title("查看集合引用"))
-                .child(caption("集合成员 · 不改变账号权限"))
-                .child(
-                    row().flex_none().children(
-                        ["直接成员", "递归可达"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, s)| {
-                                segment(("reach", i), s, p.recursive == (i == 1))
-                                    .flex_1()
-                                    .on_click(cx.listener(move |a, _, _, cx| {
-                                        a.room.sets.recursive = i == 1;
-                                        cx.notify()
-                                    }))
-                            }),
-                    ),
-                );
-            if p.recursive {
-                "reachable(D)"
+                .child(title("收录关系"))
+                .child(caption("集合成员 · 不改变账号权限"));
+            if p.recursive && p.expandable(e) {
+                side = side.child(caption("已递归展开下级集合。"));
+                "包含下级集合"
             } else {
-                "members(D)"
+                "直接收录"
             }
             .to_owned()
         } else {
             let (a, b) = p.pair;
-            let (x, y) = (LETTER[a], LETTER[b]);
+            let (x, y) = (p.name(a, e), p.name(b, e));
             let mut pairs = row().flex_none().flex_wrap();
             for (i, j) in [(0, 1), (0, 2), (1, 2), (2, 3), (0, 3), (1, 3)] {
                 if j == 3 && self.room.tab != Tab::Matrix {
@@ -710,19 +921,11 @@ impl Workbench {
                 );
             }
             let mut ops = row().flex_none().flex_wrap().gap_1();
-            for (i, name) in [
-                "交集".into(),
-                "并集".into(),
-                format!("{x}−{y}"),
-                format!("{y}−{x}"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                ops = ops.child(segment(("op", i), name, p.op == i).flex_1().on_click(
+            for (i, (op, name)) in Membership::CHOICES.into_iter().enumerate() {
+                ops = ops.child(segment(("op", i), name, p.op == op).w(px(130.)).on_click(
                     cx.listener(move |app, _, _, cx| {
-                        app.room.sets.op = i;
-                        cx.notify()
+                        app.room.sets.op = op;
+                        cx.notify();
                     }),
                 ));
             }
@@ -730,18 +933,18 @@ impl Workbench {
                 .child(
                     row()
                         .flex_none()
-                        .child(title("集合运算").flex_1())
+                        .child(title("比较集合").flex_1())
                         .child(caption("按直接成员")),
                 )
-                .child(caption("对照集合"))
+                .child(caption(format!("① {x}　② {y}")))
                 .child(pairs)
                 .child(caption("运算"))
                 .child(ops);
-            if b < 3 && p.op == 0 {
+            if b < 3 && p.op == Membership::Both {
                 side = side.child(
                     control("exclude")
                         .child(if p.exact { "☑" } else { "□" })
-                        .child(format!("排除也属于 {} 的对象", LETTER[3 - a - b]))
+                        .child(format!("排除也属于「{}」的对象", p.name(3 - a - b, e)))
                         .on_click(cx.listener(|a, _, _, cx| {
                             a.room.sets.exact = !a.room.sets.exact;
                             cx.notify()
@@ -749,12 +952,13 @@ impl Workbench {
                 );
             }
             match p.op {
-                1 => format!("{x} ∪ {y}"),
-                2 => format!("{x} ∖ {y}"),
-                3 => format!("{y} ∖ {x}"),
-                _ if p.exact && b < 3 => format!("({x} ∩ {y}) ∖ {}", LETTER[3 - a - b]),
-                _ => format!("{x} ∩ {y}"),
+                Membership::Either => "全部收录",
+                Membership::Left => "仅第一组收录",
+                Membership::Right => "仅第二组收录",
+                Membership::Both if p.exact && b < 3 => "仅两组共同收录",
+                Membership::Both => "共同收录",
             }
+            .to_owned()
         };
         side = side.child(
             row()
@@ -780,17 +984,21 @@ impl Workbench {
             );
         }
         if refs {
-            side = side.child(caption(
-                "沿收录逐层展开。遇到已访问的对象停止，保留集合本身。",
-            ));
+            side = side.child(caption(if p.expandable(e) {
+                "可沿收录逐层展开。遇到已访问的对象停止，保留集合本身。"
+            } else {
+                "当前集合没有可展开的下级集合。"
+            }));
         } else {
             let (a, b) = p.pair;
-            let relation = if t[a] == t[b] {
+            let relation = if t[a].is_empty() || t[b].is_empty() {
+                "有一组尚未收录任何对象".to_owned()
+            } else if t[a] == t[b] {
                 "成员相同，身份独立".into()
             } else if t[a].is_subset(&t[b]) {
-                format!("{} ⊂ {}", LETTER[a], LETTER[b])
+                "第一组的成员都在第二组中".to_owned()
             } else if t[b].is_subset(&t[a]) {
-                format!("{} ⊂ {}", LETTER[b], LETTER[a])
+                "第二组的成员都在第一组中".to_owned()
             } else {
                 format!(
                     "共有 {} 项，并集 {} 项",
@@ -821,9 +1029,12 @@ impl Workbench {
                     segment(
                         ("mask", mask as usize),
                         format!(
-                            "{}   {:04b}     {} 个对象",
+                            "{}   {}     {} 个对象",
                             if active { "−" } else { "+" },
-                            mask.reverse_bits() >> 4,
+                            (0..4)
+                                .filter(|n| mask & (1 << n) != 0)
+                                .map(|n| MARK[n])
+                                .collect::<String>(),
                             ids.len()
                         ),
                         p.group_focus == Some(mask) || active,
@@ -877,10 +1088,8 @@ impl Workbench {
                             })),
                     );
                 }
-                list = list.child(
-                    line.child(mono(format!("{:04b}", bits(t, id).reverse_bits() >> 4)).w(px(46.)))
-                        .on_click(cx.listener(move |a, _, _, cx| a.pick_member(id, cx))),
-                );
+                list = list
+                    .child(line.on_click(cx.listener(move |a, _, _, cx| a.pick_member(id, cx))));
             }
         }
         column()
@@ -916,8 +1125,7 @@ impl Workbench {
                             .justify_center()
                             .child(LETTER[n])
                             .text_color(rgb(group_inks()[n]))
-                    }))
-                    .child(mono("ABCD").w(px(46.))),
+                    })),
             )
             .child(list)
     }
@@ -952,6 +1160,17 @@ impl Workbench {
                             .child(caption(format!("{count:02}")))
                             .child(div().flex_1().h(px(1.)).bg(rgb(colors().border))),
                     );
+                    if count == 0 {
+                        pane = pane.child(
+                            caption(if n == 3 {
+                                "当前集合没有直接成员"
+                            } else {
+                                "该子集合没有直接成员"
+                            })
+                            .ml_4()
+                            .mb_2(),
+                        );
+                    }
                 }
                 ReferenceRow::Members(scope, ids) => {
                     let mut cards = row().w_full().flex_none().gap_2();
@@ -1049,28 +1268,32 @@ impl Workbench {
         };
         let mut legend = row().flex_wrap().flex_none().py_2();
         for n in 0..4 {
-            if tab == Tab::Boundary && n == 3 || tab == Tab::References && n < 2 {
+            if tab == Tab::Boundary && n == 3 || tab == Tab::References && n != 3 {
                 continue;
             }
-            let pill = control(("set", n))
-                .max_w(px(212.))
-                .child(
-                    div()
-                        .text_color(rgb(group_inks()[n]))
-                        .child(format!("{} {}", MARK[n], LETTER[n])),
-                )
-                .child(div().truncate().child(p.name(n, e)))
-                .child(mono(format!("{:02}", t[n].len())).text_color(rgb(colors().muted)));
-            legend = legend.child(if n == 1 {
-                pill
+            let mut pill =
+                row()
+                    .flex_none()
+                    .gap_1()
+                    .child(div().text_color(rgb(group_inks()[n])).child(
+                        if tab == Tab::References {
+                            MARK[n].to_string()
+                        } else {
+                            format!("{} {}", MARK[n], LETTER[n])
+                        },
+                    ));
+            pill = if n == 1 {
+                pill.child(caption(p.name(n, e)))
             } else {
-                pill.child("⌄").on_click(cx.listener(move |a, _, _, cx| {
-                    if let Some(e) = &a.room.inventory {
-                        a.room.sets.cycle(n, e);
-                        cx.notify()
-                    }
-                }))
-            });
+                pill.child(self.set_selector(e, n, cx))
+            };
+            let count = if tab == Tab::References {
+                result.len()
+            } else {
+                t[n].len()
+            };
+            legend =
+                legend.child(pill.child(mono(count.to_string()).text_color(rgb(colors().muted))));
         }
         legend = legend
             .child(div().flex_1())
@@ -1129,29 +1352,28 @@ impl Workbench {
             footer = footer.child(caption(format!("{} 个结果", result.len())));
         }
         if tab == Tab::References {
-            footer = footer.child(caption(format!(
-                "C {} D     C {} D",
-                if p.scopes[2].is_some_and(|id| t[3].contains(&id)) {
-                    "∈"
-                } else {
-                    "∉"
-                },
-                if t[2].is_subset(&t[3]) { "⊆" } else { "⊈" }
-            )))
-        } else {
-            footer = footer.child(caption(if t[2].is_empty() {
-                "C 为空"
-            } else if t[2].is_subset(&t[1]) {
-                "C 全部在当日"
-            } else {
-                "C 包含非当日事项"
-            }))
+            let works = self
+                .shown
+                .view
+                .rows
+                .iter()
+                .filter(|r| !r.item.inbox && result.contains(&r.item.id))
+                .count();
+            footer = footer.child(caption(format!("当前工作范围内 {works} 项工作")));
+        } else if t[2].is_empty() {
+            footer = footer.child(caption(format!("{} 暂无成员", p.name(2, e))));
         }
         if !small && p.trial.is_none() {
             footer = footer
                 .child(div().flex_1())
                 .child(caption(if tab == Tab::References {
-                    "Tab / ↑ ↓  选择      Enter  打开      Space  展开引用"
+                    if p.expandable(e) {
+                        "Tab / ↑ ↓  选择      Enter  打开      Space  展开引用"
+                    } else if result.is_empty() {
+                        "点击集合名称切换"
+                    } else {
+                        "Tab / ↑ ↓  选择      Enter  打开"
+                    }
                 } else {
                     "1 / 2 / 3  切换视图      J K  选择      H L  运算      Space  试排"
                 }))
@@ -1180,6 +1402,44 @@ impl Workbench {
 mod tests {
     use super::*;
     #[test]
+    fn member_lookup_opens_current_scope_and_leaves_comparison_in_place() {
+        let [scope, other, rev] = [1, 2, 3].map(Id::from_u128);
+        let env = super::super::test_environment(scope, other, rev);
+        let mut lens = Lens::default();
+        lens.bind(&env, scope);
+        assert_eq!(lens.reference_scope, Some(scope));
+        let columns = lens.scopes;
+        lens.choose_reference(other);
+        assert_eq!(lens.scopes, columns);
+        assert_eq!(lens.reference_scope, Some(other));
+        assert!(lens.selected.is_none());
+    }
+    #[test]
+    fn reference_controls_are_visible_only_for_nested_collections() {
+        use mcbtodo_client::model::workspace::Member;
+        let [scope, doc, rev, child] = [1, 2, 3, 4].map(Id::from_u128);
+        let mut env = super::super::test_environment(scope, doc, rev);
+        let lens = Lens {
+            reference_scope: Some(scope),
+            ..Lens::default()
+        };
+        assert!(matches!(
+            lens.reference_rows(&env, 740.).as_slice(),
+            [ReferenceRow::Heading(3, _, 0)]
+        ));
+        env.members.push(Member { scope, item: doc });
+        assert!(!lens.expandable(&env));
+        let mut nested = env.scopes[0].clone();
+        nested.id = child;
+        env.scopes.push(nested);
+        env.members.push(Member { scope, item: child });
+        assert!(lens.expandable(&env));
+        assert!(matches!(
+            lens.reference_rows(&env, 740.).last(),
+            Some(ReferenceRow::Expand)
+        ));
+    }
+    #[test]
     fn opening_an_external_dependency_resolves_its_own_id_or_stops() {
         use mcbtodo_client::model::workspace::Member;
         let [scope, external, rev, first] = [1, 2, 3, 4].map(Id::from_u128);
@@ -1188,9 +1448,9 @@ mod tests {
         let mut lens = Lens {
             selected: Some(external),
             detail: true,
+            reference_scope: Some(scope),
             ..Lens::default()
         };
-        lens.scopes[3] = Some(scope);
         assert_eq!(
             lens.resolve(&env, Tab::References),
             Some(Entry::Object(external))
@@ -1217,9 +1477,9 @@ mod tests {
         ]);
         let mut lens = Lens {
             recursive: true,
+            reference_scope: Some(scope),
             ..Lens::default()
         };
-        lens.scopes[3] = Some(scope);
         assert_eq!(lens.step_reference(&env, 480., 1), Some(1));
         assert_eq!(
             (lens.reference_parent, lens.selected),
@@ -1278,7 +1538,7 @@ mod tests {
         env.today.insert(today);
         let mut lens = Lens::default();
         lens.bind(&env, scope);
-        assert_eq!(lens.candidate(&env), Some(active));
+        assert_eq!(lens.candidate(&env), None);
         for item in [id, inbox, completed, today] {
             lens.selected = Some(item);
             assert_eq!(lens.candidate(&env), None);
@@ -1300,11 +1560,11 @@ mod tests {
             Set::new(),
         ];
         assert_eq!(union(&t, 3).len(), 9);
-        assert_eq!(compare(&t, (0, 1), 0, false).len(), 3);
+        assert_eq!(compare(&t, (0, 1), Membership::Both, false).len(), 3);
         assert!(!t[2].is_subset(&t[1]));
         t[1].insert(Id::from_u128(54));
-        assert_eq!(compare(&t, (0, 1), 0, false).len(), 4);
-        assert_eq!(compare(&t, (0, 1), 0, true), set(&[41]));
+        assert_eq!(compare(&t, (0, 1), Membership::Both, false).len(), 4);
+        assert_eq!(compare(&t, (0, 1), Membership::Both, true), set(&[41]));
         assert!(t[2].is_subset(&t[1]));
     }
 }

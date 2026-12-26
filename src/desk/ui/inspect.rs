@@ -30,42 +30,77 @@ fn property(name: &'static str, value: impl Into<String>, color: u32) -> Div {
                 .child(value.into()),
         )
 }
-pub(super) fn status(r: &Row) -> (&'static str, u32) {
-    if !r.item.status.is_active() {
-        ("已完成", colors().muted)
-    } else if r.ready {
-        ("可开始", colors().accent)
-    } else {
-        ("等待前置", colors().amber)
+pub(super) fn work_status(status: mcbtodo_client::model::WorkItemStatus) -> &'static str {
+    use mcbtodo_client::model::WorkItemStatus::*;
+    match status {
+        Todo => "待处理",
+        InProgress => "进行中",
+        WaitingReview => "待复核",
+        Completed => "已完成",
+        Cancelled => "已取消",
+        Archived => "已归档",
     }
 }
-pub(super) fn inspector_panel(label: &'static str, width: f32, cx: &mut Context<Workbench>) -> Div {
+
+pub(super) fn status(r: &Row) -> (&'static str, u32) {
+    use mcbtodo_client::model::WorkItemStatus::*;
+    let status = r.item.status;
+    match status {
+        Todo if r.ready => ("可开始", colors().accent),
+        Todo => ("等待前置", colors().amber),
+        InProgress => (work_status(status), colors().info),
+        WaitingReview => (work_status(status), colors().amber),
+        Completed | Cancelled | Archived => (work_status(status), colors().muted),
+    }
+}
+
+// Match Desk::propose_slot_block. Advance in elapsed time, including when
+// the destination's civil clock repeats an hour or jumps forward.
+fn slot_at(first: TimeBlock, index: usize) -> Option<TimeBlock> {
+    let step = first.end - first.start;
+    let start = first
+        .start
+        .checked_add_signed(step.checked_mul(index.try_into().ok()?)?)?;
+    let end = start.checked_add_signed(step)?;
+    (start < end).then_some(TimeBlock { start, end })
+}
+
+// A stable proposal, never applied without the user's choice. Hidden
+// prerequisites stay constraints rather than turning into extra edits.
+fn dependency_order(ids: &[Id], rows: &std::collections::HashMap<Id, &Row>) -> Option<Vec<Id>> {
+    let mut left = ids.to_vec();
+    let mut sorted = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let next = left.iter().position(|id| {
+            rows.get(id).is_some_and(|r| {
+                r.requires
+                    .iter()
+                    .all(|dependency| !left.contains(dependency))
+            })
+        })?;
+        sorted.push(left.remove(next));
+    }
+    Some(sorted)
+}
+
+pub(super) fn inspector_panel(
+    label: impl Into<String>,
+    width: f32,
+    cx: &mut Context<Workbench>,
+) -> Div {
     column()
         .flex_none()
         .w(px(width))
         .bg(rgb(colors().panel))
         .child(
-            row()
-                .flex_none()
-                .px(px(15.))
-                .h(px(45.))
-                .border_b_1()
-                .border_color(rgb(colors().border))
-                .child(
-                    caption(label)
-                        .text_size(px(12.))
-                        .text_color(rgb(colors().text))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_1(),
-                )
-                .child(
-                    control("hide")
-                        .tooltip(|w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("收起详情").build(w, cx)
-                        })
-                        .child(icon(Icon::Close, colors().muted))
-                        .on_click(cx.listener(|app, _, w, cx| app.details(w, cx))),
-                ),
+            crate::components::inspector_header(label).child(
+                control("fold-inspector")
+                    .px_1()
+                    .aria_label("收起右栏 F4")
+                    .child(icon(Icon::Pane, colors().muted))
+                    .tooltip(|w, cx| calendar::hover_note("收起右栏    F4").build(w, cx))
+                    .on_click(cx.listener(|app, _, w, cx| app.details(w, cx))),
+            ),
         )
 }
 impl Workbench {
@@ -112,59 +147,54 @@ impl Workbench {
     }
 
     fn status_field(&self, r: &Row, cx: &mut Context<Self>) -> Div {
-        use gpui_kit::component::{
-            Sizable as _,
-            button::{Button, ButtonVariants as _},
-            menu::{DropdownMenu as _, PopupMenuItem},
-        };
-        let field = row()
+        let mut field = row()
             .min_h(px(32.))
             .flex_none()
-            .child(caption("状态").w(px(65.)))
-            .child(agenda::state(r));
+            .child(caption("工作状态").w(px(58.)).flex_none())
+            .child(agenda::state(r))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .child(work_status(r.item.status)),
+            );
         if !self.enabled(Task::Done) || self.shown.confirm {
-            return field.child(div().text_size(px(12.)).child(status(r).0));
+            return field;
         }
         let id = r.item.id;
-        let view = cx.weak_entity();
         let seen = Observation::capture(&self.shown);
-        #[cfg(feature = "team")]
-        let has_runs = !r.item.execution.runs.is_empty();
-        field.child(
-            Button::new(format!("work-status-{id}"))
-                .label(status(r).0)
-                .dropdown_caret(true)
-                .small()
-                .ghost()
-                .tab_stop(false)
-                .tooltip("工作状态")
-                .dropdown_menu(move |menu, _, _| {
-                    #[cfg(feature = "team")]
-                    let menu = if has_runs {
-                        menu.item(PopupMenuItem::new("完成工作不会自动通过复核").disabled(true))
-                    } else {
-                        menu
-                    };
-                    let view = view.clone();
-                    let seen = seen.clone();
-                    menu.item(
-                        PopupMenuItem::new("标记工作完成").on_click(move |_, w, cx| {
-                            let _ = view.update(cx, |app, cx| {
-                                if app.shown.focus == Some(id)
-                                    && seen == Observation::capture(&app.shown)
-                                    && app.enabled(Task::Done)
-                                    && !app.shown.confirm
-                                {
-                                    app.perform(Task::Done, w, cx);
-                                } else {
-                                    app.notice = Some("工作已变化，请重新选择。".into());
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                    )
-                }),
-        )
+        let hint = if r.item.execution.runs.is_empty() {
+            "标记工作完成    X"
+        } else {
+            "仅完成工作，不会通过执行复核"
+        };
+        field = field.child(
+            control("complete-work")
+                .px_1()
+                .text_size(px(12.))
+                .text_color(rgb(colors().accent))
+                .child("标为完成")
+                .tooltip(move |w, cx| calendar::hover_note(hint).build(w, cx))
+                .on_click(
+                    cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                        if event.click_count() > 1 {
+                            return;
+                        }
+                        if app.shown.focus == Some(id)
+                            && seen == Observation::capture(&app.shown)
+                            && app.enabled(Task::Done)
+                            && !app.shown.confirm
+                        {
+                            app.perform(Task::Done, w, cx);
+                        } else {
+                            app.notice = Some("工作已变化，请重新选择。".into());
+                            cx.notify();
+                        }
+                    }),
+                ),
+        );
+        field
     }
 
     pub(super) fn inspect_visible_work(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
@@ -187,6 +217,56 @@ impl Workbench {
         self.select(id, cx);
         self.set_mode(Mode::Items, w, cx);
         self.nav.compact_details = self.needs_detail_sheet(w);
+    }
+
+    pub(super) fn locate_work(
+        &mut self,
+        id: Id,
+        block: Option<TimeBlock>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_some()
+            || self.sending
+            || self.shown.confirm
+            || self.offline.is_some()
+            || self.nav.shift.is_some()
+            || self.room.editing()
+            || !self.shown.view.rows.iter().any(|r| {
+                r.item.id == id
+                    && match block {
+                        Some(slot) => r.item.blocks().any(|b| b == slot),
+                        None => r.item.block.is_none(),
+                    }
+            })
+        {
+            return;
+        }
+        let Some(block) = block.filter(|_| {
+            self.shown
+                .view
+                .rows
+                .iter()
+                .any(|r| r.item.id == id && overview::on_calendar(r))
+        }) else {
+            self.inspect_visible_work(id, w, cx);
+            return;
+        };
+        let start = block.start.with_timezone(&self.shown.zone);
+        self.remember();
+        if self.page == Page::Review {
+            self.activate(Page::Board, w, cx);
+        }
+        self.set_mode(Mode::Week, w, cx);
+        if self.page != Page::Board || self.nav.mode != Mode::Week {
+            return;
+        }
+        self.nav.retain_selection = true;
+        self.select(id, cx);
+        self.panels.segment_focus = Some((id, block));
+        self.nav.compact_details = false;
+        self.reveal_week_time(start, w.viewport_size().height.to_f64() as f32);
+        self.set_date(start.date_naive(), w, cx);
     }
 
     pub(super) fn jump_related(&mut self, up: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -242,10 +322,8 @@ impl Workbench {
             }
         }
     }
-    fn related(&self, id: Id, kind: &'static str, cx: &mut Context<Self>) -> Div {
-        let Some(r) = self.shown.view.rows.iter().find(|r| r.item.id == id) else {
-            return caption("当前列表之外").my_1();
-        };
+    fn related(&self, r: &Row, kind: &'static str, cx: &mut Context<Self>) -> Div {
+        let id = r.item.id;
         let hint = format!("{} · {}\n#{id}", r.item.title, status(r).0);
         row().flex_none().child(
             row()
@@ -273,6 +351,153 @@ impl Workbench {
                 .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx))),
         )
     }
+    pub(super) fn selection_overview(
+        &self,
+        ids: &[Id],
+        first: Option<TimeBlock>,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = column().flex_none().gap_1().child(caption(if preview {
+            "原时段 → 拟排时段"
+        } else {
+            "按选择顺序排列"
+        }));
+        if ids.len() > agenda::MAX_PLAN_ROWS {
+            body = body.child(
+                caption(format!(
+                    "预览前 {} 项，排期前请缩小选区。",
+                    agenda::MAX_PLAN_ROWS
+                ))
+                .text_color(rgb(colors().amber)),
+            );
+        }
+        let desk = &self.shown;
+        let stamp = |b: TimeBlock| {
+            format!(
+                "{}  {}",
+                b.start.with_timezone(&desk.zone).format("%m/%d"),
+                time_label(desk, b)
+            )
+        };
+        let rows: std::collections::HashMap<_, _> =
+            desk.view.rows.iter().map(|r| (r.item.id, r)).collect();
+        if preview
+            && let Some(sorted) = dependency_order(ids, &rows)
+            && sorted != ids
+        {
+            let expected = ids.to_vec();
+            let order = sorted
+                .iter()
+                .filter_map(|id| ids.iter().position(|other| other == id))
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(" → ");
+            body = body
+                .child(caption(format!("前置优先 · {order}")).whitespace_normal())
+                .child(
+                    control("dependency-order")
+                        .text_color(rgb(colors().accent))
+                        .child("使用此顺序")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if let Some(form) = &mut app.form
+                                && !app.sending
+                                && form.kind == FormKind::Slots
+                                && form.slots == expected
+                                && form.context == DraftContext::new(&app.shown)
+                            {
+                                form.slots.clone_from(&sorted);
+                                app.nav.confirmed_slot = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+        }
+        for (index, id) in ids.iter().take(agenda::MAX_PLAN_ROWS).enumerate() {
+            let row_data = rows.get(id);
+            let name = row_data.map_or("工作已变化", |r| &r.item.title);
+            let old = row_data
+                .and_then(|r| r.item.block)
+                .map_or_else(|| "未排期".to_string(), stamp);
+            let mut heading = row()
+                .child(
+                    mono((index + 1).to_string())
+                        .text_size(px(11.))
+                        .w(px(16.))
+                        .text_color(rgb(colors().accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .child(name.to_owned()),
+                );
+            if preview {
+                for (glyph, to) in [
+                    ("↑", index.checked_sub(1)),
+                    ("↓", (index + 1 < ids.len()).then_some(index + 1)),
+                ] {
+                    let Some(to) = to else { continue };
+                    let key = *id;
+                    heading = heading.child(
+                        control(format!("order-{index}-{to}"))
+                            .px_1()
+                            .h(px(24.))
+                            .aria_label(format!("移到第 {} 项", to + 1))
+                            .child(glyph)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(form) = &mut app.form
+                                    && !app.sending
+                                    && form.kind == FormKind::Slots
+                                    && form.slots.get(index) == Some(&key)
+                                    && to < form.slots.len()
+                                    && form.context == DraftContext::new(&app.shown)
+                                {
+                                    form.slots.swap(index, to);
+                                    app.nav.confirmed_slot = None;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            }
+            let mut item = column()
+                .flex_none()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(colors().rule))
+                .child(heading)
+                .child(caption(old).pl(px(28.)).text_size(px(11.)));
+            if preview {
+                if let (Some(new), Some(old)) = (first, row_data.and_then(|r| r.item.block))
+                    && old.end - old.start != new.end - new.start
+                {
+                    item = item.child(
+                        caption(format!(
+                            "时长 {} → {}",
+                            chrome::minutes((old.end - old.start).num_minutes()),
+                            chrome::minutes((new.end - new.start).num_minutes())
+                        ))
+                        .pl(px(24.))
+                        .text_color(rgb(colors().amber)),
+                    );
+                }
+                let proposed = first
+                    .and_then(|b| slot_at(b, index))
+                    .map_or_else(|| "请检查起止时间".to_owned(), stamp);
+                item = item.child(
+                    caption(format!("→  {proposed}"))
+                        .pl(px(8.))
+                        .text_size(px(12.))
+                        .text_color(rgb(colors().accent)),
+                );
+            }
+            body = body.child(item);
+        }
+        body
+    }
+
     pub(super) fn inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
         #[cfg(feature = "inbox")]
         if self.page == Page::Board && self.form.is_none() && self.nav.in_inbox() {
@@ -284,14 +509,39 @@ impl Workbench {
         {
             return panel;
         }
-        let panel = inspector_panel("工作详情", width, cx);
+        if self.page == Page::Board
+            && self.nav.mode == Mode::Items
+            && self.nav.multi
+            && self.form.is_none()
+        {
+            return inspector_panel(format!("已选 {} 项", self.nav.marked.len()), width, cx).child(
+                column()
+                    .id("marked-preview")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(17.))
+                    .pt(px(14.))
+                    .pb(px(16.))
+                    .child(self.selection_overview(&self.nav.marked, None, false, cx)),
+            );
+        }
+        let panel = match self.form.as_ref() {
+            Some(form) if form.kind == FormKind::Slots => {
+                inspector_panel(format!("已选 {} 项", form.slots.len()), width, cx)
+            }
+            Some(form) if form.kind.inbox_target().is_some() => {
+                inspector_panel("整理收件", width, cx)
+            }
+            _ => inspector_panel("工作详情", width, cx),
+        };
         if let Some(form) = self.form.as_ref().filter(|f| !f.kind.adding()) {
             let mut editor = column()
                 .id("editor")
                 .overflow_y_scroll()
                 .flex_1()
                 .px_5()
-                .pb_5()
+                .pt_2()
+                .pb(px(16.))
                 .gap_3();
             #[cfg(feature = "inbox")]
             if let Some(id) = form.kind.inbox_target() {
@@ -316,18 +566,6 @@ impl Workbench {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(r.item.title.clone()),
                     );
-            }
-            if form.kind == FormKind::Slots {
-                for (n, id) in form.slots.iter().enumerate() {
-                    if let Some(r) = self.shown.view.rows.iter().find(|r| r.item.id == *id) {
-                        editor = editor.child(
-                            row()
-                                .flex_none()
-                                .child(mono((n + 1).to_string()).text_color(rgb(colors().accent)))
-                                .child(div().flex_1().truncate().child(r.item.title.clone())),
-                        );
-                    }
-                }
             }
             editor = editor.child(self.edit_form(form, width, cx));
             if let FormKind::Segment(Some(previous)) = form.kind
@@ -403,22 +641,120 @@ impl Workbench {
                         })),
                 );
             }
-            return panel.child(editor);
+            return panel.child(editor).child(self.edit_footer(form, cx));
+        }
+        // The canvas may use an unselected root to draw the first component.
+        // It is not an editable selection until the user picks that work.
+        if self.page == Page::Board
+            && self.nav.mode == Mode::Graph
+            && self.selected().is_none_or(|r| r.item.inbox)
+        {
+            let mut hint = column()
+                .id("graph-inspector-hint")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .gap_2()
+                .child(title("工作依赖").text_size(px(15.)))
+                .child(caption("箭头由前置工作指向后续工作。").whitespace_normal());
+            if let Some(root) = self.graph_base() {
+                let id = root.item.id;
+                hint = hint
+                    .child(caption("单击节点查看工作状态、前置和后续。").whitespace_normal())
+                    .child(caption("当前视图起点").mt_2())
+                    .child(
+                        control("inspect-graph-root")
+                            .justify_start()
+                            .px_0()
+                            .child(agenda::state(root))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(root.item.title.clone()),
+                            )
+                            .child(icon(Icon::Right, colors().muted))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if app.nav.mode == Mode::Graph
+                                    && app.graph_base().is_some_and(|r| r.item.id == id)
+                                {
+                                    app.follow(id, w, cx);
+                                }
+                            })),
+                    );
+            }
+            return panel.child(hint);
         }
         let Some(r) = self.selected() else {
-            return panel.child(
-                column()
-                    .p_5()
-                    .gap_3()
-                    .child(title("未选择工作项").text_size(px(17.)))
-                    .child(caption("在日程中选择工作，查看时间和前后依赖。")),
-            );
+            let date = self.shown.view.date;
+            let pending = self
+                .shown
+                .view
+                .rows
+                .iter()
+                .filter(|r| navigation::unscheduled(r))
+                .count();
+            let mut empty = column()
+                .id("work-inspector-empty")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_5()
+                .gap_3()
+                .child(title(date.format("%Y 年 %-m 月 %-d 日").to_string()).text_size(px(15.)))
+                .child(caption(format!("当前范围 · {pending} 项待安排")))
+                .child(caption("选择工作，查看时间和前后依赖。"));
+            if self.enabled(Task::Add) {
+                empty = empty.child(
+                    button("empty-add", "新建工作")
+                        .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Add, w, cx))),
+                );
+            }
+            if self.page == Page::Board
+                && matches!(self.nav.mode, Mode::Week | Mode::Month)
+                && self.enabled(Task::Add)
+                && let Some(slot) = self.opening_for_day(None)
+            {
+                let hint = format!("空档 {} · 新建", time_label(&self.shown, slot));
+                empty = empty.child(
+                    control("empty-slot")
+                        .text_color(rgb(colors().accent))
+                        .child(hint)
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if app.enabled(Task::Add)
+                                && app.shown.view.date == date
+                                && app.opening_for_day(None) == Some(slot)
+                            {
+                                app.edit(
+                                    "新工作",
+                                    FormKind::AddAt(slot),
+                                    &FormValue::Text(String::new()),
+                                    w,
+                                    cx,
+                                );
+                            }
+                        })),
+                );
+            }
+            if pending > 0 && self.page == Page::Board && !self.nav.multi {
+                empty = empty.child(control("empty-list").child("查看待安排").on_click(
+                    cx.listener(|app, _, w, cx| {
+                        app.remember();
+                        app.nav.query.clear();
+                        app.nav.filter = Filter::Unscheduled;
+                        app.set_mode(Mode::Items, w, cx);
+                    }),
+                ));
+            }
+            return panel.child(empty);
         };
         let item = &r.item;
         let writable = self.enabled(Task::Rename);
         let home = item.home;
         let followed = item.id;
-        let mut name = row().flex_none().items_start().pt_1().child(
+        let mut name = row().flex_none().items_start().pt_2().child(
             div()
                 .min_w_0()
                 .flex_1()
@@ -430,6 +766,8 @@ impl Workbench {
         if writable {
             name = name.child(
                 control("rename")
+                    .px_1()
+                    .aria_label("编辑标题 E")
                     .child(icon(Icon::Edit, colors().muted))
                     .tooltip(|w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("编辑标题").build(w, cx)
@@ -443,147 +781,145 @@ impl Workbench {
             .flex_1()
             .px(px(17.))
             .pt(px(13.))
-            .pb(px(17.))
+            .pb(px(16.))
             .child(
-                caption(format!("#{:.8}", followed.to_string()))
+                caption(agenda::short_code(followed))
                     .id("inspect-id")
                     .text_size(px(11.))
                     .min_h(px(21.))
                     .tooltip(move |w, cx| calendar::hover_note(&followed.to_string()).build(w, cx)),
             )
             .child(name);
-        if r.yesterday || r.overdue || waiting(r) > 0 {
-            let explanation = if waiting(r) > 0 {
-                format!("还需完成 {} 项前置工作。", waiting(r))
-            } else if r.yesterday {
-                "原计划在参考日之前，可点计划调整。".into()
-            } else {
-                format!(
-                    "已超过截止日期 {} 天。",
-                    (self.shown.view.date - item.due.unwrap()).num_days()
-                )
-            };
-            content = content.child(caption(explanation).mt_2().text_color(rgb(colors().amber)));
+        if !self.shown.can_write_work() {
+            content = content.child(caption("只读 · 当前范围没有工作写入权限").mt_2());
         }
         let mut properties = column()
             .flex_none()
-            .mt(px(15.))
-            .child(self.status_field(r, cx))
-            .child(
-                row()
-                    .id("inspect-scope")
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .tooltip({
-                        let path = self.shown.scope_path(home);
-                        move |w, cx| calendar::hover_note(&path).build(w, cx)
-                    })
-                    .child(property("归属", scope_name(&self.shown, home), colors().text).flex_1())
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.page == Page::Board && app.shown.scope != home {
-                            app.follow_work(home, followed, w, cx);
-                        } else {
-                            app.room.home();
-                            app.choose_scope(home, Page::Scopes, w, cx);
-                        }
-                    })),
+            .mt(px(10.))
+            .child(self.status_field(r, cx));
+        if waiting(r) > 0 {
+            properties = properties.child(
+                caption(format!("还需完成 {} 项前置工作", waiting(r)))
+                    .text_color(rgb(colors().amber)),
             );
-        if let Some(info) = self.root_link(item.id, home, cx) {
-            properties = properties.child(info);
+        }
+        if r.yesterday {
+            properties = properties
+                .child(caption("原排期早于当前日期，可点排期调整").text_color(rgb(colors().amber)));
+        }
+        if let Some(due) = item.due.filter(|_| r.overdue) {
+            properties = properties.child(
+                caption(format!(
+                    "已逾期 {} 天",
+                    (self.shown.view.date - due).num_days()
+                ))
+                .text_color(rgb(colors().red)),
+            );
         }
         #[cfg(feature = "team")]
-        if !item.inbox {
-            let execution = &item.execution;
-            let name = execution.assignment.executor.as_ref().map(|person| {
-                let actor = team::actor(person, execution.assigned_by, self.shown.user_id());
-                self.members.label(&self.shown, &actor)
-            });
-            let color = if name.is_some() {
+        if let Some(run) = item.execution.runs.last().filter(|_| !item.inbox) {
+            let pending = run.status == mcbtodo_client::desk::RunStatus::PendingReview;
+            properties = properties.child(property(
+                "执行记录",
+                format!(
+                    "第 {} 次 · {}",
+                    item.execution.runs.len(),
+                    team::status(run.status)
+                ),
+                run_ink(run.status),
+            ));
+            if pending {
+                properties = properties.child(
+                    caption("复核只影响本次执行，工作状态另行更新。")
+                        .whitespace_normal()
+                        .mb_1(),
+                );
+                if !self.team_panel.editing()
+                    && !self.nav.detail_expanded
+                    && self.team_panel.selected_run(&self.shown).is_none()
+                    && self.team_writable()
+                    && home == self.shown.scope
+                {
+                    properties = properties.child(self.execution_actions(r, cx));
+                }
+            }
+        }
+        let mut attribution = column().flex_none().child(
+            row()
+                .id("inspect-scope")
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(colors().hover)))
+                .tooltip({
+                    let path = self.shown.scope_path(home);
+                    move |w, cx| calendar::hover_note(&path).build(w, cx)
+                })
+                .child(property("归属", scope_name(&self.shown, home), colors().text).flex_1())
+                .child(icon(Icon::Right, colors().muted))
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    if app.page == Page::Board && app.shown.scope != home {
+                        app.follow_work(home, followed, w, cx);
+                    } else {
+                        app.room.home();
+                        app.choose_scope(home, Page::Scopes, w, cx);
+                    }
+                })),
+        );
+        if let Some(info) = self.root_link(item.id, home, cx) {
+            attribution = attribution.child(info);
+        }
+        let slot = item.block.map(|b| {
+            let start = b.start.with_timezone(&self.shown.zone);
+            start
+                .format(if start.year() == self.shown.view.date.year() {
+                    "%-m 月 %-d 日"
+                } else {
+                    "%F"
+                })
+                .to_string()
+        });
+        for (task, name, value, empty) in [
+            (Task::Schedule, "排期", slot, "未排期"),
+            (
+                Task::Due,
+                "截止",
+                item.due.map(|date| date.to_string()),
+                "未设置",
+            ),
+        ] {
+            let color = if task == Task::Due && r.overdue {
+                colors().red
+            } else if value.is_some() {
                 colors().text
             } else {
                 colors().muted
             };
-            let expanded = self.nav.detail_expanded
-                || self.team_panel.selected_run(&self.shown).is_some()
-                || self.team_panel.editing();
-            let mut executor = row()
-                .id("expand-work-actions")
-                .rounded_md()
-                .child(property("执行者", name.unwrap_or_else(|| "未分配".into()), color).flex_1());
-            if !self.team_panel.editing() && self.team_panel.selected_run(&self.shown).is_none() {
-                executor = executor
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("分配与执行 · 查看复核记录")
-                            .build(w, cx)
-                    })
-                    .child(icon(
-                        if expanded { Icon::Down } else { Icon::Right },
-                        colors().muted,
-                    ))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if app.shown.focus == Some(followed) {
-                            app.nav.detail_expanded = !expanded;
-                            cx.notify();
-                        }
-                    }));
+            let mut field = column().flex_none().child(property(
+                name,
+                value.unwrap_or_else(|| empty.into()),
+                color,
+            ));
+            if task == Task::Schedule
+                && let Some(block) = item.block
+            {
+                field = field.child(property("", time_label(&self.shown, block), colors().text));
             }
-            properties = properties.child(executor);
-            if expanded {
-                properties = properties.child(self.execution_panel(r, cx));
-            } else if let Some(last) = execution.runs.last() {
-                properties = properties.child(property(
-                    "最近执行",
-                    format!(
-                        "第 {} 次 · {}",
-                        execution.runs.len(),
-                        team::status(last.status)
-                    ),
-                    run_ink(last.status),
-                ));
-            }
-        }
-        let slot = item.block.map(|b| {
-            let start = b.start.with_timezone(&self.shown.zone);
-            format!(
-                "{}\n{}",
-                start.format(if start.year() == self.shown.view.date.year() {
-                    "%-m 月 %-d 日"
-                } else {
-                    "%F"
-                }),
-                time_label(&self.shown, b)
-            )
-        });
-        let first = item.block;
-        let seen = Observation::capture(&self.shown);
-        let due = item.due.map(|date| date.to_string());
-        for (task, name, value, empty) in [
-            (Task::Schedule, "排期", slot, "未排期"),
-            (Task::Due, "截止", due, "未设置"),
-        ] {
-            if writable {
-                let color = if task == Task::Due && r.overdue {
-                    colors().red
-                } else if value.is_some() {
-                    colors().text
-                } else {
-                    colors().muted
-                };
-                let seen = seen.clone();
+            if self.enabled(task) {
+                let seen = Observation::capture(&self.shown);
+                let first = item.block;
                 properties = properties.child(
                     row()
+                        .flex_none()
+                        .child(field.flex_1())
+                        .child(icon(Icon::Edit, colors().muted))
                         .id(name)
+                        .aria_label(format!("修改{name}"))
                         .rounded_md()
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(colors().hover)))
-                        .child(
-                            property(name, value.unwrap_or_else(|| empty.into()), color).flex_1(),
-                        )
-                        .child(icon(Icon::Right, colors().muted))
+                        .tooltip(move |w, cx| {
+                            calendar::hover_note(&format!("修改{name}")).build(w, cx)
+                        })
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if app.shown.focus == Some(followed)
                                 && Observation::capture(&app.shown) == seen
@@ -596,11 +932,83 @@ impl Workbench {
                         })),
                 );
             } else {
-                properties = properties.child(property(
-                    name,
-                    value.unwrap_or_else(|| "—".into()),
-                    colors().muted,
-                ));
+                properties = properties.child(field);
+            }
+        }
+        #[cfg(feature = "team")]
+        if !item.inbox {
+            let execution = &item.execution;
+            let actor = execution
+                .assignment
+                .executor
+                .as_ref()
+                .map(|person| team::actor(person, execution.assigned_by, self.shown.user_id()));
+            let name = actor
+                .as_ref()
+                .map(|actor| self.members.label(&self.shown, actor));
+            let color = if name.is_some() {
+                colors().text
+            } else {
+                colors().muted
+            };
+            let expanded = self.nav.detail_expanded
+                || self.team_panel.selected_run(&self.shown).is_some()
+                || self.team_panel.editing();
+            let hint = actor.map_or_else(
+                || "分配与执行 · 查看复核记录".into(),
+                |a| {
+                    format!(
+                        "{} · 查看复核记录",
+                        self.members.full_label(&self.shown, &a)
+                    )
+                },
+            );
+            let mut executor = row()
+                .id("expand-work-actions")
+                .rounded_md()
+                .child(property("执行者", name.unwrap_or_else(|| "未分配".into()), color).flex_1());
+            if !self.team_panel.editing() && self.team_panel.selected_run(&self.shown).is_none() {
+                executor = executor
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                    })
+                    .child(
+                        caption(if expanded { "收起" } else { "分工" })
+                            .text_color(rgb(colors().accent)),
+                    )
+                    .child(icon(Icon::Down, colors().muted))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.shown.focus == Some(followed) {
+                            app.nav.detail_expanded = !expanded;
+                            cx.notify();
+                        }
+                    }));
+            }
+            properties = properties.child(executor);
+            if expanded {
+                properties = properties.child(self.execution_panel(r, cx));
+            } else if item.home != self.shown.scope {
+                let home_name = scope_name(&self.shown, home);
+                properties =
+                    properties.child(
+                        control("open-home-execution")
+                            .px_0()
+                            .justify_start()
+                            .text_size(px(12.))
+                            .text_color(rgb(colors().accent))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("去{home_name}查看分工")),
+                            )
+                            .child(icon(Icon::Right, colors().accent))
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                app.follow_work(home, followed, w, cx)
+                            })),
+                    );
             }
         }
         if !item.extra_blocks.is_empty() {
@@ -648,8 +1056,127 @@ impl Workbench {
                     })),
             );
         }
+        content = content.child(properties);
+        let has_edges = !r.requires.is_empty() || !r.dependents.is_empty() || waiting(r) > 0;
+        let mut links = row().flex_none().justify_between();
+        let mut show_links = has_edges && self.nav.mode != Mode::Graph;
+        if let Some(b) = self.selected_segment(r).or(item.block)
+            && overview::on_calendar(r)
+        {
+            let id = item.id;
+            show_links = true;
+            links = links.child(
+                outline("locate")
+                    .justify_start()
+                    .text_size(px(12.))
+                    .child(icon(Icon::Calendar, colors().subtle))
+                    .child("在日程中定位")
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.shown.focus == Some(id) {
+                            app.locate_work(id, Some(b), w, cx);
+                        }
+                    })),
+            );
+        }
+        if has_edges && self.nav.mode != Mode::Graph {
+            links = links.child(
+                control("show-graph")
+                    .px_0()
+                    .child(icon(Icon::Graph, colors().accent))
+                    .child(caption("关系图").text_color(rgb(colors().accent)))
+                    .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Graph, w, cx))),
+            );
+        }
+        if show_links {
+            content = content.child(
+                links
+                    .mt_4()
+                    .pt_4()
+                    .border_t_1()
+                    .border_color(rgb(colors().border)),
+            );
+        }
+        let lookup: std::collections::HashMap<_, _> = if has_edges {
+            self.shown
+                .view
+                .rows
+                .iter()
+                .map(|r| (r.item.id, r))
+                .collect()
+        } else {
+            Default::default()
+        };
+        if !has_edges {
+            content = content.child(caption("无直接前置或后续").my_3());
+        }
+        for (side, (heading, edges, outside)) in [
+            ("前置工作", &r.requires, r.outside_blockers.unwrap_or(0)),
+            ("后续工作", &r.dependents, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if edges.is_empty() && outside == 0 {
+                continue;
+            }
+            let mut group = column()
+                .flex_none()
+                .mt_3()
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(colors().rule))
+                .child(
+                    caption(format!("{heading}   {}", edges.len()))
+                        .text_color(rgb(colors().text))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .mb_1(),
+                );
+            let expanded = self.nav.expanded_links[side] == Some(followed);
+            let mut ordered = edges.clone();
+            if side == 0 {
+                let blocked: std::collections::HashSet<_> = r.blocked_by.iter().copied().collect();
+                ordered.sort_by_key(|id| !blocked.contains(id));
+            }
+            for dep in ordered
+                .iter()
+                .take(if expanded { ordered.len() } else { 4 })
+            {
+                group = group.child(match lookup.get(dep) {
+                    Some(other) => self.related(other, heading, cx),
+                    None => caption("当前列表之外").my_1(),
+                });
+            }
+            if outside > 0 {
+                group = group.child(caption(format!("另有 {outside} 项范围外前置未完成")));
+            }
+            if edges.len() > 4 {
+                group = group.child(
+                    control(format!("more-{side}"))
+                        .justify_start()
+                        .text_color(rgb(colors().accent))
+                        .child(if expanded {
+                            "收起".into()
+                        } else {
+                            format!("展开其余 {} 项", edges.len() - 4)
+                        })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.shown.focus == Some(followed) {
+                                app.nav.expanded_links[side] = (!expanded).then_some(followed);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            content = content.child(group);
+        }
         content = content
-            .child(properties)
+            .child(
+                attribution
+                    .mt_3()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(colors().rule)),
+            )
             .child(self.work_resource_links(item.id, cx));
         if let Some(project) = self
             .shown
@@ -680,87 +1207,111 @@ impl Workbench {
             }
             content = content.child(dates);
         }
-        let has_edges = !r.requires.is_empty() || !r.dependents.is_empty() || waiting(r) > 0;
-        for (heading, edges, outside) in [
-            ("前置工作", &r.requires, r.outside_blockers.unwrap_or(0)),
-            ("后续工作", &r.dependents, 0),
-        ] {
-            if edges.is_empty() && outside == 0 {
-                continue;
-            }
-            let mut group = column()
-                .flex_none()
-                .mt_3()
-                .pt_4()
-                .border_t_1()
-                .border_color(rgb(colors().border))
-                .child(
-                    caption(heading)
-                        .text_color(rgb(colors().text))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .mb_2(),
-                );
-            for &dep in edges {
-                group = group.child(self.related(dep, heading, cx));
-            }
-            if outside > 0 {
-                group = group.child(caption(format!("另有 {outside} 项范围外前置未完成")));
-            }
-            content = content.child(group);
-        }
-        let mut links = row().flex_none().justify_between();
-        let mut show_links = has_edges && self.nav.mode != Mode::Graph;
-        if let Some(b) = item.block {
-            let start = b.start.with_timezone(&self.shown.zone);
-            let date = start.date_naive();
-            let id = item.id;
-            show_links = true;
-            links = links.child(
-                outline("locate")
-                    .justify_start()
-                    .text_size(px(12.))
-                    .child(icon(Icon::Calendar, colors().subtle))
-                    .child("在日程中定位")
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if app.sending
-                            || app.form.is_some()
-                            || app.shown.focus != Some(id)
-                            || !app.selected().is_some_and(|r| r.item.block == Some(b))
-                        {
-                            return;
-                        }
-                        app.remember();
-                        app.set_mode(Mode::Week, w, cx);
-                        if app.page != Page::Board {
-                            return;
-                        }
-                        app.nav.retain_selection = true;
-                        app.select(id, cx);
-                        let size = w.viewport_size();
-                        app.nav.compact_details = false;
-                        app.reveal_week_time(start, size.height.to_f64() as f32);
-                        app.set_date(date, w, cx);
-                    })),
-            );
-        }
-        if has_edges && self.nav.mode != Mode::Graph {
-            links = links.child(
-                control("show-graph")
-                    .px_0()
-                    .child(icon(Icon::Graph, colors().accent))
-                    .child(caption("关系图").text_color(rgb(colors().accent)))
-                    .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Graph, w, cx))),
-            );
-        }
-        if show_links {
-            content = content.child(
-                links
-                    .mt_4()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(rgb(colors().border)),
-            );
-        }
         panel.child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_dependency_preview_is_stable_and_never_adds_unselected_work() {
+        let mut work = graph::tests::fixture(5, &[(0, 1), (1, 2), (3, 2)]);
+        let ids = [4, 3, 5, 2].map(Id::from_u128);
+        let rows = work.iter().map(|r| (r.item.id, r)).collect();
+        assert_eq!(
+            dependency_order(&ids, &rows),
+            Some([4, 5, 2, 3].map(Id::from_u128).to_vec())
+        );
+        work[1].requires.push(Id::from_u128(3));
+        let rows = work.iter().map(|r| (r.item.id, r)).collect();
+        assert!(dependency_order(&ids, &rows).is_none());
+    }
+
+    #[test]
+    fn mixed_schedule_only_flags_existing_duration_changes() {
+        let mut desk = crate::desk::tests::desk();
+        let first = TimeBlock {
+            start: "2026-12-19T09:00:00Z".parse().unwrap(),
+            end: "2026-12-19T10:00:00Z".parse().unwrap(),
+        };
+        let mut rows = graph::tests::fixture(4, &[]);
+        rows[1].item.block = Some(first);
+        rows[2].item.block = Some(TimeBlock {
+            start: first.start,
+            end: first.end + chrono::TimeDelta::hours(1),
+        });
+        rows[3].item.block = rows[2].item.block;
+        Arc::make_mut(&mut desk.view).rows = rows;
+        let form = Form {
+            page: Page::Board,
+            slots: [1, 2, 3].map(Id::from_u128).to_vec(),
+            caption: String::new(),
+            kind: FormKind::Slots,
+            context: DraftContext::new(&desk),
+            day: desk.view.date,
+        };
+        assert_eq!(form.changed_durations(&desk, first), 1);
+        assert_eq!(
+            form.changed_durations(
+                &desk,
+                TimeBlock {
+                    start: first.start,
+                    end: first.end + chrono::TimeDelta::minutes(30)
+                }
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn each_terminal_status_has_its_own_label() {
+        use mcbtodo_client::model::WorkItemStatus::*;
+        let mut work = graph::tests::fixture(1, &[]).remove(0);
+        for (value, label) in [
+            (InProgress, "进行中"),
+            (WaitingReview, "待复核"),
+            (Completed, "已完成"),
+            (Cancelled, "已取消"),
+            (Archived, "已归档"),
+        ] {
+            work.item.status = value;
+            assert_eq!(status(&work).0, label);
+            if !value.is_active() {
+                assert_eq!(Navigation::default().item_section(&work).1, label);
+            }
+        }
+    }
+
+    #[test]
+    fn consecutive_preview_matches_elapsed_time_across_clock_change() {
+        let block = TimeBlock {
+            start: "2026-11-01T05:30:00Z".parse().unwrap(),
+            end: "2026-11-01T06:00:00Z".parse().unwrap(),
+        };
+        assert_eq!(slot_at(block, 0), Some(block));
+        let second = slot_at(block, 1).unwrap();
+        let third = slot_at(block, 2).unwrap();
+        assert_eq!(second.start, block.end);
+        assert_eq!(second.end, third.start);
+        let zone = chrono_tz::America::New_York;
+        assert_eq!(
+            block
+                .start
+                .with_timezone(&zone)
+                .format("%R %:z")
+                .to_string(),
+            "01:30 -04:00"
+        );
+        assert_eq!(
+            third
+                .start
+                .with_timezone(&zone)
+                .format("%R %:z")
+                .to_string(),
+            "01:30 -05:00"
+        );
+        assert!(slot_at(block, usize::MAX).is_none());
     }
 }

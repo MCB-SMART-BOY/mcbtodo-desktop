@@ -1,0 +1,726 @@
+//! Explicit references live alongside the editable message. The editor never holds a
+//! synthesized slash command, and a delayed read cannot attach to another conversation.
+use super::*;
+use gpui_kit::prelude::FluentBuilder as _;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Work,
+    Note(Id),
+    #[cfg(feature = "inbox")]
+    Mail,
+}
+impl Kind {
+    fn label(self) -> (&'static str, Icon) {
+        match self {
+            Self::Work => ("工作", Icon::List),
+            Self::Note(_) => ("资料", Icon::Book),
+            #[cfg(feature = "inbox")]
+            Self::Mail => ("收件", Icon::Inbox),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    id: Id,
+    kind: Kind,
+    title: String,
+}
+struct Material {
+    target: Target,
+    excerpt: String,
+}
+#[derive(Default)]
+pub(in crate::desk) struct Materials {
+    pub(super) open: bool,
+    items: Vec<Material>,
+    pending: Option<Id>,
+    warning: Option<String>,
+    recipient: Option<Recipient>,
+    preview: Option<Id>,
+    filter: &'static str,
+}
+
+#[derive(PartialEq, Eq)]
+struct Recipient {
+    actor: Id,
+    session: Option<Id>,
+    scope: Id,
+    chat: Id,
+    agent: String,
+    model: Option<(String, bool)>,
+    endpoint: Option<String>,
+    service: Option<Id>,
+}
+impl Recipient {
+    fn current(d: &Desk) -> Self {
+        Self {
+            actor: d.user_id(),
+            session: d.session_id(),
+            scope: d.scope,
+            chat: d.conversation_id(),
+            agent: d.agent_name().to_owned(),
+            model: d.active_model().map(|(m, p)| (m.to_string(), p)),
+            endpoint: d.active_endpoint().map(str::to_owned),
+            service: d.active_service_id(),
+        }
+    }
+}
+impl Materials {
+    pub(in crate::desk) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    fn remove(&mut self, id: Id) {
+        self.items.retain(|r| r.target.id != id);
+        self.preview = None;
+        self.warning = None;
+        if self.is_empty() {
+            self.recipient = None;
+        }
+    }
+    fn add(&mut self, target: Target, body: &str, desk: &Desk) {
+        self.remove(target.id);
+        self.recipient
+            .get_or_insert_with(|| Recipient::current(desk));
+        self.items.push(Material {
+            target,
+            excerpt: excerpt(body),
+        });
+    }
+}
+
+fn excerpt(text: &str) -> String {
+    let text = text.trim();
+    if text.len() <= 1024 {
+        return text.to_owned();
+    }
+    format!("{}…（节选）", &text[..text.floor_char_boundary(1024)])
+}
+fn compose(line: &str, items: &[Material]) -> Result<String, &'static str> {
+    if items.is_empty() {
+        return Ok(line.to_owned());
+    }
+    if line.trim().is_empty() || line.trim_start().starts_with('/') {
+        return Err("材料只附在普通消息中。执行命令前请先移除材料。");
+    }
+    let mut out = line.to_owned();
+    for m in items {
+        out.push_str(&format!(
+            "\n\n【{} · {}】\n{}",
+            m.target.kind.label().0,
+            m.target.title,
+            m.excerpt
+        ));
+    }
+    if out.len() > 4096 {
+        return Err("正文和所选材料超过 4096 字节，请减少材料或缩短正文。");
+    }
+    Ok(out)
+}
+
+impl Workbench {
+    fn targets(&self) -> Vec<Target> {
+        let mut result: Vec<_> = self
+            .shown
+            .view
+            .rows
+            .iter()
+            .filter(|r| !r.item.inbox)
+            .map(|r| Target {
+                id: r.item.id,
+                kind: Kind::Work,
+                title: r.item.title.clone(),
+            })
+            .collect();
+        if let Some(e) = self.room.visible_env(&self.shown) {
+            let rev: HashMap<_, _> = e.resources.iter().map(|r| (r.id, r.revision)).collect();
+            result.extend(
+                self.resource_titles()
+                    .into_iter()
+                    .filter_map(|(id, title)| {
+                        Some(Target {
+                            id,
+                            kind: Kind::Note(*rev.get(&id)?),
+                            title,
+                        })
+                    }),
+            );
+        }
+        #[cfg(feature = "inbox")]
+        result.extend(
+            self.inbox_rows()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, title)| Target {
+                    id,
+                    kind: Kind::Mail,
+                    title,
+                }),
+        );
+        result
+    }
+    fn material_text(&self, t: &Target) -> Option<String> {
+        match t.kind {
+            Kind::Work => self
+                .shown
+                .view
+                .rows
+                .iter()
+                .find(|r| r.item.id == t.id && !r.item.inbox)
+                .map(|r| {
+                    format!(
+                        "{} · {}",
+                        inspect::status(r).0,
+                        r.item
+                            .due
+                            .map(|d| format!("{d} 截止"))
+                            .unwrap_or_else(|| "无截止日".into())
+                    )
+                }),
+            Kind::Note(rev) => self.source_text(t.id, rev).map(str::to_owned),
+            #[cfg(feature = "inbox")]
+            Kind::Mail => self.inbox_reference(t.id),
+        }
+    }
+    pub(in crate::desk) fn message_with_materials(
+        &self,
+        line: &str,
+    ) -> Result<String, &'static str> {
+        let m = &self.materials;
+        if m.pending.is_some() || m.open {
+            return Err("请先完成材料选择。");
+        }
+        if m.is_empty() {
+            return Ok(line.to_string());
+        }
+        if self.read_denied
+            || self.shown.agent_name() != "local" && !self.shown.agent_access().focus
+        {
+            return Err("当前接收方无权接收工作区材料。请移除材料或核对共享权限。");
+        }
+        if m.recipient.as_ref() != Some(&Recipient::current(&self.shown)) {
+            return Err("接收方已变化，请打开材料列表，核对接收方并确认。");
+        }
+        let current = self.targets();
+        for item in &m.items {
+            if !current.contains(&item.target)
+                || (!matches!(item.target.kind, Kind::Note(_))
+                    && self
+                        .material_text(&item.target)
+                        .is_none_or(|body| excerpt(&body) != item.excerpt))
+            {
+                return Err("材料内容、版本或可见范围已变化，请移除旧材料并重新选择。");
+            }
+        }
+        compose(line, &m.items)
+    }
+
+    fn toggle_material(&mut self, t: Target, cx: &mut Context<Self>) {
+        if self.sending || self.read_denied || self.materials.pending.is_some() {
+            return;
+        }
+        self.chat_panels.cancel_timing();
+        self.error = None;
+        if self.materials.items.iter().any(|m| m.target.id == t.id) {
+            self.materials.remove(t.id);
+        } else if self.targets().contains(&t) {
+            if let Some(body) = self.material_text(&t) {
+                self.materials.add(t, &body, &self.shown);
+            } else if let Kind::Note(rev) = t.kind {
+                let desk = self.shown.clone();
+                let ticket = Id::new_v4();
+                self.materials.pending = Some(ticket);
+                cx.spawn(async move |this, cx| {
+                    let id = t.id;
+                    let body = cx
+                        .background_spawn(async move { desk.read_resource(id, rev) })
+                        .await;
+                    let _ = this.update(cx, |a, cx| {
+                        if a.materials.pending != Some(ticket) {
+                            return;
+                        }
+                        a.materials.pending = None;
+                        if let Ok(body) = body
+                            && a.targets().contains(&t)
+                        {
+                            a.materials.add(t, &body, &a.shown);
+                        } else {
+                            a.materials.warning =
+                                Some("资料读取失败或版本变化，请刷新后重选。".into());
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            } else {
+                self.materials.warning = Some("该材料已不可见。".into());
+            }
+        }
+        cx.notify();
+    }
+    fn discuss(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sending || self.read_denied || self.input.read(cx).is_composing() {
+            return;
+        }
+        let Some(t) = self.targets().into_iter().find(|t| t.id == id) else {
+            self.error = Some("当前范围不可引用该材料。".into());
+            cx.notify();
+            return;
+        };
+        self.remember();
+        self.navigate(Page::Chat, w, cx);
+        if self.page == Page::Chat && !self.materials.items.iter().any(|item| item.target.id == id)
+        {
+            self.toggle_material(t, cx);
+        }
+    }
+    pub(super) fn discuss_document(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        self.discuss(id, w, cx);
+    }
+    #[cfg(feature = "inbox")]
+    pub(super) fn attach_inbox(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        self.discuss(id, w, cx);
+    }
+
+    pub(in crate::desk) fn intercept_material_command(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page != Page::Chat || self.sending || self.materials.open {
+            return false;
+        }
+        let value = self.input.read(cx).value();
+        let body = if let Some(body) = value
+            .strip_suffix('@')
+            .filter(|s| s.is_empty() || s.ends_with(|c: char| c.is_whitespace() || !c.is_ascii()))
+        {
+            body
+        } else if value.as_str() == "/attach" {
+            ""
+        } else {
+            return false;
+        };
+        let body = body.to_owned();
+        self.materials.open = true;
+        self.input.update(cx, |s, cx| s.set_value(body, w, cx));
+        self.open_materials(w, cx);
+        true
+    }
+    fn open_materials(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sending || self.read_denied {
+            return;
+        }
+        self.chat_panels.cancel_timing();
+        self.materials.open = true;
+        self.materials.filter = "";
+        self.materials.preview = None;
+        self.close_chat_popovers(w);
+        self.refresh_room(w, cx);
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.materials.open = false;
+        self.materials.pending = None;
+        self.materials.preview = None;
+        self.workspace_open = false;
+        if self.page == Page::Chat {
+            self.input.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn add_material_button(
+        &self,
+        id: &'static str,
+        long: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        control(id)
+            .aria_label("添加本轮上下文")
+            .px_1()
+            .child(icon(Icon::Plus, colors().subtle))
+            .when(long, |b| b.child("添加材料"))
+            .tooltip(|w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("添加本轮上下文    @").build(w, cx)
+            })
+            .on_click(cx.listener(|a, _, w, cx| a.open_materials(w, cx)))
+    }
+    pub(super) fn material_strip(&self, short: bool, cx: &mut Context<Self>) -> Div {
+        let mut list = column()
+            .id("attached-materials")
+            .overflow_y_scroll()
+            .gap_1()
+            .flex_none()
+            .max_h(px(if short { 34. } else { 74. }));
+        for m in &self.materials.items {
+            let id = m.target.id;
+            let label = format!("{} · {}", m.target.kind.label().0, m.target.title);
+            list = list.child(
+                row()
+                    .gap_1()
+                    .flex_none()
+                    .child(
+                        control(format!("preview-{id}"))
+                            .min_w_0()
+                            .flex_1()
+                            .justify_start()
+                            .child(icon(m.target.kind.label().1, colors().accent))
+                            .child(div().truncate().child(label))
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.open_materials(w, cx);
+                                a.materials.preview = Some(id);
+                            })),
+                    )
+                    .child(
+                        control(format!("detach-{id}"))
+                            .aria_label("移除材料")
+                            .child(icon(Icon::Close, colors().subtle))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                if !a.sending {
+                                    a.materials.remove(id);
+                                    a.chat_panels.cancel_timing();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+        div().flex_none().child(list)
+    }
+    pub(super) fn context_sheet(
+        &self,
+        body: Div,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut shell = dialog_surface("context-sheet")
+            .w(px(430f32.min(width - 32.)))
+            .max_h(px(height - 32.))
+            .p(px(18.))
+            .gap(px(12.))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|a, _, w, cx| a.close_context_sheet(w, cx)))
+            .child(
+                row()
+                    .flex_none()
+                    .child(
+                        title(if self.workspace_open {
+                            "工作区"
+                        } else {
+                            "添加本轮上下文"
+                        })
+                        .flex_1(),
+                    )
+                    .child(
+                        control("context-close")
+                            .aria_label("关闭")
+                            .child(icon(Icon::Close, colors().muted))
+                            .on_click(cx.listener(|a, _, w, cx| a.close_context_sheet(w, cx))),
+                    ),
+            );
+        if self.workspace_open {
+            let desk = &self.shown;
+            let workspace = desk
+                .scopes
+                .iter()
+                .find(|s| s.id == desk.view.cursor.root)
+                .map_or("当前工作区", |s| s.name.as_str());
+            let role = if desk.is_owner() && desk.session_id().is_none() {
+                "本机库主"
+            } else if desk.is_owner() {
+                "库主"
+            } else if desk.can_write_work() {
+                "可编辑工作"
+            } else {
+                "只读工作"
+            };
+            let option = |id: &'static str, kind, label: &str, note: String| {
+                control(id)
+                    .w_full()
+                    .h(px(46.))
+                    .gap_2()
+                    .child(icon(kind, colors().subtle))
+                    .child(label.to_owned())
+                    .child(div().flex_1())
+                    .child(caption(note).truncate().max_w(px(164.)))
+                    .child(icon(Icon::Right, colors().muted))
+            };
+            let choices = column()
+                .id("workspace-options")
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap_1()
+                .child(
+                    option(
+                        "workspace-scope",
+                        Icon::Scope,
+                        "切换范围",
+                        desk.scope_label().to_string(),
+                    )
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        a.close_context_sheet(w, cx);
+                        a.open_scopes(w, cx);
+                    })),
+                )
+                .child(
+                    option(
+                        "workspace-library",
+                        Icon::Folder,
+                        "目录与资料",
+                        "Ctrl S".into(),
+                    )
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        a.close_context_sheet(w, cx);
+                        a.manage_scopes(w, cx);
+                    })),
+                );
+            #[cfg(feature = "inbox")]
+            let choices = choices.child(
+                option(
+                    "workspace-sources",
+                    Icon::Inbox,
+                    "数据源管理",
+                    "来源与收件".into(),
+                )
+                .on_click(cx.listener(|a, _, w, cx| {
+                    a.close_context_sheet(w, cx);
+                    a.open_sources(w, cx);
+                })),
+            );
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            let choices = choices.child(
+                option(
+                    "workspace-members",
+                    Icon::Lock,
+                    "成员与权限",
+                    "本库授权".into(),
+                )
+                .on_click(cx.listener(|a, _, w, cx| {
+                    a.close_context_sheet(w, cx);
+                    a.open_member_settings(w, cx);
+                })),
+            );
+            shell = shell
+                .child(
+                    row()
+                        .gap_2()
+                        .child(icon(Icon::Scope, colors().accent))
+                        .child(
+                            column()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().child(workspace.to_owned()))
+                                .child(
+                                    caption(format!("{} · {role}", desk.user_name())).truncate(),
+                                ),
+                        ),
+                )
+                .child(chat::rule())
+                .child(choices);
+        } else {
+            let m = &self.materials;
+            let recipient = if self.shown.agent_name() == "local" {
+                "本机记录".to_owned()
+            } else {
+                format!(
+                    "{} · {}",
+                    chat::agent_label(self.shown.agent_name()),
+                    self.shown.active_model().map(|x| x.0).unwrap_or("默认模型")
+                )
+            };
+            // Keep tabs and the confirmation button stationary when switching from
+            // many work items to a short list of documents or an empty selection.
+            let mut list = column()
+                .id(format!("available-materials-{}", m.filter))
+                .overflow_y_scroll()
+                .min_h_0()
+                .h(px((height - 245.).clamp(72., 495.)));
+            let mut options = self.targets();
+            let mut filters = row().flex_none().gap_1();
+            for label in [
+                "",
+                "工作",
+                "资料",
+                #[cfg(feature = "inbox")]
+                "收件",
+                "已选",
+            ] {
+                let n = if label == "已选" {
+                    m.items.len()
+                } else {
+                    options
+                        .iter()
+                        .filter(|t| label.is_empty() || t.kind.label().0 == label)
+                        .count()
+                };
+                filters = filters.child(
+                    control(format!("material-filter-{label}"))
+                        .px(px(7.))
+                        .text_size(px(12.))
+                        .when(m.filter == label, |b| {
+                            b.bg(rgb(colors().select)).text_color(rgb(colors().accent))
+                        })
+                        .child(format!(
+                            "{} {n}",
+                            if label.is_empty() { "全部" } else { label }
+                        ))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.materials.filter = label;
+                            a.materials.preview = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            if m.filter == "已选" {
+                options = m.items.iter().map(|m| m.target.clone()).collect();
+            } else if !m.filter.is_empty() {
+                options.retain(|t| t.kind.label().0 == m.filter);
+            }
+            if let Some(item) = m
+                .items
+                .iter()
+                .find(|m| Some(m.target.id) == self.materials.preview)
+            {
+                list = list
+                    .child(title(item.target.title.clone()))
+                    .child(
+                        caption(item.excerpt.clone())
+                            .whitespace_normal()
+                            .line_height(px(21.)),
+                    )
+                    .child(button("preview-back", "返回材料列表").on_click(cx.listener(
+                        |a, _, _, cx| {
+                            a.materials.preview = None;
+                            cx.notify();
+                        },
+                    )));
+            } else {
+                let mut old = "";
+                for t in options.iter() {
+                    let (group, glyph) = t.kind.label();
+                    if group != old {
+                        old = group;
+                        list = list.child(caption(group).py_2().flex_none());
+                    }
+                    let selected = m.items.iter().any(|it| it.target.id == t.id);
+                    let target = t.clone();
+                    list = list.child(
+                        control(format!("choose-material-{}", t.id))
+                            .h(px(37.))
+                            .flex_none()
+                            .gap_2()
+                            .child(icon(glyph, colors().subtle))
+                            .child(div().flex_1().min_w_0().truncate().child(t.title.clone()))
+                            .when(selected, |b| {
+                                b.bg(rgb(colors().select)).child(caption("已添加"))
+                            })
+                            .child(icon(
+                                if selected { Icon::Check } else { Icon::Plus },
+                                if selected {
+                                    colors().accent
+                                } else {
+                                    colors().muted
+                                },
+                            ))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.toggle_material(target.clone(), cx)
+                            })),
+                    );
+                }
+                if options.is_empty() {
+                    list = list.child(caption(if m.filter == "已选" {
+                        "还未添加材料"
+                    } else {
+                        "当前范围没有此类可用材料"
+                    }));
+                }
+            }
+            shell = shell
+                .child(
+                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.items.len())).truncate(),
+                )
+                .child(filters)
+                .child(list)
+                .child(chat::rule())
+                .child(
+                    row()
+                        .gap_2()
+                        .flex_none()
+                        .child(
+                            caption(if m.pending.is_some() {
+                                "正在读取资料…"
+                            } else {
+                                m.warning
+                                    .as_deref()
+                                    .unwrap_or("仅本轮使用，点已附材料可核对节选")
+                            })
+                            .flex_1()
+                            .whitespace_normal(),
+                        )
+                        .child(
+                            primary_button(
+                                "finish-materials",
+                                if m.recipient
+                                    .as_ref()
+                                    .is_some_and(|r| r != &Recipient::current(&self.shown))
+                                {
+                                    "确认接收方"
+                                } else {
+                                    "完成"
+                                },
+                            )
+                            .on_click(cx.listener(|a, _, w, cx| {
+                                if a.materials.pending.is_none() {
+                                    a.materials.recipient = (!a.materials.is_empty())
+                                        .then(|| Recipient::current(&a.shown));
+                                    a.error = None;
+                                    a.close_context_sheet(w, cx);
+                                }
+                            })),
+                        ),
+                );
+        }
+        window_content()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|a, e: &gpui_kit::KeyDownEvent, w, cx| {
+                if e.keystroke.key == "escape" {
+                    a.close_context_sheet(w, cx)
+                }
+            }))
+            .child(self.header(width, cx))
+            .child(body)
+            .children(crate::components::backdrop::layer(true))
+            .child(dialog_overlay(shell))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_references_never_expand_into_commands() {
+        let t = Target {
+            kind: Kind::Work,
+            id: Id::new_v4(),
+            title: "核对".into(),
+        };
+        let items = [Material {
+            target: t,
+            excerpt: excerpt(&"中".repeat(500)),
+        }];
+        assert!(compose("  /done", &items).is_err());
+        assert!(
+            compose("问题", &items)
+                .unwrap()
+                .starts_with("问题\n\n【工作 · 核对】")
+        );
+        assert!(compose(&"x".repeat(4000), &items).is_err());
+        assert_eq!(compose("/done", &[]).unwrap(), "/done");
+    }
+}

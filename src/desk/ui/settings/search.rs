@@ -5,49 +5,29 @@ use super::*;
 pub(super) struct Query {
     input: Entity<InputState>,
     connections: Vec<connections::Target>,
+    #[cfg(target_os = "linux")]
+    programs: Vec<String>,
     matches: Vec<Hit>,
     selected: usize,
     scroll: UniformListScrollHandle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Destination {
-    Appearance,
-    Schedule,
-    Send,
-    Tools,
-    Sidebar,
-    Inheritance,
-    Models,
-    OpenCode,
-    Codex,
-    Local,
-    Access,
-    Rights,
-    Grants,
-    Recovery,
-    Keys,
+macro_rules! destinations {
+    ($($item:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Destination { $($item),+ }
+        impl Destination {
+            const ITEMS: &'static [Self] = &[$(Self::$item),+];
+        }
+    }
+}
+destinations! {
+    Appearance, Schedule, Send, Tools, Sidebar, Inheritance, Models, Programs, OpenCode, Codex, Local,
+    Access, Rights, Grants, Recovery, Keys,
 }
 use Destination::*;
 
 impl Destination {
-    const ITEMS: [Self; 15] = [
-        Appearance,
-        Schedule,
-        Send,
-        Tools,
-        Sidebar,
-        Inheritance,
-        Models,
-        OpenCode,
-        Codex,
-        Local,
-        Access,
-        Rights,
-        Grants,
-        Recovery,
-        Keys,
-    ];
     fn entry(self) -> (Tab, &'static str, &'static str) {
         match self {
             Appearance => (
@@ -84,6 +64,11 @@ impl Destination {
                 Tab::Models,
                 "服务与默认模型",
                 "agent 供应商 测试连接 切换 提供商 重新检测 provider model default",
+            ),
+            Programs => (
+                Tab::Models,
+                "全部程序与独立终端",
+                "agent 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
             ),
             OpenCode => (
                 Tab::Models,
@@ -131,7 +116,7 @@ fn results(input: &str) -> Vec<Destination> {
     }
     let words = q.split_whitespace().collect::<Vec<_>>();
     let mut matches = Vec::new();
-    for item in Destination::ITEMS {
+    for &item in Destination::ITEMS {
         let (tab, title, aliases) = item.entry();
         let label = title.to_lowercase();
         let haystack = format!("{} {label} {aliases}", tab.item().0);
@@ -171,6 +156,20 @@ impl Query {
         self.matches = results(text).into_iter().map(Hit::Setting).collect();
         let q = text.trim().to_lowercase();
         if !q.is_empty() {
+            // A profile lookup opens the inventory for review. It never
+            // selects a program or starts an interactive terminal.
+            #[cfg(target_os = "linux")]
+            if self
+                .programs
+                .iter()
+                .any(|name| q.split_whitespace().all(|word| name.contains(word)))
+                && !self
+                    .matches
+                    .iter()
+                    .any(|hit| matches!(hit, Hit::Setting(Programs)))
+            {
+                self.matches.push(Hit::Setting(Programs));
+            }
             for (index, target) in self.connections.iter().enumerate() {
                 let name = format!("{} {}", target.agent, target.title.to_lowercase());
                 if q.split_whitespace().all(|word| name.contains(word)) {
@@ -234,6 +233,13 @@ impl Workbench {
             let mut query = Query {
                 input,
                 connections: connections::targets(&self.shown),
+                #[cfg(target_os = "linux")]
+                programs: self
+                    .agents
+                    .programs
+                    .iter()
+                    .map(|p| format!("{} {}", p.name.to_lowercase(), p.protocol))
+                    .collect(),
                 matches: Vec::new(),
                 selected: 0,
                 scroll: Default::default(),
@@ -273,7 +279,22 @@ impl Workbench {
             }
         };
         self.select_settings(item.entry().0, w, cx);
+        if let Some(s) = &mut self.settings {
+            s.highlighted_option = [Send, Tools, Sidebar].iter().position(|d| *d == item);
+            if let Some(i) = s.highlighted_option {
+                s.scroll.scroll_to_top_of_item(4 + i * 2);
+            }
+            if item == Schedule
+                && let Some(fields) = &s.hours
+            {
+                fields[0].update(cx, |f, cx| f.focus(w, cx));
+            }
+        }
         match item {
+            #[cfg(target_os = "linux")]
+            Programs => self.show_catalog(true, w, cx),
+            #[cfg(target_os = "linux")]
+            Models => self.show_catalog(false, w, cx),
             OpenCode => self.select_program("opencode", w, cx),
             Codex => self.select_program("codex", w, cx),
             Local => self.select_local_services(w, cx),
@@ -420,6 +441,9 @@ mod tests {
         for (q, target) in [
             (" codEX ", Codex),
             ("OpenCode", OpenCode),
+            ("自制 Agent", Programs),
+            ("ACP", Programs),
+            ("TUI", Programs),
             ("模型 本地", Local),
             ("工具 审批", Access),
             ("草拟", Access),

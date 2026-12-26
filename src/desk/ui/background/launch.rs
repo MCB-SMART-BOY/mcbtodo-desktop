@@ -233,11 +233,15 @@ impl Workbench {
             return;
         }
         let abandon = (discard && sheet.discarding) || input.value().is_empty();
-        w.focus(&self.focus, cx);
         if abandon {
+            w.focus(&self.focus, cx);
             self.background.sheet = None;
+        } else if sheet.discarding {
+            sheet.discarding = false;
+            sheet.prompt.update(cx, |input, cx| input.focus(w, cx));
         } else {
-            sheet.discarding = !sheet.discarding;
+            sheet.discarding = true;
+            w.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -273,7 +277,8 @@ impl Workbench {
                 cx.stop_propagation();
             }))
             .child(self.header(width, cx))
-            .child(body);
+            .child(body)
+            .children(crate::components::backdrop::layer(true));
         if *discarding {
             let confirm =
                 dialog_surface("discard-background-draft")
@@ -301,7 +306,6 @@ impl Workbench {
         let long = bytes > INSTRUCTION_LIMIT;
         let mut pinned = None;
         let mut list = column().flex_none().gap_2();
-        let mut personal = false;
         for (index, job) in jobs.iter().enumerate() {
             let Some(r) = self
                 .shown
@@ -313,7 +317,6 @@ impl Workbench {
                 continue;
             };
             let program = chat::agent_label(job.agent()).to_owned();
-            personal |= job.destination().starts_with("已有设置");
             let labels: Vec<_> = r
                 .item
                 .blocks()
@@ -562,15 +565,10 @@ impl Workbench {
                 ("工作已变化，请取消后重新核对。", colors().red)
             } else if long {
                 ("交付要求超过 4,096 字节，请缩短后再发送。", colors().red)
-            } else if personal {
+            } else {
                 (
                     "可能联网计费。关窗后继续，文字成果会写入工作，能读此工作的人可见。",
                     colors().amber,
-                )
-            } else {
-                (
-                    "关窗后继续，文字成果会写入工作，能读此工作的人可见。",
-                    colors().subtle,
                 )
             };
             panel = panel.child(paragraph(summary).text_color(rgb(ink)));

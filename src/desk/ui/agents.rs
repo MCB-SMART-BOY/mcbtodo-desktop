@@ -1,20 +1,29 @@
 //! Device programs and explicit, one-turn Vault attachments.
 use super::*;
-use mcbtodo_client::desk::{AgentProgram, VaultSkill};
+mod programs;
+use mcbtodo_client::desk::AgentProgram;
+#[cfg(feature = "team")]
+use mcbtodo_client::desk::VaultSkill;
 
 #[derive(Default)]
 pub(in crate::desk) struct AgentKit {
     pub(in crate::desk) programs: Vec<AgentProgram>,
+    #[cfg(feature = "team")]
     pub(in crate::desk) chat: Vec<VaultSkill>,
+    #[cfg(feature = "team")]
     pub(super) jobs: Vec<VaultSkill>,
     loading: Option<Id>,
+    launching: Option<Id>,
+    pub(super) program_status: Option<Result<String, String>>,
     error: Option<String>,
     panel: Option<PanelState>,
 }
 enum PanelState {
     Programs,
+    #[cfg(feature = "team")]
     Skills(Box<Selection>),
 }
+#[cfg(feature = "team")]
 struct Selection {
     token: Id,
     jobs: bool,
@@ -28,14 +37,17 @@ impl AgentKit {
     pub(super) fn showing(&self) -> bool {
         self.panel.is_some()
     }
+    #[cfg(feature = "team")]
     pub(in crate::desk) fn reset_selection(&mut self) {
         self.panel = None;
         self.chat.clear();
         self.jobs.clear();
     }
+    #[cfg(feature = "team")]
     fn attachments(&mut self, jobs: bool) -> &mut Vec<VaultSkill> {
         if jobs { &mut self.jobs } else { &mut self.chat }
     }
+    #[cfg(feature = "team")]
     fn selection(&mut self) -> Option<&mut Selection> {
         match &mut self.panel {
             Some(PanelState::Skills(s)) => Some(s),
@@ -44,6 +56,7 @@ impl AgentKit {
     }
 }
 
+#[cfg(feature = "team")]
 fn skill_name(name: &str) -> &str {
     match name {
         "mcbtodo-daily-review" => "每日复盘",
@@ -54,54 +67,8 @@ fn skill_name(name: &str) -> &str {
         other => other,
     }
 }
-fn protocol_label(protocol: &str) -> &'static str {
-    match protocol {
-        "codex" => "App Server · 流式回复与工具审批",
-        "opencode" => "ACP · 流式回复与工具审批",
-        "pi" => "Pi · 本地模型 · 仅文字",
-        "json" => "JSON · 自定义适配器",
-        _ => "标准输入与输出 · 仅文字",
-    }
-}
 impl Workbench {
-    pub(in crate::desk) fn load_programs(&mut self, cx: &mut Context<Self>) {
-        let token = Id::new_v4();
-        self.agents.loading = Some(token);
-        let desk = self.shown.clone();
-        cx.spawn(async move |this, cx| {
-            let data = cx
-                .background_spawn(async move { desk.agent_programs() })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if app.agents.loading != Some(token) {
-                    return;
-                }
-                app.agents.loading = None;
-                match data {
-                    Ok(programs) => {
-                        app.agents.programs = programs;
-                        app.agents.error = None;
-                    }
-                    Err(e) => {
-                        app.agents.programs.clear();
-                        app.agents.error = Some(e.to_string());
-                    }
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-    }
-    pub(super) fn open_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.page != Page::Chat {
-            return;
-        }
-        self.close_chat_popovers(w);
-        self.agents.panel = Some(PanelState::Programs);
-        self.load_programs(cx);
-        w.focus(&self.focus, cx);
-        cx.notify();
-    }
+    #[cfg(feature = "team")]
     fn open_skills(&mut self, jobs: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
@@ -145,6 +112,7 @@ impl Workbench {
         })
         .detach();
     }
+    #[cfg(feature = "team")]
     pub(super) fn skill_button(&self, jobs: bool, cx: &mut Context<Self>) -> Div {
         let selected = if jobs {
             &self.agents.jobs
@@ -179,92 +147,6 @@ impl Workbench {
         }
         strip
     }
-    fn programs_panel(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let mut list = column()
-            .id("installed-programs")
-            .overflow_y_scroll()
-            .gap_2()
-            .max_h(px((height - 265.).max(100.)));
-        for p in &self.agents.programs {
-            let name = p.name.clone();
-            let chosen = self.shown.agent_name() == name;
-            let mut detail = p.program.display().to_string();
-            if chosen && let Some((model, _)) = self.shown.active_model() {
-                detail = format!("{model}   ·   {detail}");
-            }
-            let card = row()
-                .id(format!("use-agent-{name}"))
-                .gap_3()
-                .flex_none()
-                .rounded_md()
-                .px_3()
-                .py_2()
-                .cursor_pointer()
-                .bg(rgb(if chosen {
-                    colors().selected_tint
-                } else {
-                    colors().panel
-                }))
-                .hover(move |s| {
-                    s.bg(rgb(if chosen {
-                        colors().select
-                    } else {
-                        colors().hover
-                    }))
-                })
-                .child(
-                    div()
-                        .w(px(116.))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(chat::agent_label(&name).to_owned()),
-                )
-                .child(
-                    column()
-                        .min_w_0()
-                        .flex_1()
-                        .gap_1()
-                        .child(div().child(protocol_label(&p.protocol)))
-                        .child(caption(detail).truncate()),
-                )
-                .child(
-                    caption(if chosen { "本会话在用" } else { "选择" }).text_color(rgb(
-                        if chosen {
-                            colors().accent
-                        } else {
-                            colors().muted
-                        },
-                    )),
-                )
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    app.agents.panel = None;
-                    match name.as_str() {
-                        "codex" => app.choose_recipient("codex", w, cx),
-                        "opencode" => app.choose_recipient("opencode", w, cx),
-                        _ => app.pick_recipient(&name, w, cx),
-                    }
-                }));
-            list = list.child(card);
-        }
-        if self.agents.loading.is_some() {
-            list = list.child(caption("正在查找本机程序…"));
-        } else if let Some(error) = &self.agents.error {
-            list = list.child(caption(error.clone()).text_color(rgb(colors().red)));
-        } else if self.agents.programs.is_empty() {
-            list = list.child(caption("尚未找到可用程序。请先打开连接设置。"));
-        }
-        dialog(width).p_5().gap_3().max_h(px((height - 24.).max(170.)))
-          .child(row().justify_between().child(title("选择 Agent")).child(self.close_kit(cx)))
-          .child(caption("本机可用 · 选择接收方后，可在输入区预览并附上技能。"))
-          .child(list)
-          .child(caption("其他命令行程序可在本机 shell-agents.toml 配置。选择可信程序，核对它使用的服务和权限。"))
-          .child(row().justify_between()
-          .child(button("reload-drivers","重新检测").on_click(cx.listener(|app,_,_,cx|{app.load_programs(cx);cx.notify();})))
-          .child(button("more-drivers","连接设置…").on_click(cx.listener(|app,_,w,cx|{
-            app.agents.panel=None;
-            app.open_agent_settings(w,cx);
-          }))))
-    }
     fn close_kit(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         control("cancel-kit")
             .child("关闭")
@@ -272,11 +154,15 @@ impl Workbench {
     }
     fn dismiss_kit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.agents.panel = None;
-        if !self.background.reviewing() {
-            self.input.update(cx, |s, cx| s.focus(w, cx));
+        #[cfg(feature = "team")]
+        if self.background.reviewing() {
+            cx.notify();
+            return;
         }
+        self.input.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
     }
+    #[cfg(feature = "team")]
     fn skills_panel(&self, s: &Selection, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let target = if s.jobs {
             "本批次每项工作".to_owned()
@@ -437,27 +323,9 @@ impl Workbench {
     ) -> Div {
         let panel = match self.agents.panel.as_ref().expect("agent sheet") {
             PanelState::Programs => self.programs_panel(width, height, cx),
+            #[cfg(feature = "team")]
             PanelState::Skills(s) => self.skills_panel(s, width, height, cx),
         };
-        window_content()
-            .relative()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|app, e: &gpui_kit::KeyDownEvent, w, cx| {
-                if e.keystroke.key == "escape" {
-                    app.dismiss_kit(w, cx);
-                }
-                cx.stop_propagation();
-            }))
-            .child(self.header(width, cx))
-            .child(body)
-            .child(
-                row()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(gpui_kit::rgba(colors().scrim))
-                    .justify_center()
-                    .child(panel),
-            )
+        self.reading_overlay(body, width, panel, cx, Self::dismiss_kit)
     }
 }

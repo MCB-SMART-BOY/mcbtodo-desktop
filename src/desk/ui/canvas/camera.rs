@@ -60,7 +60,7 @@ impl Frame {
             .nodes
             .iter()
             .find(|n| app.shown.view.rows[n.index].item.id == selected)
-            .map(|n| point(px(n.x + layout.card / 2.), px(n.y + HEIGHT / 2.)) - extent * 0.5)
+            .map(|n| point(px(n.x + layout.card / 2.), px(n.y + layout.card_h / 2.)) - extent * 0.5)
             .unwrap_or_default();
         let mut camera = app.nav.canvas.camera;
         camera.pan = camera.bounded(extent);

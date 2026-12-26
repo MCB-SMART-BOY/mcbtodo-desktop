@@ -11,34 +11,34 @@ use mcbtodo_client::model::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Slot(Id, Option<(CalendarKind, Occurrence)>);
+pub(super) enum Slot {
+    /// A board or list selection which should resolve to an event on the day.
+    Work(Id),
+    /// Explicitly selected in the unscheduled strip, never inferred from a list.
+    Pending(Id),
+    Event(Id, CalendarKind, Occurrence),
+}
 
 impl Slot {
-    // Pending and ready lanes represent the work, independent of its schedule.
-    pub fn work(id: Id) -> Self {
-        Self(id, None)
-    }
-
     pub fn work_id(self) -> Id {
-        self.0
+        match self {
+            Self::Work(id) | Self::Pending(id) | Self::Event(id, ..) => id,
+        }
     }
 
     pub fn block(id: Id, when: DateTimeSpan) -> Self {
-        Self(
+        Self::Event(
             id,
-            Some((
-                CalendarKind::TimeBlock,
-                Occurrence::Span(Span::DateTimeSpan(when)),
-            )),
+            CalendarKind::TimeBlock,
+            Occurrence::Span(Span::DateTimeSpan(when)),
         )
     }
 
     pub fn when(self) -> Option<DateTimeSpan> {
         match self {
-            Self(
-                _,
-                Some((CalendarKind::TimeBlock, Occurrence::Span(Span::DateTimeSpan(span)))),
-            ) => Some(span),
+            Self::Event(_, CalendarKind::TimeBlock, Occurrence::Span(Span::DateTimeSpan(span))) => {
+                Some(span)
+            }
             _ => None,
         }
     }
@@ -46,7 +46,7 @@ impl Slot {
 
 impl From<&CalendarItem> for Slot {
     fn from(row: &CalendarItem) -> Self {
-        Self(row.id, Some((row.kind, row.occurrence)))
+        Self::Event(row.id, row.kind, row.occurrence)
     }
 }
 
@@ -63,10 +63,135 @@ pub(super) enum Location {
 impl Location {
     pub fn id(self) -> Option<Id> {
         match self {
-            Self::Board(_, slot) | Self::Day(slot) => slot.map(|s| s.0),
+            Self::Board(_, slot) | Self::Day(slot) => slot.map(Slot::work_id),
             Self::Work(id) | Self::Review(id) => id,
             Self::Inbox(_) => None,
-            Self::Graph { root, .. } => Some(root),
+            Self::Graph { root, edge } => Some(edge.unwrap_or(root)),
+        }
+    }
+}
+
+use super::{Context, WorkspaceApp, ui::calendar::View};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Visit {
+    pub day: NaiveDate,
+    pub location: Location,
+    pub view: View,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Pane {
+    Agenda(View),
+    Work,
+    Review,
+    Inbox,
+    Graph,
+}
+
+#[derive(Default)]
+pub(super) struct Inspectors {
+    folded: std::collections::HashSet<Pane>,
+    pub overlay: bool,
+    pub expanded: [bool; 2],
+}
+
+impl Visit {
+    fn pane(self) -> Option<Pane> {
+        Some(match self.location {
+            Location::Board(..) => return None,
+            Location::Day(_) => Pane::Agenda(self.view),
+            Location::Work(_) => Pane::Work,
+            Location::Review(_) => Pane::Review,
+            Location::Inbox(_) => Pane::Inbox,
+            Location::Graph { .. } => Pane::Graph,
+        })
+    }
+}
+
+impl Inspectors {
+    pub fn visible(&self, visit: Visit, dock: bool) -> bool {
+        visit.pane().is_some_and(|pane| {
+            if dock {
+                !self.folded.contains(&pane)
+            } else {
+                self.overlay
+            }
+        })
+    }
+
+    pub fn set(&mut self, visit: Visit, dock: bool, open: bool) {
+        let Some(pane) = visit.pane() else { return };
+        self.overlay = open && !dock;
+        if dock {
+            if open {
+                self.folded.remove(&pane);
+            } else {
+                self.folded.insert(pane);
+            }
+        }
+    }
+
+    pub fn navigate(&mut self) {
+        self.overlay = false;
+        self.expanded = [false; 2];
+    }
+}
+
+impl WorkspaceApp {
+    pub(super) fn visit(&self) -> Visit {
+        Visit {
+            day: self.day,
+            location: self.location,
+            view: self.calendar.view,
+        }
+    }
+
+    pub(super) fn jump(&mut self, day: NaiveDate, location: Location, cx: &mut Context<Self>) {
+        self.navigate(
+            Visit {
+                day,
+                location,
+                view: self.calendar.view,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn navigate(&mut self, next: Visit, cx: &mut Context<Self>) {
+        if self.visit() != next {
+            self.forward.clear();
+            self.history.push(self.visit());
+            self.restore(next, cx);
+        }
+    }
+
+    pub(super) fn restore(&mut self, next: Visit, cx: &mut Context<Self>) {
+        self.inspectors.navigate();
+        self.calendar.view = next.view;
+        if self.day == next.day && self.location == next.location {
+            self.reveal();
+            cx.notify();
+            return;
+        }
+        let old = self.grid_start();
+        let changed = self.day != next.day;
+        if changed {
+            self.review.clear();
+            self.review_task = None;
+            self.live_day = None;
+        }
+        self.day = next.day;
+        if old != self.grid_start()
+            || (changed && matches!(next.location, Location::Board(..) | Location::Review(_)))
+        {
+            self.location = next.location;
+            self.details = None;
+            self.graph_anchor = None;
+            self.detail_task = None;
+            self.reload(cx);
+        } else {
+            self.locate(next.location, cx);
         }
     }
 }
@@ -80,8 +205,9 @@ pub(super) struct Schedule {
     /// Indices into the shared calendar, in display order.
     days: HashMap<NaiveDate, Vec<usize>>,
     pub start: Option<NaiveDate>,
-    pub blocks: HashMap<Id, usize>,
+    pub blocks: HashMap<Id, (NaiveDate, usize)>,
     pub work: HashMap<Id, usize>,
+    pub pending: Vec<usize>,
 }
 
 impl Schedule {
@@ -113,11 +239,27 @@ impl Schedule {
             });
             for &index in &indices {
                 if rows[index].kind == CalendarKind::TimeBlock {
-                    schedule.blocks.entry(rows[index].id).or_insert(index);
+                    schedule
+                        .blocks
+                        .entry(rows[index].id)
+                        .or_insert((day, index));
                 }
             }
             schedule.days.insert(day, indices);
         }
+        use mcbtodo_client::model::WorkUnitStatus;
+        schedule.pending = cache
+            .graph()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                (!matches!(
+                    item.status,
+                    WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+                ) && !schedule.blocks.contains_key(&item.id))
+                .then_some(i)
+            })
+            .collect();
         schedule
     }
 
@@ -126,33 +268,55 @@ impl Schedule {
     }
 }
 
-pub(super) fn restore_day(
-    indices: &[usize],
-    rows: &[CalendarItem],
-    previous: Option<Slot>,
-) -> Option<Slot> {
-    let mut iter = indices.iter().map(|&i| &rows[i]);
-    let row = previous
-        .and_then(|key| {
-            let mut same_work = iter.clone().filter(|r| r.id == key.0);
-            if let Some((kind, _)) = key.1 {
-                same_work
-                    .clone()
-                    .find(|&r| Slot::from(r) == key)
-                    .or_else(|| same_work.find(|r| r.kind == kind))
-            } else {
-                same_work
-                    .clone()
-                    .find(|r| r.kind == CalendarKind::TimeBlock)
-                    .or_else(|| same_work.next())
-            }
-        })
-        .or_else(|| iter.clone().find(|r| r.kind == CalendarKind::TimeBlock))
-        .or_else(|| iter.next());
-    row.map(Slot::from)
+fn restore_day(indices: &[usize], rows: &[CalendarItem], previous: Option<Slot>) -> Option<Slot> {
+    let mut matches = indices
+        .iter()
+        .map(|&i| &rows[i])
+        .filter(|r| previous.is_none_or(|key| key.work_id() == r.id));
+    if let Some(key @ Slot::Event(_, kind, _)) = previous {
+        if matches.clone().any(|r| Slot::from(r) == key) {
+            return Some(key);
+        }
+        if let Some(row) = matches.clone().find(|r| r.kind == kind) {
+            return Some(Slot::from(row));
+        }
+    }
+    matches
+        .clone()
+        .find(|r| r.kind == CalendarKind::TimeBlock)
+        .or_else(|| matches.next())
+        .map(Slot::from)
 }
 
 impl Schedule {
+    pub fn calendar_target(
+        &self,
+        rows: &[CalendarItem],
+        day: NaiveDate,
+        requested: Option<Slot>,
+        show_pending: bool,
+    ) -> (NaiveDate, Option<Slot>) {
+        if let Some(key) = requested {
+            let id = key.work_id();
+            if !matches!(key, Slot::Pending(_))
+                && let Some(slot) = restore_day(self.day(day), rows, requested)
+                && (slot.when().is_some()
+                    || matches!(key, Slot::Event(..))
+                    || !self.blocks.contains_key(&id))
+            {
+                return (day, Some(slot));
+            }
+            if let Some(&(date, index)) = self.blocks.get(&id) {
+                return (date, Some(Slot::from(&rows[index])));
+            }
+            if show_pending && self.work.get(&id).is_some_and(|i| self.pending.contains(i)) {
+                return (day, Some(Slot::Pending(id)));
+            }
+            return (day, None);
+        }
+        (day, restore_day(self.day(day), rows, None))
+    }
+
     pub fn restore_work(&self, rows: &[WorkUnitGraphNode], previous: Option<Id>) -> Option<Id> {
         previous
             .filter(|id| self.work.contains_key(id))
@@ -164,6 +328,55 @@ impl Schedule {
 mod tests {
     use super::*;
     use mcbtodo_client::model::time::DateSpan;
+    #[test]
+    fn graph_selection_keeps_the_anchor_but_moves_the_action_target() {
+        let root = Id::from_u128(1);
+        let edge = Id::from_u128(2);
+        assert_eq!(Location::Graph { root, edge: None }.id(), Some(root));
+        assert_eq!(
+            Location::Graph {
+                root,
+                edge: Some(edge)
+            }
+            .id(),
+            Some(edge)
+        );
+    }
+    #[test]
+    fn transient_details_do_not_leak_and_docked_choices_are_per_view() {
+        let week = Visit {
+            day: NaiveDate::from_ymd_opt(2026, 12, 3).unwrap(),
+            location: Location::Day(None),
+            view: View::Week,
+        };
+        let month = Visit {
+            view: View::Month,
+            ..week
+        };
+        let mut pane = Inspectors::default();
+        pane.set(week, true, false);
+        assert!(!pane.visible(week, true));
+        assert!(pane.visible(month, true));
+        pane.set(week, false, true);
+        assert!(pane.visible(week, false));
+        pane.navigate();
+        assert!(!pane.visible(month, false));
+        assert!(!pane.visible(week, true));
+        assert!(!pane.visible(
+            Visit {
+                location: Location::Board(0, None),
+                ..week
+            },
+            true
+        ));
+    }
+    #[test]
+    fn explicit_pending_selection_is_distinct_from_a_board_lookup() {
+        let id = Id::from_u128(42);
+        assert_ne!(Slot::Pending(id), Slot::Work(id));
+        assert_eq!(Slot::Pending(id).work_id(), id);
+    }
+
     fn row(id: u128, date: u32) -> CalendarItem {
         let day = NaiveDate::from_ymd_opt(2026, 12, date).unwrap();
         CalendarItem {
@@ -175,6 +388,39 @@ mod tests {
             occurrence: Occurrence::Span(Span::DateSpan(DateSpan::new(day, day).unwrap())),
         }
     }
+    #[test]
+    fn list_selection_moves_to_its_day_or_remains_unselected() {
+        let rows = [row(1, 22), row(2, 23)];
+        let tue = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let wed = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let pending = Id::from_u128(3);
+        let mut schedule = Schedule::default();
+        schedule.days.extend([(tue, vec![0]), (wed, vec![1])]);
+        schedule.blocks.insert(rows[1].id, (wed, 1));
+        schedule.work.insert(pending, 0);
+        schedule.pending.push(0);
+        assert_eq!(
+            schedule.calendar_target(&rows, tue, Some(Slot::Work(rows[1].id)), true),
+            (wed, Some(Slot::from(&rows[1])))
+        );
+        assert_eq!(
+            schedule.calendar_target(&rows, tue, None, true),
+            (tue, Some(Slot::from(&rows[0])))
+        );
+        assert_eq!(
+            schedule.calendar_target(&rows, tue, Some(Slot::Work(pending)), true),
+            (tue, Some(Slot::Pending(pending)))
+        );
+        assert_eq!(
+            schedule.calendar_target(&rows, tue, Some(Slot::Work(pending)), false),
+            (tue, None)
+        );
+        assert_eq!(
+            schedule.calendar_target(&rows, tue, Some(Slot::Work(Id::from_u128(4))), true),
+            (tue, None)
+        );
+    }
+
     #[test]
     fn selects_exact_occurrence_after_reorder_or_rename() {
         let key = Slot::from(&row(1, 3));
@@ -193,7 +439,7 @@ mod tests {
         let mut deadline = row(2, 3);
         deadline.kind = CalendarKind::Deadline;
         let rows = [row(1, 3), deadline, row(2, 3)];
-        let key = Some(Slot::work(rows[1].id));
+        let key = Some(Slot::Work(rows[1].id));
         assert_eq!(
             restore_day(&[0, 1, 2], &rows, key),
             Some(Slot::from(&rows[2]))

@@ -33,6 +33,7 @@ pub(super) enum State {
 pub(super) struct Fields {
     pub title: Entity<InputState>,
     pub date: Entity<InputState>,
+    default_date: String,
 }
 
 #[derive(Clone)]
@@ -42,6 +43,9 @@ pub(super) struct Submission {
 }
 
 impl Inbox {
+    pub fn uncertain(&self) -> bool {
+        matches!(&self.state,State::Receipt(_,result,_) if needs_verification(result))
+    }
     pub fn needs_review(&self) -> bool {
         !matches!(self.state, State::List | State::Receipt(_, Ok(true), _))
     }
@@ -53,6 +57,10 @@ impl Inbox {
             _ => REMINDER_RESULT,
         }
     }
+}
+
+fn needs_verification(result: &Result<bool, WriteFailure>) -> bool {
+    matches!(result, Ok(false) | Err(WriteFailure::Unknown))
 }
 
 fn instant(text: &str, zone: Tz) -> Result<DateTime<FixedOffset>, String> {
@@ -161,7 +169,11 @@ impl WorkspaceApp {
         inbox.loading = None;
         inbox.ticket = None;
         inbox.error = None;
-        inbox.state = State::Edit(Fields { title, date });
+        inbox.state = State::Edit(Fields {
+            title,
+            default_date: date.read(cx).value().to_string(),
+            date,
+        });
         cx.notify();
     }
     pub(super) fn review_reminder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -171,6 +183,9 @@ impl WorkspaceApp {
         let State::Edit(fields) = &inbox.state else {
             return;
         };
+        if fields.title.read(cx).is_composing() || fields.date.read(cx).is_composing() {
+            return;
+        }
         match fields.preview(self.workspace_zone, cx) {
             Ok(request) => {
                 inbox.state = State::Review(fields.clone(), request);
@@ -218,6 +233,25 @@ impl WorkspaceApp {
         cx.notify();
     }
     pub(super) fn leave_reminders(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(inbox) = &self.reminders else {
+            return;
+        };
+        let dirty = if let State::Edit(fields) = &inbox.state {
+            if fields.title.read(cx).is_composing() || fields.date.read(cx).is_composing() {
+                return;
+            }
+            !fields.title.read(cx).value().is_empty()
+                || fields.date.read(cx).value().as_str() != fields.default_date
+        } else {
+            false
+        };
+        if inbox.uncertain() || dirty {
+            self.ask_discard(CloseAction::Reminder, w, cx);
+            return;
+        }
+        self.dismiss_reminders(w, cx);
+    }
+    pub(super) fn dismiss_reminders(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(inbox) = &mut self.reminders else {
             return;
         };
@@ -253,6 +287,13 @@ impl WorkspaceApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_uncertain_reminder_outcomes_require_receipt_confirmation() {
+        assert!(needs_verification(&Ok(false)));
+        assert!(needs_verification(&Err(WriteFailure::Unknown)));
+        assert!(!needs_verification(&Ok(true)));
+        assert!(!needs_verification(&Err(WriteFailure::StaleRevision)));
+    }
     #[test]
     fn require_explicit_offsets_for_repeated_hours_and_reject_missing_hours() {
         let zone = chrono_tz::America::New_York;

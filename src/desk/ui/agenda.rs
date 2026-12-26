@@ -7,11 +7,24 @@ use actions::RowTarget;
 use chrome::{control, minutes};
 #[cfg(feature = "inbox")]
 pub(super) use inbox::inbox_indices;
+#[cfg(feature = "inbox")]
+pub(in crate::desk) use inbox::{MailState, Origin};
 // The SDK does not re-export the domain's MAX_PLAN_ROWS.
 // This is a local preflight. The service still validates the whole draft.
 pub(super) const MAX_PLAN_ROWS: usize = 24;
 use gpui_kit::prelude::FluentBuilder as _;
 use navigation::{ItemSort, scheduled};
+
+// A mounted inspector owns the count, including when it replaces the list
+// in a narrow window. Hidden work must still be disclosed next to the actions.
+fn selection_caption(total: usize, hidden: usize, inspector: bool) -> Option<String> {
+    match (inspector, hidden) {
+        (true, 0) => None,
+        (true, _) => Some(format!("隐藏 {hidden} 项")),
+        (false, 0) => Some(format!("已选 {total} 项")),
+        (false, _) => Some(format!("已选 {total} 项 · 隐藏 {hidden} 项")),
+    }
+}
 
 fn selection_path(from: usize, to: usize) -> impl Iterator<Item = usize> {
     (0..=from.abs_diff(to)).map(move |offset| {
@@ -55,15 +68,24 @@ pub(super) fn scope_name(desk: &Desk, id: Id) -> String {
         .unwrap_or_else(|| "关联范围".into())
 }
 pub(super) fn state(r: &Row) -> Div {
-    // Execution has its own history. This mark only expresses work readiness.
-    progress_mark(if !r.item.status.is_active() {
-        ProgressMark::Completed
-    } else if !r.ready {
-        ProgressMark::Blocked
-    } else {
-        ProgressMark::Open
+    use mcbtodo_client::model::WorkItemStatus::*;
+    progress_mark(match r.item.status {
+        Todo if r.ready => ProgressMark::Open,
+        Todo => ProgressMark::Blocked,
+        InProgress => ProgressMark::Started,
+        WaitingReview => ProgressMark::Review,
+        Completed => ProgressMark::Completed,
+        Cancelled => ProgressMark::Cancelled,
+        Archived => ProgressMark::Archived,
     })
 }
+
+// A display hint only. Time-ordered IDs often share their entire prefix.
+// All actions and tooltips retain the complete identifier.
+pub(super) fn short_code(id: Id) -> String {
+    format!("#{:04x}", id.as_u128() & 0xffff)
+}
+
 // Either endpoint can land in a repeated hour without the interval
 // crossing a transition. Preserve the offset even for those short blocks.
 pub(super) fn ambiguous(block: TimeBlock, zone: chrono_tz::Tz) -> bool {
@@ -128,69 +150,102 @@ impl Navigation {
             1 => "待安排",
             2 if r.unscheduled => "已过时段",
             2 => "已有时间",
-            _ => "已完成",
+            _ => inspect::status(r).0,
         };
         (r.item.home, group)
     }
 }
 
-fn slot_label(r: &Row, desk: &Desk) -> (String, u32) {
-    let short_date = |d: chrono::NaiveDate| {
-        d.format(if d.year() == desk.view.date.year() {
+// One field owns its display and action. A deadline stays a deadline
+// regardless of how the list was sorted or whether a block is also present.
+fn slot_field(r: &Row, desk: &Desk, sort: ItemSort) -> (String, u32, Task) {
+    let today = desk.view.date;
+    let short = |d: chrono::NaiveDate| {
+        d.format(if d.year() == today.year() {
             "%-m 月 %-d 日"
         } else {
             "%F"
         })
         .to_string()
     };
+    if sort == ItemSort::Deadline {
+        let label = r
+            .item
+            .due
+            .map_or_else(|| "无截止日".into(), |d| format!("{d} 截止"));
+        return (
+            label,
+            if r.overdue {
+                colors().red
+            } else {
+                colors().muted
+            },
+            Task::Due,
+        );
+    }
     if !r.item.status.is_active() {
         return (
             navigation::day_block(r, desk)
                 .or(r.item.block)
-                .map(|b| short_date(b.start.with_timezone(&desk.zone).date_naive()))
-                .unwrap_or_default(),
+                .map(|b| short(b.start.with_timezone(&desk.zone).date_naive()))
+                .unwrap_or_else(|| "未排期".into()),
             colors().muted,
+            Task::Schedule,
         );
     }
     if let Some(due) = r.item.due {
         if r.overdue {
             return (
-                format!("已逾期 {} 天", (desk.view.date - due).num_days()),
+                format!("已逾期 {} 天", (today - due).num_days()),
                 colors().red,
+                Task::Due,
             );
         }
-        if r.item.block.is_none() || (desk.view.date == due && !scheduled(r, desk)) {
+        if r.item.block.is_none() || (today == due && !scheduled(r, desk)) {
             return (
-                if due == desk.view.date {
+                if due == today {
                     "当日截止".into()
                 } else {
-                    format!("{}截止", short_date(due))
+                    format!("{}截止", short(due))
                 },
                 colors().amber,
+                Task::Due,
             );
         }
     }
     let Some(b) = navigation::day_block(r, desk).or(r.item.block) else {
-        return ("未排期".into(), colors().muted);
+        return ("未排期".into(), colors().muted, Task::Schedule);
     };
     let local = b.start.with_timezone(&desk.zone);
-    if r.unscheduled {
-        return (
-            format!("{}  {}", short_date(local.date_naive()), local.format("%R")),
-            colors().amber,
-        );
-    }
-    if scheduled(r, desk) && local.date_naive() == desk.view.date {
-        (time_label(desk, b), colors().muted)
+    let label = if !r.unscheduled && scheduled(r, desk) && local.date_naive() == today {
+        time_label(desk, b)
     } else {
-        (
-            format!("{}  {}", short_date(local.date_naive()), local.format("%R")),
-            colors().muted,
-        )
-    }
+        format!("{}  {}", short(local.date_naive()), local.format("%R"))
+    };
+    (
+        label,
+        if r.unscheduled {
+            colors().amber
+        } else {
+            colors().muted
+        },
+        Task::Schedule,
+    )
 }
 
 impl Workbench {
+    pub(in crate::desk) fn inbox_selected(&self, id: Id) -> bool {
+        #[cfg(feature = "inbox")]
+        {
+            self.has_inbox_panel() && self.inbox_selection().is_some_and(|item| item.id == id)
+        }
+        #[cfg(not(feature = "inbox"))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     pub(in crate::desk::ui) fn validate_schedule_selection(
         &mut self,
         cx: &mut Context<Self>,
@@ -402,11 +457,13 @@ impl Workbench {
                 .rounded(px(4.))
                 .text_color(rgb(colors().inverse))
                 .child(checked.map_or_else(String::new, |i| (i + 1).to_string()));
-            inside = if active {
-                inside.child(tick)
-            } else {
-                inside.child(state(r))
-            };
+            inside = inside.child(row().justify_center().flex_none().w(px(32.)).child(
+                if active && !r.item.inbox {
+                    tick
+                } else {
+                    state(r)
+                },
+            ));
         } else {
             let check = row()
                 .justify_center()
@@ -451,7 +508,8 @@ impl Workbench {
         );
         inside = inside
             .child(
-                mono(format!("#{}", &id.to_string()[..8]))
+                mono(short_code(id))
+                    .w(px(36.))
                     .id(format!("item-code-{id}"))
                     .text_size(px(11.))
                     .flex_none()
@@ -494,31 +552,14 @@ impl Workbench {
                     .flex_none(),
             );
         }
-        let (mut label, mut ink) = slot_label(r, &self.shown);
-        if self.nav.item_sort == ItemSort::Deadline {
-            label = r
-                .item
-                .due
-                .map_or_else(|| "无截止日".into(), |d| format!("{d} 截止"));
-            ink = if r.overdue {
-                colors().red
-            } else {
-                colors().muted
-            };
-        }
-        let can_schedule = controls && self.enabled_for(Task::Schedule, Some(r));
-        if label.is_empty() {
-            label = "未排期".into();
-            ink = colors().muted;
-        }
+        let (label, ink, field_task) = slot_field(r, &self.shown, self.nav.item_sort);
         let zone = self.shown.zone;
         let transition = navigation::day_block(r, &self.shown)
             .or(r.item.block)
             .filter(|block| {
                 use chrono::Offset as _;
                 active
-                    && self.nav.item_sort != ItemSort::Deadline
-                    && !r.overdue
+                    && field_task == Task::Schedule
                     && (ambiguous(*block, zone)
                         || block.start.with_timezone(&zone).offset().fix()
                             != block.end.with_timezone(&zone).offset().fix())
@@ -555,13 +596,8 @@ impl Workbench {
         } else {
             clock.child(div().truncate().child(label))
         };
-        inside = if self.nav.item_sort == ItemSort::Deadline
-            && controls
-            && self.enabled_for(Task::Due, Some(r))
-        {
-            inside.child(self.row_shortcut(clock, &target, Task::Due, cx))
-        } else if can_schedule {
-            inside.child(self.row_shortcut(clock, &target, Task::Schedule, cx))
+        inside = if controls && self.enabled_for(field_task, Some(r)) {
+            inside.child(self.row_shortcut(clock, &target, field_task, cx))
         } else {
             inside.child(clock)
         };
@@ -584,22 +620,60 @@ impl Workbench {
         self.row_menu(line.child(inside), target, cx)
     }
 
-    fn selection_summary(&self, indices: &[usize], width: f32, cx: &mut Context<Self>) -> Div {
+    fn selection_summary(
+        &self,
+        indices: &[usize],
+        width: f32,
+        inspector_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let rows = &self.shown.view.rows;
-        let mut summary = row().flex_none().h(px(46.)).gap_2().px_4();
-        let n = self.nav.marked.len();
+        let mut summary = row()
+            .flex_none()
+            .h(px(PAGE_BAR))
+            .gap_2()
+            .px_4()
+            .border_b_1()
+            .border_color(rgb(colors().border));
+        let marked = self
+            .nav
+            .marked
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        let n = marked.len();
         let outside = n.saturating_sub(
             indices
                 .iter()
-                .filter(|&&i| self.nav.marked.contains(&rows[i].item.id))
+                .filter(|&&i| marked.contains(&rows[i].item.id))
                 .count(),
         );
-        summary = summary
-            .child(caption(if outside > 0 {
-                format!("已选 {n} 项 · 隐藏 {outside} 项")
+        let selection = selection_caption(n, outside, inspector_visible).map(|label| {
+            caption(label).flex_none().text_color(rgb(if outside > 0 {
+                colors().amber
             } else {
-                format!("已选 {n} 项")
+                colors().text
             }))
+        });
+        if self.form.is_some() {
+            return summary
+                .child(title("工作项").text_size(px(15.)))
+                .children(selection)
+                .child(div().flex_1())
+                .child(caption("按序号安排时段"));
+        }
+        summary = summary
+            .child(
+                control("multi")
+                    .child("取消多选")
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_selection(cx))),
+            )
+            .child(
+                control("mark-all")
+                    .child("全选")
+                    .on_click(cx.listener(|app, _, _, cx| app.mark_all(cx))),
+            )
+            .children(selection)
             .when(!self.nav.finding && !self.nav.query.is_empty(), |bar| {
                 bar.child(
                     control("clear-batch-query")
@@ -615,22 +689,38 @@ impl Workbench {
             .child(div().flex_1());
         let scheduled: Vec<_> = rows
             .iter()
-            .filter(|r| self.nav.marked.contains(&r.item.id))
+            .filter(|r| marked.contains(&r.item.id))
             .flat_map(|r| r.item.blocks())
             .collect();
         if self.nav.repeat > 0 {
             summary = summary
                 .child(mono(format!("扩选 {}", self.nav.repeat)).text_color(rgb(colors().info)));
-        } else if width >= 530. && !scheduled.is_empty() {
+        } else if width >= 690. && !scheduled.is_empty() {
             let duration = scheduled
                 .iter()
                 .map(|b| (b.end - b.start).num_minutes())
                 .sum();
             summary = summary.child(caption(format!("已排 {}", minutes(duration))));
         }
+        let mut actions = row()
+            .id("selection-actions")
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap_2();
+        if self.page == Page::Board && n > 0 && !self.marked_has_segments() {
+            actions = actions.child(
+                primary_button("slots", if n > 1 { "连续排期" } else { "排期" })
+                    .on_click(cx.listener(|app, _, w, cx| app.schedule_selection(w, cx))),
+            );
+        }
+        if self.page == Page::Board && scheduled.len() > 1 && self.marked_start().is_some() {
+            actions = actions.child(
+                button("tomorrow", "整体改期")
+                    .on_click(cx.listener(|app, _, w, cx| app.shift_selection(w, cx))),
+            );
+        }
         #[cfg(feature = "team")]
-        if self.page == Page::Board
-            && self.shown.can_write_work()
+        if self.shown.can_write_work()
             && self.can_write()
             && !self.shown.confirm
             && n > 0
@@ -647,7 +737,7 @@ impl Workbench {
         {
             let seen = Observation::capture(&self.shown);
             let targets = self.nav.marked.clone();
-            summary = summary.child(
+            actions = actions.child(
                 button(
                     "parallel-agents",
                     if n > 1 {
@@ -665,13 +755,9 @@ impl Workbench {
                     }
                 })),
             );
-            if width < 620. {
-                return summary;
-            }
         }
         #[cfg(all(feature = "team", target_os = "linux"))]
-        if self.page == Page::Board
-            && self.can_write()
+        if self.can_write()
             && self.shown.can_write_work()
             && !self.shown.confirm
             && (1..=8).contains(&n)
@@ -682,8 +768,8 @@ impl Workbench {
             })
         {
             let targets = self.nav.marked.clone();
-            summary = summary.child(
-                primary_button(
+            actions = actions.child(
+                button(
                     "parallel-background",
                     if n > 1 {
                         "后台并行…"
@@ -697,23 +783,8 @@ impl Workbench {
                     }
                 })),
             );
-            if width < 670. {
-                return summary;
-            }
         }
-        if self.page == Page::Board && scheduled.len() > 1 && self.marked_start().is_some() {
-            summary = summary.child(
-                button("tomorrow", "整体改期")
-                    .on_click(cx.listener(|app, _, w, cx| app.shift_selection(w, cx))),
-            );
-        }
-        if self.page == Page::Board && n > 0 && !self.marked_has_segments() {
-            summary = summary.child(
-                primary_button("slots", if n > 1 { "连续排期" } else { "排期" })
-                    .on_click(cx.listener(|app, _, w, cx| app.schedule_selection(w, cx))),
-            );
-        }
-        summary
+        summary.child(actions)
     }
 
     pub(super) fn work_filter(&self, cx: &mut Context<Self>) -> Div {
@@ -741,6 +812,7 @@ impl Workbench {
         ];
         let filter = self.nav.filter;
         let sort = self.nav.item_sort;
+        let show_keys = !self.nav.hide_item_keys;
         let selected = OPTIONS.iter().find(|(v, _)| *v == filter).unwrap().1;
         let selected = match sort {
             ItemSort::Group => selected.to_owned(),
@@ -817,6 +889,17 @@ impl Workbench {
                             },
                         ));
                     }
+                    let owner = view.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("显示列表快捷键")
+                            .checked(show_keys)
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |app, cx| {
+                                    app.nav.hide_item_keys = show_keys;
+                                    cx.notify();
+                                });
+                            }),
+                    );
                     if can_select {
                         let owner = view.clone();
                         menu =
@@ -859,8 +942,8 @@ impl Workbench {
         {
             pane = pane.child(status);
         }
-        if self.nav.multi {
-            pane = pane.child(self.selection_summary(&indices, width, cx));
+        if self.page == Page::Board && self.nav.multi && !self.nav.in_inbox() {
+            pane = pane.child(self.selection_summary(&indices, width, inspector_visible, cx));
         } else if !self.nav.query.is_empty() && !self.nav.finding {
             pane = pane.child(
                 row().flex_none().px_4().child(
@@ -972,7 +1055,11 @@ impl Workbench {
         }
         // Keep the scroll viewport clear of both floating corner controls.
         // Otherwise the selected row's number or menu can be hidden at 480×380.
-        let hint = if self.nav.multi {
+        let hint = if self.form.is_some() {
+            "编辑中    Esc 取消编辑"
+        } else if self.page == Page::Review {
+            "点击工作查看，返回计划对照继续审阅"
+        } else if self.nav.multi {
             "J / K 扩选    空格增减    Esc 退出多选"
         } else {
             "J / K 选择    V 多选    F4 详情"
@@ -986,7 +1073,22 @@ impl Workbench {
             .flex_none()
             .pl(px(if width < 560. { 36. } else { 26. }))
             .pr(px(44.))
-            .child(caption(hint).text_size(px(11.)).flex_1().truncate())
+            .child(
+                caption(
+                    if self.nav.hide_item_keys
+                        && !self.nav.multi
+                        && self.form.is_none()
+                        && self.page == Page::Board
+                    {
+                        ""
+                    } else {
+                        hint
+                    },
+                )
+                .text_size(px(11.))
+                .flex_1()
+                .truncate(),
+            )
             .child(caption(count).text_size(px(11.)));
         pane.child(table.child(footer))
     }
@@ -995,6 +1097,51 @@ impl Workbench {
 #[cfg(test)]
 mod batch_tests {
     use super::*;
+
+    #[test]
+    fn time_shortcut_always_edits_the_displayed_field() {
+        let desk = crate::desk::tests::desk();
+        let day = desk.view.date;
+        let start = day.and_hms_opt(8, 0, 0).unwrap().and_utc();
+        let mut row = graph::tests::fixture(1, &[]).remove(0);
+        for sort in [ItemSort::Group, ItemSort::Title, ItemSort::Start] {
+            row.item.block = None;
+            row.item.due = None;
+            row.overdue = false;
+            assert_eq!(slot_field(&row, &desk, sort).2, Task::Schedule);
+            assert_eq!(slot_field(&row, &desk, ItemSort::Deadline).2, Task::Due);
+            row.item.due = Some(day);
+            let (text, _, action) = slot_field(&row, &desk, sort);
+            assert_eq!((text.as_str(), action), ("当日截止", Task::Due));
+            row.item.block = Some(TimeBlock {
+                start,
+                end: start + chrono::TimeDelta::hours(1),
+            });
+            assert_eq!(slot_field(&row, &desk, sort).2, Task::Schedule);
+            assert_eq!(slot_field(&row, &desk, ItemSort::Deadline).2, Task::Due);
+            row.item.due = day.pred_opt();
+            row.overdue = true;
+            let (text, _, action) = slot_field(&row, &desk, sort);
+            assert_eq!((text.as_str(), action), ("已逾期 1 天", Task::Due));
+        }
+    }
+
+    #[test]
+    fn a_mounted_inspector_owns_the_total_without_hiding_filtered_work() {
+        assert_eq!(selection_caption(3, 0, true), None);
+        assert_eq!(selection_caption(3, 1, true).as_deref(), Some("隐藏 1 项"));
+        assert_eq!(selection_caption(3, 0, false).as_deref(), Some("已选 3 项"));
+        assert_eq!(
+            selection_caption(3, 1, false).as_deref(),
+            Some("已选 3 项 · 隐藏 1 项")
+        );
+    }
+
+    #[test]
+    fn work_codes_use_the_varying_end_of_sequential_ids() {
+        assert_eq!(short_code(Id::from_u128(1)), "#0001");
+        assert_eq!(short_code(Id::from_u128(0x12345678)), "#5678");
+    }
 
     #[test]
     fn mouse_ranges_are_numbered_in_the_direction_of_travel() {

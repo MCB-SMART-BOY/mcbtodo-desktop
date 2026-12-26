@@ -73,9 +73,20 @@ impl BuildInfo {
 
     pub fn validate(&self) -> Result<()> {
         check_versions(&self.version, &self.sdk)?;
+        self.validate_runtime()
+    }
+
+    pub fn validate_runtime(&self) -> Result<()> {
+        // The SDK identity is also a component of the Arch/DEB/RPM dependency name.
         ensure!(
-            !self.workspace_contract.trim().is_empty(),
-            "missing workspace contract"
+            !self.workspace_contract.is_empty()
+                && self
+                    .workspace_contract
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || matches!(c, b'.' | b'-')),
+            "missing or invalid workspace contract"
         );
         ensure!(self.workspace_ipc != 0, "invalid workspace IPC version");
         Ok(())
@@ -363,6 +374,30 @@ mod tests {
         core.program = "mcbtodo".into();
         core.version.clear();
         assert!(core.check(info.workspace_ipc, profile, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_historical_migration_fixture_may_lack_a_contract() -> Result<()> {
+        let old = CoreBuild {
+            program: "mcbtodo".into(),
+            version: "0.9.1".into(),
+            workspace_ipc: 5,
+            workspace_contract: None,
+        };
+        old.check(5, None, Some("0.9.1"))?;
+        assert!(old.check(5, None, None).is_err());
+        let mut new = BuildInfo {
+            version: "0.12.0".into(),
+            sdk: "0.12.0".into(),
+            workspace_ipc: 12,
+            workspace_contract: "segments-v2.plan-set-v1.vault-v1".into(),
+        };
+        new.validate()?;
+        for id in ["", " ", "segments v2", "invalid/contract", "line\nbreak"] {
+            new.workspace_contract = id.into();
+            assert!(new.validate().is_err());
+        }
         Ok(())
     }
 

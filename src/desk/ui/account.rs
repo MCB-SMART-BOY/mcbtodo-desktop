@@ -205,25 +205,6 @@ fn separator() -> Div {
 }
 
 impl Workbench {
-    pub(super) fn account_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let tip = format!(
-            "{} · 切换账号与登录",
-            self.profile.name(self.shown.user_name())
-        );
-        control("account-menu")
-            .size(px(34.))
-            .rounded_full()
-            .px_0()
-            .child(
-                self.profile
-                    .avatar(self.shown.user_id(), self.shown.user_name(), 28.),
-            )
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-            })
-            .on_click(cx.listener(|app, _, w, cx| app.accounts(w, cx)))
-    }
-
     pub(super) fn rail_profile(&self) -> (Div, String) {
         let name = self.shown.user_name();
         (
@@ -239,6 +220,9 @@ impl Workbench {
         let desk = self.shown.clone();
         let owner = desk.is_owner() && desk.session_id().is_none();
         let token = mcbtodo_client::desk::environment::new_id();
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
         self.account = Some(AccountMenu {
             token,
             busy: owner,
@@ -606,10 +590,10 @@ impl Workbench {
             .id("accounts")
             .occlude()
             .absolute()
-            .top(px(41.))
-            .right(px(10.))
-            .w(px(356_f32.min(width - 20.)))
-            .max_h(px((height - 58.).max(152.)))
+            .bottom(px(59.))
+            .left(px(12.))
+            .w(px(250_f32.min(width - 24.)))
+            .max_h(px((height - 71.).max(152.)))
             .overflow_y_scroll()
             .p_2()
             .gap_1()
@@ -617,7 +601,7 @@ impl Workbench {
             .shadow(crate::components::flyout_shadow())
             .border_1()
             .border_color(rgb(colors().border))
-            .bg(rgb(colors().bg))
+            .bg(popup_surface())
             .child(
                 row()
                     .p_2()

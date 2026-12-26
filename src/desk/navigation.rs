@@ -85,10 +85,16 @@ pub(super) struct Navigation {
     pub search_origin: Option<(Filter, String, Option<Id>)>,
     pub hide_details: bool,
     pub detail_expanded: bool,
-    pub plan_items: bool,
+    pub expanded_links: [Option<Id>; 2],
+    pub hide_item_keys: bool,
+    pub inspected_change: Option<(Id, usize, Id)>,
+    pub confirmed_slot: Option<TimeBlock>,
+    pub plan_timeline: bool,
     pub review_board: bool,
     #[cfg(feature = "inbox")]
     pub inbox_focus: Option<Id>,
+    #[cfg(feature = "inbox")]
+    pub origin: Option<ui::Origin>,
     #[cfg(feature = "inbox")]
     pub inbox_list: UniformListScrollHandle,
     pub detail_width: Option<f32>,
@@ -151,7 +157,12 @@ impl Navigation {
     pub fn matches_query(&self, item: &mcbtodo_client::model::workspace::WorkItem) -> bool {
         self.query.is_empty()
             || item.title.to_lowercase().contains(&self.query)
-            || item.id.to_string().contains(&self.query)
+            || item.id.to_string().contains(
+                self.query
+                    .strip_prefix('#')
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&self.query),
+            )
             || {
                 #[cfg(feature = "team")]
                 {
@@ -201,7 +212,9 @@ impl Navigation {
                         Filter::Unscheduled => unscheduled(r),
                         Filter::Ready => r.ready,
                         Filter::Waiting => r.item.status.is_active() && !r.ready,
-                        Filter::Completed => !r.item.status.is_active(),
+                        Filter::Completed => {
+                            r.item.status == mcbtodo_client::model::WorkItemStatus::Completed
+                        }
                         #[cfg(feature = "inbox")]
                         Filter::Inbox => false,
                     }

@@ -121,6 +121,10 @@ impl Book {
     }
 }
 
+pub(super) fn daily_entry_id(env: &Environment, scope: Id) -> Option<Id> {
+    Entry::new(scope, Period::new(Scale::Day, env.date).ok()?, env).map(|e| e.id)
+}
+
 pub(super) fn entry_dates(env: &Environment, scope: Id) -> BTreeMap<Id, NaiveDate> {
     Entry::visible(env, scope)
         .into_iter()
@@ -129,22 +133,59 @@ pub(super) fn entry_dates(env: &Environment, scope: Id) -> BTreeMap<Id, NaiveDat
 }
 
 pub(super) fn work_title(markdown: &str) -> String {
-    markdown
-        .lines()
-        .map(|s| {
-            let line = s.trim().trim_start_matches('#').trim_start();
-            for prefix in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
-                if let Some(text) = line.strip_prefix(prefix) {
-                    return text.trim();
-                }
+    let mut prose = None;
+    let mut heading = None;
+    let mut pending = None;
+    let mut fence: Option<char> = None;
+    for line in markdown.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let marker = line.chars().next();
+            if fence.is_none() {
+                fence = marker;
+            } else if fence == marker {
+                fence = None;
             }
-            line
-        })
-        .find(|s| !s.is_empty())
+            continue;
+        }
+        if fence.is_some() || line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            let text = line.trim_start_matches('#').trim();
+            if !text.is_empty() {
+                heading.get_or_insert(text);
+            }
+            continue;
+        }
+        let text = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|s| line.strip_prefix(s))
+            .unwrap_or(line)
+            .trim_start();
+        if let Some(item) = text.strip_prefix("[ ]") {
+            if !item.trim().is_empty() {
+                pending = Some(item.trim());
+                break;
+            }
+        } else if !text.starts_with("[x]") && !text.starts_with("[X]") && !text.is_empty() {
+            prose.get_or_insert(text);
+        }
+    }
+    pending
+        .or(prose)
+        .or(heading)
         .unwrap_or_default()
         .chars()
         .take(120)
         .collect()
+}
+
+#[test]
+fn extract_pending_before_date_or_done() {
+    assert_eq!(work_title("# 周二\n- [x] 交片\n- [ ] 核对通知"), "核对通知");
+    assert_eq!(work_title("```md\n- [ ] 示例\n```\n* [ ] 复核"), "复核");
+    assert_eq!(work_title("自选段落"), "自选段落");
+    assert!(work_title("- [X] 已做").is_empty());
 }
 
 impl Room {

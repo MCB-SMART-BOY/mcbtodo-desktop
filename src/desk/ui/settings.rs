@@ -49,6 +49,9 @@ impl Tab {
 
 pub(in crate::desk) struct Settings {
     tab: Tab,
+    hours: Option<[Entity<InputState>; 2]>,
+    highlighted_option: Option<usize>,
+    quick: bool,
     discard_focus: Option<gpui_kit::FocusHandle>,
     drafts_expanded: bool,
     access: access::AccessPage,
@@ -60,12 +63,18 @@ pub(in crate::desk) struct Settings {
 
 impl Settings {
     pub(super) fn desktop_controls(&self) -> bool {
-        self.tab == Tab::Appearance && self.query.is_none() && self.discard_focus.is_none()
+        self.quick
+            && self.tab == Tab::Appearance
+            && self.query.is_none()
+            && self.discard_focus.is_none()
     }
 
     fn new(tab: Tab) -> Self {
         Self {
             tab,
+            hours: None,
+            highlighted_option: None,
+            quick: false,
             discard_focus: None,
             drafts_expanded: false,
             access: Default::default(),
@@ -78,70 +87,91 @@ impl Settings {
 }
 
 impl Workbench {
-    fn change_hours(&mut self, next: Hours, cx: &mut Context<Self>) {
+    fn edit_hours(&mut self, h: Hours, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.settings else { return };
+        let fields = s.hours.get_or_insert_with(|| {
+            std::array::from_fn(|_| {
+                let field = cx.new(|cx| InputState::new(w, cx).placeholder("HH:MM"));
+                cx.subscribe_in(&field, w, |a, field, e: &InputEvent, w, cx| {
+                    if !a.settings.as_ref().is_some_and(|s| s.tab == Tab::Schedule) {
+                        return;
+                    }
+                    match e {
+                        InputEvent::PressEnter { .. } if !field.read(cx).is_composing() => {
+                            a.save_hours(w, cx)
+                        }
+                        InputEvent::Focus => field.update(cx, |s, cx| s.select_all(w, cx)),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                })
+                .detach();
+                field
+            })
+        });
+        for (field, m) in fields.iter().zip([h.start, h.end]) {
+            field.update(cx, |s, cx| {
+                s.set_value(format!("{:02}:{:02}", m / 60, m % 60), w, cx)
+            });
+        }
+    }
+
+    fn save_hours(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = self.settings.as_ref().and_then(|s| s.hours.as_ref()) else {
+            return;
+        };
+        if fields.iter().any(|f| f.read(cx).is_composing()) {
+            return;
+        }
+        let Some(next) = parse_hours(&fields[0].read(cx).value(), &fields[1].read(cx).value())
+        else {
+            self.preference_layers.error =
+                Some("请使用 09:00 等 24 小时制时间，结束须晚于开始且不超过 24:00。".into());
+            cx.notify();
+            return;
+        };
         let result = self.preference_layers.set_hours(&self.shown, next);
         self.preference_layers.error = result.err().map(|error| format!("排期偏好未保存。{error}"));
+        if self.preference_layers.error.is_none() {
+            self.edit_hours(next, w, cx);
+            w.focus(&self.focus, cx);
+        }
         cx.refresh_windows();
         cx.notify();
     }
-
-    pub(super) fn hours_picker(&self, cx: &mut Context<Self>) -> Div {
-        let hours = self.preference_layers.hours();
-        let mut pickers = row().gap_1().flex_wrap();
-        for (start, label, at) in [(true, "开始", hours.start), (false, "结束", hours.end)] {
-            let step = |later: bool, cx: &mut Context<Self>| {
-                let next = if later {
-                    at + 15
-                } else {
-                    at.saturating_sub(15)
-                };
-                let target = if start {
-                    Hours {
-                        start: next,
-                        ..hours
-                    }
-                } else {
-                    Hours { end: next, ..hours }
-                };
-                let button = control(format!("hours-{start}-{later}"))
-                    .w(px(26.))
-                    .h(px(28.))
-                    .px_0()
-                    .aria_label(format!(
-                        "排期{label}时间{} 15 分钟",
-                        if later { "推迟" } else { "提前" }
-                    ))
-                    .child(if later { "＋" } else { "−" });
-                if !target.valid() || target == hours {
-                    return button.opacity(0.35).cursor_default();
-                }
-                button
-                    .text_color(rgb(colors().accent))
-                    .on_click(cx.listener(move |app, _, _, cx| app.change_hours(target, cx)))
-            };
-            pickers = pickers.child(
-                row()
-                    .gap_0()
-                    .rounded_md()
-                    .bg(rgb(colors().card))
-                    .child(step(false, cx))
-                    .child(mono(format!("{:02}:{:02}", at / 60, at % 60)).text_size(px(13.)))
-                    .child(step(true, cx)),
+    fn hours_picker(&self, cx: &mut Context<Self>) -> Div {
+        let Some(fields) = self.settings.as_ref().and_then(|s| s.hours.as_ref()) else {
+            return div();
+        };
+        let mut row = row().flex_wrap().gap_2();
+        for (field, label) in fields.iter().zip(["开始", "结束"]) {
+            row = row.child(caption(label)).child(
+                div()
+                    .w(px(91.))
+                    .child(Input::new(field).aria_label(format!("偏好排期{label}"))),
             );
-            if start {
-                pickers = pickers.child(caption("–"));
-            }
         }
-        let mut panel = column().flex_none().gap_1().child(pickers);
-        if let Some(message) = &self.preference_layers.error {
+        let changed = parse_hours(&fields[0].read(cx).value(), &fields[1].read(cx).value())
+            != Some(self.preference_layers.hours());
+        let mut panel = column().gap_1().child(
+            row.child(
+                primary_button("apply-hours", if changed { "应用" } else { "已保存" })
+                    .when(changed, |b| {
+                        b.on_click(cx.listener(|a, _, w, cx| a.save_hours(w, cx)))
+                    })
+                    .when(!changed, |b| b.opacity(0.5).cursor_default()),
+            ),
+        );
+        if let Some(error) = &self.preference_layers.error {
             panel = panel
-                .child(caption(message).text_color(rgb(colors().red)))
+                .child(caption(error).text_color(rgb(colors().red)))
                 .child(
                     control("reload-hours")
                         .child("重新载入")
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            app.preference_layers.reload();
-                            cx.notify();
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            a.preference_layers.reload();
+                            a.sync_chat_options(cx);
+                            a.edit_hours(a.preference_layers.hours(), w, cx);
                         })),
                 );
         }
@@ -198,9 +228,9 @@ impl Workbench {
             .child(row().flex_wrap().child(self.hours_picker(cx)).child(div().flex_1())
                 .child(control("reset-hours").text_color(rgb(colors().accent))
                     .child("恢复 07:00–23:00")
-                    .on_click(cx.listener(|app, _, _, cx| app.change_hours(Hours::default(), cx)))))
+                    .on_click(cx.listener(|app, _, w, cx| app.edit_hours(Hours::default(), w, cx)))))
             .child(rule())
-            .child(caption("每次调整 15 分钟，立即保存。已有安排保持原样，偏好时段之外也可排期。").line_height(px(22.)))
+            .child(caption("输入起止时间，按 Enter 或「应用」一次保存。已有安排保持原样，偏好时段之外也可排期。").line_height(px(22.)))
             .child(caption("工作可同时进行。想错开时间时，可选用建议空档。建议会避开可见的未完成事项，并在需要时查看后续 31 天。").line_height(px(22.)))
     }
     pub(in crate::desk) fn open_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -217,7 +247,13 @@ impl Workbench {
         self.close_chat_popovers(w);
         Appearance::reload(w, cx);
         self.preference_layers.reload();
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        }
         self.select_settings(Tab::Appearance, w, cx);
+        if let Some(settings) = &mut self.settings {
+            settings.quick = true;
+        }
     }
 
     #[cfg(all(feature = "team", target_os = "linux"))]
@@ -229,14 +265,26 @@ impl Workbench {
         }
     }
 
+    pub(super) fn open_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(w, cx);
+        if self.settings.is_some() {
+            self.select_settings(Tab::Keys, w, cx);
+        }
+    }
+
     fn select_settings(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
         let settings = self.settings.get_or_insert_with(|| Settings::new(tab));
+        settings.quick = false;
         settings.tab = tab;
+        settings.highlighted_option = None;
         settings.scroll = ScrollHandle::new();
         settings.query = None;
+        if tab == Tab::Schedule && settings.hours.is_none() {
+            self.edit_hours(self.preference_layers.hours(), w, cx);
+        }
         self.load_connections_if_needed(w, cx);
         w.focus(&self.focus, cx);
         cx.notify();
@@ -323,26 +371,7 @@ impl Workbench {
 
     /// Common device controls live over the current work. Search and the
     /// detailed pages still share the same session and pending connection edits.
-    pub(super) fn desktop_controls(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
-        let heading = row()
-            .flex_none()
-            .child(title("桌面设置").text_size(px(15.)).flex_1())
-            .child(
-                control("find-setting")
-                    .aria_label("搜索设置")
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("搜索设置    Ctrl F")
-                            .build(w, cx)
-                    })
-                    .child(icon(Icon::Find, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
-            )
-            .child(
-                control("close-settings")
-                    .aria_label("关闭设置")
-                    .child(icon(Icon::Close, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.close_settings(w, cx))),
-            );
+    fn appearance_choices(&self, cx: &mut Context<Self>) -> Div {
         let mut theme_choices = chrome::segments();
         for theme in [Appearance::Light, Appearance::Dark, Appearance::System] {
             theme_choices = theme_choices.child(
@@ -388,13 +417,39 @@ impl Workbench {
                 .child(caption(label))
                 .child(choices)
         };
-        let mut panel = dialog_surface("desktop-settings")
-            .child(heading)
+        let mut panel = column()
+            .gap_3()
             .child(group("外观", theme_choices))
             .child(group("侧边栏", sidebar_choices));
         if let Some(err) = preferences_error().or_else(|| self.error.clone()) {
             panel = panel.child(caption(err).text_color(rgb(colors().red)));
         }
+        panel
+    }
+
+    pub(super) fn desktop_controls(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
+        let heading = row()
+            .flex_none()
+            .child(title("桌面设置").text_size(px(15.)).flex_1())
+            .child(
+                control("find-setting")
+                    .aria_label("搜索设置")
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("搜索设置    Ctrl F")
+                            .build(w, cx)
+                    })
+                    .child(icon(Icon::Find, colors().muted))
+                    .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
+            )
+            .child(
+                control("close-settings")
+                    .aria_label("关闭设置")
+                    .child(icon(Icon::Close, colors().muted))
+                    .on_click(cx.listener(|app, _, w, cx| app.close_settings(w, cx))),
+            );
+        let panel = dialog_surface("desktop-settings")
+            .child(heading)
+            .child(self.appearance_choices(cx));
         let mut more = column()
             .flex_none()
             .pt_2()
@@ -404,7 +459,7 @@ impl Workbench {
         for (tab, label, glyph) in [
             (Tab::Models, "模型与连接", Icon::Model),
             (Tab::Keys, "操作说明与快捷键", Icon::Command),
-            (Tab::Schedule, "全部设置", Icon::Settings),
+            (Tab::Appearance, "全部设置", Icon::Settings),
         ] {
             more = more.child(
                 control(label)
@@ -422,6 +477,7 @@ impl Workbench {
             .relative()
             .child(self.header(width, cx))
             .child(body)
+            .children(crate::components::backdrop::layer(true))
             .child(dialog_overlay(panel.child(more)))
     }
 
@@ -601,7 +657,7 @@ impl Workbench {
                 .flex_none()
                 .child(title(label).text_size(px(20.)));
             let content = match tab {
-                Tab::Appearance => unreachable!("appearance opens over the workspace"),
+                Tab::Appearance => vec![self.appearance_choices(cx)],
                 Tab::Schedule => vec![self.schedule_settings(cx)],
                 Tab::Chat => vec![self.chat_settings(narrow, settings.level, cx)],
                 Tab::Privacy => self.privacy(narrow, cx),
@@ -660,4 +716,44 @@ fn shortcuts(narrow: bool, ctrl_enter: bool) -> Div {
         }
     }
     page
+}
+
+fn parse_hours(start: &str, end: &str) -> Option<Hours> {
+    let parse = |t: &str| {
+        let (h, m) = t.trim().split_once(':')?;
+        if h.is_empty()
+            || h.len() > 2
+            || m.len() != 2
+            || !h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+        (h <= 24 && m < 60).then_some(h * 60 + m)
+    };
+    let h = Hours {
+        start: parse(start)?,
+        end: parse(end)?,
+    };
+    h.valid().then_some(h)
+}
+#[test]
+fn schedule_settings_validate_complete_pair() {
+    assert_eq!(
+        parse_hours("9:00", "18:00"),
+        Some(Hours {
+            start: 540,
+            end: 1080
+        })
+    );
+    assert!(parse_hours("00:00", "24:00").is_some());
+    for (s, e) in [
+        ("9:60", "18:00"),
+        ("18:00", "9:00"),
+        ("09:00", "24:01"),
+        ("09:00", "09:00"),
+        ("x", "24:00"),
+    ] {
+        assert!(parse_hours(s, e).is_none());
+    }
 }

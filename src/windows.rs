@@ -1,11 +1,12 @@
 //! A single event loop hosts multiple independent views over one client service.
+#[cfg(not(target_os = "android"))]
 use anyhow::Result;
-use gpui_kit::{
-    App, AppContext as _, Context, Render, Window, WindowBounds, WindowOptions, open_window, px,
-    size,
-};
+use gpui_kit::{App, AppContext as _, Context, Render, Window, WindowOptions, open_window};
+#[cfg(not(target_os = "android"))]
+use gpui_kit::{WindowBounds, px, size};
 #[cfg(target_os = "linux")]
 use std::sync::{Arc, LazyLock};
+#[cfg(not(target_os = "android"))]
 use std::{cell::Cell, rc::Rc};
 
 #[cfg(target_os = "linux")]
@@ -39,11 +40,26 @@ pub(crate) fn open<V: Render>(
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     failed: impl FnOnce(anyhow::Error, &mut App) + 'static,
 ) {
+    // The Android backend currently hands every open request the same surface.
+    // Do not overwrite the original window's callbacks and input handler.
+    #[cfg(target_os = "android")]
+    if !cx.windows().is_empty() || cx.default_global::<Opening>().0 != 0 {
+        failed(
+            anyhow::anyhow!(
+                "安卓验证包目前只支持应用内的本地工作区。查看同一工作区的其他内容，请使用「新建独立视图」。"
+            ),
+            cx,
+        );
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     let bounds = WindowBounds::centered(None, size(px(1200.), px(780.)), cx);
     cx.default_global::<Opening>().0 += 1;
     let opening = open_window(
         WindowOptions {
+            #[cfg(not(target_os = "android"))]
             window_bounds: Some(bounds),
+            #[cfg(not(target_os = "android"))]
             window_min_size: Some(size(px(480.), px(380.))),
             // Match distro/mcbtodo.desktop on Wayland and provide pixels for X11.
             #[cfg(target_os = "linux")]
@@ -65,6 +81,8 @@ pub(crate) fn open<V: Render>(
             cx.global_mut::<Opening>().0 -= 1;
             if let Err(error) = result {
                 failed(error, cx);
+                #[cfg(target_os = "android")]
+                return; // Keep the Activity alive to show the startup error.
             }
             quit_if_idle(cx);
         });
@@ -72,6 +90,21 @@ pub(crate) fn open<V: Render>(
     .detach();
 }
 
+/// Every native host mounts its first view through the same path. Bind once
+/// per application, independently of how many workbenches it later creates.
+pub(crate) fn mount<V: Render>(
+    cx: &mut App,
+    bind: fn(&mut App),
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    failed: impl FnOnce(anyhow::Error, &mut App) + 'static,
+) {
+    gpui_kit::init(cx);
+    bind(cx);
+    cx.on_window_closed(|cx, _| quit_if_idle(cx)).detach();
+    open(cx, build, failed);
+}
+
+#[cfg(not(target_os = "android"))]
 pub(crate) fn launch<V: Render>(
     bind: fn(&mut App),
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -81,10 +114,7 @@ pub(crate) fn launch<V: Render>(
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            bind(cx);
-            cx.on_window_closed(|cx, _| quit_if_idle(cx)).detach();
-            open(cx, build, move |error, _| {
+            mount(cx, bind, build, move |error, _| {
                 first_window.set(Some(error.context("failed to open the mcbtodo window")));
             });
         });

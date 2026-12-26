@@ -17,6 +17,11 @@ reproduced below. The unmodified
 [option-ext 0.2.0](https://crates.io/crates/option-ext/0.2.0) source is
 available under [MPL 2.0](https://www.mozilla.org/MPL/2.0/).
 
+The Linux build includes a modified [gpui_renderer_wgpu 0.3.0](https://crates.io/crates/gpui_renderer_wgpu/0.3.0)
+([patch description](vendor/gpui_renderer_wgpu/README.md))
+under [Apache-2.0](vendor/gpui_renderer_wgpu/LICENSE-APACHE). It adds a two-pass
+blur behind modal controls in the desktop window.
+
 ## Local model discovery
 
 The client uses the Apache-2.0 option for

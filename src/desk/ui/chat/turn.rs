@@ -278,24 +278,24 @@ impl Workbench {
             Some((_, false)) if desk.active_service_id().is_some() => {
                 "已选择本机服务 · 地址已隐藏。程序与模型匹配仍需核验。"
             }
-            Some((_, false)) => "本机模型配置 · 实际连接由程序启动时核验。",
+            Some((_, false)) if desk.active_endpoint().is_some() => {
+                "本机模型配置 · 实际连接由程序启动时核验。"
+            }
+            Some((_, false)) => "模型由程序配置，实际服务需核实，可能联网、计费。",
             None => "由程序配置决定 · 未核验最终模型与上游。",
         };
         card = card.child(caption(connection).line_height(px(20.)));
-        #[cfg(all(feature = "team", target_os = "linux"))]
-        let protocol = self
-            .agents
-            .programs
-            .iter()
-            .find(|p| p.name == agent)
-            .map(|p| p.protocol.as_str());
-        #[cfg(not(all(feature = "team", target_os = "linux")))]
+        #[cfg(target_os = "linux")]
+        let protocol = self.agents.protocol(agent);
+        #[cfg(not(target_os = "linux"))]
         let protocol: Option<&str> = None;
         let text_only = !desk.accepts_focus_edits();
         let protocol_status = match protocol {
             Some("pi") => "已发现 Pi · 本轮仅文字",
             Some("text") => "已发现文字程序 · 本轮仅文字",
             Some("json") => "已发现自定义 JSON 程序",
+            Some("cli") => "命令行 · 隔离的单轮请求",
+            Some("acp") => "ACP · 仅在程序声明支持时尝试续接会话",
             Some("codex" | "opencode") => "已发现程序 · 握手与模型仍需核验",
             _ if !cfg!(target_os = "linux") => "此平台不支持外部提问",
             _ => "程序状态未核验 · 请查看连接设置",
@@ -334,14 +334,15 @@ impl Workbench {
                 );
             }
         }
-        let native = composer::NATIVE.contains(&agent);
-        let history = if native {
+        let history = if composer::MODEL_EDITORS.contains(&agent) || protocol == Some("acp") {
             "程序可能附加说明、尝试复用历史。界面记录与程序历史独立，未确认是否恢复。"
         } else {
             "程序可能附加说明。外部历史与转发由程序决定。"
         };
         let tools = if !access.tools {
             "当前程序、连接或权限未开放工作台工具。"
+        } else if protocol == Some("acp") {
+            "ACP 工具请求需逐次核对。工作台不提供 Vault 根目录或原生 CLI。"
         } else if !composer::cli_eligible(desk) {
             "可请求工具审批，当前范围或身份不提供原生 CLI。"
         } else if attached {
@@ -349,7 +350,7 @@ impl Workbench {
         } else {
             "可请求工具审批。若已单独授权原生 CLI，也可能逐次请求写入。"
         };
-        let draft = if !attached || text_only || !access.draft {
+        let draft = if !attached || text_only || protocol.is_none() || !access.draft {
             "本轮不提供附件转共享草案。"
         } else {
             "仅能为所附工作建议标题、截止日和时段等修改，最多 3 项。建议进入当前范围的计划，具备该计划查看权限的成员可读。"

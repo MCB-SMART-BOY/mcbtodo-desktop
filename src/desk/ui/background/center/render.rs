@@ -2,7 +2,7 @@ use super::*;
 
 impl Center {
     fn rows<'a>(&'a self, desk: &'a Desk) -> Result<&'a [Row], &'static str> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.source == SourceView::Agents {
             let history = &self.history;
             if history.requested_from.as_ref() != Some(&Observation::capture(desk)) {
@@ -90,10 +90,13 @@ impl Workbench {
                         if app.sending && app.live.is_none() {
                             return;
                         }
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(target_os = "linux", target_os = "android"))]
                         if let Some(p) = app.background.center.as_mut() {
                             p.history = History::default();
-                            app.background.recovery = None;
+                            #[cfg(target_os = "linux")]
+                            {
+                                app.background.recovery = None;
+                            }
                         }
                         if app.offline.is_some() && app.live.is_none() {
                             app.reconnect(w, cx);
@@ -130,7 +133,7 @@ impl Workbench {
             "任务中心"
         };
         let mut bar = row()
-            .h(px(45.))
+            .h(px(PAGE_BAR))
             .flex_none()
             .px(px(if width >= 520. { 16. } else { 9. }))
             .gap(px(if width >= 520. { 8. } else { 4. }))
@@ -403,7 +406,7 @@ impl Workbench {
             .iter()
             .copied()
             .find(|e| Some(e.key()) == p.expanded && e.accepts(p.segment));
-        let detail_width = if width >= 1040. { 278. } else { 246. };
+        let detail_width = if width >= 1040. { DETAIL_WIDTH } else { 246. };
         let list_width = if split && selected.is_some() {
             width - detail_width
         } else {
@@ -414,7 +417,7 @@ impl Workbench {
             .child(self.center_header(p, Some(&entries), list_width, cx))
             .children(self.center_signals(p, cx));
         if p.source == SourceView::Agents {
-            let mut label = if cfg!(target_os = "linux")
+            let label = if cfg!(any(target_os = "linux", target_os = "android"))
                 && self.shown.is_owner()
                 && self.shown.session_id().is_none()
             {
@@ -422,13 +425,15 @@ impl Workbench {
             } else {
                 "当前授权范围 · 各工作最近一次 Agent 执行".to_owned()
             };
-            #[cfg(target_os = "linux")]
-            if let Some(at) = p.history.loaded {
-                label.push_str(&format!(
-                    " · 独立读取 {}",
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let label = if let Some(at) = p.history.loaded {
+                format!(
+                    "{label} · 独立读取 {}",
                     at.with_timezone(&self.shown.zone).format("%H:%M")
-                ));
-            }
+                )
+            } else {
+                label
+            };
             list = list.child(caption(label).px_5().py_1());
         }
         if !p.query.read(cx).value().trim().is_empty() {
@@ -478,24 +483,38 @@ impl Workbench {
             .min_h_0();
         if entries.is_empty() {
             rows = rows.child(
-                caption(
-                    if self.offline.is_some()
-                        || (self.sending && self.live.is_none())
-                        || self.shown.write_needs_refresh()
-                    {
-                        "上次观察没有符合条件的执行。"
-                    } else if !p.query.read(cx).value().trim().is_empty() {
-                        "此列表没有匹配的工作，请换个关键词。"
-                    } else if p.segment == Segment::Mine {
-                        "当前范围没有待本人复核的执行。"
-                    } else if p.source == SourceView::Agents && p.segment == Segment::All {
-                        "可见范围内暂无 Agent 执行。可返回任务中心查看人工执行。"
-                    } else {
-                        "此列表暂无符合条件的执行。"
-                    },
-                )
-                .px_4()
-                .py_5(),
+                column()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .px_5()
+                    .gap_2()
+                    .child(icon(Icon::Run, colors().muted))
+                    .child(
+                        title(self.shown.scope_label())
+                            .text_size(px(14.))
+                            .max_w_full()
+                            .truncate(),
+                    )
+                    .child(
+                        caption(
+                            if self.offline.is_some()
+                                || (self.sending && self.live.is_none())
+                                || self.shown.write_needs_refresh()
+                            {
+                                "上次观察没有符合条件的执行。"
+                            } else if !p.query.read(cx).value().trim().is_empty() {
+                                "此列表没有匹配的工作，请换个关键词。"
+                            } else if p.segment == Segment::Mine {
+                                "当前范围没有待本人复核的执行。"
+                            } else if p.source == SourceView::Agents && p.segment == Segment::All {
+                                "可见范围内暂无 Agent 执行。可返回任务中心查看人工执行。"
+                            } else {
+                                "此列表暂无符合条件的执行。"
+                            },
+                        )
+                        .whitespace_normal(),
+                    ),
             );
         }
         if entries.is_empty() && (p.segment != Segment::All || p.source == SourceView::Agents) {
@@ -562,7 +581,14 @@ impl Workbench {
                     .h(px(34.))
                     .px(px(17.))
                     .child(caption(context).text_size(px(11.)).flex_1().truncate())
-                    .child(caption("↑ ↓ 选择    ↵ 定位    / 查找").text_size(px(11.))),
+                    .child(
+                        caption(if entries.is_empty() {
+                            "/ 筛选记录"
+                        } else {
+                            "↑ ↓ 选择    ↵ 定位    / 筛选记录"
+                        })
+                        .text_size(px(11.)),
+                    ),
             );
         }
         if let Some(e) = selected {
@@ -660,6 +686,30 @@ impl Workbench {
         }
     }
 
+    pub(in crate::desk::ui) fn center_paper(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let panel = self.background.center.as_ref().expect("task center");
+        self.queue_body(panel, self.chat_width(width), height, cx)
+    }
+
+    fn center_shortcut(&self, cx: &mut Context<Self>) -> bool {
+        if self
+            .background
+            .center
+            .as_ref()
+            .is_some_and(|p| p.composing(cx))
+        {
+            cx.propagate();
+            false
+        } else {
+            cx.stop_propagation();
+            true
+        }
+    }
     pub(in crate::desk::ui) fn center_view(
         &self,
         body: Div,
@@ -667,25 +717,38 @@ impl Workbench {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let panel = self.background.center.as_ref().expect("task center");
-        let rail = self.panes(width).rail;
         let room = self.chat_width(width);
-        let work = column()
-            .absolute()
-            .top(px(HEADER_HEIGHT))
-            .bottom(px(7.))
-            .left(px(rail))
-            .right(px(7.))
-            .bg(rgb(colors().panel))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(colors().border))
-            .overflow_hidden()
-            .child(self.queue_body(panel, room, height, cx));
-        self.background_root(cx)
+        let root = self
+            .background_root(cx)
+            .capture_action(cx.listener(|app, _: &Find, w, cx| {
+                if !app.center_shortcut(cx) {
+                    return;
+                }
+                app.perform(Task::Find, w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &PickScope, w, cx| {
+                if !app.center_shortcut(cx) {
+                    return;
+                }
+                if app.begin_shell_navigation(w, cx) {
+                    app.open_scopes(w, cx);
+                }
+            }))
             .on_key_down(cx.listener(move |app, e: &gpui_kit::KeyDownEvent, w, cx| {
+                if app.panels.drawer {
+                    let key = e.keystroke.key.as_str();
+                    if key == "escape" && !e.is_held {
+                        app.dismiss_drawer(w, cx);
+                    } else if key == "tab" && e.keystroke.modifiers.shift {
+                        app.drawer_key("backtab", e.is_held, w, cx);
+                    } else if !e.keystroke.modifiers.modified() {
+                        app.drawer_key(key, e.is_held, w, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(p) = app.background.center.as_ref()
-                    && (p.query.read(cx).is_composing() || p.feedback.read(cx).is_composing())
+                    && p.composing(cx)
                 {
                     return;
                 }
@@ -725,7 +788,10 @@ impl Workbench {
                                 if room < 820. && p.expanded.is_some() {
                                     app.center_choose(None, w, cx);
                                 }
-                                if let Some(p) = app.background.center.as_ref() {
+                                if let Some(p) = app.background.center.as_ref()
+                                    && !p.editing_review(cx)
+                                    && (room >= 820. || p.expanded.is_none())
+                                {
                                     p.query.update(cx, |input, cx| input.focus(w, cx));
                                 }
                             }
@@ -738,20 +804,7 @@ impl Workbench {
                 cx.stop_propagation();
             }))
             .child(self.header(width, cx))
-            .child(body)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .child(
-                        div()
-                            .id("center-outside")
-                            .absolute()
-                            .inset_0()
-                            .on_click(cx.listener(|app, _, w, cx| app.close_center(w, cx))),
-                    )
-                    .child(work.occlude()),
-            )
+            .child(body);
+        self.decorate_navigation(root, width, height, false, cx)
     }
 }

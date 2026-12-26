@@ -5,6 +5,37 @@ fn draft_matches(current: u64, submitted: u64, text: &str, sent: &str, composing
     !composing && current == submitted && text == sent
 }
 
+impl Submission {
+    // The transcript includes excerpts, but a retry is a new send. Keep only the
+    // editor text so material selection and recipient checks have to run again.
+    fn recovery_prompt(&self, transcript: &str) -> String {
+        self.original.as_deref().unwrap_or(transcript).to_owned()
+    }
+}
+
+#[test]
+fn failed_question_restores_the_editor_text_without_expanding_private_materials() {
+    let original = "先看这份资料。\n\n【工作 · 这是我手写的正文】";
+    let input = ComposerInput::Question {
+        entered: format!("{original}\n\n【收件 · 邀请】\n私人摘录"),
+        focus: true,
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        skills: vec![],
+    };
+    let transcript = input.prompt_label().unwrap();
+    assert!(transcript.contains("私人摘录"));
+    let mut sent = Submission {
+        source: Source::Chat(input),
+        transcript: true,
+        original: Some(original.to_owned()),
+    };
+    assert_eq!(sent.recovery_prompt(&transcript), original);
+
+    sent.original = None;
+    let plain = "/ask --focus 普通提问";
+    assert_eq!(sent.recovery_prompt(plain), plain);
+}
+
 #[test]
 fn matching_text_never_retires_a_newer_draft_or_an_ime_composition() {
     assert!(draft_matches(1, 1, "重复", "重复", false));
@@ -55,11 +86,13 @@ impl Workbench {
     fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_denied = true;
         #[cfg(all(target_os = "linux", feature = "inbox"))]
-        if let Some(mail) = self.mail.take()
+        if let Some(mail) = self.private_mail.take()
             && mail.busy.is_some()
         {
             self.shown.cancel_agent();
         }
+        self.materials = Default::default();
+        self.workspace_open = false;
         self.room.invalidate_access();
         self.panels.journal_work = None;
         self.panels.drawer = false;
@@ -132,7 +165,7 @@ impl Workbench {
             add(Some(scope), "手账与资料", 1);
         }
         #[cfg(all(target_os = "linux", feature = "inbox"))]
-        if let Some(mail) = &self.mail {
+        if let Some(mail) = &self.private_mail {
             add(current, "私人摘录", usize::from(mail.dirty(cx)));
         }
         add(current, "工作与计划表单", usize::from(self.form.is_some()));
@@ -143,6 +176,8 @@ impl Workbench {
                 usize::from(draft.form.is_some()),
             );
         }
+        #[cfg(feature = "inbox")]
+        add(current, "收件材料与回复", usize::from(self.mail.dirty(cx)));
         #[cfg(feature = "inbox")]
         for (&scope, field) in &self.inbox_drafts {
             let state = field.read(cx);
@@ -212,6 +247,12 @@ impl Workbench {
     }
 
     pub(super) fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The last view stays alive when the Android task goes to the background.
+        #[cfg(target_os = "android")]
+        if !self.view.multiple {
+            (cx.global::<crate::AndroidHost>().background)();
+            return false;
+        }
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.identities.busy() {
             return false;
@@ -236,6 +277,12 @@ impl Workbench {
             self.stop_reply(cx);
             return false;
         }
+        #[cfg(target_os = "android")]
+        {
+            cx.emit(views::ViewEvent::Close);
+            false
+        }
+        #[cfg(not(target_os = "android"))]
         true
     }
 
@@ -344,12 +391,17 @@ impl Workbench {
             // The submitted question now belongs to the live turn. A fresh
             // editor remains available but never queues another operation.
             if self.input_version == self.submitted_version
-                && self.input.read(cx).value().as_str() == input.entered()
+                && self.input.read(cx).value().as_str()
+                    == submission
+                        .as_ref()
+                        .and_then(|s| s.original.as_deref())
+                        .unwrap_or_else(|| input.entered())
                 && !self.input.read(cx).is_composing()
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.draft = None;
             }
+            self.materials = Default::default();
             self.chat_share = None;
             self.input
                 .update(cx, |s, cx| s.set_submit_on_enter(false, cx));
@@ -373,15 +425,18 @@ impl Workbench {
             });
         let reconnect = submission.is_none() && std::mem::take(&mut self.reconnect);
         cx.spawn_in(window, async move |this, cx| {
-            let (mut desk, submission, result, feedback, move_error, turn) = cx
+            let (mut desk, submission, result, feedback, move_error, turn, _import) = cx
                 .background_spawn(async move {
+                    let mut import = None;
                     let result = match &submission {
                         None if live_read => Desk::poll_question_board(&mut desk),
                         None if reconnect => {
                             Arc::make_mut(&mut desk).with_feedback(Desk::reconnect)
                         }
                         None => Desk::poll_snapshot(&mut desk),
-                        Some(cmd) => cmd.apply_with(Arc::make_mut(&mut desk), &mut turn),
+                        Some(cmd) => {
+                            cmd.apply_with(Arc::make_mut(&mut desk), &mut turn, &mut import)
+                        }
                     };
                     // Follow the date of the acknowledged block only. A failed
                     // read must never turn a successful save into a retry.
@@ -409,7 +464,7 @@ impl Workbench {
                         }
                     }
                     let feedback = Arc::get_mut(&mut desk).and_then(Desk::take_feedback);
-                    (desk, submission, result, feedback, move_error, turn)
+                    (desk, submission, result, feedback, move_error, turn, import)
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
@@ -445,6 +500,11 @@ impl Workbench {
                     cx.notify();
                     return;
                 }
+                // The SDK can acknowledge a capture before the inventory refresh
+                // succeeds, or on a later poll. Keep both paths bound to its token.
+                #[cfg(feature = "inbox")]
+                app.mail
+                    .observe_import(&desk, _import, desk.last_acknowledged_write());
                 let changed = matches!(result, Ok(true));
                 let live = if live_read { None } else { app.live.take() };
                 if live.is_some() {
@@ -522,7 +582,7 @@ impl Workbench {
                         };
                         app.last_turn = Some(TurnReceipt {
                             id: reply.id,
-                            prompt: recover.then(|| reply.prompt.clone()),
+                            prompt: recover.then(|| sent.recovery_prompt(&reply.prompt)),
                             only_here,
                             plan_unknown,
                             copy_text,
@@ -536,12 +596,13 @@ impl Workbench {
                             app.input_version,
                             app.submitted_version,
                             &app.input.read(cx).value(),
-                            input.entered(),
+                            sent.original.as_deref().unwrap_or_else(||input.entered()),
                             app.input.read(cx).is_composing(),
                         )
                     {
                         app.input.update(cx, |s, cx| s.set_value("", window, cx));
                         app.draft = None;
+                        app.materials = Default::default();
                     }
                     if sent.source.chat().is_some() || (changed && selecting_agent) {
                         app.chat_share = None;
@@ -601,6 +662,7 @@ impl Workbench {
                             {
                                 app.finish_editor(window, cx);
                             }
+                            app.retain_inbox_position(action);
                             inbox = Some(action.clone());
                         }
                         if matches!(sent.source, Source::Form(DeskAction::Add(_)))
@@ -705,7 +767,10 @@ impl Workbench {
                                 app.input_version,
                                 app.submitted_version,
                                 &app.input.read(cx).value(),
-                                input.entered(),
+                                queued
+                                    .original
+                                    .as_deref()
+                                    .unwrap_or_else(|| input.entered()),
                                 app.input.read(cx).is_composing(),
                             ) || app
                                 .draft
@@ -812,6 +877,7 @@ impl Workbench {
                 if app.shown.scope != desk.scope
                     || app.shown.conversation_id() != desk.conversation_id()
                 {
+                    app.materials = Default::default();
                     app.swap_drafts(&desk, window, cx);
                 }
                 if app.shown.agent_name() != desk.agent_name() {

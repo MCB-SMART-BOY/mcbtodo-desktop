@@ -1,5 +1,5 @@
 //! Device-only connection inspector. Discovery is explicit and never dispatches a prompt.
-use super::chat::composer::NATIVE;
+use super::chat::composer::MODEL_EDITORS;
 use super::*;
 use mcbtodo_client::desk::ModelService;
 mod services;
@@ -20,7 +20,7 @@ enum SourceRow {
 
 pub(super) fn targets(desk: &Desk) -> Vec<Target> {
     let mut rows = Vec::new();
-    for agent in NATIVE {
+    for agent in MODEL_EDITORS {
         if let Ok(labels) = desk.existing_models(agent) {
             rows.extend(labels.into_iter().map(|label| {
                 let title = short_model(&label).to_owned();
@@ -202,7 +202,7 @@ impl Settings {
 pub(in crate::desk) struct ModelSettings {
     forms: [Connection; 2],
     selected: usize,
-    custom: Vec<String>,
+    catalog: bool,
 }
 
 // Switching clients must not discard a partially entered local address or
@@ -273,20 +273,16 @@ impl Workbench {
                 .position(|f| f.provider.name == requested)
             {
                 panel.selected = index;
+                panel.catalog = false;
             }
             settings.tab = Tab::Models;
             cx.notify();
             return;
         }
-        let providers = NATIVE.map(|name| Provider::probe(&self.shown, name));
+        let providers = MODEL_EDITORS.map(|name| Provider::probe(&self.shown, name));
         let selected = preferred(&providers, requested);
-        let custom = self
-            .shown
-            .agent_choices()
-            .into_iter()
-            .filter(|name| name != "local" && !NATIVE.contains(&name.as_str()))
-            .collect();
-
+        #[cfg(target_os = "linux")]
+        self.load_programs(cx);
         let forms = providers.map(|provider| self.connection_form(provider, window, cx));
         self.close_chat_popovers(window);
         window.focus(&self.focus, cx);
@@ -297,12 +293,27 @@ impl Workbench {
         settings.connections = Some(ModelSettings {
             forms,
             selected,
-            custom,
+            catalog: requested != "local" && !MODEL_EDITORS.contains(&requested),
         });
         cx.notify();
     }
 
-    pub(super) fn select_program(
+    #[cfg(target_os = "linux")]
+    pub(super) fn show_catalog(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
+            panel.catalog = show;
+            if show {
+                self.load_programs(cx);
+            }
+            w.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::desk::ui) fn select_program(
         &mut self,
         name: &'static str,
         w: &mut Window,
@@ -313,6 +324,7 @@ impl Workbench {
             && let Some(index) = panel.forms.iter().position(|f| f.provider.name == name)
         {
             panel.selected = index;
+            panel.catalog = false;
             w.focus(&self.focus, cx);
             cx.notify();
         }
@@ -355,6 +367,9 @@ impl Workbench {
     }
 
     pub(super) fn select_local_services(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
+            panel.catalog = false;
+        }
         self.switch_source(false, w, cx);
     }
 
@@ -483,6 +498,16 @@ impl Workbench {
             return;
         }
         if let Some(error) = self.error.take() {
+            #[cfg(target_os = "linux")]
+            if self
+                .settings
+                .as_ref()
+                .and_then(|s| s.connections.as_ref())
+                .is_some_and(|panel| panel.catalog)
+            {
+                self.agents.program_status = Some(Err(error));
+                return;
+            }
             if let Some(panel) = self.connection_mut() {
                 panel.problem = Some(error);
             }
@@ -584,7 +609,7 @@ impl Workbench {
                 .gap_3()
                 .child(title("模型与连接").text_size(px(23.)))
                 .child(caption(
-                    "当前版本仅支持在 Linux 上连接 OpenCode 或 Codex。你仍可使用本机记录。",
+                    "外部 Agent 仅能在 Linux 运行。你仍可使用本机记录。",
                 ));
         }
         let settings = &panel.forms[panel.selected];
@@ -594,13 +619,49 @@ impl Workbench {
             .px_4()
             .h(px(if short { 46. } else { 57. }))
             .flex_none()
-            .child(title("模型与连接").text_size(px(23.)).flex_1())
-            .child(
-                control("refresh-connections")
-                    .child(icon(Icon::Redo, colors().info))
-                    .child("重新检测")
-                    .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
-            );
+            .child(title("模型与连接").text_size(px(23.)).flex_1());
+        #[cfg(target_os = "linux")]
+        let header = {
+            let show = !panel.catalog;
+            header.child(
+                control("all-agent-programs")
+                    .child(icon(Icon::Command, colors().info))
+                    .child(if show { "全部程序" } else { "模型设置" })
+                    .on_click(cx.listener(move |app, _, w, cx| app.show_catalog(show, w, cx))),
+            )
+        };
+        let header = header.child(
+            control("refresh-connections")
+                .child(icon(Icon::Redo, colors().info))
+                .child("重新检测")
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        app.load_programs(cx);
+                        if app
+                            .settings
+                            .as_ref()
+                            .and_then(|s| s.connections.as_ref())
+                            .is_some_and(|panel| panel.catalog)
+                        {
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    app.refresh_provider(name, w, cx)
+                })),
+        );
+        #[cfg(target_os = "linux")]
+        if panel.catalog {
+            return column()
+                .flex_1().min_h_0()
+                .child(header)
+                .child(column().flex_1().min_h_0().p_4().gap_3()
+                    .child(caption("选择接收方会回到会话。自制程序在 shell-agents.toml 配置，修改后点「重新检测」。").line_height(px(20.)))
+                    .children(self.terminal_notice())
+                    .child(self.programs_list(cx).flex_1())
+                    .children(self.program_status()));
+        }
         let mut content = column()
             .id(format!("models-{name}"))
             .flex_1()
@@ -845,30 +906,6 @@ impl Workbench {
                 }
             } else {
                 content = content.child(self.local_fields(settings, cx));
-            }
-        }
-        if !panel.custom.is_empty() {
-            content = content.child(rule()).child(section("其他已配置的程序"));
-            for (i, name) in panel.custom.iter().cloned().enumerate() {
-                content = content.child(
-                    control(("custom-agent", i))
-                        .justify_start()
-                        .child(icon(Icon::Command, colors().info))
-                        .child(name.clone())
-                        .child(div().flex_1())
-                        .child(icon(Icon::Right, colors().muted))
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            if app.offline.is_none() {
-                                app.submit(
-                                    Source::Button(DeskAction::Agent(AgentSelection::Select(
-                                        name.clone(),
-                                    ))),
-                                    w,
-                                    cx,
-                                );
-                            }
-                        })),
-                );
             }
         }
         column()

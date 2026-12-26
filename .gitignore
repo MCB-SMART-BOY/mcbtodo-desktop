@@ -1,2 +1,5 @@
 /target/
 /xtask/target/
+/android/**/target/
+/android/**/*.apk
+/android/**/.signing/

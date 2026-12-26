@@ -185,6 +185,12 @@ impl Workbench {
             }
             page = page.child(rule()).child(
                 row()
+                    .when(
+                        self.settings
+                            .as_ref()
+                            .is_some_and(|s| s.highlighted_option == Some(index)),
+                        |r| r.bg(rgb(colors().selected_tint)).rounded_md().px_2(),
+                    )
                     .py_2()
                     .gap_3()
                     .when(narrow, |r| r.flex_col().items_start())

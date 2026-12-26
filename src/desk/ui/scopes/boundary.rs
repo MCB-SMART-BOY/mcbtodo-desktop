@@ -180,7 +180,12 @@ impl Workbench {
             .collect();
         let rows = slots.len() / 3;
         let h = ((height - 266.) / rows as f32).max(136.);
-        let mut layer = div().relative().flex_none().w_full().h(px(h * rows as f32));
+        let mut layer = div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .min_w(px(630.))
+            .h(px(h * rows as f32));
         let mut order = [0, 1, 2];
         order.sort_by_key(|&i| std::cmp::Reverse(t[i].len()));
         layer = layer.child(outlines(
@@ -287,7 +292,7 @@ impl Workbench {
             column()
                 .id("boundaries")
                 .flex_1()
-                .overflow_y_scroll()
+                .overflow_scroll()
                 .child(layer),
         )
     }
