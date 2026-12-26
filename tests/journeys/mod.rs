@@ -228,19 +228,21 @@ fn poll(label: &str, predicate: impl FnMut() -> Result<bool>) -> Result<()> {
     poll_for(label, Duration::from_secs(5), predicate)
 }
 
-fn build_fixture(name: &str, destination: &Path) -> Result<()> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/journeys/fixtures")
-        .join(name);
+// A local SDK build can outlive its disposable source tree. Carry the exact
+// fixture source in the test binary and compile it inside the private test home.
+fn build_fixture(source: &str, destination: &Path) -> Result<()> {
+    let home = private_dir()?;
+    let input = home.path().join("fixture.rs");
+    fs::write(&input, source)?;
     ensure!(
         Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
             .arg("--edition=2024")
-            .arg(&source)
+            .arg(input)
             .arg("-o")
             .arg(destination)
             .status()?
             .success(),
-        "building {source:?}"
+        "building test fixture at {destination:?}"
     );
     Ok(())
 }

@@ -12,7 +12,7 @@ fn configure(ws: &Workspace) -> Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
 
     let program = dir.join("writer");
-    build_fixture("writer.rs", &program)?;
+    build_fixture(include_str!("fixtures/writer.rs"), &program)?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
     fs::write(
         path,

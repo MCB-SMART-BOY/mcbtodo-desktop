@@ -70,7 +70,10 @@ pub(super) fn run(scratch: &Path, bin_dir: &Path, gui: &Path) -> Result<()> {
     // it can create a root, even when a matching sibling is available.
     let obsolete = scratch.join("obsolete");
     fs::create_dir(&obsolete)?;
-    build_fixture("probe.rs", &obsolete.join("mcbtodo"))?;
+    build_fixture(
+        include_str!("../fixtures/probe.rs"),
+        &obsolete.join("mcbtodo"),
+    )?;
     // Directory markers suffice for discovery. A rejected core must never
     // receive the source path or even prepare state for a restore or upgrade.
     let backup = obsolete.join("backup");
@@ -303,7 +306,7 @@ fn restore_retries_damaged_backup_then_reconnects_to_the_reviewed_copy() -> Resu
     // mismatch during acceptance must not select, mutate or re-import.
     let core = stage.portable.join("mcbtodo");
     fs::remove_file(&core)?;
-    build_fixture("probe.rs", &core)?;
+    build_fixture(include_str!("../fixtures/probe.rs"), &core)?;
     win.key("Return")?;
     poll("restore rechecks local core on acceptance", || {
         Ok(stage.portable.join("probed").try_exists()?)

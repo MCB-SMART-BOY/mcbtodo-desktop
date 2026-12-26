@@ -40,7 +40,7 @@ fn agent(ws: &Workspace) -> Result<UdpSocket> {
             report.local_addr()?.port()
         ),
     )?;
-    build_fixture("resource.rs", &program)?;
+    build_fixture(include_str!("../fixtures/resource.rs"), &program)?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
     Ok(report)
 }
