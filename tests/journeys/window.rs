@@ -118,7 +118,14 @@ impl<'a> Window<'a> {
             _server: server,
         };
         gui.xdo(&["windowfocus", &gui.window])?;
-        poll("initial GUI paint", || Ok(Self::painted(&gui.frame()?)))?;
+        // Mapping a window can precede the first software-rendered frame.
+        poll_for("initial GUI paint", Duration::from_secs(30), || {
+            ensure!(
+                gui.client.0.try_wait()?.is_none(),
+                "GUI exited before first paint"
+            );
+            Ok(Self::painted(&gui.frame()?))
+        })?;
         gui.first_paint = start.elapsed();
         Ok(gui)
     }
@@ -280,7 +287,8 @@ impl<'a> Window<'a> {
         // Ignore a blinking text caret. No reference bitmap is persisted.
         let mut last = None;
         let mut stable_since = Instant::now();
-        poll(&format!("GPUI transition after {cause}"), || {
+        let label = format!("GPUI transition after {cause}");
+        poll_for(&label, Duration::from_secs(10), || {
             let frame = self.frame()?;
             // Xvfb may show a cleared surface for several frames during resize.
             // Never send a coordinate-based click into that transient surface.
@@ -367,7 +375,7 @@ impl<'a> Window<'a> {
 
     fn quit_with(mut self, key: &str) -> Result<()> {
         self.xdo(&["key", key])?;
-        poll("GUI exit", || {
+        poll_for("GUI exit", Duration::from_secs(15), || {
             let Some(status) = self.client.0.try_wait()? else {
                 return Ok(false);
             };
