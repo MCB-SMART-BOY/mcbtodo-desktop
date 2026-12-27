@@ -1,8 +1,7 @@
 //! Clipboard access for reading and writing text.
 //!
-//! Provides a cross-platform clipboard API backed by:
-//! - Android: ClipboardManager via JNI (through a Java helper)
-//! - iOS: UIPasteboard via Objective-C
+//! Calls Android's ClipboardManager directly through JNI and iOS's
+//! UIPasteboard through Objective-C.
 //!
 //! Feature-gated behind `clipboard`.
 

@@ -279,7 +279,7 @@ fn document_export_including_empty_and_unicode_requires_verified_fresh_output() 
     for text in ["", "# 事务\r\n中文🙂\n", "abc"] {
         let mut p = Provider::default();
         assert_eq!(
-            export_text(&mut p, text, || true).unwrap(),
+            export_text(&mut p, text, || true, || true).unwrap(),
             hex::encode(Sha256::digest(text.as_bytes()))
         );
         assert_eq!(p.bytes, text.as_bytes());
@@ -289,7 +289,7 @@ fn document_export_including_empty_and_unicode_requires_verified_fresh_output() 
         bytes: vec![7],
         ..Default::default()
     };
-    assert!(export_text(&mut p, "source", || true).is_err());
+    assert!(export_text(&mut p, "source", || true, || true).is_err());
     assert_eq!(p.bytes, [7]);
     assert_eq!(p.opens, ['r']);
     for mut failed in [
@@ -306,14 +306,14 @@ fn document_export_including_empty_and_unicode_requires_verified_fresh_output() 
             ..Default::default()
         },
     ] {
-        assert!(export_text(&mut failed, "source", || true).is_err());
+        assert!(export_text(&mut failed, "source", || true, || true).is_err());
     }
 }
 
 #[test]
 fn closing_the_activity_during_document_preflight_cancels_before_write() {
     let mut destination = Provider::default();
-    assert!(export_text(&mut destination, "secret", || false).is_err());
+    assert!(export_text(&mut destination, "secret", || false, || panic!("inactive")).is_err());
     assert_eq!(destination.opens, ['r']);
     assert!(destination.bytes.is_empty());
 }
@@ -344,4 +344,43 @@ fn cache_cleanup_does_not_follow_links_or_remove_unrelated_files() {
     assert_eq!(fs::read(retained.join("original")).unwrap(), b"original");
     assert!(root.join("gpui-import-link").is_symlink());
     assert!(root.join("gpui-import-regular").is_file());
+}
+
+#[test]
+fn authorization_runs_after_provider_open_and_before_the_first_byte() {
+    use std::cell::Cell;
+    struct Delayed<'a>(&'a Cell<bool>, Vec<u8>);
+    impl Document for Delayed<'_> {
+        fn read<T>(&mut self, f: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<T> {
+            f(&mut self.1.as_slice())
+        }
+        fn write<T>(&mut self, f: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
+            self.0.set(false);
+            f(&mut self.1)
+        }
+    }
+    let granted = Cell::new(true);
+    let mut destination = Delayed(&granted, vec![]);
+    assert!(export_text(&mut destination, "private", || true, || granted.get()).is_err());
+    assert!(!granted.get());
+    assert!(destination.1.is_empty());
+}
+
+#[test]
+fn activity_must_still_be_current_when_the_live_check_returns() {
+    use std::cell::Cell;
+    let active = Cell::new(true);
+    let mut destination = Provider::default();
+    let result = export_text(
+        &mut destination,
+        "private",
+        || active.get(),
+        || {
+            active.set(false);
+            true
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(destination.opens, ['r', 'w']);
+    assert!(destination.bytes.is_empty());
 }

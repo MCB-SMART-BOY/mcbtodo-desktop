@@ -330,7 +330,8 @@ pub fn attachment_name(display: &str) -> String {
 pub fn export_text(
     doc: &mut impl Document,
     text: &str,
-    current: impl FnOnce() -> bool,
+    current: impl Fn() -> bool,
+    authorized: impl FnOnce() -> bool,
 ) -> Result<String> {
     doc.read(|r| {
         ensure!(r.read(&mut [0])? == 0, "所选文档已有内容");
@@ -338,6 +339,10 @@ pub fn export_text(
     })?;
     ensure!(current(), "工作台已切换，请重新选择");
     doc.write(|w| {
+        // Either provider call may have blocked while access, the cursor
+        // or the foreground Activity changed. Release no text before both
+        // the live SDK and the Activity have been checked again.
+        ensure!(current() && authorized() && current(), "授权或工作台已变化");
         w.write_all(text.as_bytes())?;
         w.flush()?;
         Ok(())

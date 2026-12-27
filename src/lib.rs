@@ -66,8 +66,11 @@ pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
 
 /// One-shot write to the system document chosen by the user. The caller
 /// must revalidate the visible document and revision before supplying text.
+/// The host calls the final live authorization check after the system opens
+/// the output stream, before writing any bytes.
 #[cfg(target_os = "android")]
-pub type AndroidWrite = Box<dyn FnOnce(String) -> anyhow::Result<String> + Send>;
+pub type AndroidWrite =
+    Box<dyn FnOnce(String, Box<dyn FnOnce() -> bool + Send>) -> anyhow::Result<String> + Send>;
 #[cfg(target_os = "android")]
 pub type AndroidPick =
     std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<AndroidWrite>>> + Send>>;

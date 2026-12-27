@@ -298,7 +298,8 @@ pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Action>
 
 /// A selected URI can be consumed once, only by the original foreground
 /// Activity. Nothing is written if the caller drops it after revalidation.
-pub type WriteDocument = Box<dyn FnOnce(String) -> Result<String> + Send>;
+pub type WriteDocument =
+    Box<dyn FnOnce(String, Box<dyn FnOnce() -> bool + Send>) -> Result<String> + Send>;
 pub(super) type Selected = Box<dyn FnOnce(Result<Option<WriteDocument>>) + Send>;
 
 pub fn choose_document(name: String, selected: Selected) {
@@ -310,7 +311,7 @@ pub fn choose_document(name: String, selected: Selected) {
 
 pub(super) fn writer(owner: &Arc<Shared>, uri: Object) -> WriteDocument {
     let weak = Arc::downgrade(owner);
-    Box::new(move |text| {
+    Box::new(move |text, authorized| {
         let _guard = IO.lock().unwrap_or_else(|e| e.into_inner());
         let session = weak
             .upgrade()
@@ -325,6 +326,7 @@ pub(super) fn writer(owner: &Arc<Shared>, uri: Object) -> WriteDocument {
                 },
                 &text,
                 || session.current() && session.resumed.load(Ordering::Acquire),
+                authorized,
             )
         })
         .map_err(|_| anyhow::anyhow!("请选择可回读的新文件"))

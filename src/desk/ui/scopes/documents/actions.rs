@@ -353,6 +353,7 @@ impl Workbench {
                         };
                         // An owner may still read an older revision by ID. Check
                         // the live inventory AFTER reading that exact revision.
+                        let live = desk.clone();
                         let fresh = cx
                             .background_spawn(async move {
                                 let text = desk.read_resource(id, rev).ok()?;
@@ -371,7 +372,17 @@ impl Workbench {
                         }) else {
                             return;
                         };
-                        cx.background_spawn(async move { write(text) }).await
+                        cx.background_spawn(async move {
+                            write(
+                                text,
+                                Box::new(move || {
+                                    live.environment_if_current().ok().flatten().is_some_and(
+                                        |env| ExportRequest::listed(&env, live.scope, id, rev),
+                                    )
+                                }),
+                            )
+                        })
+                        .await
                     }
                 };
                 let _ = this.update(cx, |a, cx| {

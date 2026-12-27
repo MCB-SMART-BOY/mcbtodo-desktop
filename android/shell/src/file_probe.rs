@@ -35,14 +35,36 @@ pub(super) fn run(code: i32) {
             } else {
                 let picker = export_document("mcbtodo-test.md".into());
                 match futures::executor::block_on(picker) {
+                    Ok(Some(write)) if code == 133 => {
+                        use std::sync::{
+                            Arc,
+                            atomic::{AtomicBool, Ordering},
+                        };
+                        let checked = Arc::new(AtomicBool::new(false));
+                        let flag = checked.clone();
+                        let outcome = write(
+                            "Synthetic data must not be written".into(),
+                            Box::new(move || {
+                                flag.store(true, Ordering::Release);
+                                false
+                            }),
+                        );
+                        if checked.load(Ordering::Acquire) && outcome.is_err() {
+                            log::info!("FileProbe revoked after output opened");
+                        } else {
+                            log::error!("FileProbe missing final authorization");
+                        }
+                    }
                     Ok(Some(write)) if code == 135 => {
                         drop(write);
                         log::info!("FileProbe rejected before write");
                     }
-                    Ok(Some(write)) => match write("# GPUI\n文档验收🙂\n".to_string()) {
-                        Ok(sha) => log::info!("FileProbe export verified sha256={sha}"),
-                        Err(_) => log::error!("FileProbe export rejected"),
-                    },
+                    Ok(Some(write)) => {
+                        match write("# GPUI\n文档验收🙂\n".to_string(), Box::new(|| true)) {
+                            Ok(sha) => log::info!("FileProbe export verified sha256={sha}"),
+                            Err(_) => log::error!("FileProbe export rejected"),
+                        }
+                    }
                     Ok(None) => log::info!("FileProbe export cancelled"),
                     Err(_) => log::error!("FileProbe picker failed"),
                 }
