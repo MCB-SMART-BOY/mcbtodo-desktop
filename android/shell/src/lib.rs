@@ -136,14 +136,45 @@ fn setup(app: &AndroidApp) -> Result<(PathBuf, bool)> {
 }
 
 fn export_document(name: String) -> workbench::AndroidPick {
-    let (tx, rx) = futures::channel::oneshot::channel::<Result<Option<transfer::WriteDocument>>>();
+    use transfer::policy::{Access, FileIssue};
+    use workbench::{AndroidAccess, AndroidExportError as Export};
+
+    let (tx, rx) = futures::channel::oneshot::channel();
     transfer::choose_document(
         name,
         Box::new(move |result| {
             let _ = tx.send(result);
         }),
     );
-    Box::pin(async move { rx.await.context("工作台已关闭，请重新选择")? })
+    Box::pin(async move {
+        let selected = rx
+            .await
+            .map_err(|_| Export::Picker)?
+            .map_err(|_| Export::Picker)?;
+        Ok(selected.map(|write| -> workbench::AndroidWrite {
+            Box::new(move |text, check| {
+                write(
+                    text,
+                    Box::new(move || {
+                        check().map_err(|reason| match reason {
+                            AndroidAccess::Changed => Access::Changed,
+                            AndroidAccess::Unavailable => Access::Unavailable,
+                        })
+                    }),
+                )
+                .map_err(|issue| match issue {
+                    FileIssue::Source | FileIssue::Unreadable => Export::Unreadable,
+                    FileIssue::Occupied => Export::Occupied,
+                    FileIssue::Access(Access::Changed) => Export::Access(AndroidAccess::Changed),
+                    FileIssue::Access(Access::Unavailable) => {
+                        Export::Access(AndroidAccess::Unavailable)
+                    }
+                    FileIssue::Unconfirmed => Export::Unconfirmed,
+                    FileIssue::Mismatch => Export::Mismatch,
+                })
+            })
+        }))
+    })
 }
 
 #[cfg(feature = "probe")]
@@ -303,7 +334,7 @@ impl Chrome {
                 *self.applied.lock().unwrap() = Some(state);
                 log::info!("system bars dark_theme={dark}, night={night}, edges={edges:?}");
             }
-            Err(e) => log::warn!("system bars: {e}"),
+            Err(_) => log::warn!("Android system bars unavailable"),
         }
     }
 }
@@ -346,7 +377,12 @@ fn start(app: &AndroidApp) -> Result<(), Diagnostic> {
     let mut running = RUNNING.load(Ordering::Acquire) && !lab;
     let mut session = transfer::Session::attach(app, &home, lab, running, android::handoff)
         .map_err(|_| Diagnostic::Session)?;
-    mobile::set_error_reporter(|message| transfer::startup_error(Diagnostic::platform(message)));
+    mobile::set_error_reporter(|error| {
+        transfer::startup_error(match error {
+            mobile::PlatformFailure::Surface => Diagnostic::Surface,
+            mobile::PlatformFailure::Jni => Diagnostic::Platform,
+        })
+    });
     mobile::install_panic_hook();
     let lifecycle = (!lab).then(|| notifications::attach(app));
     let semantics = if lab {

@@ -46,10 +46,15 @@ pub(super) fn run(code: i32) {
                             "Synthetic data must not be written".into(),
                             Box::new(move || {
                                 flag.store(true, Ordering::Release);
-                                false
+                                Err(workbench::AndroidAccess::Changed)
                             }),
                         );
-                        if checked.load(Ordering::Acquire) && outcome.is_err() {
+                        if checked.load(Ordering::Acquire)
+                            && outcome
+                                == Err(workbench::AndroidExportError::Access(
+                                    workbench::AndroidAccess::Changed,
+                                ))
+                        {
                             log::info!("FileProbe revoked after output opened");
                         } else {
                             log::error!("FileProbe missing final authorization");
@@ -60,8 +65,8 @@ pub(super) fn run(code: i32) {
                         log::info!("FileProbe rejected before write");
                     }
                     Ok(Some(write)) => {
-                        match write("# GPUI\n文档验收🙂\n".to_string(), Box::new(|| true)) {
-                            Ok(sha) => log::info!("FileProbe export verified sha256={sha}"),
+                        match write("# GPUI\n文档验收🙂\n".to_string(), Box::new(|| Ok(()))) {
+                            Ok(_) => log::info!("FileProbe export verified"),
                             Err(_) => log::error!("FileProbe export rejected"),
                         }
                     }

@@ -294,9 +294,7 @@ fn on_surface_created(
                 // considers the same field focused; ask the new Activity for the IME.
                 super::jni::restore_keyboard();
             }
-            Err(err) => {
-                super::jni::report_jni_error(&format!("surface:恢复安卓绘图表面失败。{err:#}"))
-            }
+            Err(_) => super::jni::report_failure(super::jni::PlatformFailure::Surface),
         }
         existing.set_active(true);
         return;
@@ -320,7 +318,7 @@ fn on_surface_created(
                 app.handle = Some(application.run_embedded(launch));
             }
         }
-        Err(err) => super::jni::report_jni_error(&format!("surface:无法创建安卓绘图表面。{err:#}")),
+        Err(_) => super::jni::report_failure(super::jni::PlatformFailure::Surface),
     }
 }
 
