@@ -530,7 +530,8 @@ impl ExportRequest {
     fn listed(env: &Environment, scope: Id, id: Id, revision: Id) -> bool {
         // An owner's inventory can include unrelated scopes. Keep legitimate
         // collected and descriptive links as well as documents owned here.
-        visible_documents(env, scope).contains(&id)
+        env.scopes.iter().any(|entry| entry.id == scope)
+            && visible_documents(env, scope).contains(&id)
             && env
                 .resources
                 .iter()
@@ -542,6 +543,8 @@ impl ExportRequest {
             || self.load != room.load
             || self.seen != Observation::capture(desk)
             || !room.is_journal()
+            || room.is_resource_map()
+            || room.decision.is_some()
             || room.editing()
             || room.document != Some(self.id)
         {
@@ -556,6 +559,15 @@ impl ExportRequest {
 
     #[cfg(target_os = "android")]
     fn body<'a>(&self, app: &'a Workbench) -> Option<&'a str> {
+        // A modal can replace the reader without changing Page or the cursor.
+        #[cfg(feature = "inbox")]
+        if app.mail.open() {
+            return None;
+        }
+        #[cfg(feature = "team")]
+        if app.team_panel.reading.is_some() || app.background.viewing() {
+            return None;
+        }
         self.current(
             &app.shown,
             &app.room,
@@ -563,6 +575,13 @@ impl ExportRequest {
                 && app.page == Page::Scopes
                 && !app.read_denied
                 && app.offline.is_none()
+                && app.close_focus.is_none()
+                && app.settings.is_none()
+                && app.activity_focus.is_none()
+                && !app.weekly.is_open()
+                && app.lookup.is_none()
+                && !app.workspace_open
+                && !app.materials.open
                 && app.form.is_none(),
         )
     }
@@ -626,6 +645,13 @@ fn android_export_stays_with_the_original_view_scope_and_revision() {
         });
     assert_eq!(request.current(&desk, &room, true), Some(text));
     assert_eq!(request.current(&desk, &room, false), None);
+    room.library.map = Some(Default::default());
+    assert_eq!(request.current(&desk, &room, true), None);
+    room.library.map = None;
+    let scopes = std::mem::take(&mut room.inventory.as_mut().unwrap().scopes);
+    assert_eq!(request.current(&desk, &room, true), None);
+    room.inventory.as_mut().unwrap().scopes = scopes;
+    assert_eq!(request.current(&desk, &room, true), Some(text));
     let original = desk.clone();
     desk.scope = Id::new_v4();
     room.observed_scope = Some(desk.scope);
