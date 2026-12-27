@@ -14,7 +14,7 @@ mod sources;
 #[cfg(not(target_os = "android"))]
 pub use setup::remote::run_remote;
 #[cfg(not(target_os = "android"))]
-pub use setup::run_setup;
+pub use setup::{run_setup, setup_error};
 mod appearance;
 mod components;
 mod icons;

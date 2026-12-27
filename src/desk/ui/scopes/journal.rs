@@ -371,7 +371,7 @@ impl Workbench {
                                     None => Ok(String::new()),
                                     Some(rev) => desk.read_resource(period.id(scope, page), rev),
                                 })
-                                .map_err(|e| format!("{e:#}"));
+                                .map_err(|e| crate::workspace_client::message(&e));
                             Leaf {
                                 page,
                                 revision,
@@ -385,11 +385,13 @@ impl Workbench {
                         .filter_map(|entry| {
                             let text = desk
                                 .read_resource(entry.id, entry.revision?)
-                                .map_err(|e| format!("{e:#}"));
+                                .map_err(|e| crate::workspace_client::message(&e));
                             Some((entry, text))
                         })
                         .collect();
-                    let activity = desk.activity(period).map_err(|e| format!("{e:#}"));
+                    let activity = desk
+                        .activity(period)
+                        .map_err(|e| crate::workspace_client::message(&e));
                     if let Ok(activity) = &activity {
                         resources.sort_by_key(|id| {
                             activity

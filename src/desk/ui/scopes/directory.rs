@@ -497,7 +497,7 @@ impl Workbench {
                     Ok(_) => return,
                     Err(e) => {
                         a.room.select(Tab::Journal);
-                        a.error = Some(format!("{e:#}"));
+                        a.error = Some(crate::workspace_client::message(&e));
                     }
                 }
                 cx.notify()

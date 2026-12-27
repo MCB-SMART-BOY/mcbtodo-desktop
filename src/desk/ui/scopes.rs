@@ -515,9 +515,9 @@ impl Workbench {
                     }
                     Ok(_) => return,
                     Err(e) if app.page == Page::Scopes || app.nav.mode == Mode::Graph => {
-                        app.error = Some(format!("{e:#}"));
+                        app.error = Some(crate::workspace_client::message(&e));
                     }
-                    Err(e) => app.room.inventory_error = Some(format!("{e:#}")),
+                    Err(e) => app.room.inventory_error = Some(crate::workspace_client::message(&e)),
                 }
                 cx.notify()
             });

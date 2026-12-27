@@ -556,7 +556,7 @@ impl Workbench {
                     app.sending = false;
                     let plan_unknown = result
                         .as_ref()
-                        .is_err_and(|e| e.is::<mcbtodo_client::desk::UnconfirmedPlan>());
+                        .is_err_and(crate::workspace_client::plan_unknown);
                     app.error = result
                         .err()
                         .map(|e| crate::workspace_client::message(&e))

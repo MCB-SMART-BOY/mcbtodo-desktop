@@ -63,11 +63,27 @@ struct Cli {
     timezone: Option<Tz>,
 }
 
+// Only argument diagnostics authored here are safe to print verbatim.
+#[derive(Debug)]
+struct Usage(&'static str);
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    let member = cli.remote.is_some() || std::env::var_os("MCB_SESSION").is_some();
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}: {error:#}", env!("CARGO_BIN_NAME"));
+            let summary = match error.downcast_ref::<Usage>() {
+                Some(usage) => usage.to_string(),
+                None => mcbtodo_desktop::setup_error(&error, member),
+            };
+            eprintln!("{}: {summary}", env!("CARGO_BIN_NAME"));
             ExitCode::FAILURE
         }
     }
@@ -110,7 +126,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     anyhow::ensure!(
         cfg!(target_os = "linux") || !cli.markdown,
-        "--markdown requires the Linux Markdown service"
+        Usage("--markdown requires the Linux Markdown service")
     );
     let paths = WorkspacePaths::discover().context("resolving workspace paths")?;
     let timezone = cli.timezone;
@@ -132,7 +148,7 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => {
             anyhow::ensure!(
                 std::env::var_os("MCB_SESSION").is_none(),
-                "请选择 --remote 或 MCB_SESSION 中的一种远程登录方式"
+                Usage("请选择 --remote 或 MCB_SESSION 中的一种远程登录方式")
             );
             path.as_deref().map(RemoteLogin::from_file).transpose()?
         }
@@ -141,7 +157,7 @@ fn run(cli: Cli) -> Result<()> {
     if cli.remote.is_some() || login.is_some() {
         anyhow::ensure!(
             !cli.markdown && cli.vault.is_none() && !cli.setup && !cli.choose,
-            "远程会话不能与本地工作区参数混用"
+            Usage("远程会话不能与本地工作区参数混用")
         );
         return mcbtodo_desktop::run_remote(paths, login, timezone, cli.scope, opening);
     }
@@ -168,7 +184,7 @@ fn run(cli: Cli) -> Result<()> {
         {
             anyhow::ensure!(
                 cli.scope.is_none(),
-                "请先不带 --scope 升级或恢复工作区，再打开指定范围。"
+                Usage("请先不带 --scope 升级或恢复工作区，再打开指定范围。")
             );
             return mcbtodo_desktop::run_setup(paths, cli.vault, cli.choose, opening, timezone);
         }
@@ -181,7 +197,7 @@ fn run(cli: Cli) -> Result<()> {
     if is_workspace(&root)? {
         anyhow::ensure!(
             !cli.markdown,
-            "SQLite directory cannot be opened as Markdown"
+            Usage("SQLite directory cannot be opened as Markdown")
         );
         let zone = match timezone {
             Some(zone) => zone,
@@ -194,11 +210,11 @@ fn run(cli: Cli) -> Result<()> {
     }
     anyhow::ensure!(
         cli.vault.is_none() && !cli.chat && cli.scope.is_none(),
-        "--vault, --scope and --chat require a single-root SQLite workspace"
+        Usage("--vault, --scope and --chat require a single-root SQLite workspace")
     );
     anyhow::ensure!(
         std::env::var_os("MCB_SESSION").is_none(),
-        "MCB_SESSION requires a SQLite workspace"
+        Usage("MCB_SESSION requires a SQLite workspace")
     );
     // --week explicitly requests SQLite. A pre-existing Markdown notebook
     // must not silently redirect that request to an unrelated data store.

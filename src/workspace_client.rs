@@ -69,7 +69,37 @@ pub(crate) fn operation_message(
     }
 }
 
+pub(crate) fn plan_unknown(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<WorkspaceError>()
+        .is_some_and(|e| e.recovery() == Some(OperationEffect::Plan))
+        || error.is::<mcbtodo_client::desk::UnconfirmedPlan>()
+}
+
+#[cfg(feature = "team")]
+#[derive(Debug)]
+pub(crate) struct FinishFailure(pub anyhow::Error);
+
+#[cfg(feature = "team")]
+impl std::fmt::Display for FinishFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("结束记录也需要核对")
+    }
+}
+
 pub(crate) fn message(error: &anyhow::Error) -> String {
+    let primary = primary_message(error);
+    #[cfg(feature = "team")]
+    if let Some(finish) = error.downcast_ref::<FinishFailure>() {
+        return format!(
+            "{primary}　结束记录也需要核对。{}",
+            primary_message(&finish.0)
+        );
+    }
+    primary
+}
+
+fn primary_message(error: &anyhow::Error) -> String {
     if let Some(e) = error.downcast_ref::<WorkspaceError>() {
         return operation_message(
             e.phase,
@@ -319,6 +349,35 @@ mod tests {
         assert!(message(&private).contains("核对差异"));
         assert!(!message(&private).contains("secret"));
         assert!(!message(&anyhow::anyhow!("private")).contains("private"));
+    }
+
+    #[test]
+    fn only_uncertain_plans_suppress_prompt_recovery() {
+        for phase in [
+            Phase::Unknown,
+            Phase::Rejected,
+            Phase::NotSent,
+            Phase::ReadFailed,
+        ] {
+            for effect in [OperationEffect::Plan, OperationEffect::Administration] {
+                let error = anyhow::Error::new(WorkspaceError {
+                    phase,
+                    effect,
+                    cause: ClientError::Timeout,
+                    code: None,
+                    reason: None,
+                    request_id: None,
+                    scope: None,
+                    plan_id: None,
+                })
+                .context("private /path 计划变更结果未知");
+                assert_eq!(
+                    plan_unknown(&error),
+                    phase == Phase::Unknown && effect == OperationEffect::Plan
+                );
+                assert!(!message(&error).contains("private"));
+            }
+        }
     }
 
     #[test]

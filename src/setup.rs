@@ -42,7 +42,7 @@ actions!(onboarding, [Continue, Browse, Quit]);
 const CAN_MIGRATE: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
 const LINUX: bool = cfg!(target_os = "linux");
 
-fn setup_error(error: &anyhow::Error, member: bool) -> String {
+pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
     let issue = SetupIssue::classify(error);
     let client = match issue {
         Some(SetupIssue::Incompatible) => Some(ClientError::Incompatible),

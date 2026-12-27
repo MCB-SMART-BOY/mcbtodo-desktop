@@ -592,10 +592,7 @@ fn finish_timed(desk: &mut Desk, job: &Job, timing: &mut Timing, received: bool)
 fn combine_turn(reply: Result<()>, finished: Result<()>) -> Result<()> {
     match (reply, finished) {
         (Ok(()), result) | (result, Ok(())) => result,
-        (Err(error), Err(end)) => {
-            let details = format!("{error:#}　{end:#}");
-            Err(error.context(details))
-        }
+        (Err(error), Err(end)) => Err(error.context(crate::workspace_client::FinishFailure(end))),
     }
 }
 
@@ -855,9 +852,10 @@ mod tests {
         let error =
             combine_turn(Err(plan.into()), Err(anyhow::anyhow!("结束回执未确认"))).unwrap_err();
         assert!(error.is::<mcbtodo_client::desk::UnconfirmedPlan>());
-        assert!(
-            error.to_string().contains("计划变更结果") && error.to_string().contains("结束回执")
-        );
+        let text = crate::workspace_client::message(&error);
+        assert!(text.contains("计划变更结果") && text.contains("结束记录也需要核对"));
+        assert!(!text.contains("结束回执未确认"));
+        assert!(crate::workspace_client::plan_unknown(&error));
         assert!(combine_turn(Ok(()), Ok(())).is_ok());
         assert!(combine_turn(Err(plan.into()), Ok(())).is_err());
         assert!(combine_turn(Ok(()), Err(anyhow::anyhow!("结束回执未确认"))).is_err());
