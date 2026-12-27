@@ -451,6 +451,23 @@ fn end_of_input(text: &str) -> Position {
     Position::new(line as u32, tail.chars().count() as u32)
 }
 
+#[derive(Clone)]
+struct PlanContext(Arc<mcbtodo_client::model::planning::DayPlan>);
+
+impl std::fmt::Debug for PlanContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanContext").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PlanContext {
+    fn eq(&self, other: &Self) -> bool {
+        mcbtodo_client::desk::same_plan_intent(&self.0, &other.0)
+    }
+}
+
+impl Eq for PlanContext {}
+
 /// A line of text can address the selected work implicitly or a plan by
 /// position. Never let a refresh retarget an unfinished line silently.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,7 +479,7 @@ struct DraftContext {
     endpoint: Option<String>,
     service: Option<Id>,
     drafting: bool,
-    plan: Option<(Id, String)>,
+    plan: Option<PlanContext>,
 }
 
 impl DraftContext {
@@ -471,7 +488,7 @@ impl DraftContext {
             && self
                 .plan
                 .as_ref()
-                .is_some_and(|(id, _)| desk.plan_needs_recheck(*id))
+                .is_some_and(|p| desk.plan_needs_recheck(p.0.id))
     }
 
     fn new(desk: &Desk) -> Self {
@@ -485,7 +502,7 @@ impl DraftContext {
             endpoint: desk.active_endpoint().map(str::to_owned),
             service: desk.active_service_id(),
             drafting: desk.drafting(),
-            plan: desk.plan.as_ref().map(|p| (p.id, p.proof.clone())),
+            plan: desk.plan.clone().map(|p| PlanContext(Arc::new(p))),
         }
     }
 
@@ -1449,6 +1466,17 @@ mod tests {
         let mut moved = DraftContext::new(&desk);
         moved.endpoint = Some("http://127.0.0.1:1234/v1".into());
         assert!(moved.stale(&desk, &ComposerInput::Text("/ask draft".into())));
+        changed = desk.clone();
+        changed
+            .plan
+            .as_mut()
+            .unwrap()
+            .issues
+            .push(mcbtodo_client::PlanIssue {
+                row: None,
+                reason: mcbtodo_client::PlanIssueReason::NoChange,
+            });
+        assert!(draft.stale(&changed, &ComposerInput::Text("/toggle 1".into())));
         changed = desk.clone();
         changed.plan.as_mut().unwrap().proof = "new revision".into();
         assert!(draft.stale(&changed, &ComposerInput::Text("/toggle 1".into())));

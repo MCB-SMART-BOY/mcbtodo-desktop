@@ -28,6 +28,7 @@ fn explanation(error: ClientError) -> &'static str {
         PermissionDenied => "当前身份没有所需权限，请联系管理者核对授权。",
         Authentication => "登录已失效，请重新登录。",
         RootChanged | ContextMismatch => "工作区或身份已变化，请重新打开并核对。",
+        UpgradeRequired => "工作区格式需要升级，请保留原库并核对转换副本。",
         Incompatible => "核心与桌面的协议不匹配，请核对安装版本。",
         Unavailable => "暂时无法连接工作区，请检查服务状态。",
         Timeout => "等待工作区响应超时，请检查连接。",

@@ -44,7 +44,9 @@ const LINUX: bool = cfg!(target_os = "linux");
 
 pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
     let issue = SetupIssue::classify(error);
+    let cause = crate::workspace_client::cause(error);
     let client = match issue {
+        Some(SetupIssue::Incompatible) if cause == Some(ClientError::UpgradeRequired) => cause,
         Some(SetupIssue::Incompatible) => Some(ClientError::Incompatible),
         None if error.chain().any(|cause| {
             cause
@@ -54,7 +56,7 @@ pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
         {
             Some(ClientError::Unavailable)
         }
-        _ => crate::workspace_client::cause(error),
+        _ => cause,
     };
     // A failed member login has no right to owner paths, raw daemon output
     // or the account inventory. The original credentials stay untouched.
@@ -66,12 +68,14 @@ pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
             Some(ClientError::Unavailable | ClientError::Timeout) => {
                 "暂时无法连接工作区，请联系管理者检查服务后重试。"
             }
+            Some(ClientError::UpgradeRequired) => "工作区需要升级，请联系管理者处理。",
             Some(ClientError::Incompatible) => "当前核心与桌面版本不兼容，请联系管理者检查安装。",
             _ => "成员登录未通过核对，请联系管理者检查登录文件、工作区和授权。",
         }
         .into();
     }
     match issue {
+        Some(SetupIssue::PreparationUnconfirmed) => return "准备结果未知。请保留原目录和新位置，先核对目标目录，勿重复创建或恢复。".into(),
         Some(SetupIssue::MissingCore) => return "找不到核心程序。请核对配套安装和 MCB_RUNTIME_DIR。".into(),
         Some(SetupIssue::CorePermission) => return "无法访问核心程序。请检查安装目录和执行权限。".into(),
         Some(SetupIssue::UnitRead) => return "无法读取后台服务配置。已保留原配置。请检查文件和目录的读取权限，再用 mcbtodo doctor 核对。".into(),
@@ -81,6 +85,10 @@ pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
     match client {
         Some(ClientError::Authentication | ClientError::PermissionDenied) => {
             return "登录或授权核对失败。请检查工作区和登录身份。".into();
+        }
+        Some(ClientError::UpgradeRequired) => {
+            return "工作区格式需要升级。请保留原库，在启动页选择原目录，核对转换副本后再切换。"
+                .into();
         }
         Some(ClientError::Incompatible) => {
             return format!(
@@ -209,6 +217,7 @@ struct Setup {
     target: Target,
     root_id: Option<Id>,
     published: Option<Kind>,
+    recheck: bool,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     migration: Option<migration::Wizard>,
     focus: FocusHandle,
@@ -318,6 +327,7 @@ impl Setup {
             target: unavailable(None),
             root_id: None,
             published: None,
+            recheck: false,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             migration: None,
             focus,
@@ -332,6 +342,7 @@ impl Setup {
     }
 
     fn choose(&mut self, path: Option<&Path>) {
+        self.recheck = false;
         self.published = None;
         self.root_id = None;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -398,12 +409,35 @@ impl Setup {
         .detach();
     }
 
+    fn step(&self) -> Next {
+        if self.recheck {
+            Next::Check
+        } else {
+            next_step(self.target.kind, self.purpose, CAN_MIGRATE)
+        }
+    }
+
+    fn report_error(&mut self, error: &anyhow::Error) {
+        let reason = setup_error(error, self.purpose == Purpose::Member);
+        self.recheck = SetupIssue::classify(error) == Some(SetupIssue::PreparationUnconfirmed);
+        self.error = Some(if self.recheck {
+            reason
+        } else if matches!(self.target.kind, Kind::Upgrade | Kind::Backup) {
+            format!(
+                "{}失败。{reason} 未切换默认工作区。",
+                phase(self.target.kind)
+            )
+        } else {
+            format!("{}失败。{reason}", phase(self.target.kind))
+        });
+    }
+
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.board.is_some() {
             return;
         }
         let purpose = self.purpose;
-        let step = next_step(self.target.kind, purpose, CAN_MIGRATE);
+        let step = self.step();
         if self.waiting_for_path() || step == Next::Browse {
             self.browse(cx);
             return;
@@ -468,10 +502,7 @@ impl Setup {
                         }
                         app.board = Some(cx.new(|cx| Workbench::initial(desk, opening, window, cx)))
                     }
-                    Err(e) => {
-                        let reason = setup_error(&e, purpose == Purpose::Member);
-                        app.error = Some(format!("{}失败。{reason}", phase(app.target.kind)));
-                    }
+                    Err(e) => app.report_error(&e),
                 }
                 cx.notify();
             });
@@ -490,7 +521,7 @@ impl Render for Setup {
         let member = self.purpose == Purpose::Member;
         let owner = !member;
         let separate = self.purpose == Purpose::Separate;
-        let step = next_step(kind, self.purpose, CAN_MIGRATE);
+        let step = self.step();
         let (heading, copy, action) = if member {
             if kind == Kind::Current {
                 (
@@ -505,6 +536,12 @@ impl Render for Setup {
                     "重新检查",
                 )
             }
+        } else if self.recheck {
+            (
+                "核对准备结果",
+                "下一步只检查目录。确认目标位置和工作区状态后，再决定是否继续。",
+                "重新检查",
+            )
         } else if self.waiting_for_path() {
             (
                 "打开其他工作区",
@@ -567,7 +604,9 @@ impl Render for Setup {
                 ),
             }
         };
-        window.set_window_title(if reviewing {
+        window.set_window_title(if self.recheck {
+            "mcbtodo · 核对准备结果"
+        } else if reviewing {
             "mcbtodo · 核对新工作区"
         } else if member {
             "mcbtodo · 成员登录"
@@ -862,6 +901,20 @@ impl Render for Setup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn before_resuming_setup_distinguish_upgrade_and_unconfirmed_preparation() {
+        let error =
+            anyhow::Error::new(SetupIssue::PreparationUnconfirmed).context("private /destination");
+        let owner = setup_error(&error, false);
+        assert!(owner.contains("结果未知") && owner.contains("核对"));
+        assert!(!owner.contains("private") && !owner.contains("重试"));
+        assert!(!setup_error(&error, true).contains("目录"));
+        let error = anyhow::Error::new(ClientError::UpgradeRequired).context("private /database");
+        let owner = setup_error(&error, false);
+        assert!(owner.contains("升级") && !owner.contains("IPC") && !owner.contains("private"));
+        assert!(!setup_error(&error, true).contains("private"));
+    }
+
     #[test]
     fn service_read_failure_is_distinct_from_a_mismatch_and_neither_leaks() {
         for (issue, expected) in [

@@ -196,16 +196,7 @@ impl Observed {
         Observation::capture(desk) == Observation::capture(&self.seen)
             && desk.confirm == self.seen.confirm
             && desk.pending_redo() == self.seen.pending_redo()
-            && old.id == plan.id
-            && old.proof == plan.proof
-            && old.status == plan.status
-            && old.source == plan.source
-            && old.basis == plan.basis
-            && old.issues == plan.issues
-            && old.rows.len() == plan.rows.len()
-            && old.rows.iter().zip(&plan.rows).all(|(before, now)| {
-                before.id == now.id && before.selected == now.selected && before.edit == now.edit
-            })
+            && mcbtodo_client::desk::same_plan_intent(old, plan)
     }
 
     fn apply(

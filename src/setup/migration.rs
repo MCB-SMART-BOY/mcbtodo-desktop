@@ -136,13 +136,7 @@ impl Setup {
                             wizard.ready = Some(Arc::new(prepared));
                         }
                     }
-                    Err(error) => {
-                        let reason = setup_error(&error, false);
-                        app.error = Some(format!(
-                            "{}失败。{reason} 未切换默认工作区。",
-                            phase(previous)
-                        ));
-                    }
+                    Err(error) => app.report_error(&error),
                 }
                 cx.notify();
             });

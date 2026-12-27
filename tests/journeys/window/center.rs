@@ -137,9 +137,15 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         let dir = config.parent().context("config directory")?;
         fs::create_dir_all(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        let standin = dir.join("inert-agent");
+        fs::write(&standin, b"#!/bin/sh\nexit 1\n")?;
+        fs::set_permissions(&standin, fs::Permissions::from_mode(0o700))?;
+        let standin = standin.to_str().context("test agent path")?;
         fs::write(
             &config,
-            "[agents.opencode]\nprogram='/usr/bin/false'\n[agents.codex]\nprogram='/usr/bin/false'\n",
+            format!(
+                "[agents.opencode]\nprogram='{standin}'\n[agents.codex]\nprogram='{standin}'\n"
+            ),
         )?;
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
         let _daemon = ws.start()?;

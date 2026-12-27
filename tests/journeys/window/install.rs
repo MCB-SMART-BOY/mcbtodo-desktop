@@ -290,11 +290,15 @@ fn restore_retries_damaged_backup_then_reconnects_to_the_reviewed_copy() -> Resu
     )?;
     win.title("恢复工作区")?;
     win.key("Return")?;
-    win.title("恢复工作区")?;
+    win.title("核对准备结果")?;
     ensure!(!new.try_exists()? && fs::read(&selection)? == initial);
 
-    // Repair only the fixture payload. The reviewed manifest must still match.
+    // Even a repaired payload must not cause Return to run a second restore
+    // until the user can inspect the destination again.
     fs::write(&database, &saved)?;
+    win.key("Return")?;
+    win.title("恢复工作区")?;
+    ensure!(!new.try_exists()? && fs::read(&selection)? == initial);
     win.key("Return")?;
     win.title("核对新工作区")?;
     let observed = ws.cli(&[
