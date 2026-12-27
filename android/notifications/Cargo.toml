@@ -1,0 +1,18 @@
+[package]
+name = "mcbtodo-android-notifications"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+probe = []
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6.2", features = ["native-activity"] }
+jni = "0.22.5"
+log = "0.4"
+
+# JNI references require explicit, locally documented unsafe blocks.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

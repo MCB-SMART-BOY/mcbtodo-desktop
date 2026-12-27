@@ -4,10 +4,15 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
     <application android:label="mcbtodo Lab · 迁出" android:icon="@mipmap/mcbtodo"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:allowBackup="false" android:extractNativeLibs="false">
-        <activity android:name="dev.gpui.mobile.ExportActivity"
-            android:exported="true" android:launchMode="singleTop"
+        android:allowBackup="false" android:extractNativeLibs="false"
+        android:fullBackupContent="false" android:usesCleartextTraffic="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:hardwareAccelerated="true" android:resizeableActivity="true">
+        <activity android:name="dev.gpui.mobile.GpuiActivity"
+            android:exported="true" android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|layoutDirection|locale|colorMode|touchscreen">
+            <meta-data android:name="android.app.lib_name" android:value="mcbtodo_desktop" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

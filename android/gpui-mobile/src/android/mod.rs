@@ -149,16 +149,17 @@ pub fn size<T>(width: T, height: T) -> Size<T> {
 
 // ── sub-modules ──────────────────────────────────────────────────────────────
 
-mod a11y;
+pub mod a11y;
 pub mod dispatcher;
 pub mod display;
-mod document_picker;
+pub mod document_picker;
+mod editor_diff;
 pub(crate) mod frame_source;
 pub mod host;
 pub mod jni;
 pub mod keyboard;
+pub mod native_editor;
 pub mod platform;
-pub mod platform_view;
 mod system_font_fallback;
 mod text_input;
 pub mod window;

@@ -754,15 +754,22 @@ impl Workbench {
         let writable = self.enabled(Task::Rename);
         let home = item.home;
         let followed = item.id;
-        let mut name = row().flex_none().items_start().pt_2().child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_size(px(18.))
-                .line_height(px(26.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(item.title.clone()),
-        );
+        let heading = div()
+            .min_w_0()
+            .flex_1()
+            .text_size(px(18.))
+            .line_height(px(26.))
+            .font_weight(FontWeight::SEMIBOLD);
+        #[cfg(target_os = "android")]
+        let heading = heading
+            .id("android-work-title")
+            .role(gpui_kit::accesskit::Role::Heading)
+            .aria_label(item.title.clone());
+        let mut name = row()
+            .flex_none()
+            .items_start()
+            .pt_2()
+            .child(heading.child(item.title.clone()));
         if writable {
             name = name.child(
                 control("rename")

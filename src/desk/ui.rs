@@ -387,21 +387,12 @@ impl Render for Workbench {
         self.guard_sources();
         #[cfg(target_os = "android")]
         {
-            // SurfaceView may include system bars, a camera cutout or an IME.
-            // Size the original desktop sheet and week layout to the same rect.
-            let screen = window.viewport_size();
+            // Views already applies the system-safe rectangle to the whole stack.
             let mut visible = window.fully_visible_bounds();
             if self.view.multiple {
                 visible.size.height = (visible.size.height - px(views::STRIP)).max(px(0.));
             }
-            div()
-                .size_full()
-                .bg(rgb(colors().bg))
-                .pt(visible.top())
-                .pl(visible.left())
-                .pb((screen.height - window.fully_visible_bounds().bottom()).max(px(0.)))
-                .pr((screen.width - visible.right()).max(px(0.)))
-                .child(self.render_workbench(window, cx, visible.size))
+            self.render_workbench(window, cx, visible.size)
         }
         #[cfg(not(target_os = "android"))]
         self.render_workbench(window, cx, window.viewport_size())
@@ -1264,6 +1255,15 @@ impl Workbench {
         if let Some(picker) = &self.model_picker {
             root = root.child(self.model_overlay(picker, width, height, cx));
         }
+        #[cfg(target_os = "android")]
+        {
+            let focused = root
+                .id("android-workbench-root")
+                .role(gpui_kit::accesskit::Role::Group)
+                .aria_label("工作区");
+            div().size_full().child(focused)
+        }
+        #[cfg(not(target_os = "android"))]
         root
     }
 }

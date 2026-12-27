@@ -1,0 +1,332 @@
+use super::*;
+use anyhow::Context;
+use jni::objects::{JByteArray, JString};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{self, Read, Write},
+};
+
+pub(super) enum Job {
+    Check(Op, Option<String>),
+    Selected(Flow, Object),
+    Discard,
+}
+
+fn prefs(owner: &Shared, env: &mut Env) -> Result<(Option<String>, bool)> {
+    let name = env.new_string("decisions")?;
+    let preferences = call!(
+        env,
+        owner.activity.as_ref(),
+        "getSharedPreferences",
+        "(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
+        &name,
+        0i32
+    )
+    .l()?;
+    let all = call!(env, &preferences, "getAll", "()Ljava/util/Map;").l()?;
+    let dir = owner
+        .home
+        .parent()
+        .context("missing app directory")?
+        .join("shared_prefs");
+    let bak = dir.join("decisions.xml.bak");
+    ensure!(
+        matches!(bak.symlink_metadata(),Err(e) if e.kind()==io::ErrorKind::NotFound),
+        "unrecovered preferences"
+    );
+    if call!(env, &all, "isEmpty", "()Z").z()? {
+        let path = dir.join("decisions.xml");
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_file() && meta.len() <= 8 * 1024 * 1024);
+                verify_empty_map(&fs::read_to_string(path)?)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let mut has = |key: &str| -> Result<bool> {
+        let key = env.new_string(key)?;
+        Ok(call!(env, &all, "containsKey", "(Ljava/lang/Object;)Z", &key).z()?)
+    };
+    let history = has("acknowledged")? || has("retired")?;
+    let pending = if has("pending")? {
+        let key = env.new_string("pending")?;
+        let value = call!(
+            env,
+            &all,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            &key
+        )
+        .l()?;
+        ensure!(!value.is_null() && env.is_instance_of(&value, js!("java/lang/String"))?);
+        Some(JString::cast_local(env, value)?.try_to_string(env)?)
+    } else {
+        None
+    };
+    Ok((pending, history))
+}
+fn dispatch(owner: &Shared, env: &mut Env, op: Op, token: Option<&str>) -> Result<Value> {
+    let (pending, history) = if op.needs_preferences() {
+        prefs(owner, env)?
+    } else {
+        (None, false)
+    };
+    let request = op.request(token, pending.as_deref(), history)?;
+    let response = (owner.dispatch)(&owner.home, &request);
+    Ok(serde_json::from_str(&response)?)
+}
+fn check(
+    owner: &Shared,
+    env: &mut Env,
+    op: Op,
+    token: Option<&str>,
+    digest: Option<&str>,
+) -> Result<Action> {
+    let action = check_reply(op, dispatch(owner, env, op, token)?, digest)?;
+    if matches!(action, Action::Review { imported: true, .. }) {
+        remove_private(&owner.home.join(INPUT))?;
+    }
+    Ok(action)
+}
+fn remove_private(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) => {
+            ensure!(meta.is_file());
+            fs::remove_file(path)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+pub(super) struct Stream<'e, 'local> {
+    env: &'e mut Env<'local>,
+    object: JObject<'local>,
+    buffer: JByteArray<'local>,
+}
+fn unreadable(_: jni::errors::Error) -> io::Error {
+    io::Error::other("provider IO failed")
+}
+impl Read for Stream<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let size = buf.len().min(32768);
+        if size == 0 {
+            return Ok(0);
+        }
+        let n = self
+            .env
+            .call_method(
+                &self.object,
+                js!("read"),
+                sig!("([BII)I"),
+                &[(&self.buffer).into(), 0i32.into(), (size as i32).into()],
+            )
+            .and_then(|v| v.i())
+            .map_err(unreadable)?;
+        if n == -1 {
+            return Ok(0);
+        }
+        if n <= 0 || n as usize > size {
+            return Err(io::Error::other("invalid provider read length"));
+        }
+        let n = n as usize;
+        let mut bytes = [0i8; 32768];
+        self.buffer
+            .get_region(self.env, 0, &mut bytes[..n])
+            .map_err(unreadable)?;
+        for (out, b) in buf[..n].iter_mut().zip(bytes.iter()) {
+            *out = *b as u8;
+        }
+        Ok(n)
+    }
+}
+impl Write for Stream<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = buf.len().min(32768);
+        let mut bytes = [0i8; 32768];
+        for (out, b) in bytes[..n].iter_mut().zip(buf) {
+            *out = *b as i8;
+        }
+        self.buffer
+            .set_region(self.env, 0, &bytes[..n])
+            .map_err(unreadable)?;
+        self.env
+            .call_method(
+                &self.object,
+                js!("write"),
+                sig!("([BII)V"),
+                &[(&self.buffer).into(), 0i32.into(), (n as i32).into()],
+            )
+            .map_err(unreadable)?;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.env
+            .call_method(&self.object, js!("flush"), sig!("()V"), &[])
+            .map_err(unreadable)?;
+        Ok(())
+    }
+}
+
+pub(super) fn stream<T>(
+    owner: &Shared,
+    env: &mut Env,
+    uri: &Object,
+    write: bool,
+    f: impl FnOnce(&mut Stream<'_, '_>) -> Result<T>,
+) -> Result<T> {
+    let resolver = call!(
+        env,
+        owner.activity.as_ref(),
+        "getContentResolver",
+        "()Landroid/content/ContentResolver;"
+    )
+    .l()?;
+    let uri = uri.as_ref();
+    let scheme = call!(env, uri, "getScheme", "()Ljava/lang/String;").l()?;
+    ensure!(
+        !scheme.is_null() && JString::cast_local(env, scheme)?.try_to_string(env)? == "content"
+    );
+    let buffer = env.new_byte_array(32768)?;
+    let object = if write {
+        let mode = env.new_string("wt")?;
+        call!(
+            env,
+            &resolver,
+            "openOutputStream",
+            "(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;",
+            uri,
+            &mode
+        )
+        .l()?
+    } else {
+        call!(
+            env,
+            &resolver,
+            "openInputStream",
+            "(Landroid/net/Uri;)Ljava/io/InputStream;",
+            uri
+        )
+        .l()?
+    };
+    ensure!(!object.is_null());
+    let mut file = Stream {
+        env,
+        object,
+        buffer,
+    };
+    let outcome = f(&mut file);
+    if outcome.is_err() {
+        file.env.exception_clear();
+    }
+    call!(file.env, &file.object, "close", "()V");
+    outcome
+}
+
+struct Destination<'a, 'local> {
+    owner: &'a Shared,
+    env: &'a mut Env<'local>,
+    uri: &'a Object,
+}
+impl Document for Destination<'_, '_> {
+    fn read<T>(&mut self, f: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<T> {
+        stream(self.owner, self.env, self.uri, false, |r| f(r))
+    }
+    fn write<T>(&mut self, f: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
+        stream(self.owner, self.env, self.uri, true, |w| f(w))
+    }
+}
+pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Action> {
+    match job {
+        Job::Check(op, token) => check(owner, env, op, token.as_deref(), None),
+        Job::Discard => {
+            remove_private(&owner.home.join(INPUT))?;
+            check(owner, env, Op::Prepare, None, None)
+        }
+        Job::Selected(Flow::Gate, uri) => {
+            let action = check(owner, env, Op::Prepare, None, None)?;
+            if action != Action::Choose {
+                return Ok(action);
+            }
+            let input = owner.home.join(INPUT);
+            let digest = stage(
+                &owner.home,
+                &mut Destination {
+                    owner,
+                    env,
+                    uri: &uri,
+                },
+            )?;
+            let result = check(owner, env, Op::Import, None, Some(&digest));
+            remove_private(&input)?;
+            result
+        }
+        Job::Selected(flow, uri) => {
+            let op = if flow == Flow::Lab {
+                Op::Lab
+            } else {
+                Op::Backup
+            };
+            let result = (|| -> Result<Action> {
+                let reply = dispatch(owner, env, op, None)?;
+                if reply["ok"] == false {
+                    return Ok(Action::Failed(
+                        reply["error"].as_str().unwrap_or(GENERIC).into(),
+                    ));
+                }
+                let (digest, count) = export_receipt(&reply, flow)?;
+                send(
+                    &owner.home.join(OUTPUT),
+                    &mut Destination {
+                        owner,
+                        env,
+                        uri: &uri,
+                    },
+                    digest,
+                )?;
+                Ok(Action::Saved(digest.into(), count))
+            })();
+            remove_private(&owner.home.join(OUTPUT))?;
+            result
+        }
+    }
+}
+
+/// A selected URI can be consumed once, only by the original foreground
+/// Activity. Nothing is written if the caller drops it after revalidation.
+pub type WriteDocument = Box<dyn FnOnce(String) -> Result<String> + Send>;
+pub(super) type Selected = Box<dyn FnOnce(Result<Option<WriteDocument>>) + Send>;
+
+pub fn choose_document(name: String, selected: Selected) {
+    match current() {
+        Some(owner) => owner.post(Event::ChooseDocument(name, selected)),
+        None => selected(Err(anyhow::anyhow!("系统文件选择器尚未就绪"))),
+    }
+}
+
+pub(super) fn writer(owner: &Arc<Shared>, uri: Object) -> WriteDocument {
+    let weak = Arc::downgrade(owner);
+    Box::new(move |text| {
+        let _guard = IO.lock().unwrap_or_else(|e| e.into_inner());
+        let session = weak
+            .upgrade()
+            .filter(|a| a.current() && a.resumed.load(Ordering::Acquire))
+            .context("工作台已关闭，请重试")?;
+        managed(|env| {
+            export_text(
+                &mut Destination {
+                    owner: &session,
+                    env,
+                    uri: &uri,
+                },
+                &text,
+                || session.current() && session.resumed.load(Ordering::Acquire),
+            )
+        })
+        .map_err(|_| anyhow::anyhow!("请选择可回读的新文件"))
+    })
+}

@@ -1,40 +1,10 @@
-//! Host-driven Android entry point: a plain Java `Activity` owns a `SurfaceView`,
-//! and GPUI runs on a **process-lived** render thread of our own.
+//! GPUI render thread for a process with one or more NativeActivity instances.
 //!
-//! # Why this exists next to [`super::jni`]
-//!
-//! The `android-activity` path in `jni.rs` spawns a fresh native thread per Activity
-//! and blocks the Java `onDestroy` until that thread stops ([`notify_destroyed`]).
-//! A recreated Activity therefore always runs on a *new* thread, while
-//! `AndroidDispatcher::new()` captured `ALooper_forThread()` of the *old* one — so
-//! GPUI's `App::new_app` trips `assert!(is_main_thread(), "must construct App on main
-//! thread")` and the screen goes black with nothing but a log line.
-//!
-//! Here the render thread is created once and outlives every Activity. Surfaces are
-//! handed in and taken back through [`surface_created`] / [`surface_destroyed`], which
-//! is the same mechanism the background/foreground cycle already uses
-//! (`AndroidWindow::term_window` keeps the renderer and its atlas alive, `init_window`
-//! re-attaches a new surface to it).
-//!
-//! This module is **additive**: the `android-activity` path is untouched, so both
-//! entry points can coexist while hosts migrate.
-//!
-//! # What the host has to do
-//!
-//! From the Java UI thread, in this order:
-//!
-//! 1. In `Activity.onCreate` — every time, recreation included — call
-//!    [`super::jni::set_host_activity`] from a JNI entry point, then [`start`] (a no-op
-//!    after the first call).
-//! 2. From `SurfaceHolder.Callback`: [`surface_created`] in both `surfaceCreated` and
-//!    `surfaceChanged`, [`surface_destroyed`] in `surfaceDestroyed`.
-//! 3. From `onResume` / `onPause`: [`resumed`] / [`paused`].
-//! 4. From `onTouchEvent`, `dispatchKeyEvent` and the `InputConnection`:
-//!    [`motion_event`], [`key`], [`ime_event`].
-//!
-//! The Activity must also expose the Java methods `jni.rs` calls back into for the IME
-//! (`gpuiShowKeyboard`, `gpuiHideKeyboard`, `gpuiResetComposition`); `GpuiInputActivity`
-//! in the example project is the reference implementation.
+//! The shell binds the new Activity on each launch and forwards AndroidApp
+//! surface, input and lifecycle events. Each Activity has its own looper.
+//! The process keeps GPUI on one render thread throughout recreation so its
+//! platform dispatcher and window remain on the thread which created them.
+//! The IME proxy forwards immutable edits tagged with its focus session.
 //!
 //! # Threading contract
 //!
@@ -42,7 +12,7 @@
 //!   `ApplicationHandle` that keeps it alive. Everything GPUI touches stays here. It
 //!   sleeps on the looper between commands and draws once per vsync that GPUI asked
 //!   for (see [`super::frame_source`]).
-//! - `Java UI thread` — calls the functions below. They only touch the command queue
+//! - Activity and UI loopers call the functions below. They only touch the command queue
 //!   and a few atomics, never GPUI state.
 //! - [`surface_destroyed`] **blocks** until the render thread has stopped using the
 //!   surface. That wait is mandatory: destroying a `Surface` while a thread sits inside
@@ -88,6 +58,7 @@ struct LooperPtr(*mut ndk_sys::ALooper);
 unsafe impl Send for LooperPtr {}
 
 enum Command {
+    Insets((i32, i32, i32, i32), bool),
     SurfaceCreated {
         window: NativeWindow,
         scale: f32,
@@ -216,6 +187,21 @@ fn render_thread(launch: Launch) {
             match command {
                 Command::SurfaceCreated { window, scale } => {
                     on_surface_created(&platform, window, scale, &mut app);
+                }
+                Command::Insets(edges, night) => {
+                    use super::window::WindowAppearance;
+                    if let Some(win) = platform.primary_window() {
+                        let size = win.physical_size();
+                        win.update_safe_area((0, 0, size.width.0, size.height.0), Some(edges));
+                        let appearance = if night {
+                            WindowAppearance::Dark
+                        } else {
+                            WindowAppearance::Light
+                        };
+                        if win.appearance() != appearance {
+                            win.set_appearance(appearance);
+                        }
+                    }
                 }
                 Command::SurfaceDestroyed(release) => {
                     if let Some(win) = platform.primary_window() {
@@ -444,4 +430,9 @@ pub fn resumed() {
 
 pub fn paused() {
     post(Command::Paused);
+}
+
+/// Physical window decorations and keyboard returned by the current UI looper.
+pub fn system_insets(edges: (i32, i32, i32, i32), night: bool) {
+    post(Command::Insets(edges, night))
 }

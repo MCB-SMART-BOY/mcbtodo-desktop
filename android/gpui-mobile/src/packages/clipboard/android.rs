@@ -1,80 +1,103 @@
-use crate::android::jni::{self as jni_helpers, get_string, JniExt};
-use jni::objects::JValue;
+//! Public framework clipboard APIs. Do not instantiate an application class.
+use crate::android::jni::{self as mobile, JniExt};
+use jni::{
+    jni_sig as sig, jni_str as js,
+    objects::{JObject, JValue as V},
+    Env,
+};
 
-const HELPER_CLASS: &str = "dev.gpui.mobile.GpuiClipboard";
-
+fn manager<'a>(env: &mut Env<'a>) -> Result<JObject<'a>, String> {
+    let activity = mobile::activity(env)?;
+    let service = env.new_string("clipboard").e()?;
+    env.call_method(
+        &activity,
+        js!("getSystemService"),
+        sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+        &[V::Object(&service)],
+    )
+    .and_then(|v| v.l())
+    .e()
+}
 pub fn set_text(text: &str) -> Result<(), String> {
-    let text = text.to_owned();
-    jni_helpers::with_env(|env| {
-        let activity = jni_helpers::activity(env)?;
-        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
-
-        let j_text = env.new_string(&text).e()?;
-
-        env.call_static_method(
-            &cls,
-            jni::jni_str!("setText"),
-            jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)V"),
-            &[JValue::Object(&activity), JValue::Object(&j_text)],
+    mobile::with_env(|env| {
+        let manager = manager(env)?;
+        let label = env.new_string("mcbtodo").e()?;
+        let value = env.new_string(text).e()?;
+        let clip = env
+            .call_static_method(
+                js!("android/content/ClipData"),
+                js!("newPlainText"),
+                sig!(
+                    "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+                ),
+                &[V::Object(&label), V::Object(&value)],
+            )
+            .and_then(|v| v.l())
+            .e()?;
+        env.call_method(
+            &manager,
+            js!("setPrimaryClip"),
+            sig!("(Landroid/content/ClipData;)V"),
+            &[V::Object(&clip)],
         )
-        .map_err(|e| {
-            env.exception_clear();
-            e.to_string()
-        })?;
-
+        .e()?;
         Ok(())
     })
 }
-
 pub fn get_text() -> Result<Option<String>, String> {
-    jni_helpers::with_env(|env| {
-        let activity = jni_helpers::activity(env)?;
-        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
-
-        let result = env
-            .call_static_method(
-                &cls,
-                jni::jni_str!("getText"),
-                jni::jni_sig!("(Landroid/app/Activity;)Ljava/lang/String;"),
-                &[JValue::Object(&activity)],
+    mobile::with_env(|env| {
+        let manager = manager(env)?;
+        let clip = env
+            .call_method(
+                &manager,
+                js!("getPrimaryClip"),
+                sig!("()Landroid/content/ClipData;"),
+                &[],
             )
             .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-
-        if result.is_null() {
+            .e()?;
+        if clip.is_null()
+            || env
+                .call_method(&clip, js!("getItemCount"), sig!("()I"), &[])
+                .and_then(|v| v.i())
+                .e()?
+                == 0
+        {
             return Ok(None);
         }
-
-        let text = get_string(env, &result);
-        if text.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(text))
+        let item = env
+            .call_method(
+                &clip,
+                js!("getItemAt"),
+                sig!("(I)Landroid/content/ClipData$Item;"),
+                &[V::Int(0)],
+            )
+            .and_then(|v| v.l())
+            .e()?;
+        let text = env
+            .call_method(
+                &item,
+                js!("getText"),
+                sig!("()Ljava/lang/CharSequence;"),
+                &[],
+            )
+            .and_then(|v| v.l())
+            .e()?;
+        if text.is_null() {
+            return Ok(None);
         }
+        let value = env
+            .call_method(&text, js!("toString"), sig!("()Ljava/lang/String;"), &[])
+            .and_then(|v| v.l())
+            .e()?;
+        Ok(Some(mobile::get_string(env, &value)))
     })
 }
-
 pub fn has_text() -> Result<bool, String> {
-    jni_helpers::with_env(|env| {
-        let activity = jni_helpers::activity(env)?;
-        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
-
-        let result = env
-            .call_static_method(
-                &cls,
-                jni::jni_str!("hasText"),
-                jni::jni_sig!("(Landroid/app/Activity;)Z"),
-                &[JValue::Object(&activity)],
-            )
+    mobile::with_env(|env| {
+        let manager = manager(env)?;
+        env.call_method(&manager, js!("hasPrimaryClip"), sig!("()Z"), &[])
             .and_then(|v| v.z())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-
-        Ok(result)
+            .e()
     })
 }

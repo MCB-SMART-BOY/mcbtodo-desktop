@@ -1332,7 +1332,7 @@ pub struct AndroidPlatformWindow {
     title: String,
     /// AccessKit's Android adapter, once `a11y_init` has attached it to the
     /// activity's content view (see `a11y.rs`).
-    a11y: RefCell<Option<accesskit_android::InjectingAdapter>>,
+    a11y: RefCell<Option<super::a11y::Adapter>>,
 }
 
 impl AndroidPlatformWindow {

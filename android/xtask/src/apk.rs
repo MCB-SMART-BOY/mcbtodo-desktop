@@ -1,11 +1,11 @@
-//! Build two unsigned APK identities from the same Java and native libraries.
+//! Build two unsigned APK identities from the same generated callbacks and native libraries.
 use crate::{TARGETS, Tools, checked, output};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
 };
 use tempfile::NamedTempFile;
@@ -13,18 +13,8 @@ use toml_edit::DocumentMut;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const ABIS: [(&str, &str); 2] = [("arm64-v8a", "AArch64"), ("x86_64", "X86-64")];
-const EXPORTS: [&str; 10] = [
-    "android_main",
-    "Java_dev_gpui_mobile_UpgradeActivity_nativePrepare",
-    "Java_dev_gpui_mobile_GpuiActivity_nativeStart",
-    "Java_dev_gpui_mobile_GpuiActivity_nativeSurface",
-    "Java_dev_gpui_mobile_GpuiActivity_nativeActive",
-    "Java_dev_gpui_mobile_GpuiActivity_nativeKey",
-    "Java_dev_gpui_mobile_GpuiActivity_nativeTouch",
-    "Java_dev_gpui_mobile_GpuiInputActivity_nativeIme",
-    "Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yClients",
-    "Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yHostOffset",
-];
+const ACTIVITY: &str = "dev.gpui.mobile.GpuiActivity";
+const EXPORTS: [&str; 2] = ["android_main", "ANativeActivity_onCreate"];
 
 struct Identity {
     package: &'static str,
@@ -47,7 +37,7 @@ impl Identity {
         Ok(if lab {
             Self {
                 package: "io.github.mcbsmartboy.mcbtodo.desktop.lab",
-                activity: "ExportActivity",
+                activity: ACTIVITY,
                 manifest: "LabManifest.xml",
                 version: format!("{version}-lab-export"),
                 code: "3",
@@ -56,7 +46,7 @@ impl Identity {
         } else {
             Self {
                 package: "io.github.mcbsmartboy.mcbtodo",
-                activity: "UpgradeActivity",
+                activity: ACTIVITY,
                 manifest: "AndroidManifest.xml",
                 version: version.to_owned(),
                 code: "5",
@@ -71,10 +61,7 @@ impl Identity {
                 "package: name='{}' versionCode='{}' versionName='{}'",
                 self.package, self.code, self.version
             ),
-            format!(
-                "launchable-activity: name='dev.gpui.mobile.{}'",
-                self.activity
-            ),
+            format!("launchable-activity: name='{}'", self.activity),
         ] {
             ensure!(
                 badging.lines().any(|v| v.starts_with(&line)),
@@ -171,6 +158,17 @@ fn library(tools: &Tools, target: &str, machine: &str, path: &Path) -> Result<()
         &read(&["-lW"])?,
         &read(&["--dyn-syms", "-W"])?,
     )?;
+    let bytes = fs::read(path)?;
+    ensure!(
+        !bytes.windows(8).any(|b| b.starts_with(b"dex\n0")
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[7] == 0),
+        "embedded dex"
+    );
+    ensure!(
+        !bytes.windows(14).any(|b| b == b"DexClassLoader"),
+        "dynamic dex loader"
+    );
     for line in read(&["-dW"])?.lines().filter(|l| l.contains("(NEEDED)")) {
         let lib = line
             .split_once('[')
@@ -183,36 +181,6 @@ fn library(tools: &Tools, target: &str, machine: &str, path: &Path) -> Result<()
         );
     }
     Ok(())
-}
-
-pub fn java_sources(root: &Path) -> Result<Vec<PathBuf>> {
-    let src = root.join("gpui-mobile/src");
-    let mut dirs = vec![root.join("android")];
-    for name in ["clipboard", "file_selector", "image_picker"] {
-        dirs.push(src.join("packages").join(name).join("java/dev/gpui/mobile"));
-    }
-    let mut sources = vec![];
-    for dir in dirs {
-        for path in fs::read_dir(dir)? {
-            let path = path?.path();
-            if path.extension().is_some_and(|s| s == "java") {
-                sources.push(path);
-            }
-        }
-    }
-    for name in [
-        "GpuiInputActivity",
-        "GpuiPathPicker",
-        "GpuiPickerActivity",
-        "GpuiPlatformView",
-    ] {
-        sources.push(
-            src.join("android/java/dev/gpui/mobile")
-                .join(format!("{name}.java")),
-        );
-    }
-    sources.sort();
-    Ok(sources)
 }
 
 fn add_stored(dir: &Path, paths: &[String]) -> Result<()> {
@@ -255,14 +223,18 @@ fn save(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()> {
+pub fn package(root: &Path, tools: &Tools, lab: bool, probe: bool, dest: &Path) -> Result<()> {
     let manifest = fs::read_to_string(root.join("shell/Cargo.toml"))?.parse::<DocumentMut>()?;
-    let identity = Identity::new(
+    let mut identity = Identity::new(
         manifest["package"]["version"]
             .as_str()
             .context("Missing package version")?,
         lab,
     )?;
+    if probe {
+        ensure!(!lab, "probe must not be lab");
+        identity.package = "io.github.mcbsmartboy.mcbtodo.gpuiprobe";
+    }
     let work = tempfile::Builder::new()
         .prefix("apk-")
         .tempdir_in(&tools.target)?;
@@ -274,7 +246,7 @@ pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()>
         stored.push(name);
     }
 
-    for folder in ["classes", "res/mipmap-xxhdpi", "assets"] {
+    for folder in ["res/mipmap-xxhdpi", "assets", "res/xml"] {
         fs::create_dir_all(dir.join(folder))?;
     }
     for (file, destination) in [
@@ -290,6 +262,10 @@ pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()>
             "assets/core-NOTICES.md",
         ),
         ("android/NOTICE.txt", "assets/NOTICE.txt"),
+        (
+            "android/data_extraction_rules.xml",
+            "res/xml/data_extraction_rules.xml",
+        ),
     ] {
         fs::copy(root.join(file), dir.join(destination)).with_context(|| format!("Copy {file}"))?;
     }
@@ -301,6 +277,7 @@ pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()>
             .arg(&tools.jar)
             .arg("--manifest")
             .arg(root.join("android").join(identity.manifest))
+            .args(["--rename-manifest-package", identity.package])
             .args([
                 "--version-code",
                 identity.code,
@@ -313,12 +290,29 @@ pub fn package(root: &Path, tools: &Tools, lab: bool, dest: &Path) -> Result<()>
                 "compiled.zip",
             ]),
     )?;
-    finish(tools, dir, java_sources(root)?, &stored)?;
+    use platform_dex::Callback;
+    let mut callbacks = vec![Callback::ActivityResult, Callback::Click];
+    if !lab {
+        callbacks.extend([Callback::GpuiIme, Callback::GpuiAccessibility]);
+    }
+    let dex = platform_dex::generate(ACTIVITY, &callbacks)?;
+    fs::write(dir.join("classes.dex"), &dex)?;
+    add_stored(dir, &stored)?;
+    checked(android("zipalign").args(["-P", "16", "-f", "4", "combined.apk", "aligned.apk"]))?;
+    checked(android("zipalign").args(["-c", "-P", "16", "4", "aligned.apk"]))?;
+    verify_archive(dir, &dex)?;
     identity.verify(&output(android("aapt2").args([
         "dump",
         "badging",
         "aligned.apk",
     ]))?)?;
+    let tree = |name: &str| output(android("aapt").args(["dump", "xmltree", "aligned.apk", name]));
+    super::manifest::verify(
+        &tree("AndroidManifest.xml")?,
+        &output(android("aapt").args(["dump", "resources", "aligned.apk"]))?,
+        &tree("res/xml/data_extraction_rules.xml")?,
+        lab,
+    )?;
     save(&dir.join("aligned.apk"), dest)
 }
 
@@ -330,199 +324,32 @@ fn sdk(tools: &Tools, dir: &Path, name: &str) -> Command {
     cmd
 }
 
-fn java_in(dir: &Path, name: &Path) -> Command {
-    let mut cmd = Command::new(name);
-    cmd.current_dir(dir)
-        .env("TMPDIR", dir)
-        .env("HOME", dir)
-        .env(
-            "JAVA_TOOL_OPTIONS",
-            format!(
-                "-Djava.io.tmpdir=\"{}\" -Duser.home=\"{}\" -XX:-UsePerfData",
-                dir.display(),
-                dir.display()
-            ),
-        );
-    cmd
-}
-
-fn finish(tools: &Tools, dir: &Path, sources: Vec<PathBuf>, stored: &[String]) -> Result<()> {
-    let android = |name: &str| sdk(tools, dir, name);
-    let java = |name: &Path| java_in(dir, name);
-    checked(
-        java(Path::new("javac"))
-            .args(["-encoding", "UTF-8", "--release", "17", "-classpath"])
-            .arg(&tools.jar)
-            .args(["-d", "classes"])
-            .args(sources),
-    )?;
-    checked(java(Path::new("jar")).args(["cf", "classes.jar", "-C", "classes", "."]))?;
-    checked(
-        java(&tools.bt.join("d8"))
-            .arg("--lib")
-            .arg(&tools.jar)
-            .args([
-                "--min-api",
-                "26",
-                "--release",
-                "--output",
-                ".",
-                "classes.jar",
-            ]),
-    )?;
-    add_stored(dir, stored)?;
-    checked(android("zipalign").args(["-P", "16", "-f", "4", "combined.apk", "aligned.apk"]))?;
-    checked(android("zipalign").args(["-c", "-P", "16", "4", "aligned.apk"]))?;
-    Ok(())
-}
-
-// Only callable on a newly compiled test fixture. Never accept an APK,
-// keystore, password, package or output directory from the command line.
-fn sign_fixture(dir: &Path, tools: &Tools) -> Result<()> {
+fn verify_archive(dir: &Path, dex: &[u8]) -> Result<()> {
     use std::io::Read;
-    let mut random = [0; 32];
-    File::open("/dev/urandom")?.read_exact(&mut random)?;
-    fs::write(dir.join("password"), hex::encode(random))?;
-    let command = |name: &Path| java_in(dir, name);
-    checked(command(Path::new("keytool")).args([
-        "-genkeypair",
-        "-keystore",
-        "fixture.p12",
-        "-storetype",
-        "PKCS12",
-        "-storepass:file",
-        "password",
-        "-alias",
-        "fixture",
-        "-keyalg",
-        "RSA",
-        "-keysize",
-        "2048",
-        "-validity",
-        "7",
-        "-dname",
-        "CN=Disposable Android UI Fixture",
-    ]))?;
-    let signer = tools.bt.join("apksigner");
-    checked(command(&signer).args([
-        "sign",
-        "--ks",
-        "fixture.p12",
-        "--ks-key-alias",
-        "fixture",
-        "--ks-pass",
-        "file:password",
-        "--v4-signing-enabled",
-        "false",
-        "--out",
-        "test.apk",
-        "aligned.apk",
-    ]))?;
-    checked(command(&signer).args(["verify", "--verbose", "test.apk"]))?;
-    checked(sdk(tools, dir, "zipalign").args(["-c", "4", "test.apk"]))?;
-    Ok(())
-}
-
-pub fn fixtures(root: &Path, tools: &Tools, test_sign: bool) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let outputs = if test_sign {
-        let outputs = tempfile::Builder::new()
-            .prefix("mcbtodo-ui-test-")
-            .tempdir()?;
-        fs::set_permissions(outputs.path(), fs::Permissions::from_mode(0o700))?;
-        Some(outputs)
-    } else {
-        None
-    };
-    let out = outputs
-        .as_ref()
-        .map_or(tools.target.as_path(), |d| d.path());
-    fs::create_dir_all(out)?;
-    for kind in ["ime", "notification"] {
-        let src = root.join("tests").join(format!("{kind}-fixture"));
-        let work = tempfile::Builder::new()
-            .prefix("fixture-")
-            .tempdir_in(out)?;
-        let dir = work.path();
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        fs::create_dir(dir.join("classes"))?;
-        let android = |name: &str| sdk(tools, dir, name);
-
-        let mut link = android("aapt2");
-        link.args(["link", "-I"])
-            .arg(&tools.jar)
-            .arg("--manifest")
-            .arg(src.join("AndroidManifest.xml"))
-            .args(["--version-code", "1", "-o", "base.apk", "--version-name"]);
-        let sources = if kind == "ime" {
-            checked(
-                android("aapt2")
-                    .args(["compile", "--dir"])
-                    .arg(src.join("res"))
-                    .args(["-o", "res.zip"]),
-            )?;
-            link.args(["1-test", "res.zip"]);
-            vec![src.join("TestIme.java")]
-        } else {
-            link.arg("1");
-            vec![
-                src.join("GpuiActivity.java"),
-                src.join("WorkProbe.java"),
-                root.join("android/WorkNotifications.java"),
-            ]
-        };
-        checked(&mut link)?;
-        finish(tools, dir, sources, &["classes.dex".to_owned()])?;
-        let manifest = output(android("aapt2").args([
-            "dump",
-            "xmltree",
-            "--file",
-            "AndroidManifest.xml",
-            "aligned.apk",
-        ]))?;
-        if kind == "ime" {
+    let mut zip = zip::ZipArchive::new(File::open(dir.join("aligned.apk"))?)?;
+    let mut dex_count = 0;
+    let mut libraries = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        if entry.name()?.ends_with(".dex") {
+            ensure!(entry.name()? == "classes.dex", "extra dex");
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            ensure!(bytes == dex, "platform bridge changed");
+            dex_count += 1;
+        } else if entry.name()?.ends_with(".so") {
             ensure!(
-                manifest.contains("io.github.mcbsmartboy.mcbtodo.imefixture")
-                    && manifest.contains("android.permission.BIND_INPUT_METHOD")
-                    && manifest.contains("android.view.InputMethod")
-                    && !manifest.contains("uses-permission"),
-                "Unexpected IME manifest"
+                entry.compression() == CompressionMethod::Stored
+                    && entry
+                        .data_start()
+                        .context("missing ZIP offset")?
+                        .is_multiple_of(16384),
+                "unaligned library"
             );
-        } else {
-            ensure!(
-                manifest.contains("io.github.mcbsmartboy.mcbtodo.desktop.notifications.fixture")
-                    && manifest.contains("dev.gpui.mobile.WorkProbe")
-                    && manifest.contains("android.permission.POST_NOTIFICATIONS"),
-                "Unexpected notification probe manifest"
-            );
+            libraries += 1;
         }
-        let expected = if kind == "ime" {
-            "io.github.mcbsmartboy.mcbtodo.imefixture"
-        } else {
-            "io.github.mcbsmartboy.mcbtodo.desktop.notifications.fixture"
-        };
-        let badging = output(android("aapt2").args(["dump", "badging", "aligned.apk"]))?;
-        ensure!(
-            badging.starts_with(&format!("package: name='{expected}' ")),
-            "Unexpected test package"
-        );
-        if test_sign {
-            sign_fixture(dir, tools)?;
-            save(
-                &dir.join("test.apk"),
-                &out.join(format!("{kind}-fixture-test.apk")),
-            )?;
-        } else {
-            save(
-                &dir.join("aligned.apk"),
-                &out.join(format!("{kind}-fixture-unsigned.apk")),
-            )?;
-        }
-        work.close()?;
     }
-    if let Some(outputs) = outputs {
-        println!("Disposable UI fixtures in {}", outputs.keep().display());
-    }
+    ensure!(dex_count == 1 && libraries == 2, "invalid package");
     Ok(())
 }
 
@@ -565,7 +392,7 @@ mod tests {
             "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='5' versionName='0.12.0'
 minSdkVersion:'26'
 targetSdkVersion:'37'
-launchable-activity: name='dev.gpui.mobile.UpgradeActivity'
+launchable-activity: name='dev.gpui.mobile.GpuiActivity'
 native-code: 'arm64-v8a' 'x86_64'
 uses-permission: name='android.permission.POST_NOTIFICATIONS'";
         production.verify(manifest)?;
@@ -573,7 +400,7 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
         for (from, to) in [
             ("0.12.0", "0.2.1"),
             ("x86_64", "x86"),
-            ("UpgradeActivity", "GpuiActivity"),
+            ("GpuiActivity", "UnknownActivity"),
             ("37", "36"),
             ("26", "25"),
             ("POST_NOTIFICATIONS", "INTERNET"),

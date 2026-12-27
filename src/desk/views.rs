@@ -168,9 +168,20 @@ impl Views {
 }
 
 impl Render for Views {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.current().app.clone();
         let mut content = column().size_full().bg(rgb(colors().bg));
+        #[cfg(target_os = "android")]
+        {
+            // The tab strip and the active view share one system-safe rectangle.
+            let screen = _window.viewport_size();
+            let visible = _window.fully_visible_bounds();
+            content = content
+                .pt(visible.top())
+                .pl(visible.left())
+                .pb((screen.height - visible.bottom()).max(px(0.)))
+                .pr((screen.width - visible.right()).max(px(0.)));
+        }
         if self.slots.len() > 1 {
             content = content
                 .key_context("DesktopViews")

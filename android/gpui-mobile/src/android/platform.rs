@@ -352,9 +352,7 @@ impl AndroidPlatform {
                 Ok(mapping) if font_has_cbdt_tables(&mapping) => leak_mapping(mapping),
                 _ => {
                     log::info!("Using embedded Noto Color Emoji 2.042 (CBDT)");
-                    include_bytes!(
-                        "../../example/android/gradle/app/src/main/assets/fonts/NotoColorEmoji.ttf"
-                    )
+                    include_bytes!("../../assets/fonts/NotoColorEmoji.ttf")
                 }
             };
             font_data.push(std::borrow::Cow::Borrowed(emoji));
@@ -1145,7 +1143,7 @@ impl Platform for AndroidPlatform {
         _suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok(None));
+        let _ = tx.send(Err(anyhow::anyhow!("系统文档须通过工作台的导出操作保存")));
         rx
     }
 

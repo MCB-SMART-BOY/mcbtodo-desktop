@@ -6,12 +6,12 @@ authors = ["Balamurali Pandranki <balamurali@live.com>"]
 license = "GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0"
 description = "Mobile platform support for GPUI — iOS (wgpu/Metal) and Android (wgpu/Vulkan)"
 repository = "https://github.com/itsbalamurali/gpui-mobile"
-homepage = "https://github.com/itsbalamurali/gpui-mobile"
 keywords = ["gui", "mobile", "ios", "android", "gpui"]
 categories = ["gui", "os"]
 readme = "README.md"
 
 [features]
+android-probe = []
 default = ["url_launcher", "shared_preferences", "path_provider",
            "package_info", "device_info", "connectivity", "network_info", "vibration",
            "battery", "share", "sensors", "webview", "file_selector", "image_picker", "camera",
@@ -106,15 +106,8 @@ ndk         = { version = "0.9", features = ["nativewindow"] }
 ndk-context = "0.1"
 ndk-sys     = "0.6"
 
-# AccessKit's Android adapter: exposes GPUI's accessibility tree to TalkBack,
-# UiAutomator and Appium by injecting an AccessibilityDelegate into the
-# activity's content view. `embedded-dex` carries its one Java class
-# (dev.accesskit.android.Delegate) inside the crate, so no Java source or
-# Gradle change is needed. It uses jni 0.21 (re-exported), not 0.22 above.
-# Pinned to 0.7.5: it needs accesskit ^0.24.1, which fits the accesskit 0.24
-# that gpui 0.3.0 depends on (0.9 needs accesskit 0.25, so the two would not
-# share one `TreeUpdate` type).
-accesskit_android = { version = "=0.7.5", features = ["embedded-dex"] }
+# The app supplies the public delegate in its single build-time platform bridge.
+accesskit_android = { version = "=0.7.5", default-features = false }
 
 # Activity glue layer
 android-activity = { version = "0.6.1", features = ["native-activity"] }

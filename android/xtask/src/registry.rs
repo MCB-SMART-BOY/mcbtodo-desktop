@@ -184,6 +184,7 @@ fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
         root.to_owned(),
         root.join("shell"),
         root.join("gpui-test"),
+        root.join("history-tests"),
         core.join("apps/android-owner"),
         core.join("apps/android/native"),
     ] {
@@ -225,23 +226,26 @@ fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
             ".cargo/config.toml",
             "xtask/Cargo.toml",
             "xtask/src",
+            "xtask/tests",
+            "tests/editor",
+            "regression",
+            "notifications",
+            "transfer",
             "gpui-mobile",
             "shell",
             "gpui-test",
+            "history-tests",
             "android/AndroidManifest.xml",
             "android/LabManifest.xml",
+            "android/data_extraction_rules.xml",
             "android/NOTICE.txt",
         ],
     )?;
-    for entry in root.join("android").read_dir()? {
-        let entry = entry?;
-        if entry.path().extension().is_some_and(|ext| ext == "java") {
-            copy(
-                &entry.path(),
-                &android.join("android").join(entry.file_name()),
-            )?;
-        }
-    }
+    stage(
+        &core.join("apps/android/native/platform-dex"),
+        &host.join("apps/android/native/platform-dex"),
+        &["Cargo.toml", "src"],
+    )?;
     stage(&core, &host, &["docs/third-party-notices.md"])?;
     for project in ["apps/android/native", "apps/android-owner"] {
         stage(
@@ -258,6 +262,19 @@ fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
             &core.join("apps/android/native"),
             &host.join("apps/android/native"),
             &[".cargo/config.toml", "xtask/Cargo.toml", "xtask/src"],
+        )?;
+    }
+    stage(
+        &core.join("apps/android-owner"),
+        &host.join("apps/android-owner"),
+        &["tests"],
+    )?;
+    let preview = "apps/android/native/preview";
+    if core.join(preview).join("Cargo.toml").try_exists()? {
+        stage(
+            &core.join(preview),
+            &host.join(preview),
+            &["Cargo.toml", "src"],
         )?;
     }
     Ok(work)
@@ -327,7 +344,7 @@ impl Graph {
                 "{name} must come from crates.io at {version}"
             );
         }
-        if matches!(project, "native" | "android-owner") {
+        if matches!(project, "native" | "android-owner" | "history-tests") {
             return Ok(());
         }
         let app = self.unique("mcbtodo-desktop")?;
@@ -385,10 +402,11 @@ fn resolve(work: &Path) -> Result<()> {
     let projects = [
         ("shell", desktop.join("android/shell")),
         ("gpui-test", desktop.join("android/gpui-test")),
+        ("history-tests", desktop.join("android/history-tests")),
         ("android-owner", core.join("android-owner")),
         ("native", core.join("android/native")),
     ];
-    // Normalize all four roots before resolving any transitive dependencies.
+    // Normalize all four product roots before resolving any transitive dependencies.
     for (_, dir) in &projects {
         let mut doc = manifest(dir)?;
         normalize(&mut doc, sdk)?;
@@ -564,7 +582,13 @@ mcbtodo-client = { version = "1.0", path = "../other" }
                 nodes: vec![],
             },
         };
-        for host in ["native", "android-owner", "gpui-test", "shell"] {
+        for host in [
+            "native",
+            "android-owner",
+            "history-tests",
+            "gpui-test",
+            "shell",
+        ] {
             let error = graph.verify(&linux, host, "1.0.0", "1.0.0").unwrap_err();
             assert!(error.to_string().contains("meros-dag"));
         }

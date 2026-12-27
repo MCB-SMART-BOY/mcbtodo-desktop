@@ -430,6 +430,11 @@ impl Workbench {
                     app.perform(Task::Details, w, cx)
                 }
             }));
+        #[cfg(target_os = "android")]
+        let line = line
+            .role(gpui_kit::accesskit::Role::ListItem)
+            .aria_label(r.item.title.clone())
+            .aria_selected(focused);
         let mut inside = row()
             .h_full()
             .flex_1()

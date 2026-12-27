@@ -288,7 +288,13 @@ pub(crate) fn action_button(
     label: impl Into<String>,
     emphasized: bool,
 ) -> Stateful<Div> {
-    let base = clickable(id).px_3().border_1().child(label.into());
+    let label = label.into();
+    let base = clickable(id).px_3().border_1();
+    #[cfg(target_os = "android")]
+    let base = base
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label(label.clone());
+    let base = base.child(label);
     if emphasized {
         primary(base)
     } else {
@@ -341,7 +347,13 @@ pub(crate) fn segments() -> Div {
         .border_color(rgb(colors().border))
 }
 pub(crate) fn segment(label: &'static str, active: bool, width: f32) -> Stateful<Div> {
-    control(label)
+    let button = control(label);
+    #[cfg(target_os = "android")]
+    let button = button
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label(label)
+        .aria_selected(active);
+    button
         .h(px(26.))
         .w(px(width))
         .px_0()

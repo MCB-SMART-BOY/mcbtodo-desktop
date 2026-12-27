@@ -12,11 +12,17 @@ license = "Apache-2.0"
 name = "mcbtodo_desktop"
 crate-type = ["cdylib"]
 
+[features]
+probe = ["notifications/probe","gpui-mobile/android-probe"]
+
 [dependencies]
+notifications = { package = "mcbtodo-android-notifications", path = "../notifications" }
+transfer = { package = "mcbtodo-android-transfer", path = "../transfer" }
 mcbtodo-android-owner = { path = "../../../mcbtodo/apps/android-owner" }
 workbench = { package = "mcbtodo-desktop", path = "../.." }
 mcbtodo-client = { path = "../../../mcbtodo/crates/client", default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault", "vault-service"] }
 anyhow = "1"
+futures = "0.3"
 chrono-tz = "0.10"
 gpui-kit = "1.0"
 gpui-mobile = { path = "../gpui-mobile", default-features = false, features = ["clipboard"] }

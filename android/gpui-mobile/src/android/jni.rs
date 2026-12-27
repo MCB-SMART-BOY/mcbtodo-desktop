@@ -142,7 +142,8 @@ pub fn with_env<T>(f: impl FnOnce(&mut jni::Env) -> Result<T, String>) -> Result
     let vm = java_vm_safe()?;
     let mut result: Option<Result<T, String>> = None;
     vm.attach_current_thread(|env: &mut jni::Env| -> Result<(), jni::errors::Error> {
-        result = Some(f(env));
+        // Bound local JNI references even on threads already attached by ART.
+        result = Some(env.with_local_frame(64, |env| -> jni::errors::Result<_> { Ok(f(env)) })?);
         Ok(())
     })
     .map_err(|e: jni::errors::Error| e.to_string())?;
@@ -157,19 +158,20 @@ pub fn obtain_env<T>(f: impl FnOnce(&mut jni::Env) -> Result<T, String>) -> Resu
     with_env(f)
 }
 
-/// Get the Activity as a [`JObject`].
-///
-/// `activity_as_ptr()` returns a JNI global reference from `android-activity`
-/// that is valid for the lifetime of the app. We wrap it in a `JObject`.
-///
-/// Requires `&Env` because jni 0.22's `JObject::from_raw` binds the
-/// local-reference-frame lifetime.
-pub fn activity<'local>(env: &jni::Env<'local>) -> Result<JObject<'local>, String> {
-    let ptr = activity_as_ptr();
-    if ptr.is_null() {
-        return Err("Activity not available".into());
+/// Create a local reference while the owner of the global is alive.
+pub fn activity<'local>(env: &mut jni::Env<'local>) -> Result<JObject<'local>, String> {
+    if let Some(app) = ANDROID_APP.get() {
+        let raw: jni::sys::jobject = app.activity_as_ptr().cast();
+        // SAFETY: the static AndroidApp keeps this global alive for the borrow.
+        let global = unsafe { env.as_cast_raw::<jni::refs::Global<JObject>>(&raw) }.e()?;
+        return env.new_local_ref(global.as_ref()).e();
     }
-    Ok(unsafe { JObject::from_raw(env, ptr as jni::sys::jobject) })
+    let host = HOST_ACTIVITY.lock().expect("poisoned");
+    let global = host
+        .current
+        .as_ref()
+        .ok_or_else(|| "Activity unavailable".to_owned())?;
+    env.new_local_ref(global.as_ref()).e()
 }
 
 /// Convert a Java String (`JObject` wrapping a `java.lang.String`) to a Rust `String`.
@@ -200,7 +202,7 @@ impl<T> JniExt<T> for jni::errors::Result<T> {
 /// which doesn't know about application classes.  This helper uses the
 /// Activity's classloader via `activity.getClass().getClassLoader().loadClass(name)`.
 ///
-/// `class_name` uses Java dot notation (e.g. `"dev.gpui.mobile.GpuiHelper"`).
+/// `class_name` uses Java dot notation.
 pub fn find_app_class<'local>(
     env: &mut jni::Env<'local>,
     class_name: &str,
@@ -226,7 +228,6 @@ pub fn find_app_class<'local>(
             msg
         })?;
 
-    // classLoader.loadClass("dev.gpui.mobile.GpuiHelper")
     let jname = env.new_string(class_name).e()?;
     let loaded = env
         .call_method(
@@ -671,7 +672,6 @@ pub fn run_event_loop(app: &AndroidApp) {
         if let Some(platform) = PLATFORM.get() {
             if platform.should_quit() {
                 log::info!("run_event_loop: platform requested quit");
-                dispose_all_platform_views();
                 break;
             }
             platform.tick();
@@ -834,8 +834,6 @@ pub fn run_event_loop(app: &AndroidApp) {
                     win.set_active(false);
                 }
             }
-            // Pause platform views
-            pause_platform_views();
         }
 
         // 6. Resume / foreground
@@ -852,8 +850,6 @@ pub fn run_event_loop(app: &AndroidApp) {
                     refresh_safe_area(app, &win);
                 }
             }
-            // Resume platform views
-            resume_platform_views();
             rearm_deferred_system_chrome();
         }
 
@@ -1060,7 +1056,7 @@ pub(crate) fn query_display_refresh_rates() -> Option<(f32, f32)> {
 /// System-bar and display-cutout insets of the Activity window, in physical
 /// pixels as `(left, top, right, bottom)`. `None` when the decor view has no
 /// root insets yet or a JNI call fails.
-fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
+pub fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
     with_env(|env| {
         let activity_obj = activity(env)?;
         macro_rules! object {
@@ -1085,6 +1081,55 @@ fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
             "getRootWindowInsets",
             "()Landroid/view/WindowInsets;"
         );
+        if super::window::device_api_level() >= 30 {
+            let mut types = 0;
+            for method in [
+                jni::jni_str!("systemBars"),
+                jni::jni_str!("displayCutout"),
+                jni::jni_str!("ime"),
+            ] {
+                types |= env
+                    .call_static_method(
+                        jni::jni_str!("android/view/WindowInsets$Type"),
+                        method,
+                        jni::jni_sig!("()I"),
+                        &[],
+                    )
+                    .and_then(|v| v.i())
+                    .map_err(|e| {
+                        env.exception_clear();
+                        e.to_string()
+                    })?;
+            }
+            let edges = env
+                .call_method(
+                    &insets,
+                    jni::jni_str!("getInsets"),
+                    jni::jni_sig!("(I)Landroid/graphics/Insets;"),
+                    &[JValue::Int(types)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| {
+                    env.exception_clear();
+                    e.to_string()
+                })?;
+            macro_rules! inset {
+                ($n:literal) => {
+                    env.get_field(&edges, jni::jni_str!($n), jni::jni_sig!("I"))
+                        .and_then(|v| v.i())
+                        .map_err(|e| {
+                            env.exception_clear();
+                            e.to_string()
+                        })?
+                };
+            }
+            return Ok((
+                inset!("left"),
+                inset!("top"),
+                inset!("right"),
+                inset!("bottom"),
+            ));
+        }
         macro_rules! edge {
             ($name:literal) => {
                 env.call_method(&insets, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
@@ -1112,54 +1157,6 @@ fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
         (cr.left, cr.top, cr.right, cr.bottom),
         query_system_bar_insets(),
     );
-}
-
-/// Pause all platform views when the app goes to background.
-fn pause_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("pauseAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
-}
-
-/// Resume all platform views when the app returns to foreground.
-fn resume_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("resumeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
-}
-
-/// Dispose all platform views during app shutdown.
-fn dispose_all_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("disposeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
 }
 
 /// Handle a single `MainEvent` from `android-activity`.
@@ -1640,7 +1637,7 @@ fn apply_system_chrome(
     })
 }
 
-fn set_system_bar_appearance(
+pub fn set_system_bar_appearance(
     env: &mut jni::Env<'_>,
     window: &JObject<'_>,
     status_bar_style: crate::StatusBarContentStyle,
@@ -1746,7 +1743,7 @@ fn set_system_bar_appearance(
 
 /// The keyboard type currently requested, or `None` when hidden.
 ///
-/// The Java-side `InputProxy` belongs to the Activity, so an Activity recreation takes
+/// The framework EditText belongs to the Activity, so an Activity recreation takes
 /// the IME with it — while GPUI still considers the same field focused and therefore
 /// never asks for the keyboard again. Remembering the request lets a new Activity put
 /// the IME back; see [`restore_keyboard`].
@@ -1764,7 +1761,7 @@ pub(crate) fn restore_keyboard() {
     }
 }
 
-/// Show the UI-thread EditText proxy supplied by GpuiInputActivity.
+/// Show the UI-thread EditText managed by the native editor.
 ///
 /// Unlike NativeActivity's key-event-only connection, its InputConnection
 /// supports composing text, commits and Unicode surrounding-text deletion.
@@ -1778,231 +1775,18 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
         crate::KeyboardType::URL => 4,
         crate::KeyboardType::Decimal => 5,
     };
-    let session = super::text_input::new_session();
-    if let Err(error) = with_env(|env| {
-        let activity = activity(env)?;
-        env.call_method(
-            &activity,
-            jni::jni_str!("gpuiShowKeyboard"),
-            jni::jni_sig!("(IJ)V"),
-            &[JValue::Int(kind), JValue::Long(session as i64)],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    }) {
-        log::warn!("IME requires GpuiInputActivity: {error}");
-        report_jni_error(&format!("IME requires GpuiInputActivity: {error}"));
-        let _ = with_env(|env| {
-            env.exception_clear();
-            Ok(())
-        });
-    }
+    super::native_editor::request(super::text_input::new_session(), Some(kind));
 }
-
-/// Hide the software keyboard on Android.
-///
-/// Invalidates queued IME callbacks and clears the native composition buffer.
 pub fn hide_keyboard_android() {
     *SHOWN_KEYBOARD.lock().expect("poisoned") = None;
-    let session = super::text_input::new_session();
-    let _ = with_env(|env| {
-        let activity = activity(env)?;
-        let result = env.call_method(
-            &activity,
-            jni::jni_str!("gpuiHideKeyboard"),
-            jni::jni_sig!("(J)V"),
-            &[JValue::Long(session as i64)],
-        );
-        env.exception_clear();
-        result.map_err(|e| e.to_string())?;
-        Ok(())
-    });
-    if let Some(app) = android_app() {
-        app.hide_soft_input(false);
-    }
+    super::native_editor::request(super::text_input::new_session(), None);
 }
-
 pub(super) fn reset_keyboard_composition() {
-    let session = super::text_input::new_session();
-    let _ = with_env(|env| {
-        let activity = activity(env)?;
-        let result = env.call_method(
-            &activity,
-            jni::jni_str!("gpuiResetComposition"),
-            jni::jni_sig!("(J)V"),
-            &[JValue::Long(session as i64)],
-        );
-        env.exception_clear();
-        result.map_err(|e| e.to_string())?;
-        Ok(())
-    });
-}
-
-/// Receive Java InputConnection updates without touching GPUI on the UI thread.
-///
-/// # Safety
-/// Called by JNI with a valid Java string and JNI call frame.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
-    _env: *mut c_void,
-    _class: *mut c_void,
-    session: i64,
-    kind: i32,
-    text: *mut c_void,
-    start: i32,
-    end: i32,
-) {
-    let _ = with_env(|env| {
-        let text = unsafe { JObject::from_raw(env, text as jni::sys::jobject) };
-        super::text_input::enqueue(super::text_input::ImeEvent {
-            session: session as u64,
-            kind,
-            text: get_string(env, &text),
-            start: start.max(0) as usize,
-            end: end.max(0) as usize,
-        });
-        Ok(())
-    });
-}
-
-/// `GpuiInputActivity`'s `AccessibilityManager` state listener: an
-/// accessibility client (a screen reader, UiAutomation) connected or the last
-/// one left. Switches GPUI's accessibility tree on or off (see `a11y.rs`).
-///
-/// # Safety
-/// Called by JNI on the UI thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yClients(
-    _env: *mut c_void,
-    _class: *mut c_void,
-    connected: u8,
-) {
-    super::a11y::clients_changed(connected != 0);
-}
-
-/// `GpuiInputActivity`'s layout listener on the accessibility host view: where
-/// that view sits in the window, in physical pixels (see `a11y::set_host_offset`).
-///
-/// # Safety
-/// Called by JNI on the UI thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yHostOffset(
-    _env: *mut c_void,
-    _class: *mut c_void,
-    x: i32,
-    y: i32,
-) {
-    super::a11y::set_host_offset(f64::from(x), f64::from(y));
-}
-
-// ── tests ─────────────────────────────────────────────────────────────────────
-
-// ── JNI export for GpuiActivity splash screen ────────────────────────────────
-
-/// Called from `GpuiActivity.nativeIsInitialized()` to check whether the
-/// native library has finished initializing (first frame rendered).
-///
-/// The AndroidX SplashScreen API calls this via `setKeepOnScreenCondition`
-/// to hold the splash visible until GPUI is ready.
-///
-/// # Safety
-/// Must only be called from the JVM on a valid JNI thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeIsInitialized(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-) -> u8 {
-    if NATIVE_INITIALIZED.load(Ordering::Acquire) {
-        1 // JNI_TRUE
-    } else {
-        0 // JNI_FALSE
+    if SHOWN_KEYBOARD.lock().expect("poisoned").is_some() {
+        super::native_editor::reset(super::text_input::new_session());
     }
 }
-
-/// JNI bridge: receive a deeplink URL from `GpuiActivity.onNewIntent()`.
-///
-/// When the app is already running and a deeplink is opened (e.g. via
-/// `adb shell am start -d gpui://video_player`), the Java side calls
-/// this to notify the Rust deeplink handler.
-///
-/// # Safety
-/// Must only be called from the JVM on a valid JNI thread with a valid `url` jobject.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    url: *mut std::ffi::c_void,
-) {
-    // We already have a JVM attached on this thread (UI thread).
-    // Use with_env to get a properly wrapped Env handle.
-    let url_raw = url as jni::sys::jobject;
-    let _ = with_env(|env| {
-        let url_obj = unsafe { JObject::from_raw(env, url_raw) };
-        let url_string = get_string(env, &url_obj);
-        // Don't let the JObject be dropped (it's owned by the JNI call frame).
-        if url_string.is_empty() {
-            return Ok(());
-        }
-        log::info!("nativeOnDeepLink: {}", url_string);
-
-        #[cfg(feature = "deeplink")]
-        {
-            crate::packages::deeplink::notify_deep_link(&url_string);
-        }
-        Ok(())
-    });
-}
-
-/// JNI bridge: receive a media action from `GpuiMediaSession` system controls.
-///
-/// Actions: "play", "pause", "stop", "next", "previous"
-///
-/// # Safety
-/// Must only be called from the JVM on a valid JNI thread with a valid `action` jobject.
-#[cfg(feature = "media_session")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiMediaSession_nativeMediaAction(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    action: *mut std::ffi::c_void,
-) {
-    let action_raw = action as jni::sys::jobject;
-    let _ = with_env(|env| {
-        let action_obj = unsafe { JObject::from_raw(env, action_raw) };
-        let action_str = get_string(env, &action_obj);
-
-        let media_action = match action_str.as_str() {
-            "play" => crate::packages::media_session::MediaAction::Play,
-            "pause" => crate::packages::media_session::MediaAction::Pause,
-            "stop" => crate::packages::media_session::MediaAction::Stop,
-            "next" => crate::packages::media_session::MediaAction::Next,
-            "previous" => crate::packages::media_session::MediaAction::Previous,
-            other => {
-                log::warn!("nativeMediaAction: unknown action '{}'", other);
-                return Ok(());
-            }
-        };
-
-        log::info!("nativeMediaAction: {:?}", media_action);
-        crate::packages::media_session::notify_action(media_action);
-        Ok(())
-    });
-}
-
-/// JNI bridge: receive a seek request from `GpuiMediaSession` system controls.
-///
-/// # Safety
-/// Must only be called from the JVM on a valid JNI thread.
-#[cfg(feature = "media_session")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiMediaSession_nativeMediaSeek(
-    _env: *mut std::ffi::c_void,
-    _class: *mut std::ffi::c_void,
-    position_ms: i64,
-) {
-    log::info!("nativeMediaSeek: {}ms", position_ms);
-    crate::packages::media_session::notify_seek(position_ms as u64);
-}
+// ── tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

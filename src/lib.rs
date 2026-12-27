@@ -64,6 +64,14 @@ pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
     })
 }
 
+/// One-shot write to the system document chosen by the user. The caller
+/// must revalidate the visible document and revision before supplying text.
+#[cfg(target_os = "android")]
+pub type AndroidWrite = Box<dyn FnOnce(String) -> anyhow::Result<String> + Send>;
+#[cfg(target_os = "android")]
+pub type AndroidPick =
+    std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<AndroidWrite>>> + Send>>;
+
 /// Platform operations supplied by the APK. No activity or JNI object lives
 /// in the workbench, and notifications receive no work or conversation text.
 #[cfg(target_os = "android")]
@@ -72,6 +80,7 @@ pub struct AndroidHost {
     pub notify: fn(u64, i32),
     pub request_notifications: fn(),
     pub backup: fn(),
+    pub export_document: fn(String) -> AndroidPick,
 }
 #[cfg(target_os = "android")]
 impl gpui_kit::Global for AndroidHost {}

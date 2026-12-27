@@ -2,8 +2,8 @@
 # or the GPUI test executable. Both use independent, locked target graphs.
 [workspace]
 resolver = "3"
-members = ["xtask"]
-exclude = ["shell", "gpui-test", "gpui-mobile"]
+members = ["xtask", "notifications", "tests/editor", "transfer", "regression"]
+exclude = ["history-tests", "shell", "gpui-test", "gpui-mobile"]
 
 [workspace.package]
 edition = "2024"

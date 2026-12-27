@@ -122,10 +122,10 @@ impl Tools {
     }
 
     pub fn check(&self, root: &Path) -> Result<()> {
-        for exe in ["cargo", "rustc", "java", "javac", "jar"] {
+        for exe in ["cargo", "rustc"] {
             executable(Path::new(exe))?;
         }
-        for tool in ["aapt2", "d8", "zipalign"] {
+        for tool in ["aapt", "aapt2", "zipalign"] {
             executable(&self.bt.join(tool))?;
         }
         executable(&self.strip)?;
@@ -142,16 +142,10 @@ impl Tools {
             "../THIRD-PARTY-NOTICES.md",
             "gpui-mobile/LICENSE-APACHE",
             "gpui-mobile/src/android/jni.rs",
-            "android/GpuiActivity.java",
-            "android/WorkNotifications.java",
-            "android/UpgradeActivity.java",
-            "android/ExportActivity.java",
-            "android/BackupActivity.java",
-            "android/TransferActivity.java",
-            "android/Archive.java",
             "android/NOTICE.txt",
             "android/AndroidManifest.xml",
             "android/LabManifest.xml",
+            "android/data_extraction_rules.xml",
         ] {
             ensure!(root.join(path).is_file(), "Missing source {path}");
         }

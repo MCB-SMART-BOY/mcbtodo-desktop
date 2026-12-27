@@ -4397,14 +4397,26 @@ dependencies = [
  "android_logger",
  "anyhow",
  "chrono-tz",
+ "futures",
  "gpui-kit",
  "gpui-mobile",
  "jni 0.22.5",
  "log",
+ "mcbtodo-android-notifications",
  "mcbtodo-android-owner",
+ "mcbtodo-android-transfer",
  "mcbtodo-client",
  "mcbtodo-desktop",
  "ndk",
+]
+
+[[package]]
+name = "mcbtodo-android-notifications"
+version = "0.1.0"
+dependencies = [
+ "android-activity",
+ "jni 0.22.5",
+ "log",
 ]
 
 [[package]]
@@ -4421,6 +4433,21 @@ dependencies = [
  "mcbtodo-protocol",
  "rustix",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "mcbtodo-android-transfer"
+version = "0.1.0"
+dependencies = [
+ "android-activity",
+ "anyhow",
+ "hex",
+ "jni 0.22.5",
+ "log",
+ "roxmltree",
+ "serde_json",
+ "sha2",
  "tempfile",
 ]
 

@@ -24,7 +24,7 @@
 
 ## 工作台和平台范围
 
-`shell/` 与 `gpui-test/` 都从 `../..` 引用同一个 Desktop 包。Android Activity 提供窗口、表面、触摸、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区，SDK 与工作台共用业务操作和回执。首启由 `UpgradeActivity` 交给 `apps/android/native` 的迁移器，只有核对完成或明确选择新建后才进入 `GpuiActivity`。从最近任务或旧通知恢复冷进程也要通过检查。
+`shell/` 与 `gpui-test/` 都从 `../..` 引用同一个 Desktop 包。Android Activity 提供窗口、表面、触摸、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区，SDK 与工作台共用业务操作和回执。唯一的前台组件是 `dev.gpui.mobile.GpuiActivity`。首次打开时由 Rust 通过 `apps/android/native` 核对原库，只有核对完成或明确选择新建后才启动工作台。从最近任务或旧通知恢复冷进程也要通过检查。
 
 - 右上角「… → 新建独立视图」或 Ctrl+Shift+N 添加工作视图。Ctrl+Tab、Ctrl+Shift+Tab 切换，Ctrl+W 关闭。多个视图在一个表面轮换。关闭最后一个视图退到后台。进程被系统终止后，未提交的草稿和视图布局可能丢失。
 - 从「… → 后台操作通知」申请通知权限。通知只汇总操作与回执状态。回到前台、任务结束或重新启动时撤销旧通知。没有常驻服务。SDK 仅按原工作区、身份和范围复核未决写入。
@@ -32,7 +32,7 @@
 
 ## 开发构建
 
-保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。Android 的 Rust 工具 workspace 使用最新 stable，保留 edition 2024 和依赖锁。两个目标程序和配套宿主分别保有独立 workspace 与锁，隔离主机工具、测试功能和发行图。需要 Linux C/C++ 环境、JDK 21、Android SDK Platform 37、Build Tools 37.0.0、NDK r30。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
+保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。Android 的 Rust 工具 workspace 使用最新 stable，保留 edition 2024 和依赖锁。两个目标程序和配套宿主分别保有独立 workspace 与锁，隔离主机工具、测试功能和发行图。构建未签名包需要 Linux C/C++ 环境、Android SDK Platform 37、Build Tools 37.0.0 和 NDK r30。安装 SDK 的 sdkmanager 可另外使用主机 JDK。安装好工具后，打包仅调用原生 SDK 工具 aapt、aapt2、zipalign 及 LLVM 工具。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -48,9 +48,15 @@ cargo xtask build
 cargo xtask build --lab-export
 ```
 
-在 `android/` 内执行 `cargo xtask` 查看命令。在 Desktop 根目录可通过 `cargo xtask android <命令与参数>` 调用同一入口。`build --check` 检查工具与源文件，`native` 只编译两种 ABI 的库。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk` 和 `$CARGO_TARGET_DIR/mcbtodo-lab-export-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。工具使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。两种包共用 Java 和 Rust 产物，由各自清单限制入口与权限。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
+在 `android/` 内执行 `cargo xtask` 查看命令。在 Desktop 根目录可通过 `cargo xtask android <命令与参数>` 调用同一入口。`build --check` 检查工具与源文件，`native` 只编译两种 ABI 的库。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk` 和 `$CARGO_TARGET_DIR/mcbtodo-lab-export-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。工具使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。两种包共用 Rust 库，各自的清单限定入口、身份、权限和自动备份排除规则。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
 
 独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。ARM64 主机须显式指定 `MCB_ANDROID_TOOLS` 的绝对路径。`xtask` 在构建目录创建临时编译入口，使用宿主 PATH 中的 clang。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
+
+## 平台回调
+
+`cargo xtask` 调用配套仓的 `apps/android/native/platform-dex` 生成一份最小 `classes.dex`。它只声明平台子类、透传父构造器的构造方法和 native 回调。构建和运行都不需要应用自有 Java 源码、Gradle、预制 DEX 或动态代码加载。正式应用使用 5 个类和 20 个回调，Lab 只用一个 Activity 和两个回调。原生入口在首次事件循环之前显式注册回调。IME 和无障碍桥仅在完整工作台启用。AccessKit 使用不含注入器的适配器。
+
+系统文件选择器区分工作区导入、备份、Lab 迁出和普通文件。选择头像或登录文件时，工作台只接受系统临时授权的文档，将副本保存到应用私有缓存，保留扩展名并清理路径分隔符。普通文件每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。不会将 URI 当成普通路径。文件选择中途丢失进程时，只有带匹配恢复状态的首次导入可以重新核对。写出需要重新选择目标。
 
 ## 从已发布的 SDK 构建
 
@@ -61,7 +67,7 @@ cargo xtask registry-release --check ../../android-preflight
 cargo xtask registry-release ../../android-release
 ```
 
-预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。暂存前检查 Desktop、Android 工具、两个入口、owner 与 native 的六份锁。四个目标子工程的锁随后在两种 ABI 上重验，并逐一比对 `meros-dag` 与 Desktop 根锁中 crates.io 包的身份。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
+预检在新目录保留工作台与私有宿主，移除公开包的本地路径和 SDK 开发补丁。Cargo 只在暂存副本为已发布依赖填入注册表来源与摘要。暂存前检查 Desktop、Android 工具、两个入口、历史测试、owner 与 native 的七份锁。五个子工程的锁随后在两种 ABI 上重验，并逐一比对 `meros-dag` 与 Desktop 根锁中 crates.io 包的身份。两个入口都必须解析唯一的九个公开 mcbtodo 包、同一份 Desktop 包、六项 SDK 功能和工作台的默认功能。正式命令还会生成两个未签名 APK。保存暂存目录的锁文件、源码提交与 APK 摘要。模拟注册表的锁和摘要仅能用于演练。
 
 **两个证书分别管理。** 正式包只能用原正式应用的兼容证书签署。Lab 迁出包只给旧实验包使用，必须匹配其原实验签名。两种构建均不创建或读取签名材料。签名后重新验证证书、包名、版本、两种 ABI 和对齐，逐版覆盖旧 APK 并复测实际设备。禁止用实验签名替换正式发行身份。
 
@@ -71,19 +77,42 @@ cargo xtask registry-release ../../android-release
 
 ```bash
 cargo test --locked --manifest-path ../../mcbtodo/apps/android-owner/Cargo.toml --lib
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo xtask verify
+cargo clippy --locked --all-targets --workspace -- -D warnings
 cargo xtask device-tests
-cargo xtask fixtures
 ```
 
-将对应目标的 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 放到独立虚拟机，使用临时、可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。GPUI TestPlatform 能检验视图、按键与场景输出。实际 GPU、首帧、输入法、旋转、分屏、暂停、杀进程重开和离线落盘需要另测。
+`verify` 执行无需样本的宿主测试和格式检查。回归包括输入法组合、两端选区和焦点替换，通知与旋转，系统文件关闭失败和回读损坏，已有目标拒绝覆盖，清单异常，以及独立解码平台回调的构造器、父类与方法签名。
 
-`cargo xtask test-upgrade 28` 通过 Robolectric 运行 Java 首启界面和实际 JNI 迁移函数。设置 `ROBOLECTRIC_HOME` 为离线 Robolectric 4.14.1 目录，根下放对应版本的 instrumented Android jar，`jars/` 下放 JUnit 4.13.2、Robolectric 和其依赖（含已解包的 AndroidX test monitor 与 espresso-idling-resource 的 classes.jar）。设置 `MCB_LEGACY_FIXTURE` 为历史标签中链接原 `mcbtodo_mobile` 的测试程序，该程序接收两个参数，即临时工作区路径和请求 JSON，打印原始 `dispatch` 返回值。分别使用 0.1.0、0.2.0、0.2.1 的实际引擎，按可用环境传入 26、28、33 或 35。用 `MCB_PREVIEW_SAMPLES` 指定两版预览程序生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar` 所在目录，样本应含一次选择切换及可核对回执。未设置时会跳过这两例。主机测试需要 GNU timeout 和已缓存的 Cargo 依赖。测试包含新文档的写入和回读、已有文档拒写、取消、回读损坏、全新安装显式恢复与再次导出。主机测试使用离线持有者和模拟文档提供方，只观察 GPUI 启动 Intent，不会创建真实 Surface。运行中的持有者和真实系统文件选择器另在隔离设备验证。
+### 历史升级与无障碍
 
-`tests/Load.java` 用于核对 ART 加载与 JNI 方法。`cargo xtask fixtures` 输出独立的 `ime-fixture-unsigned.apk` 和 `notification-fixture-unsigned.apk`，仅供一次性模拟器检查中文预编辑、表情提交、通知许可和拒绝行为。测试程序位于 `tests/ime-fixture/` 和 `tests/notification-fixture/`，均不进入发行包。
+在 Linux 上设置两个绝对目录后执行 `cargo xtask test-upgrade`。测试只复制合成样本到临时目录，使用与 APK 相同的 Rust 交接函数。缺少任何一套材料时会失败。
 
-需要临时安装时执行 `cargo xtask fixtures --test-sign`。命令仅为刚生成的两个测试包分别创建一次性测试签名，校验后清理工作目录，在系统临时目录下保留两个测试 APK 并打印路径。它不接收外部 APK、密码或密钥，不能用于签署工作台或迁出更新。不要把测试键盘装到日常设备。
+- `MCB_ANDROID_DEVICE_SAMPLES` 包含 0.1.0、0.2.0、0.2.1 各自的 `<版本>-matched` 和 `<版本>-missing` 六套目录，由配套核心的 `apps/android/native` 下 `cargo xtask history --samples <目录>` 生成。
+- `MCB_PREVIEW_SAMPLES` 包含两版旧预览程序在切换副本并提交一次写入后生成的 `phase3-handoff.tar` 和 `phase4-handoff.tar`。
 
-在隔离的空白虚拟机中启用 `io.github.mcbsmartboy.mcbtodo.imefixture/.TestIme`，在工作台的新增工作输入框依次点「预编辑+」和「确认+」。应只得到一份「安卓排程验证🙂」。切换横竖屏、暂停并恢复，保存后杀进程，冷启动后再核对。键盘仅向 `io.github.mcbsmartboy.mcbtodo` 的非密码文本框提交固定文字，不接收任意输入。测试完毕后销毁这台一次性虚拟机。
+另可设置 `JAVA_HOME` 指向 Linux 主机的 JDK 21 后执行 `cargo xtask test-accessibility`。只有这项额外的宿主测试会用 JNI Invocation API 加载本机 VM，检查 AccessKit 点击、焦点、文本、滚动和过期节点。该测试不编译应用代码到 JVM，测试依赖不会装入 APK。
+
+### 隔离设备
+
+将对应目标的 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 放到独立虚拟机，使用临时可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。这些程序核验视图、按键和场景。GPU 首帧、旋转、暂停、进程重开、系统文件选择和真实输入连接需要安装 APK 单独验证。
+
+`cargo xtask build --probe /绝对路径/probe.apk` 只生成未签名实验包 `io.github.mcbsmartboy.mcbtodo.gpuiprobe`，请仅在隔离设备上使用一次性测试证书。按 F12 查看系统提供方节点的点击属性，F11 请求「月」按钮的无障碍点击。应切换月历，日志返回 accepted=true。F10 在两个测试视图中模拟操作，应用进入后台后分别在第 3、7、13、16 秒核对等待、回执、等待和清除。再试拒绝权限、点通知回台和关闭视图。上述按键代码只在实验包中启用。
+
+正式安装的合成键盘回归由配套仓 `xtask/src/android_device/ime-fixture` 执行。只在一次性虚拟机和指定包的新增工作标题框里点击「预编辑+」和「确认+」。应只得到一份「安卓排程验证🙂」。旋转、暂停恢复、保存后再冷启动两次核对。输入框请求多行文本、禁止个性化学习、禁止整屏提取和全屏编辑。Android 17 可能在 inputType 追加建议选择标识。测试键盘、测试权限和合成内容均不进入正式应用。
+
+还应分别验证通知回台、已有工作区拒绝导入、系统选择器取消、新文件写出与回读、稍后核对、全新安装恢复和旧请求不重发。请在合成设备测试结束后按设备驱动流程恢复输入法并销毁测试环境。
+
+## 验证普通文件和通知回归
+
+在工作台的已打开文档菜单选择「导出 Markdown」或「导出文本」。请在系统选择器中新建文件。返回后，工作台会检查当前的读取权限、工作区加载序号、文档、修订以及可见目录，再通过 SDK 重新读取目录和正文，与当前视图二次核对。仅向空目标写入。收到新的回读摘要后，请保留它以便对照系统文件。权限或修订变化时将拒绝导出，选择器创建的空文件可能保留。选择前不会把正文交给平台。对话框取消、读写或回读失败均不会修改原文档。
+
+其余按键只供 `.gpuiprobe` 和无真实数据的独立虚拟机使用。一次只执行一项，可从 `GPUI-Rust` 日志筛选 `FileProbe` 和 `WorkProbe`。
+
+| 按键 | 步骤与验收 |
+| --- | --- |
+| F4、F6 | 普通文件多选、单选。只选合成样本，核对数量、总字节数和私有缓存标志。取消应只结束选择。不会进入账号或更改登录授权。 |
+| F5 | 创建测试文档后放弃一次性写入句柄，模拟来源失效。文件应为空。 |
+| F7 | 对固定测试 Markdown 走新建、写入、关闭和回读流程。核对系统文件与日志 SHA-256。 |
+| F8 | 在拒绝通知时运行。覆盖前台抑制、后台回执、后台等待两类状态，日志应出现 `WorkProbe PASS denied`。 |
+| F9 | 授权通知后回台运行。检查相隔 2³² 的视图 ID、等待延时、回执优先、400 毫秒结束的操作不发通知、空闲撤销。看到 `WorkProbe TAP receipt now` 后，在一分钟内点通知回台，检查 `WorkProbe PASS granted and foreground return`。同时核对单条通知、通知频道、内容、无操作按钮和不可变启动目标。 |

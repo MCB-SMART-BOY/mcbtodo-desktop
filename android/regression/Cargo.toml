@@ -1,0 +1,21 @@
+[package]
+name="gpui-platform-accessibility-regression"
+version="0.1.0"
+edition="2021"
+publish.workspace = true
+license.workspace = true
+[dependencies]
+accesskit="=0.24.1"
+accesskit_android={version="=0.7.5",default-features=false}
+log="0.4"
+[target.'cfg(target_os="android")'.dependencies]
+android-activity={version="=0.6.2",features=["native-activity"]}
+[dev-dependencies]
+libloading="0.8.9"
+
+[features]
+android-probe = []
+
+# JNI references require explicit, locally documented unsafe blocks.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

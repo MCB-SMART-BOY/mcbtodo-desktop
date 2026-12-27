@@ -605,13 +605,22 @@ impl Workbench {
                     label,
                     mode == self.nav.mode,
                     if mode == Mode::Items { 54. } else { 30. },
-                )
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if app.nav.mode != mode {
-                        app.set_mode(mode, w, cx);
-                    }
-                }));
+                );
+                #[cfg(target_os = "android")]
+                let b = if mode == Mode::Month {
+                    b.accessibility_id("android-calendar-month")
+                } else {
+                    b
+                };
+                let b = b
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.nav.mode != mode {
+                            app.set_mode(mode, w, cx);
+                        }
+                    }));
                 switch = switch.child(b);
             }
             bar = bar.child(switch);

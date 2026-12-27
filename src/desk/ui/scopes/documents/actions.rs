@@ -344,40 +344,121 @@ impl Workbench {
                 .collect::<String>(),
             ext
         );
-        let dir = std::env::home_dir().unwrap_or_default();
-        let pick = cx.prompt_for_new_path(&dir, Some(&filename));
-        let ticket = self.room.load;
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = pick.await else {
-                return;
-            };
-            let Ok(Some(text)) = this.update(cx, |a, _| {
-                if a.read_denied || a.room.load != ticket || a.room.document != Some(id) {
-                    return None;
-                }
-                a.source_text(id, rev).map(str::to_owned)
-            }) else {
-                return;
-            };
-            let result = cx
-                .background_spawn(async move {
-                    use std::io::Write;
-                    let mut file = std::fs::OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .open(path)?;
-                    file.write_all(text.as_bytes())
-                })
-                .await;
-            let _ = this.update(cx, |a, cx| {
-                match result {
-                    Ok(()) => a.notice = Some("已导出当前修订。".into()),
-                    Err(e) => a.error = Some(format!("导出失败，已有文件不会被覆盖。{e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        #[cfg(target_os = "android")]
+        {
+            let pick = (cx.global::<crate::AndroidHost>().export_document)(filename);
+            let ticket = self.room.load;
+            cx.spawn(async move |this, cx| {
+                let result = match pick.await {
+                    Ok(None) => return,
+                    Err(error) => Err(error),
+                    Ok(Some(write)) => {
+                        // The picker can outlive the current window, authority,
+                        // library or revision. The host has no text until here.
+                        let target = this.update(cx, |a, _| {
+                            if a.read_denied || a.room.load != ticket || a.room.document != Some(id)
+                            {
+                                return None;
+                            }
+                            a.source_text(id, rev)?;
+                            Some(a.shown.clone())
+                        });
+                        let Ok(Some(desk)) = target else {
+                            let _ = this.update(cx, |a, cx| {
+                                a.error = Some("权限、工作区或文档修订已变化，未写入文件。".into());
+                                cx.notify();
+                            });
+                            return;
+                        };
+                        // Catch a revoked grant or a newer cursor even before
+                        // the next board poll reaches this view.
+                        let fresh = cx
+                            .background_spawn(async move {
+                                let env = desk.environment_if_current().ok()??;
+                                if !env
+                                    .resources
+                                    .iter()
+                                    .any(|r| r.id == id && r.revision == rev)
+                                {
+                                    return None;
+                                }
+                                let text = desk.read_resource(id, rev).ok()?;
+                                Some((desk, text))
+                            })
+                            .await;
+                        let Ok(Some(text)) = this.update(cx, |a, cx| {
+                            let current = fresh.filter(|(desk, text)| {
+                                !a.read_denied
+                                    && a.room.load == ticket
+                                    && a.room.document == Some(id)
+                                    && desk.scope == a.shown.scope
+                                    && desk.view.cursor == a.shown.view.cursor
+                                    && desk.view.date == a.shown.view.date
+                                    && a.source_text(id, rev) == Some(text.as_str())
+                            });
+                            if current.is_none() {
+                                a.error = Some("无法确认当前文档与读取权限，未写入文件。".into());
+                                cx.notify();
+                            }
+                            current.map(|(_, text)| text)
+                        }) else {
+                            return;
+                        };
+                        cx.background_spawn(async move { write(text) }).await
+                    }
+                };
+                let _ = this.update(cx, |a, cx| {
+                    match result {
+                        Ok(sha) => {
+                            a.notice = Some(format!("已导出并回读核对当前修订。SHA-256 {sha}"))
+                        }
+                        Err(error) => {
+                            a.error =
+                                Some(format!("未能核对导出文件，请保留原文并另选新文件。{error}"))
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let dir = std::env::home_dir().unwrap_or_default();
+            let pick = cx.prompt_for_new_path(&dir, Some(&filename));
+            let ticket = self.room.load;
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(path))) = pick.await else {
+                    return;
+                };
+                let Ok(Some(text)) = this.update(cx, |a, _| {
+                    if a.read_denied || a.room.load != ticket || a.room.document != Some(id) {
+                        return None;
+                    }
+                    a.source_text(id, rev).map(str::to_owned)
+                }) else {
+                    return;
+                };
+                let result = cx
+                    .background_spawn(async move {
+                        use std::io::Write;
+                        let mut file = std::fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(path)?;
+                        file.write_all(text.as_bytes())
+                    })
+                    .await;
+                let _ = this.update(cx, |a, cx| {
+                    match result {
+                        Ok(()) => a.notice = Some("已导出当前修订。".into()),
+                        Err(e) => a.error = Some(format!("导出失败，已有文件不会被覆盖。{e}")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 }
 
