@@ -24,7 +24,7 @@ CI 安装 Bubblewrap 后在一次性 GitHub 托管运行器执行 `cargo xtask s
 
 ### 在窗口中测试 Vault
 
-Linux 的 `sources` 接受核心仓库根目录。它沿用同一套临时构建逻辑，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。给出绝对运行时目录并加上 `--test` 时，工具还会在检查核心契约后运行本库的 Xvfb 用例。
+Linux 的 `sources` 接受核心仓库根目录。它沿用同一套锁定的源码构建逻辑，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。给出绝对运行时目录并加上 `--test` 时，工具还会在检查核心契约后运行本库的 Xvfb 用例。
 
 ```sh
 MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mcbtodo --test

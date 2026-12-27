@@ -426,6 +426,7 @@ fn exercise_write_recovery(lost_ack: bool, restart: bool, status: &str) -> Resul
     let head = || Ok::<_, anyhow::Error>(app.read(&["workspace", "head"])?["seq"].clone());
     thread::scope(|scope| -> Result<()> {
         let (release, resume) = mpsc::channel();
+        let (drained, ready) = mpsc::channel();
         let app = &app;
         let ui = scope.spawn(move || -> Result<()> {
             let root = app.paths.vault_root();
@@ -441,6 +442,7 @@ fn exercise_write_recovery(lost_ack: bool, restart: bool, status: &str) -> Resul
             }
             release.send(())?;
             if restart {
+                ready.recv_timeout(Duration::from_secs(30))?;
                 window = app.open_at(client.path(), &["--vault", root.to_str().unwrap()])?;
             }
             app.focus(&window, "工作台")?;
@@ -516,6 +518,25 @@ fn exercise_write_recovery(lost_ack: bool, restart: bool, status: &str) -> Resul
                 // A lost acknowledgement has a unique commit boundary.
                 // Keep its reconciliation request pending until observed.
                 resume.recv_timeout(Duration::from_secs(30))?;
+                if restart {
+                    // The old process has exited. Count all its queued writes,
+                    // but only a lookup from the new process proves recovery.
+                    loop {
+                        let mut closed = match listener.accept() {
+                            Ok((closed, _)) => closed,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => return Err(e.into()),
+                        };
+                        let mut frame = Vec::new();
+                        closed.read_to_end(&mut frame)?;
+                        if !frame.is_empty() {
+                            dispatches.observe(frame.get(4..).context("short frame")?)?;
+                        }
+                    }
+                    assert_eq!(dispatches.edits, 1);
+                    dispatches.original_lookups = 0;
+                    drained.send(())?;
+                }
                 recovering = true;
             }
         }

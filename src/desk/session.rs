@@ -480,7 +480,12 @@ impl Workbench {
                 }
                 let question = !live_read && app.live.is_some();
                 let valid = if question {
-                    !app.read_denied && ticket.join_question(&app.shown, Arc::make_mut(&mut desk))
+                    !app.read_denied
+                        && app
+                            .live
+                            .as_ref()
+                            .is_some_and(|live| Arc::ptr_eq(&live.cancel, &turn.cancel))
+                        && ticket.join_question(&app.shown, Arc::make_mut(&mut desk))
                 } else {
                     ticket.valid(&app.shown, &desk)
                 };
@@ -554,6 +559,7 @@ impl Workbench {
                 });
                 if let Some(sent) = submission {
                     app.sending = false;
+                    let failed = result.is_err();
                     let plan_unknown = result
                         .as_ref()
                         .is_err_and(crate::workspace_client::plan_unknown);
@@ -568,20 +574,27 @@ impl Workbench {
                         // An error from a later phase must never erase the
                         // known return, or be suppressed by a retry label.
                         app.unread_reply = !app.follow_latest;
-                        let recover = !turn.received && !plan_unknown;
+                        let recover = turn.can_recover(plan_unknown);
                         let only_here = desk.conversation_warning().is_some();
-                        // Capture before later commands append to the transcript.
-                        // Never expose another turn under this receipt's copy action.
-                        let copy_text = if (only_here || plan_unknown)
-                            && (turn.received || desk.messages != app.shown.messages)
+                        let copy_text = if (only_here || plan_unknown || failed)
+                            && turn.progress == QuestionProgress::Received
                         {
-                            TurnReceipt::copy_for(&reply.prompt, &desk.messages)
+                            // Only the typed question and reply are copyable.
+                            // Tool arguments and expanded attachments stay private.
+                            TurnReceipt::copy_for(
+                                &sent.recovery_prompt(&reply.prompt),
+                                desk.question_reply(),
+                            )
                         } else {
                             None
                         };
                         app.last_turn = Some(TurnReceipt {
                             id: reply.id,
-                            prompt: recover.then(|| sent.recovery_prompt(&reply.prompt)),
+                            prompt: (recover
+                                || failed
+                                || only_here
+                                || turn.progress == QuestionProgress::Unknown)
+                                .then(|| sent.recovery_prompt(&reply.prompt)),
                             only_here,
                             plan_unknown,
                             copy_text,

@@ -46,6 +46,14 @@ pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
     let issue = SetupIssue::classify(error);
     let client = match issue {
         Some(SetupIssue::Incompatible) => Some(ClientError::Incompatible),
+        None if error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotConnected)
+        }) =>
+        {
+            Some(ClientError::Unavailable)
+        }
         _ => crate::workspace_client::cause(error),
     };
     // A failed member login has no right to owner paths, raw daemon output
@@ -64,6 +72,8 @@ pub fn setup_error(error: &anyhow::Error, member: bool) -> String {
         .into();
     }
     match issue {
+        Some(SetupIssue::MissingCore) => return "找不到核心程序。请核对配套安装和 MCB_RUNTIME_DIR。".into(),
+        Some(SetupIssue::CorePermission) => return "无法访问核心程序。请检查安装目录和执行权限。".into(),
         Some(SetupIssue::UnitRead) => return "无法读取后台服务配置。已保留原配置。请检查文件和目录的读取权限，再用 mcbtodo doctor 核对。".into(),
         Some(SetupIssue::UnitMismatch) => return "后台服务配置与当前安装不一致。已保留原配置。请用 mcbtodo doctor 核对服务来源、启动命令与路径。".into(),
         _ => {}

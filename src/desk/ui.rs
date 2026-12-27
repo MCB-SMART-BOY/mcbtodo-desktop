@@ -1009,17 +1009,21 @@ impl Workbench {
                 if !app.review_picker
                     && !app.shown.confirm
                     && app.shown.can_decide()
-                    && app
-                        .shown
-                        .plan
-                        .as_ref()
-                        .is_some_and(|p| p.issues.is_empty() && p.status != PlanStatus::Undone)
+                    && app.shown.plan.as_ref().is_some_and(|p| {
+                        !app.shown.plan_needs_recheck(p.id)
+                            && p.issues.is_empty()
+                            && p.status != PlanStatus::Undone
+                    })
                 {
                     app.submit(Source::Button(DeskAction::Review), w, cx);
                 }
             }))
             .on_action(cx.listener(|app, _: &ConfirmPlan, w, cx| {
-                if !app.review_picker && app.shown.confirm && app.shown.can_decide() {
+                if !app.review_picker
+                    && app.page == Page::Review
+                    && app.shown.can_confirm()
+                    && app.shown.can_decide()
+                {
                     app.submit(Source::Button(DeskAction::Confirm), w, cx);
                 }
             }))

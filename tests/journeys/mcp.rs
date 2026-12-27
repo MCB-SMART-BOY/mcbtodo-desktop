@@ -138,14 +138,11 @@ impl Session {
         Ok(())
     }
 
-    fn rejected(&mut self, name: &str, args: Value, reason: &str) -> Result<()> {
+    fn rejected(&mut self, name: &str, args: Value, expected: Value) -> Result<()> {
         let r = self.rpc("tools/call", json!({"name":name,"arguments":args}))?;
         ensure!(
-            r["isError"] == true
-                && text(&r["content"][0]["text"])?
-                    .to_lowercase()
-                    .contains(reason),
-            "{name} should be rejected: {r}"
+            r["isError"] == true && r["structuredContent"] == expected,
+            "{name} did not report the expected rejection"
         );
         Ok(())
     }
@@ -182,7 +179,7 @@ pub(super) fn draft(ws: &Workspace, [a, b, c]: [&str; 3]) -> Result<Value> {
     s.rejected(
         "daily_plan_draft",
         json!({"edits":[{"action":"clear_due","id":a}]}),
-        "revision",
+        json!({"outcome":"not_sent", "code":"invalid_arguments", "field":"edits", "row":1, "action":"fix_arguments"}),
     )?;
     ensure!(
         ws.cli(&["plan", "list", "--ids"])?.is_empty(),

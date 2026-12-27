@@ -31,7 +31,10 @@ use mcbtodo_client::model::{
 };
 use mcbtodo_client::{
     Pending,
-    desk::{AgentSelection, Desk, DeskAction, Message, WriteStatus, environment::ResourceEdit},
+    desk::{
+        AgentSelection, Desk, DeskAction, Message, QuestionProgress, WriteStatus,
+        environment::ResourceEdit,
+    },
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -413,8 +416,7 @@ impl ComposerDrafts {
 #[derive(Default)]
 struct TurnState {
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    invoked: bool,
-    received: bool,
+    progress: QuestionProgress,
     #[cfg(feature = "team")]
     timing: Option<team::Timing>,
 }
@@ -464,6 +466,14 @@ struct DraftContext {
 }
 
 impl DraftContext {
+    fn awaiting_plan(&self, desk: &Desk) -> bool {
+        self.seen.same_scope(desk)
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|(id, _)| desk.plan_needs_recheck(*id))
+    }
+
     fn new(desk: &Desk) -> Self {
         Self {
             seen: Observation::capture(desk),

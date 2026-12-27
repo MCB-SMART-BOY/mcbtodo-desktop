@@ -285,6 +285,11 @@ impl Workbench {
         let Some(form) = self.form.as_ref() else {
             return;
         };
+        if form.kind.plan_row().is_some() && form.context.awaiting_plan(&self.shown) {
+            self.error = Some("计划变更结果未知。请返回审阅并重新读取计划，勿重复提交。".into());
+            cx.notify();
+            return;
+        }
         if form.context != DraftContext::new(&self.shown) {
             self.error = Some(
                 if form.kind.inbox_target().is_some() {

@@ -76,7 +76,9 @@ jobs:
       - name: Verify locked sibling sources and shared Android workbench
         if: "!startsWith(github.ref, 'refs/tags/v')"
         run: |
-          cargo metadata --locked --format-version 1 > /dev/null
+          for workspace in . xtask android android/shell android/gpui-test android/history-tests; do
+            cargo metadata --manifest-path "$workspace/Cargo.toml" --locked --all-features --format-version 1 > /dev/null
+          done
           cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client
           cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
       - name: Test without a service
@@ -92,7 +94,11 @@ jobs:
         run: cargo xtask gui
       - name: Exercise GUI journeys with the sibling core
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        run: cargo xtask gui --runtime-dir ../mcbtodo/target/debug
+        env:
+          MCB_RUNTIME_DIR: ${{ github.workspace }}/mcbtodo/target/debug
+        run: |
+          cargo test --locked --test native_workspace -- --ignored --test-threads=1
+          cargo xtask gui --runtime-dir "$MCB_RUNTIME_DIR"
       - name: Build from tagged sources and verify the extracted package
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -165,11 +171,12 @@ jobs:
           cargo test --release --locked --lib --bin mcbtodo-desktop --test cli
       - name: Verify the sibling SDK and native SQLite workspace
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        shell: bash
+        env:
+          MCB_RUNTIME_DIR: ${{ github.workspace }}/mcbtodo/target/debug
         run: |
-          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 > metadata.json
           cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
-          MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd -W 2>/dev/null || pwd)" cargo test --release --locked --test native_workspace -- --ignored --test-threads=1
+          cargo test --release --locked --test native_workspace -- --ignored --test-threads=1
       - name: Package and exercise with the matching SQLite core
         if: startsWith(github.ref, 'refs/tags/v')
         run: cargo xtask portable target/dist

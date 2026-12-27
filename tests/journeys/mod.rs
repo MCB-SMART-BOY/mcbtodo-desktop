@@ -2,6 +2,7 @@
 //! Output expectations are independent of the application and its serializers.
 mod mcp;
 mod native;
+mod plan_recovery;
 mod shell;
 pub(super) mod window;
 

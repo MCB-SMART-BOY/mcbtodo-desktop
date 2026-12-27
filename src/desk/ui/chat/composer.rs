@@ -88,24 +88,6 @@ fn routed(line: &str, local: bool, attached: bool) -> Result<ComposerInput, Stri
     })
 }
 
-// Historical SDK messages lack the original editor text. materials::compose
-// appends one of these headers per excerpt, regardless of the current build's
-// feature set. Stop at the first header, including a possible literal heading,
-// and flag the omission. Never change the archived message.
-fn historical_prompt(mut line: String) -> Option<(String, bool)> {
-    let cut = ["\n\n【工作 · ", "\n\n【资料 · ", "\n\n【收件 · "]
-        .into_iter()
-        .filter_map(|header| line.find(header))
-        .min();
-    if let Some(end) = cut {
-        line.truncate(end);
-        if matches!(line.trim(), "" | "/ask" | "/ask --focus") {
-            return None;
-        }
-    }
-    Some((line, cut.is_some()))
-}
-
 // Recovery only creates an editable draft. Never reattach work, transform
 // literal text into a command, or record a question as an ordinary note.
 fn restored(input: &str, local: bool) -> String {
@@ -651,40 +633,26 @@ impl Workbench {
         };
         let mut area = column().flex_none().gap_2();
         if !self.sending
-            && let Some((input, omitted)) = self.last_turn.as_ref().map_or_else(
-                || desk.retry_prompt().and_then(historical_prompt),
-                |turn| turn.prompt.clone().map(|text| (text, false)),
-            )
+            && let Some(receipt) = &self.last_turn
+            && receipt.state.can_recover(receipt.plan_unknown)
+            && let Some(input) = receipt.prompt.clone()
         {
-            let rejected = desk.messages.last().is_some_and(|m| {
-                !m.user
-                    && m.tools
-                        .iter()
-                        .any(|t| t.name == "mcbtodo · 变更确认" && t.status == "denied")
-            });
+            let key = receipt.id;
             let mut recovery = row()
                 .flex_none()
-                .child(icon(
-                    if rejected { Icon::Lock } else { Icon::Undo },
-                    colors().muted,
-                ))
-                .child(
-                    caption(if omitted {
-                        "仅恢复首个材料标记前的文字，请核对原问题"
-                    } else if rejected {
-                        "可取回原问题重新编辑"
-                    } else {
-                        "上次提问未确认 · 仅恢复文字"
-                    })
-                    .flex_1()
-                    .truncate(),
-                );
+                .child(icon(Icon::Undo, colors().muted))
+                .child(caption("上次提问未发送 · 仅恢复文字").flex_1().truncate());
             if line.is_empty() && !self.materials.is_empty() {
                 recovery = recovery.child(caption("请先移除所选材料").truncate());
             } else if line.is_empty() {
                 recovery = recovery.child(outline("restore-prompt").child("恢复提问").on_click(
                     cx.listener(move |app, _, w, cx| {
                         if !app.sending
+                            && app.last_turn.as_ref().is_some_and(|turn| {
+                                turn.id == key
+                                    && turn.state.can_recover(turn.plan_unknown)
+                                    && turn.prompt.is_some()
+                            })
                             && app.materials.is_empty()
                             && !app.read_denied
                             && app.input.read(cx).value().is_empty()
@@ -703,6 +671,10 @@ impl Workbench {
                 recovery = recovery.child(caption("核对后可再次发送").truncate());
             }
             area = area.child(recovery);
+        } else if self.last_turn.is_none() && desk.interrupted_prompt().is_some() {
+            area = area.child(caption(
+                "上次提问未完成。请在对话记录中核对原文、工具和计划，勿重复发送。",
+            ));
         }
         let mut input = column()
             .flex_none()
@@ -980,25 +952,6 @@ mod tests {
             assert!(routed(line, false, false).is_err());
         }
     }
-    #[test]
-    fn archived_question_recovers_only_text_before_the_first_material() {
-        for kind in ["工作", "资料", "收件"] {
-            let line = format!(
-                "/ask --focus 两段问题\n\n第二段\n\n【{kind} · 私人标题】\n原文\n\n【工作 · 另一个标题】\n正文"
-            );
-            let (retry, omitted) = historical_prompt(line).unwrap();
-            assert!(omitted);
-            assert_eq!(restored(&retry, false), "两段问题\n\n第二段");
-            assert_eq!(restored(&retry, true), "/ask 两段问题\n\n第二段");
-        }
-        assert!(historical_prompt("/ask --focus\n\n【资料 · 仅材料】\n原文".into()).is_none());
-        let normal = "/ask 【资料 · 示例】的意思是什么？\n\n请说明";
-        assert_eq!(
-            historical_prompt(normal.into()),
-            Some((normal.into(), false))
-        );
-    }
-
     #[test]
     fn recovery_never_attaches_current_work_or_runs_a_pasted_command() {
         assert_eq!(restored("/ask --focus 建议", false), "建议");

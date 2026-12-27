@@ -164,13 +164,12 @@ enum Intent {
 }
 
 fn plan_action(
-    desk: &Desk,
-    p: &DayPlan,
+    desk: &Arc<Desk>,
     label: &str,
     cmd: DeskAction,
     cx: &mut Context<Workbench>,
 ) -> Stateful<Div> {
-    let observed = Observed::new(desk, p);
+    let observed = Observed::new(desk);
     action_button(cmd.label(), label, !matches!(cmd, DeskAction::Cancel)).on_click(
         cx.listener(move |app, _, w, cx| observed.apply(app, Intent::Submit(cmd.clone()), w, cx)),
     )
@@ -178,22 +177,37 @@ fn plan_action(
 
 /// An old mouse event must not decide a newer revision or a new selection.
 struct Observed {
-    seen: Observation,
-    id: Id,
-    proof: String,
-    confirm: bool,
-    replay: Option<bool>,
+    // Share the immutable frame across row callbacks. Never clone a whole
+    // plan per row or use displayed labels as the approval key.
+    seen: Arc<Desk>,
 }
+
 impl Observed {
-    fn new(desk: &Desk, plan: &DayPlan) -> Self {
+    fn new(desk: &Arc<Desk>) -> Self {
         Self {
-            seen: Observation::capture(desk),
-            id: plan.id,
-            proof: plan.proof.clone(),
-            confirm: desk.confirm,
-            replay: desk.pending_redo(),
+            seen: Arc::clone(desk),
         }
     }
+
+    fn current(&self, desk: &Desk, plan: &DayPlan) -> bool {
+        let Some(old) = &self.seen.plan else {
+            return false;
+        };
+        Observation::capture(desk) == Observation::capture(&self.seen)
+            && desk.confirm == self.seen.confirm
+            && desk.pending_redo() == self.seen.pending_redo()
+            && old.id == plan.id
+            && old.proof == plan.proof
+            && old.status == plan.status
+            && old.source == plan.source
+            && old.basis == plan.basis
+            && old.issues == plan.issues
+            && old.rows.len() == plan.rows.len()
+            && old.rows.iter().zip(&plan.rows).all(|(before, now)| {
+                before.id == now.id && before.selected == now.selected && before.edit == now.edit
+            })
+    }
+
     fn apply(
         &self,
         app: &mut Workbench,
@@ -207,27 +221,23 @@ impl Observed {
         let Some(plan) = app.shown.plan.as_ref() else {
             return;
         };
-        if Observation::capture(&app.shown) != self.seen
-            || plan.id != self.id
-            || plan.proof != self.proof
-            || app.shown.confirm != self.confirm
-            || app.shown.pending_redo() != self.replay
-        {
+        if !self.current(&app.shown, plan) || app.shown.plan_needs_recheck(plan.id) {
             app.error = Some("计划已变化，请重新核对。".into());
             cx.notify();
             return;
         }
         match intent {
+            Intent::Submit(DeskAction::Confirm) if !app.shown.can_confirm() => {}
             Intent::Submit(DeskAction::Redo)
                 if plan.status != PlanStatus::Undone
-                    || self.confirm
+                    || self.seen.confirm
                     || !app.shown.can_redo()
                     || !next_redo(&app.shown.history(), plan.id) => {}
             Intent::Submit(cmd) if cmd == DeskAction::Cancel || app.shown.can_decide() => {
                 app.submit(Source::Button(cmd), w, cx)
             }
             Intent::Issue(index, heading) => {
-                if !self.confirm
+                if !self.seen.confirm
                     && plan
                         .issues
                         .iter()
@@ -239,7 +249,11 @@ impl Observed {
                 }
             }
             Intent::Preview(index) => {
-                if let Some(row) = plan.rows.get(index).filter(|r| !self.confirm || r.selected) {
+                if let Some(row) = plan
+                    .rows
+                    .get(index)
+                    .filter(|r| !self.seen.confirm || r.selected)
+                {
                     app.nav.inspected_change = Some((plan.id, index, row.id));
                     app.review_scroll
                         .set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -257,22 +271,24 @@ impl Observed {
                 }
             }
             Intent::Edit(i)
-                if self.confirm
-                    && self.replay.is_none()
+                if self.seen.confirm
+                    && self.seen.pending_redo().is_none()
                     && app.shown.can_decide()
                     && amendable(plan, i) =>
             {
                 app.submit(
                     Source::Readjust {
-                        plan: self.id,
-                        proof: self.proof.clone(),
+                        plan: plan.id,
+                        proof: plan.proof.clone(),
                         row: i,
                     },
                     w,
                     cx,
                 );
             }
-            _ if self.confirm || plan.status != PlanStatus::Draft || !app.shown.can_decide() => {}
+            _ if self.seen.confirm
+                || plan.status != PlanStatus::Draft
+                || !app.shown.can_decide() => {}
             Intent::Toggle(i) if i < plan.rows.len() => {
                 app.submit(Source::Button(DeskAction::Toggle(i)), w, cx)
             }
@@ -326,7 +342,7 @@ impl Workbench {
             && self.shown.can_decide()
             && amendable(p, index)
         {
-            Observed::new(&self.shown, p).apply(self, Intent::Edit(index), w, cx);
+            Observed::new(&self.shown).apply(self, Intent::Edit(index), w, cx);
         } else {
             self.error = Some("计划已变化，未打开旧时段。请核对最新草案。".into());
         }
@@ -347,7 +363,9 @@ impl Workbench {
             && self.shown.plans.iter().any(|p| p.id == id)
         {
             self.review_picker = false;
-            if self.shown.plan.as_ref().is_some_and(|p| p.id == id) {
+            if self.shown.plan.as_ref().is_some_and(|p| p.id == id)
+                && !self.shown.plan_needs_recheck(id)
+            {
                 cx.notify();
             } else {
                 self.open_plan(id, w, cx)
@@ -369,9 +387,9 @@ impl Workbench {
                 self.select_plan(desk.scope, id, w, cx);
             }
         } else if let Ok(n @ 1..=9) = key.parse::<usize>()
-            && let Some(plan) = &desk.plan
+            && desk.plan.is_some()
         {
-            Observed::new(desk, plan).apply(self, Intent::Toggle(n - 1), w, cx)
+            Observed::new(desk).apply(self, Intent::Toggle(n - 1), w, cx)
         }
     }
 
@@ -612,6 +630,7 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let editable = p.status == PlanStatus::Draft
+            && !desk.plan_needs_recheck(p.id)
             && desk.can_decide()
             && !desk.confirm
             && self.plan_available()
@@ -652,7 +671,7 @@ impl Workbench {
                     )
             });
         if editable || p.status == PlanStatus::Draft && !desk.confirm {
-            let observed = Observed::new(desk, p);
+            let observed = Observed::new(desk);
             let mut box_ = row()
                 .size(px(18.))
                 .justify_center()
@@ -723,7 +742,7 @@ impl Workbench {
                     .child(r.title.clone()),
             );
         if self.plan_available() && !self.review_picker {
-            let observed = Observed::new(desk, p);
+            let observed = Observed::new(desk);
             let id = r.id;
             if central {
                 name = name
@@ -760,7 +779,7 @@ impl Workbench {
             && desk.pending_redo().is_none()
             && amendable(p, i);
         if quick || editable && editable_field(&r.edit).is_some() {
-            let observed = Observed::new(desk, p);
+            let observed = Observed::new(desk);
             let mut edit = control(format!("adjust-{i}"))
                 .px_1()
                 .child(icon(Icon::Edit, colors().accent))
@@ -964,6 +983,23 @@ impl Workbench {
                 "正在同步…"
             }));
         }
+        if desk.plan_needs_recheck(p.id) {
+            let (id, scope) = (p.id, desk.scope);
+            return bar
+                .child(caption("计划变更结果未知，请先核对原计划，勿重复提交。"))
+                .child(button("recheck-plan", "重新读取计划").on_click(cx.listener(
+                    move |app, _, w, cx| {
+                        if !app.read_denied
+                            && app.plan_available()
+                            && app.shown.scope == scope
+                            && app.shown.plan.as_ref().is_some_and(|p| p.id == id)
+                            && app.shown.plan_needs_recheck(id)
+                        {
+                            app.open_plan(id, w, cx)
+                        }
+                    },
+                )));
+        }
         if desk.confirm {
             let back = match (undo, desk.pending_redo()) {
                 (true, _) => "取消撤回",
@@ -979,7 +1015,7 @@ impl Workbench {
                 && desk.pending_redo().is_none()
                 && !p.conflicts.is_empty()
             {
-                let seen = Observed::new(desk, p);
+                let seen = Observed::new(desk);
                 bar = bar.child(
                     button("readjust-slot", "修改时段")
                         .text_color(rgb(colors().accent))
@@ -988,16 +1024,16 @@ impl Workbench {
                         })),
                 );
             } else {
-                bar = bar.child(plan_action(desk, p, back, DeskAction::Cancel, cx));
+                bar = bar.child(plan_action(desk, back, DeskAction::Cancel, cx));
             }
             bar = bar.child(div().flex_1());
-            if desk.can_decide() && p.issues.is_empty() {
-                return bar.child(
-                    plan_action(desk, p, &label, DeskAction::Confirm, cx).tooltip(|w, cx| {
+            if desk.can_decide() && desk.can_confirm() {
+                return bar.child(plan_action(desk, &label, DeskAction::Confirm, cx).tooltip(
+                    |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("确认本批改动    Ctrl Enter")
                             .build(w, cx)
-                    }),
-                );
+                    },
+                ));
             }
             return bar.child(caption("计划或权限变化，请重新核对。"));
         }
@@ -1007,7 +1043,7 @@ impl Workbench {
         bar = bar.child(div().flex_1());
         if p.status == PlanStatus::Undone {
             if desk.can_redo() && next_redo(&desk.history(), p.id) {
-                return bar.child(plan_action(desk, p, "预览重做", DeskAction::Redo, cx));
+                return bar.child(plan_action(desk, "预览重做", DeskAction::Redo, cx));
             }
             return bar.child(caption("已保留撤回记录"));
         }
@@ -1016,7 +1052,7 @@ impl Workbench {
         }
         if !p.issues.is_empty() {
             if let Some(index) = p.issues.iter().find_map(|msg| issue_index(msg, p, false)) {
-                let observed = Observed::new(desk, p);
+                let observed = Observed::new(desk);
                 return bar.child(
                     primary_button("first-issue", format!("核对第 {} 项", index + 1)).on_click(
                         cx.listener(move |app, _, w, cx| {
@@ -1036,7 +1072,7 @@ impl Workbench {
         }
         let label = if undo { "预览撤回" } else { "核对差异" };
         bar.child(
-            plan_action(desk, p, label, DeskAction::Review, cx).tooltip(|w, cx| {
+            plan_action(desk, label, DeskAction::Review, cx).tooltip(|w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("查看整批改动    Enter").build(w, cx)
             }),
         )
@@ -1071,7 +1107,8 @@ impl Workbench {
                 .p_3();
             // A refresh may have reordered or replaced the rows. Don't pair
             // an unsaved editor with a different work item's current title.
-            if form.context != DraftContext::new(desk) {
+            let unconfirmed = form.context.awaiting_plan(desk);
+            if unconfirmed || form.context != DraftContext::new(desk) {
                 let field = self.field.read(cx).value();
                 let content = if form.kind.schedule() {
                     format!("{field} – {}", self.end.read(cx).value())
@@ -1081,8 +1118,14 @@ impl Workbench {
                 let back = primary_button("return-review", "返回审阅")
                     .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx)));
                 let preview = div().flex_none().child(content.clone());
+                let context = form.context.clone();
                 let copy = button("copy-edit", "复制并返回").on_click(cx.listener(
                     move |app, _, w, cx| {
+                        if app.read_denied
+                            || !app.form.as_ref().is_some_and(|f| f.context == context)
+                        {
+                            return;
+                        }
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(content.clone()));
                         app.cancel_form(w, cx);
                     },
@@ -1090,13 +1133,19 @@ impl Workbench {
                 return panel.child(
                     editor
                         .child(
-                            title("工作区已变化")
-                                .text_size(px(16.))
-                                .text_color(rgb(colors().amber)),
+                            title(if unconfirmed {
+                                "计划变更结果未知"
+                            } else {
+                                "工作区已变化"
+                            })
+                            .text_size(px(16.))
+                            .text_color(rgb(colors().amber)),
                         )
-                        .child(caption(
-                            "本次输入未保存。请返回审阅，核对最新内容后再调整。",
-                        ))
+                        .child(caption(if unconfirmed {
+                            "本次修改可能已保存。请先保留输入，返回审阅后重新读取计划，勿重复提交。"
+                        } else {
+                            "请返回审阅，核对最新内容后再调整。"
+                        }))
                         .child(caption(form.caption.clone()).mt_2())
                         .child(preview)
                         .child(row().mt_2().child(copy).child(back)),
@@ -1229,7 +1278,7 @@ impl Workbench {
                     detail = detail.child(caption(format!("当前截止 {due}")));
                 }
                 if !desk.confirm && self.plan_available() {
-                    let observed = Observed::new(desk, p);
+                    let observed = Observed::new(desk);
                     let id = work.item.id;
                     detail = detail.child(
                         control("plan-open-work")
@@ -1404,6 +1453,34 @@ mod tests {
             issues: vec![],
         };
         // A preview may examine an unchecked row without selecting it.
+        let mut desk = crate::desk::tests::desk();
+        desk.plan = Some(plan.clone());
+        let desk = std::sync::Arc::new(desk);
+        let seen = Observed::new(&desk);
+        let mut next = plan.clone();
+        next.rows[0].title = "仅翻译".into();
+        next.rows[0].before.clear();
+        next.conflicts.push(PlanConflict {
+            row: None,
+            work: None,
+            hidden: true,
+            detail: String::new(),
+        });
+        assert!(seen.current(&desk, &next));
+        next.rows[0].selected = true;
+        assert!(
+            !seen.current(&desk, &next),
+            "same proof with different selection"
+        );
+        next = plan.clone();
+        next.issues.push(PlanIssueReason::NoChange.at(2));
+        assert!(!seen.current(&desk, &next), "same proof with new blocker");
+        next = plan.clone();
+        next.rows.swap(0, 1);
+        assert!(
+            !seen.current(&desk, &next),
+            "same proof with reordered edits"
+        );
         // Confirmation and changed identities must discard that preview.
         let skipped = Some((plan.id, 0, plan.rows[0].id));
         assert_eq!(change_index(&plan, skipped, false), Some(0));

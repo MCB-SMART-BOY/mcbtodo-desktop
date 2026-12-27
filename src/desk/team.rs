@@ -1,7 +1,7 @@
 //! An assignment denotes a role, not permission to send a prompt or run a command.
 //! The built-in analyses work on an immutable, Scope-filtered observation. Only
 //! the window's serial Desk writer can publish starts, results and reviews.
-use super::{Desk, Id, Row, WriteStatus};
+use super::{Desk, Id, QuestionProgress, Row, WriteStatus};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, LocalResult, Offset, TimeZone, Utc};
 use gpui_kit::AppContext as _;
@@ -528,16 +528,24 @@ pub(super) fn timed_turn(
         desk.validate_active_service()?;
         turn.check_cancel()
     });
-    turn.observe_question(desk.question_progress());
+    turn.progress = desk.question_progress();
     let Some(timing) = turn.timing.as_mut().filter(|t| t.stage == Stage::Started) else {
         return reply;
     };
     // A partial write or an unverified return is never retried. Do not claim
     // either a failure or a receipt while the provider's outcome is unknown.
-    if (turn.invoked && !turn.received) || !prior.seen.same_scope(desk) || !job.confirmed(desk) {
+    if turn.progress == QuestionProgress::Unknown
+        || !prior.seen.same_scope(desk)
+        || !job.confirmed(desk)
+    {
         return reply;
     }
-    let finished = finish_timed(desk, &job, timing, turn.received);
+    let finished = finish_timed(
+        desk,
+        &job,
+        timing,
+        turn.progress == QuestionProgress::Received,
+    );
     combine_turn(reply, finished)
 }
 

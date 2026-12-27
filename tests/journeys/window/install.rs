@@ -154,17 +154,17 @@ pub(super) fn run(scratch: &Path, bin_dir: &Path, gui: &Path) -> Result<()> {
     fs::create_dir(&blocked)?;
     fs::write(blocked.join("mcbtodo"), b"")?;
     fs::set_permissions(blocked.join("mcbtodo"), fs::Permissions::from_mode(0o600))?;
-    for (dir, expected) in [
-        (&desktop, "找不到核心程序"),
-        (&blocked, "Permission denied"),
-    ] {
+    for (dir, expected) in [(&desktop, "找不到核心程序"), (&blocked, "执行权限")] {
         let out = ws
             .command(sibling.to_str().context("GUI path")?)
             .env("MCB_RUNTIME_DIR", dir)
             .args(["--date", DATE])
             .output()?;
         ensure!(
-            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(expected),
+            !out.status.success()
+                && String::from_utf8_lossy(&out.stderr).contains(expected)
+                && !String::from_utf8_lossy(&out.stderr)
+                    .contains(dir.to_str().context("runtime path")?),
             "explicit runtime {dir:?} was ignored or misdiagnosed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -203,7 +203,9 @@ pub(super) fn run(scratch: &Path, bin_dir: &Path, gui: &Path) -> Result<()> {
         .output()?;
     ensure!(
         !out.status.success()
-            && String::from_utf8_lossy(&out.stderr).contains("workspace daemon not running")
+            && String::from_utf8_lossy(&out.stderr).contains("无法连接工作区")
+            && !String::from_utf8_lossy(&out.stderr)
+                .contains(ws.paths.home_dir().to_str().context("fixture home")?)
             && !ws.paths.socket_path().try_exists()?,
         "signed GUI did not fail closed on service loss"
     );
@@ -254,7 +256,8 @@ fn old_service(ws: &Workspace, gui: &Path) -> Result<()> {
             .read_to_string(&mut detail)?;
         ensure!(
             !status.success()
-                && detail.contains(&format!("unsupported IPC protocol version: {old}")),
+                && detail.contains(&format!("需要 IPC {}", mcbtodo_client::WORKSPACE_IPC))
+                && !detail.contains("old service"),
             "expected incompatible service diagnostic: {detail}"
         );
         Ok(true)

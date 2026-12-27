@@ -48,10 +48,8 @@ impl TurnState {
         Ok(())
     }
 
-    pub(super) fn observe_question(&mut self, progress: mcbtodo_client::desk::QuestionProgress) {
-        use mcbtodo_client::desk::QuestionProgress;
-        self.invoked = progress != QuestionProgress::NotSent;
-        self.received = progress == QuestionProgress::Received;
+    pub(super) fn can_recover(&self, plan_unknown: bool) -> bool {
+        self.progress == QuestionProgress::NotSent && !plan_unknown
     }
 }
 
@@ -335,6 +333,11 @@ impl Submission {
         turn: &mut TurnState,
         import: &mut Option<(Id, Pending)>,
     ) -> anyhow::Result<bool> {
+        // Reset before attachment, revision, reservation and cancellation checks.
+        // A refusal here must not inherit the previous question's return.
+        if self.source.chat().is_some_and(ComposerInput::asks) {
+            desk.reset_turn_progress();
+        }
         if self.transcript {
             self.run(desk, turn, import)
         } else {
@@ -456,7 +459,7 @@ impl Submission {
                 turn.check_cancel()?;
                 let _reservation = input.reserve(desk)?;
                 let result = input.send_checked(desk, |_| turn.check_cancel());
-                turn.observe_question(desk.question_progress());
+                turn.progress = desk.question_progress();
                 result?;
             }
             Source::Chat(input) => desk.send(input.entered())?,
@@ -1050,16 +1053,40 @@ mod tests {
             plan: None,
             tools: vec![],
         };
-        let mut messages = vec![message(true, "/ask old"), message(false, "previous")];
-        assert_eq!(TurnReceipt::copy_for("/ask now", &messages), None);
-        messages.push(message(true, "/ask now"));
-        assert_eq!(TurnReceipt::copy_for("/ask now", &messages), None);
-        messages.push(message(false, "answer"));
+        let mut desk = crate::desk::tests::desk();
+        let prompt = "/ask same";
+        desk.messages = vec![message(true, prompt), message(false, "previous")];
+        // The previous answer remains visible, but the new worker has no
+        // verified reply. The old transcript is never a substitute.
+        desk.reset_turn_progress();
+        assert_eq!(TurnReceipt::copy_for(prompt, desk.question_reply()), None);
+        let mut second = message(false, "answer B");
+        second.tools.push(mcbtodo_client::desk::Tool {
+            id: "tool-two".into(),
+            name: "read".into(),
+            status: "done".into(),
+            detail: "private-canary".into(),
+        });
+        let mut receipt = TurnReceipt {
+            id: Id::new_v4(),
+            state: TurnState {
+                progress: QuestionProgress::Received,
+                ..Default::default()
+            },
+            only_here: false,
+            plan_unknown: true,
+            copy_text: TurnReceipt::copy_for(prompt, Some(&second)),
+            prompt: None,
+        };
+        assert_eq!(receipt.copy_at(receipt.id, false), Some("same\n\nanswer B"));
+        assert_eq!(receipt.copy_at(Id::new_v4(), false), None);
+        assert_eq!(receipt.copy_at(receipt.id, true), None);
+        receipt.state.progress = QuestionProgress::Unknown;
+        assert_eq!(receipt.copy_at(receipt.id, false), None);
         assert_eq!(
-            TurnReceipt::copy_for("/ask now", &messages).as_deref(),
-            Some("/ask now\n\nanswer")
+            TurnReceipt::copy_for(prompt, Some(&message(true, "secret"))),
+            None
         );
-        assert_eq!(TurnReceipt::copy_for("/ask old", &messages), None);
     }
 
     #[test]
@@ -1080,12 +1107,13 @@ mod tests {
         let mut turn = TurnState::default();
         turn.cancel.store(true, Ordering::Release);
         assert!(turn.check_cancel().is_err());
-        turn.observe_question(QuestionProgress::NotSent);
-        assert!(!turn.invoked && !turn.received);
-        turn.observe_question(QuestionProgress::Unknown);
-        assert!(turn.invoked && !turn.received);
-        turn.observe_question(QuestionProgress::Received);
-        assert!(turn.invoked && turn.received);
+        assert!(turn.can_recover(false));
+        assert!(!turn.can_recover(true));
+        for progress in [QuestionProgress::Unknown, QuestionProgress::Received] {
+            turn.progress = progress;
+            assert!(!turn.can_recover(false));
+            assert!(!turn.can_recover(true));
+        }
     }
 
     #[test]

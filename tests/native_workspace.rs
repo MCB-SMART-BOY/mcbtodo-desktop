@@ -295,3 +295,65 @@ fn desktop_restore_replans_occupied_destinations_before_review_and_connect() -> 
     assert_eq!(fs::read(raced.join("keep"))?, b"concurrent");
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR with the matching core"]
+fn service_read_and_content_failures_keep_the_original_configuration() -> Result<()> {
+    use mcbtodo_client::desk::workspace::SetupIssue;
+    use std::fs;
+
+    // Isolate service discovery without mutating the running test harness.
+    if env::var_os("TEST_PRIVATE_SYSTEMD").is_none() {
+        let home = tempfile::tempdir()?;
+        let status = Command::new(env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "service_read_and_content_failures_keep_the_original_configuration",
+            ])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("TMPDIR", home.path())
+            .env("TEST_PRIVATE_SYSTEMD", "1")
+            .env(
+                "MCB_RUNTIME_DIR",
+                env::var_os("MCB_RUNTIME_DIR").context("missing runtime")?,
+            )
+            .current_dir(home.path())
+            .status()?;
+        ensure!(status.success(), "private service discovery failed");
+        return Ok(());
+    }
+    ensure!(env::var_os("XDG_CONFIG_HOME").is_none());
+    let home = tempfile::tempdir()?;
+    let paths = WorkspacePaths::from_home(home.path().to_owned());
+    let root = home.path().join("workspace");
+    let check = |expected: SetupIssue, hint: &str| -> Result<()> {
+        let target = Target::discover(&paths, Some(&root))?;
+        assert_eq!(target.kind, Kind::Empty);
+        let (after, result) = target.connect(&paths, Some(UTC), None, "Example");
+        let error = result.err().context("unexpected initialization")?;
+        assert_eq!(SetupIssue::classify(&error), Some(expected));
+        let text = mcbtodo_desktop::setup_error(&error, false);
+        assert!(text.contains(hint));
+        assert!(!text.contains("private-canary") && !text.contains(home.path().to_str().unwrap()));
+        assert_eq!(after.kind, Kind::Empty);
+        assert!(!root.try_exists()?);
+        Ok(())
+    };
+    // ENOTDIR is deterministic even for privileged CI users.
+    let dir = home.path().join(".config/systemd");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("user");
+    fs::write(&path, "private-canary")?;
+    check(SetupIssue::UnitRead, "读取权限")?;
+    assert_eq!(fs::read_to_string(&path)?, "private-canary");
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    let unit = path.join("mcbtodo-daemon.service");
+    fs::write(&unit, "ExecStart=private-canary")?;
+    check(SetupIssue::UnitMismatch, "启动命令")?;
+    assert_eq!(fs::read_to_string(unit)?, "ExecStart=private-canary");
+    Ok(())
+}

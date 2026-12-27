@@ -4,7 +4,7 @@ use super::*;
 
 impl TurnReceipt {
     pub(in crate::desk) fn needs_check(&self) -> bool {
-        let uncertain = self.state.invoked && !self.state.received;
+        let uncertain = self.state.progress == QuestionProgress::Unknown;
         #[cfg(feature = "team")]
         let uncertain =
             uncertain
@@ -14,32 +14,31 @@ impl TurnReceipt {
         self.only_here || self.plan_unknown || uncertain
     }
 
-    pub(in crate::desk) fn copy_for(prompt: &str, messages: &[Message]) -> Option<String> {
-        let start = messages.iter().rposition(|m| m.user)?;
-        let turn = &messages[start..];
-        if turn.len() < 2 || turn[0].text.trim() != prompt.trim() {
+    pub(in crate::desk) fn copy_for(prompt: &str, reply: Option<&Message>) -> Option<String> {
+        // This SDK return belongs to the worker that handled the question.
+        // Never search history, even when two prompts are byte-for-byte equal.
+        let message = reply.filter(|m| !m.user && !m.text.trim().is_empty())?;
+        Some(format!("{}\n\n{}", prompt_text(prompt), message.text))
+    }
+
+    pub(in crate::desk) fn copy_at(&self, id: Id, read_denied: bool) -> Option<&str> {
+        if read_denied || self.id != id || self.state.progress != QuestionProgress::Received {
             return None;
         }
-        Some(
-            turn.iter()
-                .map(|m| m.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        )
+        self.copy_text.as_deref()
     }
 
     fn reply_status(&self) -> &'static str {
         use std::sync::atomic::Ordering;
         match (
-            self.state.invoked,
-            self.state.received,
+            self.state.progress,
             self.state.cancel.load(Ordering::Acquire),
         ) {
-            (_, true, true) => "已请求停止，仍收到程序返回",
-            (_, true, false) => "已收到程序返回",
-            (false, _, _) => "未发送提问",
-            (true, false, true) => "已请求停止 · 程序终态待核对",
-            _ => "已发送部分或全部提问 · 返回未知，请勿重发",
+            (QuestionProgress::Received, true) => "已请求停止，仍收到程序返回",
+            (QuestionProgress::Received, false) => "已收到程序返回",
+            (QuestionProgress::NotSent, _) => "未发送提问",
+            (QuestionProgress::Unknown, true) => "已请求停止 · 程序终态待核对",
+            (QuestionProgress::Unknown, false) => "已发送部分或全部提问 · 返回未知，请勿重发",
         }
     }
 }
@@ -177,17 +176,39 @@ impl Workbench {
                     })),
             );
         }
-        if receipt.copy_text.is_some() {
+        if receipt.copy_at(key, self.read_denied).is_some() {
             card = card.child(
                 control("copy-turn")
                     .child("复制本轮")
                     .text_color(rgb(colors().accent))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(last) = app.last_turn.as_ref().filter(|last| last.id == key)
-                            && let Some(text) = &last.copy_text
+                        if let Some(text) = app
+                            .last_turn
+                            .as_ref()
+                            .and_then(|last| last.copy_at(key, app.read_denied))
                         {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
                             app.notice = Some("已复制本轮可见内容。".into());
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if receipt.prompt.is_some() && !receipt.state.can_recover(receipt.plan_unknown) {
+            card = card.child(
+                control("copy-original-question")
+                    .child("复制提问文字")
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if !app.read_denied
+                            && !app.sending
+                            && let Some(last) = app.last_turn.as_ref().filter(|last| last.id == key)
+                            && let Some(prompt) = last.prompt.as_deref()
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                prompt_text(prompt).to_owned(),
+                            ));
+                            app.notice = Some("已复制原提问文字，未附加工作或材料。".into());
                             cx.notify();
                         }
                     })),

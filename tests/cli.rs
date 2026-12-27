@@ -106,3 +106,24 @@ fn rejects_conflicting_modes_and_invalid_dates_before_startup() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn missing_member_ticket_is_reported_without_private_paths() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let output = Command::new(env!("CARGO_BIN_EXE_mcbtodo-desktop"))
+        .arg("--remote")
+        .arg(home.path().join("private-canary"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .current_dir(home.path())
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let summary = String::from_utf8(output.stderr)?;
+    assert!(summary.contains("成员登录"));
+    assert!(
+        !summary.contains("private-canary") && !summary.contains(home.path().to_str().unwrap())
+    );
+    assert!(output.stdout.is_empty());
+    Ok(())
+}
