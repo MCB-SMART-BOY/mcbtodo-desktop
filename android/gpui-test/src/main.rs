@@ -71,9 +71,7 @@ fn smoke() -> Result<()> {
                 notify: |_, _| {},
                 request_notifications: || {},
                 backup: || {},
-                export_document: |_| {
-                    Box::pin(async { anyhow::bail!("TestPlatform has no system document picker") })
-                },
+                export_document: |_| Box::pin(async { Err(workbench::AndroidExportError::Picker) }),
             },
             move |error| {
                 *failed.borrow_mut() = Some(error);

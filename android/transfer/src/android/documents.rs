@@ -78,18 +78,15 @@ fn dispatch(owner: &Shared, env: &mut Env, op: Op, token: Option<&str>) -> Resul
     let response = (owner.dispatch)(&owner.home, &request);
     Ok(serde_json::from_str(&response)?)
 }
-fn check(
-    owner: &Shared,
-    env: &mut Env,
-    op: Op,
-    token: Option<&str>,
-    digest: Option<&str>,
-) -> Result<Action> {
-    let action = check_reply(op, dispatch(owner, env, op, token)?, digest)?;
-    if matches!(action, Action::Review { imported: true, .. }) {
-        remove_private(&owner.home.join(INPUT))?;
-    }
-    Ok(action)
+fn check(owner: &Shared, env: &mut Env, op: Op, token: Option<&str>) -> Result<Completion> {
+    let action = check_reply(op, dispatch(owner, env, op, token)?, None)?;
+    let imported = matches!(action, Action::Review { imported: true, .. });
+    let done = Completion::from(action);
+    Ok(if imported {
+        done.cleanup_input(&owner.home)
+    } else {
+        done
+    })
 }
 fn remove_private(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
@@ -108,8 +105,8 @@ pub(super) struct Stream<'e, 'local> {
     object: JObject<'local>,
     buffer: JByteArray<'local>,
 }
-fn unreadable(_: jni::errors::Error) -> io::Error {
-    io::Error::other("provider IO failed")
+fn unreadable(error: jni::errors::Error) -> io::Error {
+    io::Error::other(error)
 }
 impl Read for Stream<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -223,8 +220,12 @@ pub(super) fn stream<T>(
     if outcome.is_err() {
         file.env.exception_clear();
     }
-    call!(file.env, &file.object, "close", "()V");
-    outcome
+    let close = file
+        .env
+        .call_method(&file.object, js!("close"), sig!("()V"), &[]);
+    let value = outcome?;
+    close?;
+    Ok(value)
 }
 
 struct Destination<'a, 'local> {
@@ -240,19 +241,18 @@ impl Document for Destination<'_, '_> {
         stream(self.owner, self.env, self.uri, true, |w| f(w))
     }
 }
-pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Action> {
+pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Completion> {
     match job {
-        Job::Check(op, token) => check(owner, env, op, token.as_deref(), None),
+        Job::Check(op, token) => check(owner, env, op, token.as_deref()),
         Job::Discard => {
             remove_private(&owner.home.join(INPUT))?;
-            check(owner, env, Op::Prepare, None, None)
+            check(owner, env, Op::Prepare, None)
         }
         Job::Selected(Flow::Gate, uri) => {
-            let action = check(owner, env, Op::Prepare, None, None)?;
-            if action != Action::Choose {
-                return Ok(action);
+            let prepared = check(owner, env, Op::Prepare, None)?;
+            if prepared.action != Action::Choose {
+                return Ok(prepared);
             }
-            let input = owner.home.join(INPUT);
             let digest = stage(
                 &owner.home,
                 &mut Destination {
@@ -261,9 +261,13 @@ pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Action>
                     uri: &uri,
                 },
             )?;
-            let result = check(owner, env, Op::Import, None, Some(&digest));
-            remove_private(&input)?;
-            result
+            let result = dispatch(owner, env, Op::Import, None)
+                .and_then(|reply| check_reply(Op::Import, reply, Some(&digest)))
+                .unwrap_or_else(|_| {
+                    env.exception_clear();
+                    Action::Failed(Problem::Local)
+                });
+            Ok(Completion::from(result).cleanup_input(&owner.home))
         }
         Job::Selected(flow, uri) => {
             let op = if flow == Flow::Lab {
@@ -271,35 +275,32 @@ pub(super) fn execute(owner: &Shared, env: &mut Env, job: Job) -> Result<Action>
             } else {
                 Op::Backup
             };
-            let result = (|| -> Result<Action> {
-                let reply = dispatch(owner, env, op, None)?;
-                if reply["ok"] == false {
-                    return Ok(Action::Failed(
-                        reply["error"].as_str().unwrap_or(GENERIC).into(),
-                    ));
-                }
-                let (digest, count) = export_receipt(&reply, flow)?;
-                send(
-                    &owner.home.join(OUTPUT),
-                    &mut Destination {
-                        owner,
-                        env,
-                        uri: &uri,
-                    },
-                    digest,
-                )?;
-                Ok(Action::Saved(digest.into(), count))
-            })();
-            remove_private(&owner.home.join(OUTPUT))?;
-            result
+            let reply = dispatch(owner, env, op, None)?;
+            let done = export_archive(
+                &owner.home,
+                flow,
+                reply,
+                &mut Destination {
+                    owner,
+                    env,
+                    uri: &uri,
+                },
+            );
+            // Provider failures are now values, not errors escaping managed().
+            if matches!(done.action, Action::Failed(_)) {
+                env.exception_clear();
+            }
+            Ok(done)
         }
     }
 }
 
 /// A selected URI can be consumed once, only by the original foreground
 /// Activity. Nothing is written if the caller drops it after revalidation.
-pub type WriteDocument =
-    Box<dyn FnOnce(String, Box<dyn FnOnce() -> bool + Send>) -> Result<String> + Send>;
+pub type WriteDocument = Box<
+    dyn FnOnce(String, Box<dyn FnOnce() -> Result<(), Access> + Send>) -> Result<String, FileIssue>
+        + Send,
+>;
 pub(super) type Selected = Box<dyn FnOnce(Result<Option<WriteDocument>>) + Send>;
 
 pub fn choose_document(name: String, selected: Selected) {
@@ -316,9 +317,9 @@ pub(super) fn writer(owner: &Arc<Shared>, uri: Object) -> WriteDocument {
         let session = weak
             .upgrade()
             .filter(|a| a.current() && a.resumed.load(Ordering::Acquire))
-            .context("工作台已关闭，请重试")?;
-        managed(|env| {
-            export_text(
+            .ok_or(FileIssue::Access(Access::Changed))?;
+        managed_transfer(Err(FileIssue::Unreadable), |env| {
+            let result = export_text(
                 &mut Destination {
                     owner: &session,
                     env,
@@ -327,8 +328,11 @@ pub(super) fn writer(owner: &Arc<Shared>, uri: Object) -> WriteDocument {
                 &text,
                 || session.current() && session.resumed.load(Ordering::Acquire),
                 authorized,
-            )
+            );
+            if result.is_err() {
+                env.exception_clear();
+            }
+            Ok(result.map_err(|error| error.issue))
         })
-        .map_err(|_| anyhow::anyhow!("请选择可回读的新文件"))
     })
 }

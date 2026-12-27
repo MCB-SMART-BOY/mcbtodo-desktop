@@ -220,12 +220,10 @@ pub fn find_app_class<'local>(
             &[],
         )
         .and_then(|v| v.l())
-        .map_err(|e| {
+        .map_err(|_| {
             env.exception_clear();
-            let msg = format!("getClassLoader failed: {e}");
-            log::error!("find_app_class({class_name}): {msg}");
-            report_jni_error(&format!("find_app_class({class_name}): {msg}"));
-            msg
+            report_failure(PlatformFailure::Jni);
+            "getClassLoader failed".to_owned()
         })?;
 
     let jname = env.new_string(class_name).e()?;
@@ -237,14 +235,10 @@ pub fn find_app_class<'local>(
             &[JValue::Object(&jname)],
         )
         .and_then(|v| v.l())
-        .map_err(|e| {
-            // Print full Java stack trace to logcat, then clear.
-            env.exception_describe();
+        .map_err(|_| {
             env.exception_clear();
-            let msg = format!("loadClass({class_name}) failed: {e}");
-            log::error!("{msg}");
-            report_jni_error(&msg);
-            msg
+            report_failure(PlatformFailure::Jni);
+            "loadClass failed".to_owned()
         })?;
 
     log::debug!("find_app_class: loaded {class_name}");
@@ -620,8 +614,8 @@ fn process_input_events(app: &AndroidApp) {
                 }
             }
         }
-        Err(err) => {
-            log::error!("Failed to get input events iterator: {err:?}");
+        Err(_) => {
+            log::error!("Failed to get input events iterator");
         }
     }
 }
@@ -761,8 +755,8 @@ pub fn run_event_loop(app: &AndroidApp) {
                             Ok(()) => {
                                 log::info!("InitWindow: reinitialised existing window");
                             }
-                            Err(e) => {
-                                log::error!("failed to reinit window surface: {e:#}");
+                            Err(_) => {
+                                report_failure(PlatformFailure::Surface);
                             }
                         }
 
@@ -783,8 +777,8 @@ pub fn run_event_loop(app: &AndroidApp) {
 
                                 refresh_safe_area(app, &win);
                             }
-                            Err(e) => {
-                                log::error!("failed to open window: {e:#}");
+                            Err(_) => {
+                                report_failure(PlatformFailure::Surface);
                             }
                         }
                     }
@@ -1299,51 +1293,29 @@ pub fn poll_events(timeout_ms: i32) -> bool {
 
 // ── public init / run helpers ─────────────────────────────────────────────────
 
-/// The app's JNI error reporter, see [`set_error_reporter`].
-static ERROR_REPORTER: OnceLock<fn(&str)> = OnceLock::new();
+/// Only the failure stage crosses the platform boundary. Never pass a Java
+/// exception, private path or renderer message to the application dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformFailure {
+    Surface,
+    Jni,
+}
 
-/// Sets the function that receives the text of every JNI exception this crate
-/// clears and logs (the class lookup, the IME and the accessibility setup), so
-/// the app can report it. Set once: a later call is ignored. Until it is set,
-/// nothing is reported.
-pub fn set_error_reporter(report: fn(&str)) {
+static ERROR_REPORTER: OnceLock<fn(PlatformFailure)> = OnceLock::new();
+
+pub fn set_error_reporter(report: fn(PlatformFailure)) {
     let _ = ERROR_REPORTER.set(report);
 }
 
-/// Hands `message` to the error reporter, if the app set one. Called where a
-/// JNI exception is cleared and logged.
-pub(crate) fn report_jni_error(message: &str) {
+pub(crate) fn report_failure(stage: PlatformFailure) {
     if let Some(report) = ERROR_REPORTER.get() {
-        report(message);
+        report(stage);
     }
 }
 
-/// Install a panic hook that routes panic messages to logcat.
-///
-/// Call this early in `android_main` so that any subsequent panic is
-/// visible via `adb logcat`.  Safe to call multiple times — each call
-/// replaces the previous hook.
+/// Panic payloads can contain application data. Keep logcat anonymous.
 pub fn install_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "Box<dyn Any>".to_string()
-        };
-        if let Some(loc) = info.location() {
-            log::error!(
-                "PANIC at {}:{}:{}: {}",
-                loc.file(),
-                loc.line(),
-                loc.column(),
-                payload
-            );
-        } else {
-            log::error!("PANIC: {}", payload);
-        }
-    }));
+    std::panic::set_hook(Box::new(|_| log::error!("Android platform panic")));
 }
 
 /// Store the `AndroidApp` globally and create the `AndroidPlatform`.
@@ -1593,7 +1565,6 @@ fn apply_system_chrome(
             )
             .and_then(|v: jni::objects::JValueOwned| v.l())
             .map_err(|e| {
-                env.exception_describe();
                 env.exception_clear();
                 format!("getWindow failed: {e}")
             })?;
@@ -1611,7 +1582,6 @@ fn apply_system_chrome(
                 &[JValue::Int(argb)],
             )
             .map_err(|error| {
-                env.exception_describe();
                 env.exception_clear();
                 format!("setStatusBarColor failed: {error}")
             })?;
@@ -1627,7 +1597,6 @@ fn apply_system_chrome(
                 &[JValue::Int(argb)],
             )
             .map_err(|error| {
-                env.exception_describe();
                 env.exception_clear();
                 format!("setNavigationBarColor failed: {error}")
             })?;
@@ -1681,7 +1650,6 @@ pub fn set_system_bar_appearance(
         if result.is_ok() {
             return Ok(());
         }
-        env.exception_describe();
         env.exception_clear();
     }
 
@@ -1694,7 +1662,6 @@ pub fn set_system_bar_appearance(
         )
         .and_then(|v: jni::objects::JValueOwned| v.l())
         .map_err(|error| {
-            env.exception_describe();
             env.exception_clear();
             format!("getDecorView failed: {error}")
         })?;
@@ -1711,7 +1678,6 @@ pub fn set_system_bar_appearance(
         )
         .and_then(|v: jni::objects::JValueOwned| v.i())
         .map_err(|error| {
-            env.exception_describe();
             env.exception_clear();
             format!("getSystemUiVisibility failed: {error}")
         })?;
@@ -1733,7 +1699,6 @@ pub fn set_system_bar_appearance(
     )
     .map(|_| ())
     .map_err(|error| {
-        env.exception_describe();
         env.exception_clear();
         format!("setSystemUiVisibility failed: {error}")
     })

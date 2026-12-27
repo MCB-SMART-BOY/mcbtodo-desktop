@@ -49,7 +49,7 @@ impl Identity {
                 activity: ACTIVITY,
                 manifest: "AndroidManifest.xml",
                 version: version.to_owned(),
-                code: "5",
+                code: "6",
                 permissions: &["uses-permission: name='android.permission.POST_NOTIFICATIONS'"],
             }
         })
@@ -386,10 +386,10 @@ mod tests {
 
     #[test]
     fn launcher_identity_and_permissions_are_not_interchangeable() -> Result<()> {
-        let production = Identity::new("0.12.0", false)?;
-        let lab = Identity::new("0.12.0", true)?;
+        let production = Identity::new("0.13.0", false)?;
+        let lab = Identity::new("0.13.0", true)?;
         let manifest =
-            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='5' versionName='0.12.0'
+            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='6' versionName='0.13.0'
 minSdkVersion:'26'
 targetSdkVersion:'37'
 launchable-activity: name='dev.gpui.mobile.GpuiActivity'
@@ -398,7 +398,8 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
         production.verify(manifest)?;
         assert!(lab.verify(manifest).is_err());
         for (from, to) in [
-            ("0.12.0", "0.2.1"),
+            ("0.13.0", "0.2.1"),
+            ("versionCode='6'", "versionCode='5'"),
             ("x86_64", "x86"),
             ("GpuiActivity", "UnknownActivity"),
             ("37", "36"),
@@ -414,7 +415,7 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
                 ))
                 .is_err()
         );
-        assert!(Identity::new("0.12.0-rc", false).is_err());
+        assert!(Identity::new("0.13.0-rc", false).is_err());
         Ok(())
     }
 

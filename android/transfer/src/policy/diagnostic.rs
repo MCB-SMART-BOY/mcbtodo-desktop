@@ -14,16 +14,6 @@ pub enum Diagnostic {
 }
 
 impl Diagnostic {
-    // The renderer reserves this prefix. Do not forward even a substring,
-    // exception type, hash or length of the original message.
-    pub fn platform(message: &str) -> Self {
-        if message.starts_with("surface:") {
-            Self::Surface
-        } else {
-            Self::Platform
-        }
-    }
-
     pub fn details(self) -> &'static str {
         match self {
             Self::Binding => "M01 · 无法连接安卓回调。\n请保留数据，更新应用后重试。",
@@ -70,26 +60,14 @@ mod tests {
     }
 
     #[test]
-    fn platform_input_never_enters_either_visible_or_copied_text() {
-        let payload =
-            "java.lang.Exception /data/test/secret.json token=SECRET\ncontent://private/42\0请求🙂";
-        for prefix in ["", "surface:", "surface", "M06 · ", "log: surface:"] {
-            let value = super::Diagnostic::platform(&format!("{prefix}{payload}"));
-            assert_eq!(
-                value,
-                if prefix == "surface:" {
-                    Surface
-                } else {
-                    Platform
-                }
-            );
-            assert_eq!(
-                value.details(),
-                super::Diagnostic::platform(prefix).details()
-            );
-            for fragment in ["Exception", "secret", "SECRET", "private", "请求", "🙂"] {
-                assert!(!value.details().contains(fragment));
-            }
-        }
+    fn platform_diagnostics_are_fixed_and_have_no_payload() {
+        assert_eq!(
+            Surface.details(),
+            "M08 · 无法创建或恢复绘图界面。\n请保留数据，彻底关闭应用后重试。"
+        );
+        assert_eq!(
+            Platform.details(),
+            "M09 · 无法调用安卓系统接口。\n请保留数据，彻底关闭应用后重试。"
+        );
     }
 }

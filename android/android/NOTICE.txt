@@ -1,5 +1,5 @@
 mcbtodo for Android • GPUI workbench
-Desktop and client 0.12.0, core 0.11.0
+Desktop and client 0.13.0, core 0.12.0
 gpui-mobile a6d4262a4d2b5cb75faf609b9e325e4df08f78c4
 https://github.com/itsbalamurali/gpui-mobile
 The Android platform layer is adapted from gpui-mobile. Lifecycle, input,

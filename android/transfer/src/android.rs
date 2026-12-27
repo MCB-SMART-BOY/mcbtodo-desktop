@@ -5,7 +5,7 @@ use android_activity::{AndroidApp, MainEvent};
 use anyhow::{Result, ensure};
 use jni::{
     Env, EnvUnowned, JavaVM, NativeMethod,
-    errors::LogErrorAndDefault,
+    errors::ErrorPolicy,
     jni_sig as sig, jni_str as js,
     objects::{JObject, JValue},
     refs::Global,
@@ -48,7 +48,7 @@ enum Event {
     Files(Vec<Object>),
     Result(i32, Option<Object>),
     PickerError(i32),
-    Done(Action),
+    Done(Completion),
     RequestBackup,
     Fatal(Diagnostic),
 }
@@ -98,6 +98,21 @@ fn managed<T>(work: impl FnOnce(&mut Env) -> Result<T>) -> Result<T> {
         result
     })
 }
+// Record a completed operation inside the JNI frame. Failure to tear down
+// that frame cannot turn a confirmed or uncertain write into "not written".
+fn managed_transfer<T>(fallback: T, work: impl FnOnce(&mut Env) -> Result<T>) -> T {
+    let mut outcome = fallback;
+    if managed(|env| {
+        outcome = work(env)?;
+        Ok(())
+    })
+    .is_err()
+    {
+        log::warn!("Android document session unavailable");
+    }
+    outcome
+}
+
 fn current() -> Option<Arc<Shared>> {
     CURRENT.lock().unwrap().upgrade()
 }
@@ -110,6 +125,31 @@ pub fn startup_error(reason: Diagnostic) {
     if let Some(s) = current() {
         s.events.lock().unwrap().push_front(Event::Fatal(reason));
         s.app.create_waker().wake();
+    }
+}
+
+// Provider exceptions and panic payloads may contain URIs or document text.
+struct CallbackError;
+impl ErrorPolicy<(), jni::errors::Error> for CallbackError {
+    type Captures<'local: 'method, 'method> = ();
+
+    fn on_error<'local: 'method, 'method>(
+        env: &mut Env<'local>,
+        _: &mut Self::Captures<'local, 'method>,
+        _: jni::errors::Error,
+    ) -> jni::errors::Result<()> {
+        env.exception_clear();
+        log::warn!("Android document callback failed");
+        Ok(())
+    }
+    fn on_panic<'local: 'method, 'method>(
+        env: &mut Env<'local>,
+        _: &mut Self::Captures<'local, 'method>,
+        _: Box<dyn std::any::Any + Send>,
+    ) -> jni::errors::Result<()> {
+        env.exception_clear();
+        log::warn!("Android document callback interrupted");
+        Ok(())
     }
 }
 
@@ -134,7 +174,7 @@ extern "system" fn click<'a>(mut raw: EnvUnowned<'a>, this: JObject<'a>, button:
         }
         Ok(())
     })
-    .resolve::<LogErrorAndDefault>();
+    .resolve::<CallbackError>();
 }
 
 extern "system" fn result<'a>(
@@ -192,7 +232,7 @@ extern "system" fn result<'a>(
         }
         Ok(())
     })
-    .resolve::<LogErrorAndDefault>();
+    .resolve::<CallbackError>();
 }
 
 /// Bind methods before any fallible workspace setup. The Android onStart
@@ -310,6 +350,7 @@ pub struct Session {
     flow: Flow,
     active: bool,
     busy: bool,
+    cleanup: Option<PrivateCopy>,
     started: bool,
     picker: Option<i32>,
     first: bool,
@@ -346,6 +387,7 @@ impl Session {
             flow: if lab { Flow::Lab } else { Flow::Gate },
             active: false,
             busy: false,
+            cleanup: None,
             started: already_open,
             picker: None,
             first: !already_open,
@@ -405,7 +447,7 @@ impl Session {
         }
         loop {
             let event = self.shared.events.lock().unwrap().pop_front()?;
-            let action = match event {
+            let done: Completion = match event {
                 Event::ChooseDocument(name, reply) => {
                     if !self.started
                         || self.flow != Flow::Gate
@@ -482,18 +524,29 @@ impl Session {
                     if self.started && self.flow == Flow::Gate && self.picker.is_none() =>
                 {
                     self.flow = Flow::Backup;
-                    Action::Prompt
+                    Action::Prompt.into()
                 }
-                Event::Done(a) if self.busy => {
+                Event::Done(done) if self.busy => {
                     self.busy = false;
-                    a
+                    done
                 }
-                Event::Button(a) if !self.busy && self.picker.is_none() => a,
+                Event::Button(a) if !self.busy && self.picker.is_none() => {
+                    // Acknowledging a warning may retry unlink once. This worker
+                    // has no document URI, owner dispatch or write capability.
+                    if let Some(copy) = self.cleanup.take() {
+                        let home = self.shared.home.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("private-cleanup".into())
+                            .spawn(move || {
+                                let _guard = IO.lock().unwrap_or_else(|e| e.into_inner());
+                                let _ = copy.remove(&home);
+                            });
+                    }
+                    a.into()
+                }
                 Event::PickerError(code) if self.picker == Some(code) => {
                     self.picker = None;
-                    Action::Failed(
-                        "无法打开文件选择器或读取所选位置。请检查设备的文件应用后重试。".into(),
-                    )
+                    Action::Failed(Problem::Picker).into()
                 }
                 Event::Result(code, uri) if self.picker == Some(code) => {
                     self.picker = None;
@@ -506,6 +559,7 @@ impl Session {
                         Flow::Lab => Action::Prompt,
                         Flow::Backup => Action::Close,
                     }
+                    .into()
                 }
                 Event::Fatal(reason) => {
                     let slot = Arc::new(ui::Startup::default());
@@ -518,19 +572,20 @@ impl Session {
                 }
                 _ => continue,
             };
-            if let Action::Open(create) = action {
+            if let Action::Open(create) = done.action {
                 if !self.started && self.flow == Flow::Gate {
                     self.started = true;
                     self.shared.run_ui(ui::dismiss);
                     return Some(create);
                 }
             } else {
-                self.apply(action);
+                self.apply(done);
             }
         }
     }
-    fn apply(&mut self, action: Action) {
-        match action {
+    fn apply(&mut self, result: impl Into<Completion>) {
+        let mut done = result.into();
+        match done.action {
             Action::Check(op, token) => self.work(documents::Job::Check(op, token)),
             Action::Discard => self.work(documents::Job::Discard),
             Action::Pick => {
@@ -562,14 +617,15 @@ impl Session {
                     self.flow = Flow::Gate;
                 }
             }
-            action => {
+            _ => {
+                self.cleanup = done.retry.take();
                 let staged = self
                     .shared
                     .home
                     .join(INPUT)
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file());
-                let screen = panel(action, self.flow, staged).unwrap_or_else(|_| {
+                let screen = done.panel(self.flow, staged).unwrap_or_else(|_| {
                     Panel::new("无法继续", GENERIC, vec![("关闭", Action::Close)])
                 });
                 self.shared
@@ -593,14 +649,15 @@ impl Session {
                 if !owner.current() {
                     return;
                 }
-                let action = managed(|env| documents::execute(&owner, env, job))
-                    .unwrap_or_else(|_| Action::Failed(GENERIC.into()));
-                owner.post(Event::Done(action));
+                let done = managed_transfer(Action::Failed(Problem::Local).into(), |env| {
+                    documents::execute(&owner, env, job)
+                });
+                owner.post(Event::Done(done));
             })
             .is_err()
         {
             self.shared
-                .post(Event::Done(Action::Failed(GENERIC.into())));
+                .post(Event::Done(Action::Failed(Problem::Local).into()));
         }
     }
 }

@@ -1,8 +1,8 @@
 # 在 Android 使用共用 GPUI 工作台
 
-**[正式签名 APK](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.12.0/mcbtodo-android-0.12.0.apk)** · [发行说明、校验值与迁出工具](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.12.0)
+**[已发布的 0.12.0 签名 APK](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.12.0/mcbtodo-android-0.12.0.apk)** · [发行说明、校验值与迁出工具](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.12.0)
 
-正式应用 ID 为 `io.github.mcbsmartboy.mcbtodo`，版本 0.12.0，versionCode 5。单个 APK 包含 arm64-v8a 和 x86_64，最低 API 26，目标 API 37。应用只声明通知权限。本文的构建命令输出未签名文件，不能直接安装。
+正式应用 ID 为 `io.github.mcbsmartboy.mcbtodo`，当前开发版本 0.13.0，versionCode 6，配套核心 0.12.0、SDK 0.13.0 和 IPC 13。单个 APK 包含 arm64-v8a 和 x86_64，最低 API 26，目标 API 37。应用只声明通知权限。本文的构建命令输出未签名文件，不能直接安装。
 
 ## 首次使用和数据保护
 
@@ -16,7 +16,7 @@
 
 1. 先保存编辑内容，核对所有视图中尚待确认的操作。本机工作区所有者可从工作台右上角「… → 备份本机工作区…」进入。未完成打开、身份或权限不符、仍有待核对操作时，入口可能不可用或备份会停止。
 2. 点「选择保存位置」，在系统文件选择器中新建 `mcbtodo-backup.tar`。文件未加密，最多 256 MiB。它含工作、历史、回执、成员与授权记录、资源、工作区内文件和以前的迁移核对记录（可能含旧请求原文）。它不保存未提交的界面草稿、应用设置、设备登录文件或其他旧库的完整副本。请使用可信的本地位置，避免泄露。
-3. 应用先在私有目录验证快照并试恢复，再将归档写入新文档，关闭后重新读取并核对 SHA-256。看到「已回读并核对备份」时核对条数并另行保存摘要。取消、空间不足、系统回收进程或文档提供方不支持回读时，请保留本机工作区，重新创建新文件。不要使用未核对的文档。
+3. 应用先在私有目录验证快照并试恢复，再将归档写入新文档，关闭后重新读取并核对 SHA-256。看到「已回读并核对备份」时核对条数并另行保存摘要。若另有「应用内仍有临时文件待清理」，核验结果仍然有效。点「完成」后，应用只会尝试清理能确认归属的临时文件，无需重做备份。看到「未写入备份内容」时按提示检查工作区、权限或目标文件。若有未决操作，请先核对原请求，勿重复提交。看到「写入结果未核验」或「文件回读不符」时，请保留本机工作区，勿使用该文件。
 4. 在同一正式应用的全新安装中选「导入工作区」，打开备份，核对「正式版备份」、摘要、工作区标识、世代及条数。点「确认使用副本」后才可使用恢复的工作区。逻辑根保留，恢复时创建新的世代。旧迁移信息只供追溯，程序不会重发旧请求。已有工作区不能覆盖或合并。请保留原设备和备份，直至复核恢复结果。
 
 ## 工作台和平台范围
@@ -29,7 +29,7 @@
 
 ## 开发构建
 
-保持 `mcbtodo-desktop` 和配套 `mcbtodo` 为同级目录。Android 的 Rust 工具 workspace 使用最新 stable，保留 edition 2024 和依赖锁。两个目标程序和配套宿主分别保有独立 workspace 与锁，隔离主机工具、测试功能和发行图。构建未签名包需要 Linux C/C++ 环境、Android SDK Platform 37、Build Tools 37.0.0 和 NDK r30。安装 SDK 的 sdkmanager 可另外使用主机 JDK。安装好工具后，打包仅调用原生 SDK 工具 aapt、aapt2、zipalign 及 LLVM 工具。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
+保持 `libmeros`、`meros`、`mcbtodo` 和 `mcbtodo-desktop` 四个源码目录同级。开发构建使用带版本约束的相对路径与 `--locked`，缺少配套源码或锁不匹配会停止构建。Android 的 Rust 工具 workspace 使用最新 stable，保留 edition 2024 和依赖锁。两个目标程序和配套宿主分别保有独立 workspace 与锁，隔离主机工具、测试功能和发行图。构建未签名包需要 Linux C/C++ 环境、Android SDK Platform 37、Build Tools 37.0.0 和 NDK r30。安装 SDK 的 sdkmanager 可另外使用主机 JDK。安装好工具后，打包仅调用原生 SDK 工具 aapt、aapt2、zipalign 及 LLVM 工具。首次解析需取得锁定依赖。Linux x86_64 可用 SDK 管理器准备工具。
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -44,7 +44,7 @@ cargo xtask build --check
 cargo xtask build
 ```
 
-在 `android/` 内执行 `cargo xtask` 查看命令。在 Desktop 根目录可通过 `cargo xtask android <命令与参数>` 调用同一入口。`build --check` 检查工具与源文件，`native` 只编译两种 ABI 的库。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。工具使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。开发版只在两个私有 Android 工程中配对同级 SDK 源码，Desktop 根工程的注册表依赖不变。
+在 `android/` 内执行 `cargo xtask` 查看命令。在 Desktop 根目录可通过 `cargo xtask android <命令与参数>` 调用同一入口。`build --check` 检查工具与源文件，`native` 只编译两种 ABI 的库。默认输出为 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk`。未设置变量时使用 `android/target/`。可在构建命令末尾指定其他 APK 路径。工具使用 `cargo build --locked --release`，确认两种原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。开发版的 Desktop 根工程和 Android 宿主都使用同一套本地 SDK。
 
 独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。ARM64 主机须显式指定 `MCB_ANDROID_TOOLS` 的绝对路径。`xtask` 在构建目录创建临时编译入口，使用宿主 PATH 中的 clang。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
 
@@ -52,11 +52,11 @@ cargo xtask build
 
 `cargo xtask` 调用配套仓的 `apps/android/native/platform-dex` 生成一份最小 `classes.dex`。它只声明平台子类、透传父构造器的构造方法和 native 回调。构建和运行都不需要应用自有 Java 源码、Gradle、预制 DEX 或动态代码加载。正式应用使用 5 个类和 20 个回调，Lab 只用一个 Activity 和两个回调。原生入口在首次事件循环之前显式注册回调。IME 和无障碍桥仅在完整工作台启用。AccessKit 使用不含注入器的适配器。
 
-系统文件选择器区分工作区导入、备份、Lab 迁出和普通文件。普通文件单选与多选只接受系统临时授权的文档，将副本保存到应用私有缓存，保留扩展名并清理路径分隔符。每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。可通过独立测试包的 F6 和 F4 验证。头像与登录文件入口仅在启用 `team` 的 Linux 客户端开放。工作台的 Markdown 和文本导出走独立的新建、保存和回读流程。不会将 URI 当成普通路径。文件选择中途丢失进程时，只有带匹配恢复状态的首次导入可以重新核对。写出需要重新选择目标。
+系统文件选择器区分工作区导入、备份、Lab 迁出和普通文件。普通文件单选与多选只接受系统临时授权的文档，将副本保存到应用私有缓存，保留扩展名并清理路径分隔符。每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。可通过独立测试包的 F6 和 F4 验证。头像与登录文件入口仅在启用 `team` 的 Linux 客户端开放。工作台的 Markdown 和文本导出走独立的新建、保存和回读流程。应用在打开输出流后、写入正文前再次检查当前修订和读取权限。复核未通过时不会写入正文，系统可能已创建空文件。无法核验或回读不符时请保留原文。不会将 URI 当成普通路径。文件选择中途丢失进程时，只有带匹配恢复状态的首次导入可以重新核对。写出需要重新选择目标。
 
 ## 从已发布的 SDK 构建
 
-发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
+当前源码开发版本会在创建暂存目录之前拒绝 `registry-release`。请使用上方开发构建步骤。以下命令仅适用于根清单已切到确切注册表版本的发行源码。发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
 
 ```bash
 cargo xtask registry-release --check ../../android-preflight

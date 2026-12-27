@@ -45,10 +45,24 @@ fn manifest(dir: &Path) -> Result<DocumentMut> {
 }
 
 fn published_sdk(doc: &DocumentMut) -> Result<&str> {
-    let pin = doc
+    let client = doc
         .get("dependencies")
         .and_then(|d| d.get("mcbtodo-client"))
-        .and_then(|d| d.get("version"))
+        .context("missing Desktop SDK")?;
+    let client = if client.get("workspace").and_then(Item::as_bool) == Some(true) {
+        doc.get("workspace")
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(|deps| deps.get("mcbtodo-client"))
+            .context("missing shared Desktop SDK")?
+    } else {
+        client
+    };
+    ensure!(
+        client.get("path").is_none() && client.get("git").is_none(),
+        "registry-release requires a published SDK, use cargo xtask build for development sources"
+    );
+    let pin = client
+        .get("version")
         .and_then(Item::as_str)
         .and_then(|s| s.strip_prefix('='))
         .context("Desktop must pin a published SDK")?;
@@ -426,7 +440,11 @@ pub fn run(root: &Path, args: &[OsString]) -> Result<()> {
             directory = Some(std::path::absolute(arg)?);
         }
     }
-    let work = stage_pair(root, &directory.context(USAGE)?)?;
+    let directory = directory.context(USAGE)?;
+    // Reject local development dependencies before creating a staging
+    // directory or allowing Cargo to resolve registry packages.
+    published_sdk(&manifest(root.parent().context("missing Desktop root")?)?)?;
+    let work = stage_pair(root, &directory)?;
     resolve(&work)?;
     let target = env::var_os("CARGO_TARGET_DIR")
         .map(std::path::absolute)
@@ -486,6 +504,31 @@ renderer = { path = "vendor" }
         let patch = &doc["patch"]["crates-io"];
         assert!(patch.get("mcbtodo-client").is_none());
         assert_eq!(patch["renderer"]["path"].as_str(), Some("vendor"));
+        Ok(())
+    }
+
+    #[test]
+    fn registry_release_rejects_a_versioned_development_path_before_staging() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("android");
+        let dest = temp.path().join("stage");
+        fs::create_dir(&root)?;
+        for prefix in [
+            "[dependencies]",
+            "[dependencies]\nmcbtodo-client.workspace = true\n[workspace.dependencies]",
+        ] {
+            let doc = format!(
+                r#"{prefix}
+mcbtodo-client = {{ version = "=0.13.0", path = "../mcbtodo/crates/client" }}
+"#
+            );
+            fs::write(temp.path().join("Cargo.toml"), &doc)?;
+            assert!(published_sdk(&doc.parse()?).is_err());
+            assert!(run(&root, &["--check".into(), dest.clone().into()]).is_err());
+            assert!(!dest.try_exists()?);
+            let published = doc.replace(r#", path = "../mcbtodo/crates/client""#, "");
+            assert_eq!(published_sdk(&published.parse()?)?, "0.13.0");
+        }
         Ok(())
     }
 

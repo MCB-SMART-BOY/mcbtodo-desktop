@@ -1,5 +1,11 @@
 pub mod diagnostic;
+mod export;
+mod failure;
+mod outcome;
 use anyhow::{Context, Result, bail, ensure};
+pub use export::{FileError, export_text, send};
+pub use failure::{Access, FileIssue, OwnerFailure, Problem};
+pub use outcome::{Completion, PrivateCopy, export_archive};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -75,7 +81,7 @@ pub enum Action {
     Pick,
     DiscardQuestion,
     Discard,
-    Failed(String),
+    Failed(Problem),
     Saved(String, Option<u64>),
     Close,
 }
@@ -161,24 +167,37 @@ pub fn panel(action: Action, flow: Flow, staged: bool) -> Result<Panel> {
             format!("请先在正式版核对工作区，再决定是否保留 Lab。\n\nSHA-256\n{digest}"),
             vec![("关闭", Close)],
         ),
-        Failed(detail) => match flow {
+        Failed(problem) => match flow {
             Flow::Gate => {
                 let mut buttons = vec![("重新核对", Check(Op::Prepare, None)), ("关闭", Close)];
                 if staged {
                     buttons.push(("放弃暂存文件", DiscardQuestion));
                 }
-                Panel::new("工作区尚未打开", detail, buttons)
+                Panel::new("工作区尚未打开", problem.guidance(), buttons)
             }
-            Flow::Backup => Panel::new(
-                "未能确认备份",
-                format!("{detail}\n\n请保留本机工作区。不要使用未核对的文件，重试时请另建新文件。"),
-                vec![("重试", Prompt), ("关闭", Close)],
-            ),
-            Flow::Lab => Panel::new(
-                "未能确认导出",
-                detail,
-                vec![("重试", Prompt), ("关闭", Close)],
-            ),
+            Flow::Backup | Flow::Lab => {
+                let title = match problem {
+                    Problem::File(FileIssue::Unconfirmed) => "写入结果未核验",
+                    Problem::File(FileIssue::Mismatch) => "文件回读不符",
+                    _ if flow == Flow::Backup => "未写入备份内容",
+                    _ => "未写入导出内容",
+                };
+                let mut buttons = vec![("关闭", Close)];
+                if matches!(
+                    problem,
+                    Problem::File(FileIssue::Occupied | FileIssue::Unreadable)
+                ) {
+                    buttons.insert(0, ("另选位置", Prompt));
+                }
+                Panel::new(
+                    title,
+                    format!(
+                        "{}\n\n请保留本机工作区。不要使用未核对的文件。",
+                        problem.guidance()
+                    ),
+                    buttons,
+                )
+            }
         },
         _ => bail!("wrong dialog for state"),
     })
@@ -186,9 +205,9 @@ pub fn panel(action: Action, flow: Flow, staged: bool) -> Result<Panel> {
 
 pub fn check_reply(op: Op, response: Value, digest: Option<&str>) -> Result<Action> {
     if response["ok"] == false {
-        return Ok(Action::Failed(
-            response["error"].as_str().context("missing detail")?.into(),
-        ));
+        return Ok(Action::Failed(Problem::Owner(OwnerFailure::from_reply(
+            &response,
+        ))));
     }
     ensure!(response["ok"] == true);
     match response["status"].as_str() {
@@ -264,6 +283,12 @@ pub fn stage(files: &Path, document: &mut impl Document) -> Result<String> {
 
 pub fn export_receipt(reply: &Value, flow: Flow) -> Result<(&str, Option<u64>)> {
     ensure!(matches!(flow, Flow::Lab | Flow::Backup) && reply["ok"] == true);
+    ensure!(
+        reply.get("code").is_none()
+            && reply.get("stage").is_none()
+            && reply.get("error").is_none()
+            && reply.get("warning").is_none_or(|w| w == "private_cleanup")
+    );
     let digest = reply["sha256"]
         .as_str()
         .context("missing export checksum")?;
@@ -290,23 +315,6 @@ pub trait Document {
     fn write<T>(&mut self, f: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T>;
 }
 
-pub fn send(out: &Path, document: &mut impl Document, expected: &str) -> Result<()> {
-    use std::{fs::File, io};
-    ensure!(out.symlink_metadata()?.is_file());
-    let mut source = File::open(out)?;
-    ensure!(copy_hash(&mut source, io::sink(), LIMIT)? == expected);
-    document.read(|r| {
-        ensure!(r.read(&mut [0])? == 0, "nonempty destination");
-        Ok(())
-    })?;
-    std::io::Seek::rewind(&mut source)?;
-    let sent = document.write(|w| copy_hash(source, w, LIMIT))?;
-    ensure!(sent == expected);
-    let read = document.read(|r| copy_hash(r, io::sink(), LIMIT))?;
-    ensure!(read == expected);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -318,51 +326,6 @@ pub fn attachment_name(display: &str) -> String {
     } else {
         clean
     }
-}
-
-/// For text documents, unlike workspace archives, a zero-length revision is
-/// valid. Read one byte beyond the expected size to reject appended data too.
-pub fn export_text(
-    doc: &mut impl Document,
-    text: &str,
-    current: impl Fn() -> bool,
-    authorized: impl FnOnce() -> bool,
-) -> Result<String> {
-    doc.read(|r| {
-        ensure!(r.read(&mut [0])? == 0, "所选文档已有内容");
-        Ok(())
-    })?;
-    ensure!(current(), "工作台已切换，请重新选择");
-    doc.write(|w| {
-        // Either provider call may have blocked while access, the cursor
-        // or the foreground Activity changed. Release no text before both
-        // the live SDK and the Activity have been checked again.
-        ensure!(current() && authorized() && current(), "授权或工作台已变化");
-        w.write_all(text.as_bytes())?;
-        w.flush()?;
-        Ok(())
-    })?;
-    let expected = Sha256::digest(text.as_bytes());
-    doc.read(|r| {
-        let mut digest = Sha256::new();
-        let mut buf = [0u8; 32768];
-        let mut length = 0;
-        loop {
-            let count = r.read(&mut buf)?;
-            if count == 0 {
-                break;
-            }
-            length += count;
-            ensure!(length <= text.len(), "回读长度异常");
-            digest.update(&buf[..count]);
-        }
-        ensure!(
-            length == text.len() && digest.finalize() == expected,
-            "回读摘要不一致"
-        );
-        Ok(())
-    })?;
-    Ok(hex::encode(expected))
 }
 
 /// Only this app's temporary picker subdirectories are eligible. Never
