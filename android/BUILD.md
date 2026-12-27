@@ -112,6 +112,6 @@ cargo clippy --locked --manifest-path history-tests/Cargo.toml --all-targets --w
 | F3 | 选择新文件后，模拟提供方已打开输出流时授权失效。应记录 `FileProbe revoked after output opened`，文件保持 0 字节。 |
 | F4、F6 | 普通文件多选、单选。只选合成样本，核对数量、总字节数和私有缓存标志。取消应只结束选择。不会进入账号或更改登录授权。 |
 | F5 | 创建测试文档后放弃一次性写入句柄，模拟来源失效。文件应为空。 |
-| F7 | 对固定测试 Markdown 走新建、写入、关闭和回读流程。核对系统文件与日志 SHA-256。 |
+| F7 | 对固定测试 Markdown 走新建、写入、关闭和回读流程。日志应出现 `FileProbe export verified`。独立比对系统文件和 UTF-8 文本 `# GPUI\n文档验收🙂\n`，两处 `\n` 都表示单个换行符。日志不记录文件摘要。 |
 | F8 | 在拒绝通知时运行。覆盖前台抑制、后台回执、后台等待两类状态，日志应出现 `WorkProbe PASS denied`。 |
 | F9 | 授权通知后回台运行。检查相隔 2³² 的视图 ID、等待延时、回执优先、400 毫秒结束的操作不发通知、空闲撤销。看到 `WorkProbe TAP receipt now` 后，在一分钟内点通知回台，检查 `WorkProbe PASS granted and foreground return`。同时核对单条通知、通知频道、内容、无操作按钮和不可变启动目标。 |
