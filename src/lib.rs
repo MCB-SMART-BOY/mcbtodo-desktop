@@ -64,16 +64,38 @@ pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
     })
 }
 
-/// One-shot write to the system document chosen by the user. The caller
-/// must revalidate the visible document and revision before supplying text.
-/// The host calls the final live authorization check after the system opens
-/// the output stream, before writing any bytes.
+#[cfg(any(test, target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidAccess {
+    Changed,
+    Unavailable,
+}
+
+#[cfg(any(test, target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidExportError {
+    Picker,
+    Occupied,
+    Unreadable,
+    Access(AndroidAccess),
+    Unconfirmed,
+    Mismatch,
+}
+
+/// The host rechecks live access after opening the output stream and before
+/// writing the first byte. Only verified readback may produce a digest.
 #[cfg(target_os = "android")]
-pub type AndroidWrite =
-    Box<dyn FnOnce(String, Box<dyn FnOnce() -> bool + Send>) -> anyhow::Result<String> + Send>;
+pub type AndroidWrite = Box<
+    dyn FnOnce(
+            String,
+            Box<dyn FnOnce() -> Result<(), AndroidAccess> + Send>,
+        ) -> Result<String, AndroidExportError>
+        + Send,
+>;
 #[cfg(target_os = "android")]
-pub type AndroidPick =
-    std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<AndroidWrite>>> + Send>>;
+pub type AndroidPick = std::pin::Pin<
+    Box<dyn Future<Output = Result<Option<AndroidWrite>, AndroidExportError>> + Send>,
+>;
 
 /// Platform operations supplied by the APK. No activity or JNI object lives
 /// in the workbench, and notifications receive no work or conversation text.

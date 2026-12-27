@@ -387,11 +387,18 @@ impl Workbench {
                             write(
                                 text,
                                 Box::new(move || {
-                                    still_visible()
-                                        && live.environment_if_current().ok().flatten().is_some_and(
-                                            |env| ExportRequest::listed(&env, live.scope, id, rev),
-                                        )
-                                        && still_visible()
+                                    use crate::AndroidAccess::*;
+                                    if !still_visible() {
+                                        return Err(Changed);
+                                    }
+                                    let env = live
+                                        .environment_if_current()
+                                        .map_err(|_| Unavailable)?
+                                        .ok_or(Changed)?;
+                                    (ExportRequest::listed(&env, live.scope, id, rev)
+                                        && still_visible())
+                                    .then_some(())
+                                    .ok_or(Changed)
                                 }),
                             )
                         })
@@ -408,8 +415,7 @@ impl Workbench {
                             a.notice = Some(format!("已导出并回读核对当前修订。SHA-256 {sha}"))
                         }
                         Err(error) => {
-                            a.error =
-                                Some(format!("未能核对导出文件，请保留原文并另选新文件。{error}"))
+                            a.error = Some(export_message(error).into());
                         }
                     }
                     cx.notify();
@@ -584,6 +590,42 @@ impl ExportRequest {
                 && !app.materials.open
                 && app.form.is_none(),
         )
+    }
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn export_message(error: crate::AndroidExportError) -> &'static str {
+    use crate::{AndroidAccess, AndroidExportError::*};
+    match error {
+        Picker => "未能打开文件选择器，未写入文档内容。",
+        Occupied => "所选文件已有内容，未写入文档内容。请新建文件。",
+        Unreadable => "无法确认目标为空，未写入文档内容。请检查文件读取权限。",
+        Access(AndroidAccess::Changed) => {
+            "文档、视图或权限已变化，未写入文档内容。请重新核对当前修订。"
+        }
+        Access(AndroidAccess::Unavailable) => {
+            "暂时无法核对读取权限，未写入文档内容。请检查工作区连接。"
+        }
+        Unconfirmed => "文件可能已写入，未能回读核验。请保留原文，勿使用未核验的文件。",
+        Mismatch => "回读内容与原文不一致。请保留原文，勿使用该文件。",
+    }
+}
+
+#[test]
+fn export_distinguishes_refusal_from_unverified_output() {
+    use crate::{AndroidAccess, AndroidExportError::*};
+    for error in [
+        Picker,
+        Occupied,
+        Unreadable,
+        Access(AndroidAccess::Changed),
+        Access(AndroidAccess::Unavailable),
+    ] {
+        assert!(export_message(error).contains("未写入文档内容"));
+    }
+    for error in [Unconfirmed, Mismatch] {
+        let message = export_message(error);
+        assert!(message.contains("保留原文") && !message.contains("未写入"));
     }
 }
 
