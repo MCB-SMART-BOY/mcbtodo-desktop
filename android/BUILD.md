@@ -20,7 +20,7 @@ rustup target add --toolchain stable aarch64-linux-android x86_64-linux-android
 
 ## 开发构建
 
-在同级目录放置 `libmeros`、`meros`、`mcbtodo` 和 `mcbtodo-desktop` 的配套源码。两个 Android 入口与私有宿主使用同一个本地 SDK。根清单使用已发布 SDK 时，两个入口的开发补丁仍指向同级源码。保持依赖版本和锁一致，缺少配套源码时先补齐检出。
+根清单仍使用相对路径时，在同级目录放置 `libmeros`、`meros`、`mcbtodo` 和 `mcbtodo-desktop` 的配套源码。两个 Android 入口与私有宿主使用同一个本地 SDK。保持依赖版本和锁一致，缺少配套源码时先补齐检出。
 
 ```bash
 cd mcbtodo-desktop
@@ -29,6 +29,8 @@ cd android
 cargo xtask build --check
 cargo xtask build
 ```
+
+若使用发行标签，请改用[注册表构建](#从已发布的-sdk-构建)。此时根清单使用已发布 SDK，而两个 Android 入口的开发补丁仍指向同级源码。直接执行普通 `build` 只能验证本地联调。
 
 在 `android/` 运行 `cargo xtask` 查看命令。Desktop 根目录也可用 `cargo xtask android <命令与参数>`。普通 `build --check` 检查工具与输入文件。`native` 仅编译两种 ABI 的库。`build` 默认写入 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk`，未设置变量时使用 `android/target/`。可在命令末尾指定其他 APK 路径。工具运行 `cargo build --locked --release`，检查原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。
 
@@ -44,8 +46,8 @@ cargo xtask registry-release --check ../../android-preflight
 cargo xtask registry-release ../../android-release
 ```
 
-1. 两条命令都检查七份输入锁，分别对应 Desktop、Android 工具、shell、gpui-test、history-tests、android-owner 和 native。将必要源码复制到指定目录，保留私有宿主的路径依赖，移除公开包的本地路径和 Android 入口的 SDK 开发补丁。只有暂存副本的锁会补入注册表来源和摘要。
-2. 对后五个工程分别按 ARM64、x86_64 用锁重新解析，检查公开包的版本和来源，核对 `meros-dag` 与 Desktop 根锁身份一致。两个入口都必须使用唯一的九个公开 mcbtodo 包、同一份 Desktop、六项 SDK 功能和工作台的默认功能。
+1. 两条命令都检查七份输入锁，分别对应 Desktop、Android 工具、shell、gpui-test、history-tests、android-owner 和 native。将必要源码复制到指定目录，保留私有宿主的路径依赖，移除公开包的本地路径和 Android 入口的 SDK 开发补丁。Android 入口已注明的 SDK 版本必须与 Desktop 根清单完全相同。只有暂存副本的锁会补入注册表来源和摘要。
+2. 对后五个工程分别按 ARM64、x86_64 用锁重新解析，逐一比对公开包的版本、来源和各份锁中的校验和，核对 `meros-dag` 与 Desktop 根锁身份一致。两个入口都必须使用唯一的九个公开 mcbtodo 包、同一份 Desktop、六项 SDK 功能和工作台的默认功能。
 3. `--check` 在暂存目录继续做工具预检。完整命令在该目录用已核对的依赖构建，输出 `android-release/mcbtodo-unsigned.apk`。保存两个源码提交、暂存锁、构建环境版本和文件摘要。构建过程不读取签名材料。正式签名由维护者在构建外单独完成。
 
 ## 签名后核对
