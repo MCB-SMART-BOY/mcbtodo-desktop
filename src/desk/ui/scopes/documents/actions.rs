@@ -337,14 +337,21 @@ impl Workbench {
                 self.error = Some("请在可读取此文档的工作范围中打开当前修订再导出。".into());
                 return;
             }
+            // Keep the observer local to this picker, including any time spent
+            // waiting for the provider to open its streams. Never block GPUI.
+            let origin = request.clone();
+            let (mut observe, visible) = ExportRequest::visibility_check();
+            let watch = cx.observe_self(move |app, _| observe(origin.body(app).is_some()));
             // Resource labels may be derived from the first line of private text.
             let pick = (cx.global::<crate::AndroidHost>().export_document)(
                 ExportRequest::filename(&doc.media).into(),
             );
             cx.spawn(async move |this, cx| {
+                let _watch = watch;
                 let result = match pick.await {
                     Ok(None) => return,
                     Err(error) => Err(error),
+                    Ok(Some(_)) if !visible() => return,
                     Ok(Some(write)) => {
                         let Ok(Some(desk)) =
                             this.update(cx, |a, _| request.body(a).map(|_| a.shown.clone()))
@@ -372,13 +379,19 @@ impl Workbench {
                         }) else {
                             return;
                         };
+                        if !visible() {
+                            return;
+                        }
+                        let still_visible = visible.clone();
                         cx.background_spawn(async move {
                             write(
                                 text,
                                 Box::new(move || {
-                                    live.environment_if_current().ok().flatten().is_some_and(
-                                        |env| ExportRequest::listed(&env, live.scope, id, rev),
-                                    )
+                                    still_visible()
+                                        && live.environment_if_current().ok().flatten().is_some_and(
+                                            |env| ExportRequest::listed(&env, live.scope, id, rev),
+                                        )
+                                        && still_visible()
                                 }),
                             )
                         })
@@ -387,7 +400,7 @@ impl Workbench {
                 };
                 let _ = this.update(cx, |a, cx| {
                     // A late receipt must not describe a different open document.
-                    if request.body(a).is_none() {
+                    if !visible() || request.body(a).is_none() {
                         return;
                     }
                     match result {
@@ -471,6 +484,7 @@ fn separating_a_title_keeps_the_original_source_and_line_endings() {
 // Bind an Android picker to its originating view without retaining a second
 // copy of the document body while a system activity is in front.
 #[cfg(any(test, target_os = "android"))]
+#[derive(Clone)]
 struct ExportRequest {
     seen: Observation,
     load: u64,
@@ -487,6 +501,22 @@ impl ExportRequest {
             id,
             revision,
         }
+    }
+
+    // Only the GPUI observer holds a strong reference. Closing the view,
+    // dropping the observer or leaving the document revokes it permanently.
+    fn visibility_check() -> (impl FnMut(bool), impl Fn() -> bool + Clone + Send) {
+        let marker = std::sync::Arc::new(());
+        let weak = std::sync::Arc::downgrade(&marker);
+        let mut active = Some(marker);
+        (
+            move |current| {
+                if !current {
+                    active.take();
+                }
+            },
+            move || weak.upgrade().is_some(),
+        )
     }
 
     fn filename(media: &str) -> &'static str {
@@ -536,6 +566,23 @@ impl ExportRequest {
                 && app.form.is_none(),
         )
     }
+}
+
+#[test]
+fn android_export_cannot_resume_after_switching_back_or_closing_the_view() {
+    let (mut observe, visible) = ExportRequest::visibility_check();
+    let worker = visible.clone();
+    observe(true);
+    assert!(worker());
+    observe(false);
+    observe(true);
+    assert!(!worker());
+    assert!(!visible());
+
+    let (observer, worker) = ExportRequest::visibility_check();
+    assert!(worker());
+    drop(observer);
+    assert!(!worker());
 }
 
 #[test]

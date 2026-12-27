@@ -117,8 +117,10 @@ impl Views {
     fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let slot = &mut self.slots[self.selected];
         slot.focus = w.focused(cx);
-        slot.app.update(cx, |app, _| {
+        slot.app.update(cx, |app, cx| {
             app.view.visible = false;
+            // Cancel pending document exports even if the SDK cursor is unchanged.
+            cx.notify();
         });
     }
 
@@ -160,6 +162,7 @@ impl Views {
             (cx.global::<crate::AndroidHost>().background)();
             return;
         }
+        self.leave(w, cx);
         let removed = self.slots.remove(self.selected);
         (cx.global::<crate::AndroidHost>().notify)(removed.app.entity_id().as_u64(), 0);
         self.selected = self.selected.min(self.slots.len() - 1);
