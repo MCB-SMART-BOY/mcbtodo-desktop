@@ -1,11 +1,16 @@
 # 在 Android 使用共用 GPUI 工作台
 
+**[正式签名 APK](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.12.0/mcbtodo-android-0.12.0.apk)** · [发行说明、校验值与迁出工具](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.12.0)
+
 正式应用 ID 为 `io.github.mcbsmartboy.mcbtodo`，版本 0.12.0，versionCode 5。单个 APK 包含 arm64-v8a 和 x86_64，最低 API 26，目标 API 37。应用只声明通知权限。本文的构建命令输出未签名文件，不能直接安装。
 
 ## 保留旧工作区
 
+**旧原生版和旧 `.preview` 的「确认结果」会尝试重发原请求。** 请勿为查看回执或解锁菜单点击它。保留原文，公开版升级后在 GPUI 核对。独立 `.preview` 可带未决请求迁出。更新迁出工具之前，请先选好要保留的副本。若需要旧版普通备份，先读[普通备份恢复说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/apps/android/README.md#旧原生应用与普通备份)。更新后无法切换副本或使用旧版恢复入口。
+
 | 安装起点 | 操作 |
 | --- | --- |
+| 已使用同包 GPUI | 保留现有工作区，直接覆盖更新。无需降级或使用迁出工具。 |
 | 公开版 0.1.0、0.2.0、0.2.1 | 保留应用和数据，直接安装由原发行方兼容证书签署的更新。打开「核对旧版工作区」，核对工作区标识、原世代、新世代、条数和未决请求，选择「确认使用副本」。点「稍后核对」可退出，下次继续。 |
 | 独立测试版 `.preview` | 在原包内用配套迁出更新导出。保管好导出文件和 SHA-256。首次打开正式版时，选「导入工作区」并核对来源、摘要、工作数和旧请求。 |
 | 实验版 `.desktop.lab` | 先在旧 Lab 中完成待查回执的核对。保留原应用，安装相同实验签名的 Lab 迁出更新（code 3）。此更新只提供迁出界面，旧工作台将不能继续使用。点「选择保存位置」，回读成功后记下 SHA-256。正式版中选「导入工作区」并对照摘要。若 Lab 仍有未核对的操作，迁出会停止，请保留应用及其数据。 |
@@ -61,6 +66,8 @@ cargo xtask build --lab-export
 系统文件选择器区分工作区导入、备份、Lab 迁出和普通文件。普通文件单选与多选只接受系统临时授权的文档，将副本保存到应用私有缓存，保留扩展名并清理路径分隔符。每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。可通过独立测试包的 F6 和 F4 验证。头像与登录文件入口仅在启用 `team` 的 Linux 客户端开放。工作台的 Markdown 和文本导出走独立的新建、保存和回读流程。不会将 URI 当成普通路径。文件选择中途丢失进程时，只有带匹配恢复状态的首次导入可以重新核对。写出需要重新选择目标。
 
 ## 从已发布的 SDK 构建
+
+重建 Android 0.12.0 时，在 [Desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.12.0) 和 [核心](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.12.0) 两个仓库都选 `android-v0.12.0`。电脑端标签仍含早期 Android 实现。
 
 发布前，先在没有源替换、路径补丁或本地镜像的独立环境核对 Desktop 正式根锁与已发布的 SDK、核心版本。确保配套的两份源码来自已经核对的发行提交。从 `mcbtodo-desktop/android` 执行下列命令。暂存目录必须尚不存在。
 

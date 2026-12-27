@@ -12,7 +12,7 @@
 
 从手账里提取一项工作，拖进周历安排时间，再到关系图里看它会影响哪些后续工作。三个视图共用同一份数据。
 
-[下载][desktop] · [安装](#下载与安装) · [上手](#从第一项工作开始) · [使用指南](docs/gui-daily.md) · [开发](#独立构建与启动)
+[桌面下载][desktop] · [Android GPUI 0.12.0](#android) · [安装](#下载与安装) · [上手](#从第一项工作开始) · [使用指南](docs/gui-daily.md) · [开发](#独立构建与启动)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/01-week.png">
@@ -26,7 +26,7 @@ Linux 默认启用[资料来源与跨库引用](docs/vault-sources.md)。可以�
 
 ## 下载与安装
 
-[桌面 0.12.0][desktop] 配套[核心 0.11.0][core]。若发行页已提供 Windows Desktop MSI，保留默认勾选的 **Private core** 即可。未提供 MSI 时可用 ZIP。除默认安装的 MSI 外，请同时下载对应架构的桌面和核心。两端的工作区协议版本和契约都必须匹配。
+[桌面 0.12.0][desktop] 配套[核心 0.11.0][core]。Windows Desktop MSI 已提供两种架构。保留默认勾选的 **Private core** 即可装入配套核心。选择其他安装方式时，请同时下载对应架构的桌面和核心。两端的工作区协议版本和契约都必须匹配。
 
 Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
@@ -39,10 +39,10 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
 | Win ZIP | [桌面][windows-x64] · [核心][windows-x64-core] | [桌面][windows-arm] · [核心][windows-arm-core] |
 
-安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。MSI 单独发布，请核对对应版本的安装包摘要。
+安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。MSI 使用独立的 [Windows 安装包校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.12.0/SHA256SUMS-windows-msi)。
 
 - **Windows**　安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](distro/windows/README.md)
-- **macOS**　解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁，再打开应用。应用采用临时签名，未经 Apple 公证。
+- **macOS**　解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁。应用采用临时签名，未经 Apple 公证。[Intel 与 Apple Silicon 升级实测](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/actions/runs/52048584551)中均能重开，但 Gatekeeper 均拒绝通过评估。请遵循设备的系统信任策略。
 - **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，把两个归档解压到同一目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从旧版 IPC 升级时请[同时升级核心和桌面](distro/aur/README.md)。
 
 <details>
@@ -172,7 +172,9 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 ## Android
 
-Android 0.12.0 与桌面端共用 GPUI 工作台。包名为 `io.github.mcbsmartboy.mcbtodo`，支持 ARM64 和 x86_64。首次启动先核对旧库和未决请求。跨包迁移时，在新建工作区前导入原应用导出的数据。请保留原应用和备份，按[Android 构建与迁移说明](android/BUILD.md)核对签名和升级方式。
+**[下载 Android GPUI 工作台 0.12.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.12.0/mcbtodo-android-0.12.0.apk)** · [发行说明与校验值](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.12.0)
+
+手机版与桌面端共用 GPUI 工作台。包名为 `io.github.mcbsmartboy.mcbtodo`，同一 APK 支持 ARM64 和 x86_64。已用同包 GPUI 时直接覆盖更新，请勿降级、卸载或清除数据。旧原生版也可直接升级，在 GPUI 中核对旧库和未决请求。只有独立的 `.preview` 和 `.desktop.lab` 需要迁出工具。升级前请按[应用身份选择路径](android/BUILD.md#保留旧工作区)。
 
 本机工作区所有者可在工作台右上角选择「… → 备份本机工作区…」。**备份文件未加密**，请保存到可信的本地位置。看到「已回读并核对备份」后，另存摘要。全新安装时选择「导入工作区」，[核对并恢复副本](android/BUILD.md#备份与恢复正式版)。已有工作区不能覆盖或合并。
 
