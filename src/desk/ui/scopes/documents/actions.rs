@@ -330,77 +330,44 @@ impl Workbench {
         if self.source_text(id, rev).is_none() {
             return;
         }
-        let ext = if doc.media == "text/markdown" {
-            "md"
-        } else {
-            "txt"
-        };
-        let filename = format!(
-            "{}.{}",
-            label(env, id)
-                .chars()
-                .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
-                .take(60)
-                .collect::<String>(),
-            ext
-        );
         #[cfg(target_os = "android")]
         {
-            let pick = (cx.global::<crate::AndroidHost>().export_document)(filename);
-            let ticket = self.room.load;
+            let request = ExportRequest::new(&self.shown, &self.room, id, rev);
+            if request.body(self).is_none() {
+                self.error = Some("请在可读取此文档的工作范围中打开当前修订再导出。".into());
+                return;
+            }
+            // Resource labels may be derived from the first line of private text.
+            let pick = (cx.global::<crate::AndroidHost>().export_document)(
+                ExportRequest::filename(&doc.media).into(),
+            );
             cx.spawn(async move |this, cx| {
                 let result = match pick.await {
                     Ok(None) => return,
                     Err(error) => Err(error),
                     Ok(Some(write)) => {
-                        // The picker can outlive the current window, authority,
-                        // library or revision. The host has no text until here.
-                        let target = this.update(cx, |a, _| {
-                            if a.read_denied || a.room.load != ticket || a.room.document != Some(id)
-                            {
-                                return None;
-                            }
-                            a.source_text(id, rev)?;
-                            Some(a.shown.clone())
-                        });
-                        let Ok(Some(desk)) = target else {
-                            let _ = this.update(cx, |a, cx| {
-                                a.error = Some("权限、工作区或文档修订已变化，未写入文件。".into());
-                                cx.notify();
-                            });
+                        let Ok(Some(desk)) =
+                            this.update(cx, |a, _| request.body(a).map(|_| a.shown.clone()))
+                        else {
                             return;
                         };
-                        // Catch a revoked grant or a newer cursor even before
-                        // the next board poll reaches this view.
+                        // An owner may still read an older revision by ID. Check
+                        // the live inventory AFTER reading that exact revision.
                         let fresh = cx
                             .background_spawn(async move {
-                                let env = desk.environment_if_current().ok()??;
-                                if !env
-                                    .resources
-                                    .iter()
-                                    .any(|r| r.id == id && r.revision == rev)
-                                {
-                                    return None;
-                                }
                                 let text = desk.read_resource(id, rev).ok()?;
-                                Some((desk, text))
+                                let env = desk.environment_if_current().ok()??;
+                                ExportRequest::listed(&env, desk.scope, id, rev).then_some(text)
                             })
                             .await;
                         let Ok(Some(text)) = this.update(cx, |a, cx| {
-                            let current = fresh.filter(|(desk, text)| {
-                                !a.read_denied
-                                    && a.room.load == ticket
-                                    && a.room.document == Some(id)
-                                    && desk.scope == a.shown.scope
-                                    && desk.view.cursor == a.shown.view.cursor
-                                    && desk.view.date == a.shown.view.date
-                                    && a.source_text(id, rev) == Some(text.as_str())
-                            });
-                            if current.is_none() {
+                            let body = request.body(a)?;
+                            if fresh.as_deref() != Some(body) {
                                 a.error = Some("无法确认当前文档与读取权限，未写入文件。".into());
                                 cx.notify();
+                                return None;
                             }
-                            current.map(|(_, text)| text)
+                            fresh
                         }) else {
                             return;
                         };
@@ -408,6 +375,10 @@ impl Workbench {
                     }
                 };
                 let _ = this.update(cx, |a, cx| {
+                    // A late receipt must not describe a different open document.
+                    if request.body(a).is_none() {
+                        return;
+                    }
                     match result {
                         Ok(sha) => {
                             a.notice = Some(format!("已导出并回读核对当前修订。SHA-256 {sha}"))
@@ -424,6 +395,20 @@ impl Workbench {
         }
         #[cfg(not(target_os = "android"))]
         {
+            let ext = if doc.media == "text/markdown" {
+                "md"
+            } else {
+                "txt"
+            };
+            let filename = format!(
+                "{}.{}",
+                label(env, id)
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+                    .take(60)
+                    .collect::<String>(),
+                ext
+            );
             let dir = std::env::home_dir().unwrap_or_default();
             let pick = cx.prompt_for_new_path(&dir, Some(&filename));
             let ticket = self.room.load;
@@ -470,4 +455,141 @@ fn separating_a_title_keeps_the_original_source_and_line_endings() {
     assert_eq!(header_prefix("标题\n正文", Some("标题")), Some("标题\n"));
     assert_eq!(header_prefix("- [ ] 示例\n正文", None), None);
     assert_eq!(header_prefix("# 只有一行", None), None);
+}
+
+// Bind an Android picker to its originating view without retaining a second
+// copy of the document body while a system activity is in front.
+#[cfg(any(test, target_os = "android"))]
+struct ExportRequest {
+    seen: Observation,
+    load: u64,
+    id: Id,
+    revision: Id,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl ExportRequest {
+    fn new(desk: &Desk, room: &Room, id: Id, revision: Id) -> Self {
+        Self {
+            seen: Observation::capture(desk),
+            load: room.load,
+            id,
+            revision,
+        }
+    }
+
+    fn filename(media: &str) -> &'static str {
+        if media == "text/markdown" {
+            "mcbtodo-document.md"
+        } else {
+            "mcbtodo-document.txt"
+        }
+    }
+
+    fn listed(env: &Environment, scope: Id, id: Id, revision: Id) -> bool {
+        // An owner's inventory can include unrelated scopes. Keep legitimate
+        // collected and descriptive links as well as documents owned here.
+        visible_documents(env, scope).contains(&id)
+            && env
+                .resources
+                .iter()
+                .any(|r| r.id == id && r.revision == revision)
+    }
+
+    fn current<'a>(&self, desk: &Desk, room: &'a Room, visible: bool) -> Option<&'a str> {
+        if !visible
+            || self.load != room.load
+            || self.seen != Observation::capture(desk)
+            || !room.is_journal()
+            || room.editing()
+            || room.document != Some(self.id)
+        {
+            return None;
+        }
+        let (id, rev, body) = room.opened.as_ref()?;
+        if (*id, *rev) != (self.id, self.revision) {
+            return None;
+        }
+        Self::listed(room.visible_env(desk)?, desk.scope, *id, *rev).then_some(body)
+    }
+
+    #[cfg(target_os = "android")]
+    fn body<'a>(&self, app: &'a Workbench) -> Option<&'a str> {
+        self.current(
+            &app.shown,
+            &app.room,
+            app.view.visible
+                && app.page == Page::Scopes
+                && !app.read_denied
+                && app.offline.is_none()
+                && app.form.is_none(),
+        )
+    }
+}
+
+#[test]
+fn android_picker_never_uses_a_label_as_its_filename() {
+    assert_eq!(
+        ExportRequest::filename("text/markdown"),
+        "mcbtodo-document.md"
+    );
+    assert_eq!(
+        ExportRequest::filename("text/plain"),
+        "mcbtodo-document.txt"
+    );
+}
+
+#[test]
+fn android_export_stays_with_the_original_view_scope_and_revision() {
+    let mut desk = crate::desk::tests::desk();
+    let (id, rev) = (Id::new_v4(), Id::new_v4());
+    let mut env = super::super::test_environment(desk.scope, id, rev);
+    env.cursor = desk.view.cursor.clone();
+    env.date = desk.view.date;
+    // An authorized document can belong to a different home scope.
+    env.resources[0].home = Id::new_v4();
+    let mut room = Room {
+        observed_scope: Some(desk.scope),
+        inventory: Some(env),
+        ..Room::default()
+    };
+    room.select_document(id, true);
+    let text = "仅本机核对123\r\n🙂";
+    room.opened = Some((id, rev, text.into()));
+    let request = ExportRequest::new(&desk, &room, id, rev);
+    assert_eq!(request.current(&desk, &room, true), None);
+    room.inventory
+        .as_mut()
+        .unwrap()
+        .members
+        .push(mcbtodo_client::model::workspace::Member {
+            scope: desk.scope,
+            item: id,
+        });
+    assert_eq!(request.current(&desk, &room, true), Some(text));
+    assert_eq!(request.current(&desk, &room, false), None);
+    let original = desk.clone();
+    desk.scope = Id::new_v4();
+    room.observed_scope = Some(desk.scope);
+    assert_eq!(request.current(&desk, &room, true), None);
+    desk = original.clone();
+    room.observed_scope = Some(desk.scope);
+    std::sync::Arc::make_mut(&mut desk.view).cursor.seq += 1;
+    room.inventory.as_mut().unwrap().cursor = desk.view.cursor.clone();
+    assert_eq!(request.current(&desk, &room, true), None);
+    desk = original.clone();
+    room.inventory.as_mut().unwrap().cursor = desk.view.cursor.clone();
+    std::sync::Arc::make_mut(&mut desk.view).date = desk.view.date.succ_opt().unwrap();
+    room.inventory.as_mut().unwrap().date = desk.view.date;
+    assert_eq!(request.current(&desk, &room, true), None);
+    desk = original;
+    room.inventory.as_mut().unwrap().date = desk.view.date;
+    room.inventory.as_mut().unwrap().resources[0].revision = Id::new_v4();
+    assert_eq!(request.current(&desk, &room, true), None);
+    room.inventory.as_mut().unwrap().resources[0].revision = rev;
+    room.document = Some(Id::new_v4());
+    assert_eq!(request.current(&desk, &room, true), None);
+    room.document = Some(id);
+    room.load += 1;
+    assert_eq!(request.current(&desk, &room, true), None);
 }
