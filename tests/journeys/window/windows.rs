@@ -165,7 +165,7 @@ pub(super) fn completion(
     let a = ws.cli(&["add", "撰写报告", "--ids"])?;
     let a = a.trim();
     let restricted = grant.is_some();
-    // The local manager also acts through a concrete grant in IPC 9. Check
+    // The local manager also acts through a concrete grant. Check
     // its identity independently of the completion receipt, just as for
     // the member's explicitly issued read/write grant.
     let grants = query(&["grants"])?;

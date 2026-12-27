@@ -187,7 +187,7 @@ impl Sandbox {
         check_core(
             &self.root.join(CORE),
             info.workspace_ipc,
-            Some(&info.workspace_contract),
+            &info.workspace_contract,
             Some(core.upstream()?),
         )?;
         ensure!(
@@ -198,23 +198,19 @@ impl Sandbox {
     }
 }
 
-pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path, next_core: &Path) -> Result<()> {
+pub fn upgrade(core: &Path, first: &Path, next: &Path, next_core: &Path) -> Result<()> {
     ensure!(
         !rustix::process::geteuid().is_root(),
         "run aur-upgrade as an ordinary user"
     );
-    let old = Package::read(old)?;
     let core = Package::read(core)?;
     let first = Package::read(first)?;
     let next = Package::read(next)?;
     let updated = Package::read(next_core)?;
-    core.check_upgrade(&old, "mcbtodo")?;
     updated.check_upgrade(&core, "mcbtodo")?;
     next.check_upgrade(&first, NAME)?;
 
     let sandbox = Sandbox::new()?;
-    sandbox.reject("-U", &first.path)?;
-    run(&mut sandbox.transaction("-U", &old.path))?;
     sandbox.reject("-U", &first.path)?;
     run(&mut sandbox.transaction("-U", &core.path))?;
     sandbox.absent(&[BIN, ENTRY, ICON])?;
@@ -240,7 +236,6 @@ pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path, next_core: &P
         );
         sandbox.check_desktop(app, runtime)?;
         sandbox.reject("-R", &runtime.name)?;
-        sandbox.reject("-U", &old.path)?;
         Ok(())
     };
     install_desktop(&first, &core)?;
@@ -267,76 +262,58 @@ pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path, next_core: &P
     sandbox.absent(&[CORE, UNIT, VERSION])
 }
 
-/// Unlike aur-upgrade, start with the two real IPC 9 packages already installed.
-pub fn pair_upgrade(
-    old_core: &Path,
-    old_desktop: &Path,
-    core: &Path,
-    desktop: &Path,
-) -> Result<()> {
+/// Exercise the current pair from verified local packages.
+pub fn install_pair(core: &Path, desktop: &Path) -> Result<()> {
     ensure!(
         !rustix::process::geteuid().is_root(),
-        "run aur-pair-upgrade as an ordinary user"
+        "run aur-install as an ordinary user"
     );
-    let old_core = Package::read(old_core)?;
-    let old_desktop = Package::read(old_desktop)?;
     let core = Package::read(core)?;
     let desktop = Package::read(desktop)?;
-    core.check_upgrade(&old_core, "mcbtodo")?;
-    desktop.check_upgrade(&old_desktop, NAME)?;
     ensure!(
-        old_core.upstream()? == "0.10.1" && old_desktop.upstream()? == "0.11.4",
-        "expected the last IPC 9 releases"
+        matches!(core.name.as_str(), "mcbtodo" | "mcbtodo-bin")
+            && matches!(
+                desktop.name.as_str(),
+                "mcbtodo-desktop" | "mcbtodo-desktop-bin"
+            ),
+        "unexpected Arch package names"
     );
     let sandbox = Sandbox::new()?;
-    let files = || Ok::<_, anyhow::Error>((sandbox.core_hashes()?, desktop_hashes(&sandbox.root)?));
-    let runtime = sandbox.root.join(CORE);
-    let gui = sandbox.root.join(BIN);
-    run(sandbox
-        .transaction("-U", &old_core.path)
-        .arg(&old_desktop.path))?;
-    for (path, version) in [
-        (&runtime, old_core.upstream()?),
-        (&gui, old_desktop.upstream()?),
-    ] {
-        let info: serde_json::Value = serde_json::from_str(&crate::probe(path, "--build-info")?)?;
-        ensure!(
-            info["workspace_ipc"] == 9 && info["version"] == version,
-            "wrong previous Arch package payload"
-        );
-    }
-    crate::release_upgrade::service(&runtime)?;
-    let mut history = crate::release_upgrade::History::seed(sandbox.work.path(), &runtime)?;
-    let before = files()?;
-    for package in [&desktop.path, &core.path] {
-        sandbox.reject("-U", package)?;
-        ensure!(
-            files()? == before,
-            "rejected mixed transaction changed installed files"
-        );
-        history.unchanged()?;
-    }
+    sandbox.reject("-U", &desktop.path)?;
     run(sandbox.transaction("-U", &core.path).arg(&desktop.path))?;
     sandbox.check_desktop(&desktop, &core)?;
-    let after = files()?;
+    let hashes = sandbox.core_hashes()?;
+    let files = desktop_hashes(&sandbox.root)?;
     ensure!(
-        before.0[0] != after.0[0] && sha256(&gui)? != before.1[0],
-        "pair upgrade did not replace both executables"
+        fs::read_to_string(sandbox.root.join(VERSION))?.trim_end() == core.upstream()?
+            && fs::read_to_string(sandbox.root.join(UNIT))?
+                .lines()
+                .any(|line| line == "ExecStart=/usr/bin/mcbtodo serve"),
+        "wrong core version stamp or service"
     );
-    crate::release_upgrade::service(&runtime)?;
-    history.migrate(&runtime)?;
+    let runtime = sandbox.root.join(CORE);
+    crate::release_install::service(&runtime)?;
+    let history = crate::release_install::History::seed(sandbox.work.path(), &runtime)?;
     sandbox.reject("-R", &core.name)?;
-    run(&mut sandbox.transaction("-R", &desktop.name))?;
     ensure!(
-        sandbox.core_hashes()? == after.0,
+        sandbox.core_hashes()? == hashes && desktop_hashes(&sandbox.root)? == files,
+        "rejected removal changed installed files"
+    );
+    history.unchanged()?;
+    run(&mut sandbox.transaction("-R", &desktop.name))?;
+    sandbox.absent(&crate::FILES)?;
+    ensure!(
+        sandbox.core_hashes()? == hashes,
         "desktop removal changed the core"
     );
-    run(&mut sandbox.transaction("-R", &core.name))?;
-    sandbox.absent(&[CORE, UNIT, VERSION, BIN, ENTRY, ICON, REQUIRES])?;
     history.unchanged()?;
-    println!(
-        "Paired Arch upgrade and removal passed for {} and {}",
-        core.name, desktop.name
-    );
-    Ok(())
+    run(&mut sandbox.transaction("-R", &core.name))?;
+    sandbox.absent(&[
+        CORE,
+        UNIT,
+        VERSION,
+        "usr/share/licenses/mcbtodo/LICENSE",
+        "usr/share/licenses/mcbtodo/third-party-notices.md",
+    ])?;
+    history.unchanged()
 }

@@ -210,7 +210,7 @@ fn runtime(
     fixture: crate::CoreFixture,
     dir: &Path,
     ipc: u16,
-    contract: Option<&str>,
+    contract: &str,
     cpu: &str,
     local: Option<&Path>,
 ) -> Result<()> {
@@ -238,7 +238,6 @@ pub fn gui(
     root: &Path,
     archive: Option<&Path>,
     core_archive: Option<&Path>,
-    previous_core_archive: Option<&Path>,
     runtime_dir: Option<&Path>,
 ) -> Result<()> {
     crate::runner::check()?;
@@ -275,7 +274,7 @@ pub fn gui(
         crate::check_core(
             &dir.join("mcbtodo"),
             info.workspace_ipc,
-            Some(&info.workspace_contract),
+            &info.workspace_contract,
             None,
         )?;
         dir
@@ -284,25 +283,14 @@ pub fn gui(
             crate::CoreFixture::read(root)?,
             work.path(),
             info.workspace_ipc,
-            Some(&info.workspace_contract),
+            &info.workspace_contract,
             cpu,
             core_archive,
         )
         .context("fetching the test core")?;
         work.path().join("usr/bin")
     };
-    let previous = work.path().join("previous");
-    runtime(
-        crate::CoreFixture::read_file(&root.join("tests/previous-core.json"))?,
-        &previous,
-        5,
-        None,
-        cpu,
-        previous_core_archive,
-    )
-    .context("checking the previous core for offline migration")?;
     run(cmd
-        .env("MCB_PREVIOUS_RUNTIME_DIR", previous.join("usr/bin"))
         .env("MCB_RUNTIME_DIR", dir)
         .env("MCB_TEST_DESKTOP_BINARY", desktop))
 }
@@ -412,8 +400,8 @@ mod tests {
         let err = runtime(
             crate::CoreFixture::read(dir)?,
             dir,
-            5,
-            None,
+            12,
+            "test",
             "aarch64",
             Some(&local),
         )

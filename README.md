@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-> **升级前请保留原库和原程序。** 桌面和 SDK `0.12.0` 配套核心 `0.11.0`。两个程序的 `--build-info` 都应显示 `workspace_ipc` 为 `12`、`workspace_contract` 为 `segments-v2.plan-set-v1.vault-v1`。IPC 9、10 和两种 IPC 11 预览均不能混用。旧版 SQLite 工作区需要先转换副本。
+> **升级前请保留原库和原程序。** 桌面和 SDK `0.12.0` 配套核心 `0.11.0`。两个程序的 `--build-info` 都应显示 `workspace_ipc` 为 `12`、`workspace_contract` 为 `segments-v2.plan-set-v1.vault-v1`。任一字段不同都不能混用。旧版 SQLite 工作区需要先转换副本。
 
 [mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。也可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
 

@@ -29,7 +29,11 @@ cargo xtask aur /path/to/desktop-assets /tmp/desktop-recipes
 ```sh
 cargo build --locked --bin mcbtodo-desktop
 cargo xtask aur-test target/debug/mcbtodo-desktop
-cargo xtask aur-upgrade "$OLD_CORE" "$CORE" "$DESKTOP" "$NEXT_DESKTOP" "$NEXT_CORE"
+cargo xtask aur-install "$CORE" "$DESKTOP"
+cargo xtask aur-upgrade "$CORE" "$DESKTOP" "$NEXT_DESKTOP" "$NEXT_CORE"
 ```
 
-前两条可在有 desktop-file-utils 和 Bash 的 Linux 环境运行，检查两种配方的依赖、下载名、文件归属和错误运行要求。最后一条在 Arch Linux 上需要 fakeroot、pacman 和本机运行库。五个参数依次指向不兼容核心、当前核心、当前桌面、更新桌面和同协议的更新核心。用临时根目录和独立数据库测试缺失和错误协议拒绝、仅升级核心、仅升级桌面、反向依赖和分别卸载。不会修改宿主机的软件包或服务。
+前两条可在有 desktop-file-utils 和 Bash 的 Linux 环境运行，检查两种配方的依赖、下载名、文件归属和错误运行要求。后两条在 Arch Linux 上需要 fakeroot、pacman 和本机运行库，均使用临时根目录和独立包数据库。只传入已核验的本机成品包，源码包和预编译包各验一轮。
+
+- `aur-install` 接受当前核心与桌面。它检查缺失依赖、实际配套、服务进程、备份恢复和回执，确认卸载后仍保留工作区和偏好。
+- `aur-upgrade` 再接收同一契约的更高版本桌面和核心，用于检查独立替换、反向依赖和卸载。测试补丁可由当前源码构建。

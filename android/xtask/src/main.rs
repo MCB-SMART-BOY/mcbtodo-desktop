@@ -36,7 +36,6 @@ const USAGE: &str = "Android GPUI — run in mcbtodo-desktop/android
   cargo xtask build [--lab-export | --probe] [--check | <output.apk>]
   cargo xtask registry-release [--check] <new staging directory>
   cargo xtask verify
-  cargo xtask test-upgrade
   cargo xtask test-accessibility
   cargo xtask device-tests
   cargo xtask native";
@@ -44,6 +43,12 @@ const USAGE: &str = "Android GPUI — run in mcbtodo-desktop/android
 fn build(root: &Path, tools: &Tools, args: &[OsString]) -> Result<()> {
     let probe = args.first().is_some_and(|v| v == "--probe");
     let lab = args.first().is_some_and(|v| v == "--lab-export");
+    if lab {
+        ensure!(
+            root.join("android/LabManifest.xml").is_file(),
+            "Missing source android/LabManifest.xml"
+        );
+    }
     let args = &args[usize::from(lab || probe)..];
     let dest = match args {
         [flag] if flag == "--check" => return Ok(()),
@@ -88,23 +93,6 @@ fn device_tests(root: &Path, tools: &Tools) -> Result<()> {
     Ok(())
 }
 
-fn history(samples: bool) -> Result<()> {
-    let mut cmd = Command::new("cargo");
-    cmd.env_remove("MCB_SESSION").args([
-        "test",
-        "--locked",
-        "--manifest-path",
-        "history-tests/Cargo.toml",
-        "--test",
-        "history",
-        "--",
-    ]);
-    if samples {
-        cmd.args(["--ignored", "--test-threads=1", "--show-output"]);
-    }
-    checked(&mut cmd)
-}
-
 fn main() -> Result<()> {
     let mut args = env::args_os();
     toolchain::compiler(&args.next().unwrap_or_default())?;
@@ -133,21 +121,24 @@ fn main() -> Result<()> {
             "--ignored",
             "--test-threads=1",
         ])),
-        Some("test-upgrade") if args.is_empty() => {
-            for name in ["MCB_ANDROID_DEVICE_SAMPLES", "MCB_PREVIEW_SAMPLES"] {
-                let value = env::var_os(name).with_context(|| format!("Provide {name}"))?;
-                let root = Path::new(&value);
-                ensure!(
-                    root.is_absolute() && root.is_dir(),
-                    "{name} must be an absolute directory"
-                );
-            }
-            history(true)
-        }
         Some("verify") if args.is_empty() => {
-            history(false)?;
-            checked(Command::new("cargo").args(["test", "--locked", "--workspace"]))?;
-            checked(Command::new("cargo").args(["fmt", "--all", "--check"]))
+            for manifest in ["Cargo.toml", "history-tests/Cargo.toml"] {
+                checked(Command::new("cargo").env_remove("MCB_SESSION").args([
+                    "test",
+                    "--locked",
+                    "--workspace",
+                    "--manifest-path",
+                    manifest,
+                ]))?;
+                checked(Command::new("cargo").args([
+                    "fmt",
+                    "--all",
+                    "--manifest-path",
+                    manifest,
+                    "--check",
+                ]))?;
+            }
+            Ok(())
         }
         Some(action @ ("build" | "device-tests" | "native")) => {
             let tools = Tools::discover(root)?;

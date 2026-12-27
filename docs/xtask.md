@@ -40,7 +40,7 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，从已核对的核心发行标签取得完整提交号。先用注册表 SDK 构建桌面，再运行以下命令。工具只读取本机归档并输出 JSON。请在成功后核对差异，保留 `tests/previous-core.json` 用于旧库升级。
+收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，从已核对的核心发行标签取得完整提交号。先用注册表 SDK 构建桌面，再运行以下命令。工具只读取本机归档并输出 JSON。请在成功后核对差异。主线只保留一份当前配套核心的样本。
 
 ```sh
 cargo xtask core-fixture "$CORE_DIST" --version 0.11.0 --commit "$CORE_COMMIT" --binary target/debug/mcbtodo-desktop > target/core-release.json &&
@@ -63,12 +63,30 @@ cargo xtask core-fixture "$CORE_DIST" --version 0.11.0 --commit "$CORE_COMMIT" -
 | `test-sdk.sh` | `cargo test --locked --manifest-path xtask/Cargo.toml` | 版本、来源、特性和依赖边界的正反例，以及发行工具回归 |
 | `package.sh` | `cargo xtask package NEW_OUT` | 校验标签，从 Git 归档全新构建，生成桌面归档、系统包、来源记录和摘要 |
 | `system-packages.sh` | `cargo xtask system-packages STAGE OUT` | 用已准备的桌面文件生成并解包检查 DEB、RPM，两个目录都须存在 |
-| `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR` | 在用户命名空间内验证 DEB、RPM 安装和升级 |
+| `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR` | 核心套件以这四个参数验证同契约的 DEB、RPM 测试补丁 |
 | `aur.sh` | `cargo xtask aur ASSETS NEW_OUT` | 验证标签源码和两架构归档，生成两份 PKGBUILD 和 .SRCINFO |
 | `aur-test.sh` | `cargo xtask aur-test target/debug/mcbtodo-desktop` | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
-| `aur-upgrade.sh` | `cargo xtask aur-upgrade OLD_CORE CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用五个本地包验证临时 pacman 根目录内的真实事务 |
-| CI 图形测试 | `cargo xtask gui [--core-archive PATH | --runtime-dir DIR] [--previous-core-archive PATH] [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括使用[旧核心](../tests/previous-core.json)创建旧库、取消升级、核对副本、切换和重新授权 |
+| `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用当前配套和同契约测试补丁验证独立更新 |
+| CI 图形测试 | `cargo xtask gui [--core-archive PATH | --runtime-dir DIR] [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
 | CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
+
+## 公开安装包验收
+
+0.x 主线允许破坏性变更，只验证当前工作区契约。桌面、SDK 和核心须按当前发行要求配套，IPC 号和完整契约必须一致。历史版本的验收材料随当时的标签保留。核心仓库的套件工作流仍调用四参数 `test-upgrade`，在当前契约内验证独立替换，不要求下载历史核心。
+
+两仓发行附件齐备后，手动运行[公开安装验收](../.github/workflows/release-install.yml)，输入一对版本号。工作流只读，分别解析两个标签，在 Linux、macOS、Windows 的 x64 与 ARM64 上核对来源、摘要、平台、实际安装字节、SDK 和运行契约。在本机复验时，从两个可信标签取得完整提交号并运行下列命令。
+
+```sh
+cargo xtask release-install archive \
+  --core-version 0.11.0 --core-commit "$CORE_COMMIT" \
+  --desktop-version 0.12.0 --desktop-commit "$DESKTOP_COMMIT"
+```
+
+每条路径都用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
+
+- `archive` 校验公开归档。Linux 检查服务套接字和进程映像。macOS 验签并报告 Gatekeeper 结果，在图形会话中重开应用并核对私有核心路径。Windows 验证 Authenticode 状态，未签名会明确记录。
+- Linux 使用 `packages` 在 Bubblewrap 内验证 DEB、RPM 的依赖拒绝、安装与卸载。需要 dpkg、RPM 构建工具、desktop-file-utils 和可用的用户命名空间。外部库与字体使用测试包提供。Arch 的本机验收见[配方说明](../distro/aur/README.md)。
+- Windows 的 `msi` 限一次性原生 GitHub 托管运行器。检查私有核心来源、注册表、快捷方式、修复、选装和卸载。x64 运行器必须用 WinGet 验证两份公开清单，ARM64 有工具时也校验两份。各机只安装本机架构的 MSI。
 
 ## 第三方声明
 

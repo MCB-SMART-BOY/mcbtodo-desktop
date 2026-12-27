@@ -12,8 +12,6 @@ use std::{
     process::Command,
 };
 
-const PREVIOUS: &str = include_str!("previous.json");
-
 #[derive(Clone, Copy)]
 struct Release<'a> {
     repo: &'static str,
@@ -25,75 +23,76 @@ pub(crate) struct Pair {
     pub core: PathBuf,
     pub desktop: PathBuf,
     pub core_version: String,
-    pub desktop_version: String,
-    pub desktop_sdk: String,
+    pub info: crate::BuildInfo,
     pub core_hash: String,
     pub desktop_hash: String,
-    pub ipc: u64,
-    pub contract: Option<String>,
 }
 
-pub(super) struct Releases<'a>([[Release<'a>; 2]; 2]);
+pub(super) struct Releases<'a>([Release<'a>; 2]);
 
 impl<'a> Releases<'a> {
     pub fn new(options: &'a Options) -> Result<Self> {
-        let old = [
+        let releases = [
             Release {
                 repo: "mcbtodo",
-                version: "0.10.1",
-                commit: "4402ecca63098b315dfd9dc750eed7102b568181",
+                version: &options.core_version,
+                commit: &options.core_commit,
             },
             Release {
                 repo: "mcbtodo-desktop",
-                version: "0.11.4",
-                commit: "b654bdd5031b73f6d95cd9e0b6f0d686531c98e3",
-            },
-        ];
-        let next = [
-            Release {
-                version: &options.core_version,
-                commit: &options.core_commit,
-                ..old[0]
-            },
-            Release {
                 version: &options.desktop_version,
                 commit: &options.desktop_commit,
-                ..old[1]
             },
         ];
-        for (before, after) in old.iter().zip(next) {
-            let v = Version::parse(after.version)?;
+        for release in releases {
+            let v = Version::parse(release.version)?;
             ensure!(
-                v.pre.is_empty() && v.build.is_empty() && v > Version::parse(before.version)?,
-                "expected a newer stable {} version",
-                after.repo
+                v.pre.is_empty() && v.build.is_empty(),
+                "expected stable {} version",
+                release.repo
             );
             ensure!(
-                after.commit.len() == 40
-                    && after
+                release.commit.len() == 40
+                    && release
                         .commit
                         .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    && after.commit != before.commit,
-                "expected a new, full lowercase release commit for {}",
-                after.repo
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "expected full lowercase release commit for {}",
+                release.repo
             );
         }
-        Ok(Self([old, next]))
+        Ok(Self(releases))
     }
 
-    pub fn fetch(&self, dir: &Path, mode: Mode) -> Result<[Pair; 2]> {
-        let previous = pair(&self.0[0], &dir.join("old"), mode, true)?;
-        let current = pair(&self.0[1], &dir.join("new"), mode, false)?;
+    pub fn fetch(&self, dir: &Path, mode: Mode) -> Result<Pair> {
+        let [core, desktop] = self.0;
+        let cli = core.download(&dir.join("core"), mode, ARCH)?;
+        let app = desktop.download(&dir.join("desktop"), mode, ARCH)?;
         ensure!(
-            previous.ipc == 9
-                && current.ipc > previous.ipc
-                && previous.core_hash != current.core_hash
-                && previous.desktop_hash != current.desktop_hash,
-            "expected distinct releases crossing the IPC 9 boundary"
+            cli.ipc == app.ipc && cli.contract == app.contract,
+            "mismatched release pair"
         );
         #[cfg(windows)]
-        if matches!(mode, Mode::Msi) && validate_winget(&current.core, ARCH == "aarch64")? {
+        if matches!(mode, Mode::Msi) {
+            // Only the Desktop installer bundles a second product. Check its
+            // private core against the separately verified core release.
+            let msi: Value = serde_json::from_slice(&fs::read(
+                dir.join("desktop")
+                    .join(format!("provenance-msi-windows-{ARCH}.json")),
+            )?)?;
+            let record = dir
+                .join("core")
+                .join(format!("provenance-windows-{ARCH}.json"));
+            ensure!(
+                msi["core_provenance_sha256"] == crate::sha256(&record)?
+                    && msi["core"]["version"] == core.version
+                    && msi["core"]["workspace_ipc"] == cli.ipc
+                    && msi["core"]["workspace_contract"] == cli.contract,
+                "Desktop MSI bundles a different core release"
+            );
+        }
+        #[cfg(windows)]
+        if matches!(mode, Mode::Msi) && validate_winget(&cli.path, ARCH == "aarch64")? {
             // Only the native pair is returned to msiexec. The other published
             // CLI installer is data for the manifest and provenance checks.
             let other = if ARCH == "aarch64" {
@@ -101,14 +100,28 @@ impl<'a> Releases<'a> {
             } else {
                 "aarch64"
             };
-            let peer = self.0[1][0].download(&dir.join("winget"), Mode::Msi, false, other)?;
+            let peer = core.download(&dir.join("winget"), Mode::Msi, other)?;
             ensure!(
-                peer.ipc == current.ipc && peer.contract == current.contract,
+                peer.ipc == cli.ipc && peer.contract == cli.contract,
                 "different workspace contracts across Windows core installers"
             );
             validate_winget(&peer.path, false)?;
         }
-        Ok([previous, current])
+        let info = crate::BuildInfo {
+            version: desktop.version.into(),
+            sdk: app.sdk.context("missing Desktop SDK version")?,
+            workspace_ipc: app.ipc,
+            workspace_contract: app.contract,
+        };
+        info.validate()?;
+        Ok(Pair {
+            core: cli.path,
+            desktop: app.path,
+            core_version: core.version.into(),
+            info,
+            core_hash: cli.hash,
+            desktop_hash: app.hash,
+        })
     }
 }
 
@@ -116,35 +129,8 @@ struct Asset {
     sdk: Option<String>,
     path: PathBuf,
     hash: String,
-    ipc: u64,
-    contract: Option<String>,
-}
-
-fn pair(releases: &[Release<'_>; 2], dir: &Path, mode: Mode, old: bool) -> Result<Pair> {
-    let [core, desktop] = releases;
-    let cli = core.download(&dir.join("core"), mode, old, ARCH)?;
-    let app = desktop.download(&dir.join("desktop"), mode, old, ARCH)?;
-    ensure!(
-        cli.ipc == app.ipc && cli.contract == app.contract,
-        "mismatched release pair"
-    );
-    Ok(Pair {
-        core: cli.path,
-        desktop: app.path,
-        core_version: core.version.into(),
-        desktop_version: desktop.version.into(),
-        desktop_sdk: app.sdk.context("missing Desktop SDK version")?,
-        core_hash: cli.hash,
-        desktop_hash: app.hash,
-        ipc: cli.ipc,
-        contract: cli.contract,
-    })
-}
-
-fn prior_hash(name: &str, hash: &str) -> Result<()> {
-    let pins: Value = serde_json::from_str(PREVIOUS)?;
-    ensure!(pins[name] == hash, "unrecognized previous asset {name}");
-    Ok(())
+    ipc: u16,
+    contract: String,
 }
 
 impl Release<'_> {
@@ -178,7 +164,7 @@ impl Release<'_> {
         Ok(hash)
     }
 
-    fn record(&self, meta: &Value, platform: &str, old: bool) -> Result<()> {
+    fn record(&self, meta: &Value, platform: &str) -> Result<()> {
         let version = if self.repo == "mcbtodo" {
             &meta["versions"]["mcbtodo"]
         } else {
@@ -199,26 +185,20 @@ impl Release<'_> {
                 .as_str()
                 .context("missing Desktop SDK version")?;
             crate::check_versions(self.version, sdk)?;
-            ensure!(
-                !old || sdk == "0.11.1",
-                "unexpected SDK in the IPC 9 Desktop release"
-            );
         }
         ensure!(
-            if old {
-                meta["workspace_ipc"] == 9 && meta.get("workspace_contract").is_none()
-            } else {
-                meta["workspace_ipc"].as_u64().is_some_and(|ipc| ipc > 9)
-                    && meta["workspace_contract"]
-                        .as_str()
-                        .is_some_and(|id| !id.trim().is_empty())
-            },
-            "wrong workspace contract"
+            meta["workspace_ipc"]
+                .as_u64()
+                .is_some_and(|ipc| (1..=u16::MAX as u64).contains(&ipc))
+                && meta["workspace_contract"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty()),
+            "missing or invalid workspace contract"
         );
         Ok(())
     }
 
-    fn download(&self, dir: &Path, mode: Mode, old: bool, arch: &str) -> Result<Asset> {
+    fn download(&self, dir: &Path, mode: Mode, arch: &str) -> Result<Asset> {
         fs::create_dir_all(dir)?;
         let core = self.repo == "mcbtodo";
         let platform = format!("{OS}-{arch}");
@@ -227,7 +207,7 @@ impl Release<'_> {
         let record = format!("provenance-{prefix}{platform}.json");
         let record_hash = self.file(dir, &record)?;
         let meta: Value = serde_json::from_slice(&fs::read(dir.join(&record))?)?;
-        self.record(&meta, &platform, old)?;
+        self.record(&meta, &platform)?;
         let key = if core && cfg!(windows) {
             "mcbtodo.exe"
         } else {
@@ -244,9 +224,6 @@ impl Release<'_> {
                 record["asset_sha256"][name] == digest,
                 "release record does not match {name}"
             );
-            if old {
-                prior_hash(name, &digest)?;
-            }
             Ok(dir.join(name))
         };
         let path = match mode {
@@ -293,6 +270,7 @@ impl Release<'_> {
                 let part = if core { "core" } else { "desktop" };
                 ensure!(
                     msi["platform"] == platform
+                        && msi["core"]["program"] == "mcbtodo"
                         && msi[part]["version"] == self.version
                         && msi[part]["workspace_ipc"] == meta["workspace_ipc"]
                         && msi[part]["workspace_contract"] == meta["workspace_contract"]
@@ -302,7 +280,7 @@ impl Release<'_> {
                 );
                 let name = format!("{product}-{platform}.msi");
                 let installed = check(&name, &msi)?;
-                if core && !old {
+                if core {
                     let manifest = format!("{product}-{platform}.winget.yaml");
                     self.file(dir, &manifest)?;
                     check_manifest(
@@ -323,8 +301,14 @@ impl Release<'_> {
             sdk: meta["sdk"].as_str().map(str::to_owned),
             path,
             hash,
-            ipc: meta["workspace_ipc"].as_u64().context("missing IPC")?,
-            contract: meta["workspace_contract"].as_str().map(str::to_owned),
+            ipc: meta["workspace_ipc"]
+                .as_u64()
+                .context("missing IPC")?
+                .try_into()?,
+            contract: meta["workspace_contract"]
+                .as_str()
+                .context("missing contract")?
+                .to_owned(),
         })
     }
 }
@@ -399,7 +383,7 @@ mod tests {
             for bad in [
                 yaml.replace(cpu, peer),
                 yaml.replace("github.com", "example.org"),
-                yaml.replace(version, "0.10.1"),
+                yaml.replace(version, "1.2.3"),
                 yaml.replace(&hash.to_uppercase(), &"0".repeat(64)),
             ] {
                 assert!(check_manifest(&bad, version, arch, &hash).is_err());
@@ -421,7 +405,7 @@ mod tests {
     #[test]
     fn refuses_unstable_versions_and_missing_tag_identities() {
         let mut input = options();
-        for bad in ["0.10.1", "0.11.0-test", "0.11.0+local", "../v0.11.0"] {
+        for bad in ["", "0.11.0-test", "0.11.0+local", "../v0.11.0"] {
             input.core_version = bad.into();
             assert!(Releases::new(&input).is_err());
         }
@@ -433,97 +417,39 @@ mod tests {
     }
 
     #[test]
-    fn historic_results_cannot_weaken_current_contract_checks() -> Result<()> {
+    fn both_release_records_require_full_identity_and_contract() -> Result<()> {
         let input = options();
-        let releases = Releases::new(&input)?;
-        let [old, current] = releases.0;
-        for pair in [old, current] {
-            for (index, release) in pair.iter().enumerate() {
-                let previous = release.version == old[index].version;
-                let mut data = json!({"repository":format!("MCB-SMART-BOY/{}",release.repo),
-                    "profile":"release","versions":{"mcbtodo":release.version},"version":release.version,
-                    "workspace_ipc":9,"platform":"windows-aarch64","commit":release.commit,
-                    "tag":format!("v{}",release.version)});
-                if index == 1 {
-                    data["sdk"] = json!(if previous { "0.11.1" } else { "0.12.0" });
+        for release in Releases::new(&input)?.0 {
+            let platform = "windows-aarch64";
+            let mut data = json!({"repository":format!("MCB-SMART-BOY/{}",release.repo),
+                "profile":"release","versions":{"mcbtodo":release.version},"version":release.version,
+                "workspace_ipc":12,"workspace_contract":"test.v1","platform":platform,"commit":release.commit,
+                "tag":format!("v{}",release.version)});
+            if release.repo == "mcbtodo-desktop" {
+                for sdk in [Value::Null, json!("0.13.0"), json!("0.12.0-rc.1")] {
+                    data["sdk"] = sdk;
+                    assert!(release.record(&data, platform).is_err());
                 }
-                if !previous {
-                    assert!(release.record(&data, "windows-aarch64", false).is_err());
-                    data["workspace_ipc"] = json!(12);
-                    assert!(release.record(&data, "windows-aarch64", false).is_err());
-                    data["workspace_contract"] = json!("test.v1");
-                }
-                release.record(&data, "windows-aarch64", previous)?;
-                if index == 1 {
-                    for bad_sdk in [Value::Null, json!("0.11.4"), json!("0.12.0-rc.1")] {
-                        let mut wrong = data.clone();
-                        wrong["sdk"] = bad_sdk;
-                        assert!(release.record(&wrong, "windows-aarch64", previous).is_err());
-                    }
-                }
-                for key in [
-                    "commit",
-                    "repository",
-                    "platform",
-                    "profile",
-                    "tag",
-                    "workspace_ipc",
-                ] {
-                    let mut wrong = data.clone();
-                    wrong[key] = Value::Null;
-                    assert!(release.record(&wrong, "windows-aarch64", previous).is_err());
-                }
+                data["sdk"] = json!("0.12.0");
             }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn previous_hashes_are_independent_and_reject_swaps() -> Result<()> {
-        let previous: Value = serde_json::from_str(PREVIOUS)?;
-        let pins = previous.as_object().unwrap();
-        let mut seen = std::collections::BTreeSet::new();
-        assert_eq!(pins.len(), 24);
-        for (name, hash) in pins {
-            let hash = hash.as_str().unwrap();
-            assert!(
-                hash.len() == 64
-                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                    && seen.insert(hash)
-            );
-            prior_hash(name, hash)?;
-            assert!(prior_hash(name, &"0".repeat(64)).is_err());
-        }
-        assert!(
-            prior_hash(
-                "mcbtodo-cli-windows-aarch64.msi",
-                previous["mcbtodo-desktop-windows-aarch64.msi"]
-                    .as_str()
-                    .unwrap()
-            )
-            .is_err()
-        );
-        assert!(prior_hash("unpublished", &"0".repeat(64)).is_err());
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "downloads the previous native packages and checks their published records"]
-    fn public_previous_inputs_match_the_reviewed_pair() -> Result<()> {
-        let input = options();
-        let releases = Releases::new(&input)?;
-        let modes = [
-            Mode::Archive,
-            #[cfg(target_os = "linux")]
-            Mode::Packages,
-            #[cfg(windows)]
-            Mode::Msi,
-        ];
-        for mode in modes {
-            let dir = tempfile::tempdir()?;
-            let old = pair(&releases.0[0], dir.path(), mode, true)?;
-            assert_eq!(old.ipc, 9);
-            assert_eq!(old.contract, None);
+            release.record(&data, platform)?;
+            for key in [
+                "commit",
+                "repository",
+                "platform",
+                "profile",
+                "tag",
+                "workspace_ipc",
+                "workspace_contract",
+            ] {
+                let mut wrong = data.clone();
+                wrong[key] = Value::Null;
+                assert!(release.record(&wrong, platform).is_err(), "{key}");
+            }
+            for bad in [0, 65536] {
+                data["workspace_ipc"] = json!(bad);
+                assert!(release.record(&data, platform).is_err());
+            }
         }
         Ok(())
     }

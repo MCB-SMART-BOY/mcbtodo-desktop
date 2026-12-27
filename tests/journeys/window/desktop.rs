@@ -573,40 +573,34 @@ pub(super) fn decisions(ws: &Workspace, gui: &Path) -> Result<()> {
 }
 
 #[test]
-#[ignore = "needs current and previous cores plus Xvfb (cargo xtask gui)"]
-fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -> Result<()> {
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn restoring_a_backup_keeps_history_and_requires_fresh_authorization() -> Result<()> {
     let scratch = private_dir()?;
-    let previous = PathBuf::from(
-        std::env::var_os("MCB_PREVIOUS_RUNTIME_DIR")
-            .context("set MCB_PREVIOUS_RUNTIME_DIR to the verified IPC 5 core directory")?,
-    );
-    let old = Workspace::new(&previous, scratch.path())?;
     let ws = Workspace::new(&runtime_dir()?, scratch.path())?;
     let gui = desktop_binary()?;
     let open = |args: &[&str]| Window::launch_with_runtime(&ws, &gui, args, Some(&ws.bin));
     let read = |owner: &Workspace, args: &[&str]| -> Result<Value> {
         Ok(serde_json::from_str(&owner.cli(args)?)?)
     };
-    // Previous upgrades may already have selected the default output name.
-    // Discover it as the source and never replace it on conversion or retry.
-    let source = old.paths.data_dir().join("upgraded-workspace");
-    let location = source.to_str().context("legacy workspace path")?;
-    old.cli(&["--vault", location, "workspace", "init", "交接"])?;
-    old.cli(&["--vault", location, "workspace", "use"])?;
-    let first = old.cli(&["add", "起草", "--ids"])?;
-    let final_id = old.cli(&["add", "定稿", "--after", first.trim(), "--ids"])?;
+    // Both the selected source and a cancelled restore must survive a retry.
+    let source = ws.paths.data_dir().join("restored-workspace");
+    let location = source.to_str().context("workspace path")?;
+    ws.cli(&["--vault", location, "workspace", "init", "交接"])?;
+    ws.cli(&["--vault", location, "workspace", "use"])?;
+    let first = ws.cli(&["add", "起草", "--ids"])?;
+    let final_id = ws.cli(&["add", "定稿", "--after", first.trim(), "--ids"])?;
     let show = ["show", final_id.trim()];
-    let item = &old.json(&show)?["rows"][0];
+    let item = &ws.json(&show)?["rows"][0];
     ensure!(item["blocked_by"][0] == first.trim());
-    let member = read(&old, &["user", "add", "甲"])?;
+    let member = read(&ws, &["user", "add", "甲"])?;
     let user = text(&member["id"])?;
-    let grant = read(&old, &["grant", user, "--rights", "read,write"])?;
-    old.cli(&["session", "open", user, "--out", "previous.ticket"])?;
+    let grant = read(&ws, &["grant", user, "--rights", "read,write"])?;
+    ws.cli(&["session", "open", user, "--out", "previous.ticket"])?;
     let body = "# 评审资料\n请核对中文原文。\n";
     let resource: Value =
-        serde_json::from_str(&old.input(&["workspace", "resource", "put"], Some(body))?)?;
+        serde_json::from_str(&ws.input(&["workspace", "resource", "put"], Some(body))?)?;
     let document = text(&resource["created"][0])?;
-    let proposal = old.cli(&[
+    let proposal = ws.cli(&[
         "plan",
         "draft",
         "--due",
@@ -615,55 +609,42 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
         "--ids",
     ])?;
     let preview = ["plan", "show", proposal.trim()];
-    let pending = old.cli(&["workspace", "add", "核对未决提交", "--prepare"])?;
+    let pending = ws.cli(&["workspace", "add", "核对未决提交", "--prepare"])?;
     let request: Value = serde_json::from_str(&pending)?;
-    // The old caller lost its reply. Only receipt lookup can settle it.
-    drop(old.input(&["workspace", "apply"], Some(&pending))?);
+    // The caller lost its reply. Only receipt lookup can settle it.
+    drop(ws.input(&["workspace", "apply"], Some(&pending))?);
     let receipt = read(
-        &old,
+        &ws,
         &["workspace", "receipt", text(&request["request_id"])?],
     )?;
-    let previous_plan = old.json(&preview)?;
-    let before = read(&old, &["workspace", "head"])?;
+    let previous_plan = ws.json(&preview)?;
+    let before = read(&ws, &["workspace", "head"])?;
     let selection = ws.paths.state_dir().join("workspace.json");
     let initial = fs::read(&selection)?;
     let manifest = source.join(".mcb/manifest.toml");
     let untouched = fs::read(&manifest)?;
-    let win = open(&["--vault", source.to_str().context("source path")?])?;
-    win.title("升级工作区")?;
+    let backup = scratch.path().join("archive");
+    let path = backup.to_str().context("backup path")?;
+    ws.cli(&["backup", path])?;
+    let restore = ["--choose", "--vault", path];
+    let win = open(&restore)?;
+    win.title("恢复工作区")?;
     win.quit_with("ctrl+w")?;
     ensure!(fs::read(&selection)? == initial && fs::read(&manifest)? == untouched);
-    let win = open(&["--week"])?;
-    win.title("升级工作区")?;
+    let win = open(&restore)?;
+    win.title("恢复工作区")?;
     win.key("Return")?;
     win.title("核对新工作区")?;
-    ensure!(
-        fs::read(&selection)? == initial && fs::read(&manifest)? == untouched,
-        "conversion selected the new epoch before confirmation"
-    );
-    // Cancelling review releases the source owner and keeps both copies.
+    ensure!(fs::read(&selection)? == initial && fs::read(&manifest)? == untouched);
     win.quit_with("ctrl+w")?;
-    ensure!(read(&old, &["workspace", "head"])? == before);
-    let backup = old.paths.data_dir().join("pre-upgrade-workspace");
-    ensure!(
-        read(
-            &old,
-            &[
-                "--vault",
-                backup.to_str().context("backup path")?,
-                "workspace",
-                "head"
-            ]
-        )? == before,
-        "the original executable could not read the cold copy"
-    );
-    let first_copy = old
+    ensure!(read(&ws, &["workspace", "head"])? == before);
+    let first_copy = ws
         .paths
         .data_dir()
-        .join("upgraded-workspace-2/.mcb/manifest.toml");
+        .join("restored-workspace-2/.mcb/manifest.toml");
     let first_manifest = fs::read(&first_copy)?;
-    let win = open(&["--setup"])?;
-    win.title("升级工作区")?;
+    let win = open(&restore)?;
+    win.title("恢复工作区")?;
     win.key("Return")?;
     win.title("核对新工作区")?;
     ensure!(fs::read(&selection)? == initial && fs::read(&first_copy)? == first_manifest);
@@ -681,7 +662,7 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
         &ws,
         &["workspace", "receipt", text(&receipt["request_id"])?],
     )?;
-    ensure!(retained["commit"] == receipt["commit"] && retained["created"] == receipt["created"]);
+    ensure!(retained == receipt);
     ensure!(ws.cli(&["workspace", "resource", "read", document])? == body);
     let draft = ws.json(&preview)?;
     ensure!(
@@ -692,26 +673,25 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
     );
     ensure!(ws.input(&["workspace", "apply"], Some(&pending)).is_err());
     ensure!(read(&ws, &["workspace", "head"])? == head);
-    // Before the first new write it is still safe to stop the new core and
-    // reselect the untouched directory with its original program.
+    // Check the original root and the restored copy through separate selections.
     win.quit_with("ctrl+q")?;
-    poll("release converted service before rollback", || {
+    poll("release restored service before rollback", || {
         Ok(!ws.paths.socket_path().try_exists()?)
     })?;
     let selected: Value = serde_json::from_slice(&fs::read(&selection)?)?;
     ensure!(
-        Path::new(text(&selected["path"])?) == ws.paths.data_dir().join("upgraded-workspace-3")
+        Path::new(text(&selected["path"])?) == ws.paths.data_dir().join("restored-workspace-3")
             && fs::read(&manifest)? == untouched
             && fs::read(&first_copy)? == first_manifest,
         "retry replaced the source or the cancelled copy, or selected a different destination"
     );
-    old.cli(&[
+    ws.cli(&[
         "--vault",
         source.to_str().context("source path")?,
         "workspace",
         "use",
     ])?;
-    ensure!(read(&old, &["workspace", "head"])? == before && old.json(&show)?["rows"][0] == *item);
+    ensure!(read(&ws, &["workspace", "head"])? == before && ws.json(&show)?["rows"][0] == *item);
     ws.cli(&["--vault", text(&selected["path"])?, "workspace", "use"])?;
     let win = open(&["--setup"])?;
     win.title("工作台 · 草案")?;
@@ -735,7 +715,7 @@ fn upgrade_from_previous_core_keeps_history_and_requires_fresh_authorization() -
     let active = ws.authenticated(scratch.path().join("current.ticket"));
     ensure!(active.json(&show)?["rows"][0] == *item && former.cli(&show).is_err());
     win.quit_with("ctrl+q")?;
-    poll("converted service exit", || {
+    poll("restored service exit", || {
         Ok(!ws.paths.socket_path().try_exists()?)
     })?;
     let win = open(&["--setup"])?;

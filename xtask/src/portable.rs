@@ -151,7 +151,7 @@ mod native {
         crate::check_core(
             &cli,
             info.workspace_ipc,
-            Some(&info.workspace_contract),
+            &info.workspace_contract,
             Some(&fixture.version),
         )?;
         Ok(runtime)

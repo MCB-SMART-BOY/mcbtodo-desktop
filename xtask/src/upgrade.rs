@@ -89,7 +89,7 @@ fn rpm_provides(requires: &str) -> impl Iterator<Item = String> + '_ {
         .map(|line| format!("Provides: {line}"))
 }
 
-fn fixtures(work: &Path, packages: [&Packages; 4]) -> Result<()> {
+fn fixtures<const N: usize>(work: &Path, packages: [&Packages; N]) -> Result<()> {
     let deb_cpu = deb_arch(arch()?)?;
     let mut deb = BTreeSet::new();
     let mut rpm = BTreeSet::new();
@@ -298,7 +298,7 @@ impl Sandbox {
             crate::check_core(
                 &root.join(CORE_BIN),
                 contract.workspace_ipc,
-                Some(&contract.workspace_contract),
+                &contract.workspace_contract,
                 Some(version),
             )?;
             ensure!(
@@ -424,21 +424,12 @@ pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path, next_core_dir: &Pa
     Ok(())
 }
 
-/// Exercise IPC-changing upgrades with the original DEB and RPM payloads.
-pub(crate) fn paired(
-    work: &Path,
-    old: &crate::release_upgrade::Pair,
-    new: &crate::release_upgrade::Pair,
-) -> Result<()> {
-    let packages = |pair: &crate::release_upgrade::Pair| -> Result<_> {
-        Ok((
-            Packages::new(&pair.core, CORE, format!("{}-1", pair.core_version))?,
-            Packages::new(&pair.desktop, NAME, format!("{}-1", pair.desktop_version))?,
-        ))
-    };
-    let (prior, previous) = packages(old)?;
-    let (current, desktop) = packages(new)?;
-    fixtures(work, [&prior, &previous, &current, &desktop])?;
+/// The actual public packages must install together and leave user data intact.
+pub(crate) fn paired(work: &Path, pair: &crate::release_install::Pair) -> Result<()> {
+    let core = Packages::new(&pair.core, CORE, format!("{}-1", pair.core_version))?;
+    let desktop = Packages::new(&pair.desktop, NAME, format!("{}-1", pair.info.version))?;
+    let required = pair.info.core_dependency();
+    fixtures(work, [&core, &desktop])?;
     for format in [Format::Deb, Format::Rpm] {
         let fixture = match format {
             Format::Deb => work.join("host.deb"),
@@ -449,65 +440,51 @@ pub(crate) fn paired(
             run(db.transaction(true).arg(&fixture))?;
             Ok(db)
         };
-        // dpkg may leave a rejected package unpacked. Never reuse that root.
-        for (core, app, required) in [
-            (
-                &prior,
-                &desktop,
-                format!(
-                    "mcbtodo-workspace-ipc-{}-{}",
-                    new.ipc,
-                    new.contract.as_deref().context("missing contract")?
-                ),
-            ),
-            (
-                &current,
-                &previous,
-                format!("mcbtodo-workspace-ipc-{}", old.ipc),
-            ),
-        ] {
-            let db = setup()?;
-            run(db.transaction(true).arg(core.file(format)))?;
-            db.reject(db.transaction(true).arg(app.file(format)), &required)?;
-        }
+        // The fixture provides a deliberately wrong contract. A failed dpkg
+        // install can leave files behind, so use a new root for the real pair.
+        let rejected = setup()?;
+        rejected.reject(
+            rejected.transaction(true).arg(desktop.file(format)),
+            &required,
+        )?;
         let db = setup()?;
         let root = db.root.path();
         let runtime = root.join(CORE_BIN);
         let gui = root.join(BIN);
-        let install =
-            |core: &Packages, app: &Packages, pair: &crate::release_upgrade::Pair| -> Result<()> {
-                run(db
-                    .transaction(true)
-                    .arg(core.file(format))
-                    .arg(app.file(format)))?;
-                pair.installed(&runtime, &gui)?;
-                crate::release_upgrade::service(&runtime)?;
-                ensure!(
-                    fs::read_to_string(root.join(SERVICE))?
-                        .lines()
-                        .any(|l| l == "ExecStart=/usr/bin/mcbtodo serve"),
-                    "incorrect installed service"
-                );
-                Ok(())
-            };
-        install(&prior, &previous, old)?;
-        let mut history = crate::release_upgrade::History::seed(root, &runtime)?;
-        install(&current, &desktop, new)?;
-        let info = system::verify_desktop(root, arch()?)?;
-        history.migrate(&runtime)?;
-        db.reject(db.transaction(false).arg(CORE), &info.core_dependency())?;
-        run(db.transaction(false).arg(NAME))?;
-        db.absent(&[BIN, ENTRY, ICON, REQUIRES])?;
+        run(db
+            .transaction(true)
+            .arg(core.file(format))
+            .arg(desktop.file(format)))?;
+        pair.installed(&runtime, &gui)?;
+        system::verify_desktop(root, arch()?)?;
         ensure!(
-            sha256(&runtime)? == new.core_hash,
+            fs::read_to_string(root.join(SERVICE))?
+                .lines()
+                .any(|l| l == "ExecStart=/usr/bin/mcbtodo serve"),
+            "incorrect installed service"
+        );
+        crate::release_install::service(&runtime)?;
+        let history = crate::release_install::History::seed(root, &runtime)?;
+        db.reject(db.transaction(false).arg(CORE), &required)?;
+        run(db.transaction(false).arg(NAME))?;
+        db.absent(&crate::FILES)?;
+        db.absent(&[COPYRIGHT])?;
+        ensure!(
+            sha256(&runtime)? == pair.core_hash,
             "desktop removal changed the core"
         );
-        run(db.transaction(false).arg(CORE))?;
-        db.absent(&[CORE_BIN, SERVICE])?;
         history.unchanged()?;
-        println!(
-            "{format:?} rejected both mixed pairs and upgraded both published packages together"
-        );
+        run(db.transaction(false).arg(CORE))?;
+        db.absent(&[
+            CORE_BIN,
+            SERVICE,
+            "usr/share/doc/mcbtodo/version",
+            "usr/share/doc/mcbtodo/copyright",
+            "usr/share/licenses/mcbtodo/LICENSE",
+            "usr/share/licenses/mcbtodo/third-party-notices.md",
+        ])?;
+        history.unchanged()?;
+        println!("{format:?} verified dependency, installation and removal");
     }
     Ok(())
 }

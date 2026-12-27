@@ -144,7 +144,6 @@ impl Tools {
             "gpui-mobile/src/android/jni.rs",
             "android/NOTICE.txt",
             "android/AndroidManifest.xml",
-            "android/LabManifest.xml",
             "android/data_extraction_rules.xml",
         ] {
             ensure!(root.join(path).is_file(), "Missing source {path}");

@@ -191,11 +191,7 @@ pub fn verify(arch: &str) -> Result<()> {
 /// Re-run on a dedicated hosted machine after both repositories publish.
 /// The normal pre-release MSI test still uses its local version fixture.
 #[cfg(windows)]
-pub(crate) fn paired(
-    work: &Path,
-    old: &crate::release_upgrade::Pair,
-    new: &crate::release_upgrade::Pair,
-) -> Result<()> {
+pub(crate) fn paired(work: &Path, pair: &crate::release_install::Pair) -> Result<()> {
     let arch = env::consts::ARCH;
     ensure!(
         approved_host(
@@ -217,7 +213,7 @@ pub(crate) fn paired(
         .join("Microsoft/Windows/Start Menu/Programs/mcbtodo Desktop.lnk");
     let registered = |name: &str, version: &str| -> Result<()> {
         let value = output(
-            crate::release_upgrade::powershell(
+            crate::release_install::powershell(
                 r#"$ErrorActionPreference = 'Stop'
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
     Where-Object { $_.DisplayName -eq $env:MCB_TEST_NAME } |
@@ -237,10 +233,10 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
     for name in ["mcbtodo", "mcbtodo Desktop"] {
         registered(name, "")?;
     }
-    for file in [&old.core, &old.desktop, &new.core, &new.desktop] {
-        crate::release_upgrade::signature(file)?;
+    for file in [&pair.core, &pair.desktop] {
+        crate::release_install::signature(file)?;
     }
-    let log_dir = root().join("target/release-upgrade-msi");
+    let log_dir = root().join("target/release-install-msi");
     fs::create_dir_all(&log_dir)?;
     let mut index = 0;
     let mut install = |action: &str, file: &Path, features: &[&str]| -> Result<()> {
@@ -253,37 +249,31 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
             .arg("/L*v")
             .arg(log_dir.join(format!("install-{index}.log"))))
     };
-    let check = |pair: &crate::release_upgrade::Pair| -> Result<()> {
+    let check = || -> Result<()> {
         registered("mcbtodo", &pair.core_version)?;
-        registered("mcbtodo Desktop", &pair.desktop_version)?;
+        registered("mcbtodo Desktop", &pair.info.version)?;
         ensure!(shortcut.is_file(), "missing Start menu shortcut");
         pair.installed(&private, &desktop)?;
         same(&external, &private)
     };
-    install("/i", &old.core, &[])?;
-    install("/i", &old.desktop, &[])?;
-    check(old)?;
-    let mut history = crate::release_upgrade::History::seed(work, &private)?;
-    install("/i", &new.core, &[])?;
-    old.installed(&private, &desktop)?;
-    history.unchanged()?;
-    install("/i", &new.desktop, &[])?;
-    check(new)?;
-    history.migrate(&private)?;
+    install("/i", &pair.core, &[])?;
+    install("/i", &pair.desktop, &[])?;
+    check()?;
+    let history = crate::release_install::History::seed(work, &private)?;
     fs::remove_file(&private)?;
-    install("/fa", &new.desktop, &[])?;
-    check(new)?;
-    install("/i", &new.desktop, &["REMOVE=Core"])?;
+    install("/fa", &pair.desktop, &[])?;
+    check()?;
+    install("/i", &pair.desktop, &["REMOVE=Core"])?;
     absent(&private)?;
-    new.installed(&external, &desktop)?;
+    pair.installed(&external, &desktop)?;
     history.unchanged()?;
-    install("/i", &new.desktop, &["ADDLOCAL=Core"])?;
-    check(new)?;
-    install("/x", &new.core, &[])?;
+    install("/i", &pair.desktop, &["ADDLOCAL=Core"])?;
+    check()?;
+    install("/x", &pair.core, &[])?;
     registered("mcbtodo", "")?;
     absent(&external)?;
-    new.installed(&private, &desktop)?;
-    install("/x", &new.desktop, &[])?;
+    pair.installed(&private, &desktop)?;
+    install("/x", &pair.desktop, &[])?;
     registered("mcbtodo Desktop", "")?;
     for path in [&private, &desktop, &shortcut] {
         absent(path)?;

@@ -89,10 +89,7 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
         .parent()
         .context("missing app directory")?
         .join("requires.json");
-    let mut expected = serde_json::json!({"workspace_ipc":pair.ipc});
-    if let Some(contract) = &pair.contract {
-        expected["workspace_contract"] = contract.clone().into();
-    }
+    let expected = pair.info.requirements();
     ensure!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(requirements)?)? == expected,
         "archive requirements do not match the release"
@@ -127,14 +124,10 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((core, desktop))
 }
 
-pub(super) fn exercise(work: &Path, old: &Pair, new: &Pair) -> Result<()> {
+pub(super) fn exercise(work: &Path, pair: &Pair) -> Result<()> {
     let installed = work.join("应用程序 Release");
-    let (writer, _) = install(old, &installed)?;
-    let mut history = History::seed(work, &writer)?;
-    fs::rename(&installed, work.join("previous installation"))?;
-    let (core, desktop) = install(new, &installed)?;
-    history.migrate(&core)?;
-    new.installed(&core, &desktop)?;
+    let (writer, _) = install(pair, &installed)?;
+    let history = History::seed(work, &writer)?;
     fs::remove_dir_all(&installed)?;
     ensure!(
         !installed.try_exists()?,

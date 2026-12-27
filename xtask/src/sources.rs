@@ -19,7 +19,7 @@ pub(super) fn paired(root: &Path, core: &Path, test: bool) -> Result<()> {
         check_core(
             &runtime.join("mcbtodo"),
             info.workspace_ipc,
-            Some(&info.workspace_contract),
+            &info.workspace_contract,
             None,
         )?;
         let filter = if std::env::var_os("MCB_VAULT_TICKET").is_some() {

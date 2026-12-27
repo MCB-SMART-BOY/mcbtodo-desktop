@@ -321,7 +321,7 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
 
 ## 下载与安装
 
-按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。IPC 9、10 和两种 IPC 11 预览均不能与本版混用。
+按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。任一字段不同都不能与本版混用。
 
 | 系统 | x64 · Intel / AMD | ARM64 |
 | --- | --- | --- |

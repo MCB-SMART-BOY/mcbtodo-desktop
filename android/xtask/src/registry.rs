@@ -236,47 +236,33 @@ fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
             "gpui-test",
             "history-tests",
             "android/AndroidManifest.xml",
-            "android/LabManifest.xml",
             "android/data_extraction_rules.xml",
             "android/NOTICE.txt",
         ],
     )?;
-    stage(
-        &core.join("apps/android/native/platform-dex"),
-        &host.join("apps/android/native/platform-dex"),
-        &["Cargo.toml", "src"],
-    )?;
     stage(&core, &host, &["docs/third-party-notices.md"])?;
-    for project in ["apps/android/native", "apps/android-owner"] {
-        stage(
-            &core.join(project),
-            &host.join(project),
-            &["src", "Cargo.toml", "Cargo.lock"],
-        )?;
-    }
-    if core
-        .join("apps/android/native/xtask/Cargo.toml")
-        .try_exists()?
-    {
-        stage(
-            &core.join("apps/android/native"),
-            &host.join("apps/android/native"),
-            &[".cargo/config.toml", "xtask/Cargo.toml", "xtask/src"],
-        )?;
-    }
     stage(
         &core.join("apps/android-owner"),
         &host.join("apps/android-owner"),
-        &["tests"],
+        &["src", "Cargo.toml", "Cargo.lock", "tests"],
     )?;
-    let preview = "apps/android/native/preview";
-    if core.join(preview).join("Cargo.toml").try_exists()? {
-        stage(
-            &core.join(preview),
-            &host.join(preview),
-            &["Cargo.toml", "src"],
-        )?;
-    }
+    // Cargo resolves every member, including tools that are not packaged into GPUI.
+    stage(
+        &core.join("apps/android/native"),
+        &host.join("apps/android/native"),
+        &[
+            "src",
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo/config.toml",
+            "xtask/Cargo.toml",
+            "xtask/src",
+            "platform-dex/Cargo.toml",
+            "platform-dex/src",
+            "preview/Cargo.toml",
+            "preview/src",
+        ],
+    )?;
     Ok(work)
 }
 
@@ -406,7 +392,7 @@ fn resolve(work: &Path) -> Result<()> {
         ("android-owner", core.join("android-owner")),
         ("native", core.join("android/native")),
     ];
-    // Normalize all four product roots before resolving any transitive dependencies.
+    // Normalize every staged manifest before resolving transitive dependencies.
     for (_, dir) in &projects {
         let mut doc = manifest(dir)?;
         normalize(&mut doc, sdk)?;
@@ -446,27 +432,16 @@ pub fn run(root: &Path, args: &[OsString]) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?
         .unwrap_or_else(|| work.join("target"));
-    for preflight in [true, false] {
-        for (name, lab) in [("mcbtodo", false), ("mcbtodo-lab-export", true)] {
-            let mut cmd = Command::new("cargo");
-            cmd.current_dir(work.join("mcbtodo-desktop/android"))
-                .env("CARGO_TARGET_DIR", &target)
-                .args(["xtask", "build"]);
-            if lab {
-                cmd.arg("--lab-export");
-            }
-            if preflight {
-                cmd.arg("--check");
-            } else {
-                cmd.arg(work.join(format!("{name}-unsigned.apk")));
-            }
-            checked(&mut cmd)?;
-        }
-        if check {
-            break;
-        }
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(work.join("mcbtodo-desktop/android"))
+        .env("CARGO_TARGET_DIR", &target)
+        .args(["xtask", "build"]);
+    if check {
+        cmd.arg("--check");
+    } else {
+        cmd.arg(work.join("mcbtodo-unsigned.apk"));
     }
-    Ok(())
+    checked(&mut cmd)
 }
 
 #[cfg(test)]

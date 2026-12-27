@@ -1,5 +1,5 @@
 //! Manual, post-release checks. The normal package and publish commands never
-//! fetch a previous installer or run a system transaction.
+//! run a system transaction.
 mod archive;
 mod inputs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -29,10 +29,10 @@ pub enum Mode {
 pub struct Options {
     #[arg(value_enum)]
     mode: Mode,
-    /// Full commit of the new core release tag.
+    /// Full commit of the core release tag.
     #[arg(long)]
     core_commit: String,
-    /// Full commit of the new Desktop release tag.
+    /// Full commit of the Desktop release tag.
     #[arg(long)]
     desktop_commit: String,
     /// Published core version without a v prefix.
@@ -55,17 +55,17 @@ impl Options {
         if matches!(self.mode, Mode::Packages) {
             package_namespace()?;
         }
-        let dir = tempfile::Builder::new().prefix("mcb-upgrade-").tempdir()?;
+        let dir = tempfile::Builder::new().prefix("mcb-install-").tempdir()?;
         let releases = Releases::new(&self)?;
-        let [old, new] = releases.fetch(dir.path(), self.mode)?;
+        let pair = releases.fetch(dir.path(), self.mode)?;
         match self.mode {
-            Mode::Archive => archive::exercise(dir.path(), &old, &new),
+            Mode::Archive => archive::exercise(dir.path(), &pair),
             #[cfg(target_os = "linux")]
-            Mode::Packages => crate::upgrade::paired(dir.path(), &old, &new),
+            Mode::Packages => crate::upgrade::paired(dir.path(), &pair),
             #[cfg(windows)]
-            Mode::Msi => crate::msi_test::paired(dir.path(), &old, &new),
+            Mode::Msi => crate::msi_test::paired(dir.path(), &pair),
         }?;
-        println!("Verified {:?} upgrade on {OS}-{ARCH}", self.mode);
+        println!("Verified {:?} installation on {OS}-{ARCH}", self.mode);
         Ok(())
     }
 }
@@ -76,14 +76,9 @@ impl Pair {
         core: &std::path::Path,
         desktop: &std::path::Path,
     ) -> Result<()> {
-        use crate::{probe, sha256};
-        use serde_json::Value;
-        for (file, hash, version) in [
-            (core, &self.core_hash, &self.core_version),
-            (desktop, &self.desktop_hash, &self.desktop_version),
-        ] {
+        for (file, hash) in [(core, &self.core_hash), (desktop, &self.desktop_hash)] {
             ensure!(
-                file.symlink_metadata()?.is_file() && sha256(file)? == *hash,
+                file.symlink_metadata()?.is_file() && crate::sha256(file)? == *hash,
                 "installed bytes differ from release at {}",
                 file.display()
             );
@@ -91,32 +86,21 @@ impl Pair {
             crate::verify_elf(file, ARCH)?;
             #[cfg(not(target_os = "linux"))]
             crate::portable::check_machine(file, OS, ARCH)?;
-            let info: Value = serde_json::from_str(&probe(file, "--build-info")?)?;
-            ensure!(
-                (if file == core {
-                    info["program"] == "mcbtodo"
-                } else {
-                    info["sdk"] == self.desktop_sdk
-                }) && info["version"] == *version
-                    && info["workspace_ipc"] == self.ipc
-                    && info.get("workspace_contract").and_then(Value::as_str)
-                        == self.contract.as_deref(),
-                "wrong installed release identity at {}",
-                file.display()
-            );
         }
-        if self.contract.is_some() {
-            let app = crate::build_info(desktop)?;
-            crate::check_core(
-                core,
-                app.workspace_ipc,
-                Some(&app.workspace_contract),
-                Some(&self.core_version),
-            )?;
-        }
+        let app = crate::build_info(desktop)?;
+        ensure!(
+            app == self.info,
+            "installed Desktop disagrees with its release"
+        );
+        crate::check_core(
+            core,
+            app.workspace_ipc,
+            &app.workspace_contract,
+            Some(&self.core_version),
+        )?;
         println!(
             "Verified installed {} + {} IPC {}",
-            self.core_version, self.desktop_version, self.ipc
+            self.core_version, app.version, app.workspace_ipc
         );
         Ok(())
     }

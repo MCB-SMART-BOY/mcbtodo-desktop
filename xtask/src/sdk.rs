@@ -374,12 +374,7 @@ pub(super) fn check_local_binary(expected: &Expected, binary: &Path) -> Result<B
 pub fn check_pair(root: &Path, sdk: &Path, binary: &Path, core: &Path) -> Result<BuildInfo> {
     let stage = crate::local_sdk::Stage::new(root, sdk)?;
     let info = check_local_binary(&stage.expected, binary)?;
-    crate::check_core(
-        core,
-        info.workspace_ipc,
-        Some(&info.workspace_contract),
-        None,
-    )?;
+    crate::check_core(core, info.workspace_ipc, &info.workspace_contract, None)?;
     Ok(info)
 }
 

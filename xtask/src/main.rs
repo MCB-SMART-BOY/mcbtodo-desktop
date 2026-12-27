@@ -11,7 +11,7 @@ mod package;
 mod portable;
 #[cfg(target_os = "linux")]
 mod release;
-mod release_upgrade;
+mod release_install;
 #[cfg(target_os = "linux")]
 mod runner;
 mod sdk;
@@ -47,16 +47,11 @@ enum Task {
     /// Provision Bubblewrap for disposable GitHub-hosted Linux runners only.
     #[cfg(target_os = "linux")]
     SetupRunner,
-    /// Rehearse an upgrade from the last IPC 9 pair with verified, public installers.
-    ReleaseUpgrade(release_upgrade::Options),
-    /// Upgrade two existing Arch packages together in a private pacman database.
+    /// Verify one published pair, exercise read/write and check removal.
+    ReleaseInstall(release_install::Options),
+    /// Install and remove a current Arch pair in a private pacman database.
     #[cfg(target_os = "linux")]
-    AurPairUpgrade {
-        old_core: PathBuf,
-        old_desktop: PathBuf,
-        core: PathBuf,
-        desktop: PathBuf,
-    },
+    AurInstall { core: PathBuf, desktop: PathBuf },
     /// Run an Android host task in the isolated Android tool workspace.
     #[cfg(target_os = "linux")]
     #[command(disable_help_flag = true)]
@@ -141,9 +136,6 @@ enum Task {
         /// Use a local copy of the pinned release instead of downloading it.
         #[arg(long)]
         core_archive: Option<PathBuf>,
-        /// Use a local copy of the previous IPC release for the upgrade journey.
-        #[arg(long)]
-        previous_core_archive: Option<PathBuf>,
         /// Test a local core with the same workspace IPC instead of the CI fixture.
         #[arg(long, conflicts_with = "core_archive")]
         runtime_dir: Option<PathBuf>,
@@ -171,7 +163,6 @@ enum Task {
     /// Exercise upgrading Arch packages in an isolated pacman root.
     #[cfg(target_os = "linux")]
     AurUpgrade {
-        old_core: PathBuf,
         core: PathBuf,
         first: PathBuf,
         next: PathBuf,
@@ -209,14 +200,9 @@ fn main() -> Result<()> {
         Task::CheckSandbox => runner::check(),
         #[cfg(target_os = "linux")]
         Task::SetupRunner => runner::setup(),
-        Task::ReleaseUpgrade(options) => options.run(),
+        Task::ReleaseInstall(options) => options.run(),
         #[cfg(target_os = "linux")]
-        Task::AurPairUpgrade {
-            old_core,
-            old_desktop,
-            core,
-            desktop,
-        } => aur::pair_upgrade(&old_core, &old_desktop, &core, &desktop),
+        Task::AurInstall { core, desktop } => aur::install_pair(&core, &desktop),
         #[cfg(target_os = "linux")]
         Task::Android { args } => {
             let dir = root.join("android");
@@ -288,13 +274,11 @@ fn main() -> Result<()> {
         Task::Gui {
             archive,
             core_archive,
-            previous_core_archive,
             runtime_dir,
         } => package::gui(
             &root,
             archive.as_deref(),
             core_archive.as_deref(),
-            previous_core_archive.as_deref(),
             runtime_dir.as_deref(),
         ),
         #[cfg(target_os = "linux")]
@@ -314,12 +298,11 @@ fn main() -> Result<()> {
         Task::AurTest { binary } => aur::test(&binary),
         #[cfg(target_os = "linux")]
         Task::AurUpgrade {
-            old_core,
             core,
             first,
             next,
             next_core,
-        } => aur::upgrade(&old_core, &core, &first, &next, &next_core),
+        } => aur::upgrade(&core, &first, &next, &next_core),
         #[cfg(target_os = "linux")]
         Task::Release {
             builds,

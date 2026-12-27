@@ -117,11 +117,8 @@ pub struct CoreFixture {
 
 impl CoreFixture {
     pub fn read(root: &Path) -> Result<Self> {
-        Self::read_file(&root.join("tests/core-release.json"))
-    }
-
-    pub fn read_file(path: &Path) -> Result<Self> {
-        let fixture: Self = serde_json::from_reader(File::open(path)?)?;
+        let fixture: Self =
+            serde_json::from_reader(File::open(root.join("tests/core-release.json"))?)?;
         Version::parse(&fixture.version)?;
         Ok(fixture)
     }
@@ -160,11 +157,11 @@ struct CoreBuild {
     program: String,
     version: String,
     workspace_ipc: u16,
-    workspace_contract: Option<String>,
+    workspace_contract: String,
 }
 
 impl CoreBuild {
-    fn check(&self, ipc: u16, contract: Option<&str>, fixture: Option<&str>) -> Result<()> {
+    fn check(&self, ipc: u16, contract: &str, fixture: Option<&str>) -> Result<()> {
         ensure!(self.program == "mcbtodo", "wrong core program");
         ensure!(
             !self.version.trim().is_empty(),
@@ -175,12 +172,8 @@ impl CoreBuild {
             "expected workspace IPC {ipc}, found {}",
             self.workspace_ipc
         );
-        // Only the IPC 5 migration fixture predates explicit contracts.
         ensure!(
-            (ipc == 5 && contract.is_none() && fixture.is_some())
-                || contract
-                    .is_some_and(|id| !id.trim().is_empty()
-                        && Some(id) == self.workspace_contract.as_deref()),
+            !contract.trim().is_empty() && self.workspace_contract == contract,
             "incompatible workspace contract, expected {contract:?}, found {:?}",
             self.workspace_contract
         );
@@ -192,12 +185,7 @@ impl CoreBuild {
     }
 }
 
-pub fn check_core(
-    binary: &Path,
-    ipc: u16,
-    contract: Option<&str>,
-    fixture: Option<&str>,
-) -> Result<()> {
+pub fn check_core(binary: &Path, ipc: u16, contract: &str, fixture: Option<&str>) -> Result<()> {
     let info: CoreBuild = serde_json::from_str(&probe(binary, "--build-info")?)?;
     info.check(ipc, contract, fixture)
 }
@@ -370,21 +358,21 @@ mod tests {
         );
         let mut core = CoreBuild {
             program: "mcbtodo".into(),
-            version: "0.9.1".into(),
+            version: "1.2.2".into(),
             workspace_ipc: 11,
-            workspace_contract: Some("segments".into()),
+            workspace_contract: "segments".into(),
         };
-        let profile = Some(info.workspace_contract.as_str());
-        assert!(core.check(11, Some("parallel"), None).is_err());
-        assert!(core.check(11, None, None).is_err());
-        core.workspace_contract = None;
+        let profile = info.workspace_contract.as_str();
+        assert!(core.check(11, "parallel", None).is_err());
+        assert!(core.check(11, "", None).is_err());
+        core.workspace_contract.clear();
         assert!(core.check(11, profile, None).is_err());
-        core.workspace_contract = Some("segments".into());
-        core.check(info.workspace_ipc, profile, Some("0.9.1"))?;
+        core.workspace_contract = "segments".into();
+        core.check(info.workspace_ipc, profile, Some("1.2.2"))?;
         core.version = "1.2.3".into();
         core.check(info.workspace_ipc, profile, None)?;
         assert!(
-            core.check(info.workspace_ipc, profile, Some("0.9.1"))
+            core.check(info.workspace_ipc, profile, Some("1.2.2"))
                 .is_err()
         );
         for ipc in [0, 10, 12] {
@@ -399,15 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_historical_migration_fixture_may_lack_a_contract() -> Result<()> {
-        let old = CoreBuild {
-            program: "mcbtodo".into(),
-            version: "0.9.1".into(),
-            workspace_ipc: 5,
-            workspace_contract: None,
-        };
-        old.check(5, None, Some("0.9.1"))?;
-        assert!(old.check(5, None, None).is_err());
+    fn every_core_must_supply_a_contract() -> Result<()> {
+        let missing = r#"{"program":"mcbtodo","version":"1.2.2","workspace_ipc":12}"#;
+        assert!(serde_json::from_str::<CoreBuild>(missing).is_err());
         let mut new = BuildInfo {
             version: "0.12.0".into(),
             sdk: "0.12.0".into(),

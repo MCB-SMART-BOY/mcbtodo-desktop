@@ -90,7 +90,7 @@ Linux 的 SQLite 工作台中，点顶栏「私人摘录」或按 `Ctrl+Shift+I`
 
 在「管理成员与权限」中核对授权主体。个人授权和团队授权可以同时有效。每个范围都能作为团队，只有直接加入名册的成员获得团队权限。进入「团队授权与交接」选择团队，核对成员、授权与受影响的项目。换人时确认退出者、接任者和授权范围。若工作区已变化，请刷新名册后重新核对。请确保核心与桌面使用相同的工作区契约。
 
-退出者经该团队取得和转授的权限会失效，独立授权保留。持有管理权的团队请从根范围交接，先确认至少一名管理者能实际登录。管理资格和本次登录的权限分开显示。普通票据即使在成员取得管理资格后也不会自动升权。macOS 和 Windows 使用桌面进程托管的私有核心，其他进程不能用本地票据直接接入。Linux 管理票据需用配套核心单独签发，详见[交接步骤](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.10.1/docs/release-0.10.1.md#管理员如何交接)。
+退出者经该团队取得和转授的权限会失效，独立授权保留。持有管理权的团队请从根范围交接，先确认至少一名管理者能实际登录。管理资格和本次登录的权限分开显示。普通票据即使在成员取得管理资格后也不会自动升权。macOS 和 Windows 使用桌面进程托管的私有核心，其他进程不能用本地票据直接接入。Linux 管理票据需用配套核心单独签发，详见[交接步骤](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.11.0/docs/scope-authorization.md#从个人管理切换到团队管理)。
 
 交接前，检查「仍登记在离开者名下」里列出的工作、执行和复核责任。已完成但待复核的成果仍需处理。进行中的计时由原发起人结束，失去权限时由管理者按规则核实中止。交接改变团队授权，原有指派和复核责任保持不变。请回到工作归属范围逐项改派，再用接任账号核对「本人待复核」。完成可能已解锁后续工作，退回复核不会自动重开工作。请对照可见的后续和负责人决定是否重开。
 
@@ -629,13 +629,12 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
 
 在桌面源码根目录按[集成测试说明](../README.md#集成测试与发行)运行独立窗口测试。
 
-从配套核心的发行归档解压 `usr/bin/mcbtodo`，把 `MCB_RUNTIME_DIR` 指向其所在目录。升级回归还需从 0.9.1 的正式归档单独解压旧核心，使用 `MCB_PREVIOUS_RUNTIME_DIR` 指向旧程序目录。也可以用 `cargo xtask gui` 自动下载并校验两版归档。默认使用 Cargo 在本仓库构建的桌面程序。验收发行件时可指定解包后的程序。
+从配套核心的发行归档解压 `usr/bin/mcbtodo`，把 `MCB_RUNTIME_DIR` 指向其所在目录。也可用 `cargo xtask gui` 下载并校验当前配套核心。同版恢复演练覆盖取消与重试、回执查询、普通授权失效、重新授权和再次打开。默认使用 Cargo 在本仓库构建的桌面程序。验收发行件时可指定解包后的程序。
 
 ```sh
 export MCB_RUNTIME_DIR=/opt/mcbtodo/bin
-export MCB_PREVIOUS_RUNTIME_DIR=/opt/mcbtodo-0.9.1/bin
 export MCB_TEST_DESKTOP_BINARY=/opt/desktop/bin/mcbtodo-desktop
-cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames
+cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames --skip linked_source_via_service
 ```
 
 [远程窗口演练](../tests/journeys/window/remote.rs) 还需要 OpenSSL 3 和可用的回环网络。用 `cargo test --locked --test gui -- --ignored remote_desktop --nocapture` 可单独复测。测试新建两组证书、临时工作区和私有会话，覆盖证书与范围不匹配、无本机库启动、并行窗口、断线、文件被替换、服务重启、远端完成工作及授权归因、撤权遮盖，并检查接收者本机库的序号始终不变。默认团队构建还需 Bubblewrap 和可用的用户命名空间。测试用隔离的 `/usr/bin/cat` 回显本次合成输入，检查凭证缺失时不会登记执行，确认派发后独立后台进程只向已核对的远程工作区提交一份结果。

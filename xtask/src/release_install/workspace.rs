@@ -1,5 +1,5 @@
-//! Data outlives every installer. Read source bytes without opening its SQLite
-//! database after stopping the old writer.
+//! Use only the installed core and a disposable home. Keep the selection,
+//! preferences and the bytes of all three directories through removal.
 use crate::{output, sha256};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -13,7 +13,7 @@ use std::{
 const SELECTION: &str = ".mcbtodo/state/workspace.json";
 const PREFS: &str = ".mcbtodo/state/desktop-preferences";
 const DARK: &str = "appearance=dark\nctrl_enter=true\nexpand_tools=false\nshow_context=true\n";
-const TITLE: &str = "升级前 · old release";
+const TITLE: &str = "发布验收 · original";
 
 fn tree(root: &Path) -> Result<BTreeMap<PathBuf, String>> {
     let mut files = BTreeMap::new();
@@ -72,12 +72,12 @@ fn workspace(home: &Path, binary: &Path, vault: &Path, args: &[&str]) -> Result<
 pub(crate) struct History {
     pub home: PathBuf,
     pub source: PathBuf,
-    pub destination: PathBuf,
     selection: String,
-    before: Value,
-    receipt: Value,
     sealed: BTreeMap<PathBuf, String>,
-    after: Option<BTreeMap<PathBuf, String>>,
+    backup: PathBuf,
+    saved: BTreeMap<PathBuf, String>,
+    destination: PathBuf,
+    restored: BTreeMap<PathBuf, String>,
 }
 
 impl History {
@@ -89,9 +89,7 @@ impl History {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
         }
-        let source = home.join("历史 workspace");
-        // Let the actual old writer establish the private state directory
-        // and its platform-specific permissions (including the Windows DACL).
+        let source = home.join("原工作区");
         workspace(&home, core, &source, &["init", "Release"])?;
         workspace(&home, core, &source, &["use"])?;
         fs::write(home.join(PREFS), DARK)?;
@@ -100,6 +98,7 @@ impl History {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(home.join(PREFS), fs::Permissions::from_mode(0o600))?;
         }
+        let selection = sha256(&home.join(SELECTION))?;
         let mut parent = home.join(".mcbtodo");
         if cfg!(windows) {
             while parent.to_string_lossy().encode_utf16().count() < 265 {
@@ -107,41 +106,45 @@ impl History {
             }
             fs::create_dir_all(&parent)?;
         }
-        let destination = parent.join("升级副本");
+        let backup = home.join("备份");
+        let destination = parent.join("恢复副本");
         let receipt = workspace(&home, core, &source, &["add", TITLE])?;
-        let before = workspace(&home, core, &source, &["show"])?;
+        let original = workspace(&home, core, &source, &["show"])?;
+        let before = &original["cursor"];
         ensure!(
-            before["items"][0]["title"] == TITLE
-                && before["items"][0]["id"].is_string()
-                && before["cursor"] == receipt["cursor"],
-            "old writer did not persist the item"
+            original["items"][0]["title"] == TITLE
+                && original["items"][0]["id"].is_string()
+                && before == &receipt["cursor"],
+            "installed core did not persist the new item"
         );
-        let sealed = tree(&source)?;
-        Ok(Self {
-            selection: sha256(&home.join(SELECTION))?,
-            home,
-            source,
-            destination,
-            before,
-            receipt,
-            sealed,
-            after: None,
-        })
-    }
-
-    pub fn migrate(&mut self, core: &Path) -> Result<()> {
-        self.unchanged()?;
-        let raw = output(
-            isolated(&self.home, core)
-                .arg("upgrade")
-                .arg(&self.source)
-                .arg(&self.destination),
+        let snapshot = output(
+            isolated(&home, core)
+                .arg("--vault")
+                .arg(&source)
+                .arg("backup")
+                .arg(&backup),
         )?;
-        let report: Value = serde_json::from_str(&raw)?;
-        let before = &self.before["cursor"];
+        let sealed = tree(&source)?;
+        let saved = tree(&backup)?;
+        ensure!(
+            snapshot
+                == output(
+                    isolated(&home, core)
+                        .args(["backup", "--verify"])
+                        .arg(&backup)
+                )?,
+            "backup verification mismatch"
+        );
+        let report: Value = serde_json::from_str(&output(
+            isolated(&home, core)
+                .arg("restore")
+                .arg(&backup)
+                .arg(&destination),
+        )?)?;
         let after = &report["head"];
         ensure!(
-            report["source"] == *before
+            report["snapshot"] == serde_json::from_str::<Value>(&snapshot)?
+                && report["snapshot"]["cursor"] == *before
                 && before["root"].is_string()
                 && before["root"] == after["root"]
                 && before["epoch"].is_string()
@@ -155,58 +158,57 @@ impl History {
                         .as_u64()
                         .context("missing sequence")?
                         .checked_add(1),
-            "invalid upgrade cutover"
+            "invalid restored workspace"
         );
-        let read = |args: &[&str]| workspace(&self.home, core, &self.destination, args);
-        let restored = read(&["show"])?;
+        let read = |args: &[&str]| workspace(&home, core, &destination, args);
+        let copy = read(&["show"])?;
         ensure!(
-            restored["cursor"] == *after && restored["items"] == self.before["items"],
-            "upgraded item changed"
+            copy["cursor"] == *after && copy["items"] == original["items"],
+            "restore changed items"
         );
-        let id = self.receipt["request_id"]
-            .as_str()
-            .context("missing request id")?;
-        let actual = read(&["receipt", id])?;
-        let mut expected = self.receipt.clone();
-        // Replaying the old event stream recalculates its projection digest.
-        ensure!(
-            actual["cursor"]["digest"].is_string(),
-            "missing replay digest"
-        );
-        expected["cursor"]["digest"] = actual["cursor"]["digest"].clone();
-        ensure!(actual == expected, "lost historical receipt");
-        let added = read(&["add", "升级后 · new release"])?;
+        let added = read(&["add", "恢复后 · release"])?;
+        for item in [&receipt, &added] {
+            let id = item["request_id"].as_str().context("missing request id")?;
+            ensure!(read(&["receipt", id])? == *item, "lost or changed receipt");
+        }
         let reopened = read(&["show"])?;
         ensure!(
             reopened["cursor"] == added["cursor"]
                 && reopened["items"]
                     .as_array()
                     .is_some_and(|items| items.len() == 2
-                        && items.contains(&self.before["items"][0])
-                        && items.iter().any(|item| item["id"] == added["created"][0])),
-            "reopen lost old or new work"
+                        && items.contains(&original["items"][0])
+                        && items.iter().any(|item| item["title"] == "恢复后 · release"
+                            && item["id"] == added["created"][0])),
+            "reopen lost work"
         );
-        self.after = Some(tree(&self.destination)?);
-        self.unchanged()?;
+        let restored = tree(&destination)?;
+        let history = Self {
+            home,
+            source,
+            selection,
+            sealed,
+            backup,
+            saved,
+            destination,
+            restored,
+        };
+        history.unchanged()?;
         println!(
-            "Reopened the upgraded copy with both items and the old receipt. Source, selection and preferences are unchanged."
+            "Verified backup, restore, exact receipts and reopened items with the installed core"
         );
-        Ok(())
+        Ok(history)
     }
 
     pub fn unchanged(&self) -> Result<()> {
         ensure!(
             fs::read_to_string(self.home.join(PREFS))? == DARK
                 && sha256(&self.home.join(SELECTION))? == self.selection
-                && tree(&self.source)? == self.sealed,
-            "transaction changed the original workspace, selection or Desktop preferences"
+                && tree(&self.source)? == self.sealed
+                && tree(&self.backup)? == self.saved
+                && tree(&self.destination)? == self.restored,
+            "transaction changed workspace, backup, restored copy, selection or preferences"
         );
-        if let Some(after) = &self.after {
-            ensure!(
-                &tree(&self.destination)? == after,
-                "transaction changed upgraded workspace"
-            );
-        }
         Ok(())
     }
 }
@@ -229,14 +231,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "supply the verified v0.10.1 and candidate core binaries"]
-    fn real_writers_preserve_work_during_replacement() -> Result<()> {
+    #[ignore = "supply the current verified core in MCB_RUNTIME_DIR"]
+    fn installed_core_preserves_data_through_restore() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let old = PathBuf::from(std::env::var_os("MCB_TEST_OLD_CORE").context("missing old core")?);
-        let new =
-            PathBuf::from(std::env::var_os("MCB_TEST_NEW_CORE").context("missing candidate")?);
-        let mut history = History::seed(dir.path(), &old)?;
-        history.migrate(&new)?;
+        let bin =
+            PathBuf::from(std::env::var_os("MCB_RUNTIME_DIR").context("missing core directory")?)
+                .join(format!("mcbtodo{}", std::env::consts::EXE_SUFFIX))
+                .canonicalize()?;
+        let history = History::seed(dir.path(), &bin)?;
         fs::write(history.home.join(PREFS), "changed")?;
         assert!(history.unchanged().is_err());
         Ok(())
