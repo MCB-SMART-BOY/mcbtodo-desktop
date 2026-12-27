@@ -188,6 +188,113 @@ pub fn verify(arch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Re-run on a dedicated hosted machine after both repositories publish.
+/// The normal pre-release MSI test still uses its local version fixture.
+#[cfg(windows)]
+pub(crate) fn paired(
+    work: &Path,
+    old: &crate::release_upgrade::Pair,
+    new: &crate::release_upgrade::Pair,
+) -> Result<()> {
+    let arch = env::consts::ARCH;
+    ensure!(
+        approved_host(
+            arch,
+            arch,
+            env::var("GITHUB_ACTIONS").ok().as_deref(),
+            env::var("RUNNER_ENVIRONMENT").ok().as_deref()
+        ),
+        "requires a disposable GitHub-hosted Windows runner"
+    );
+    crate::windows::native_cpu(arch)?;
+    let programs = required_dir("ProgramFiles")?;
+    let app = programs.join("mcbtodo Desktop");
+    let runtime = programs.join("mcbtodo");
+    let desktop = app.join("mcbtodo-desktop.exe");
+    let private = app.join("mcbtodo.exe");
+    let external = runtime.join("mcbtodo.exe");
+    let shortcut = required_dir("ProgramData")?
+        .join("Microsoft/Windows/Start Menu/Programs/mcbtodo Desktop.lnk");
+    let registered = |name: &str, version: &str| -> Result<()> {
+        let value = output(
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    r#"$ErrorActionPreference = 'Stop'
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.DisplayName -eq $env:MCB_TEST_NAME } |
+    ForEach-Object { $_.DisplayVersion }"#,
+                ])
+                .env("MCB_TEST_NAME", name),
+        )?;
+        ensure!(
+            value == version,
+            "expected only {name} {version} in Add/Remove Programs, got {value}"
+        );
+        Ok(())
+    };
+    for path in [&app, &runtime, &shortcut] {
+        absent(path)?;
+    }
+    for name in ["mcbtodo", "mcbtodo Desktop"] {
+        registered(name, "")?;
+    }
+    for file in [&old.core, &old.desktop, &new.core, &new.desktop] {
+        crate::release_upgrade::signature(file)?;
+    }
+    let log_dir = root().join("target/release-upgrade-msi");
+    fs::create_dir_all(&log_dir)?;
+    let mut index = 0;
+    let mut install = |action: &str, file: &Path, features: &[&str]| -> Result<()> {
+        index += 1;
+        run(Command::new("msiexec.exe")
+            .arg(action)
+            .arg(file)
+            .args(["/qn", "/norestart"])
+            .args(features)
+            .arg("/L*v")
+            .arg(log_dir.join(format!("install-{index}.log"))))
+    };
+    let check = |pair: &crate::release_upgrade::Pair| -> Result<()> {
+        registered("mcbtodo", &pair.core_version)?;
+        registered("mcbtodo Desktop", &pair.desktop_version)?;
+        ensure!(shortcut.is_file(), "missing Start menu shortcut");
+        pair.installed(&private, &desktop)?;
+        same(&external, &private)
+    };
+    install("/i", &old.core, &[])?;
+    install("/i", &old.desktop, &[])?;
+    check(old)?;
+    let mut history = crate::release_upgrade::History::seed(work, &private)?;
+    install("/i", &new.core, &[])?;
+    old.installed(&private, &desktop)?;
+    history.unchanged()?;
+    install("/i", &new.desktop, &[])?;
+    check(new)?;
+    history.migrate(&private)?;
+    fs::remove_file(&private)?;
+    install("/fa", &new.desktop, &[])?;
+    check(new)?;
+    install("/i", &new.desktop, &["REMOVE=Core"])?;
+    absent(&private)?;
+    new.installed(&external, &desktop)?;
+    history.unchanged()?;
+    install("/i", &new.desktop, &["ADDLOCAL=Core"])?;
+    check(new)?;
+    install("/x", &new.core, &[])?;
+    registered("mcbtodo", "")?;
+    absent(&external)?;
+    new.installed(&private, &desktop)?;
+    install("/x", &new.desktop, &[])?;
+    registered("mcbtodo Desktop", "")?;
+    for path in [&private, &desktop, &shortcut] {
+        absent(path)?;
+    }
+    history.unchanged()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

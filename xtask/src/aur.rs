@@ -9,7 +9,7 @@ use crate::{
 };
 
 mod upgrade;
-pub use upgrade::upgrade;
+pub use upgrade::{pair_upgrade, upgrade};
 
 const PREBUILT: &str = "mcbtodo-desktop-bin";
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];

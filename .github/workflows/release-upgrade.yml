@@ -1,0 +1,85 @@
+name: Released package upgrades
+on:
+  workflow_dispatch:
+    inputs:
+      core_version:
+        description: Published core version without the v prefix
+        required: true
+        default: '0.11.0'
+      desktop_version:
+        description: Published Desktop version without the v prefix
+        required: true
+        default: '0.12.0'
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Public upgrades · ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
+      CORE_VERSION: ${{ inputs.core_version }}
+      DESKTOP_VERSION: ${{ inputs.desktop_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve the two published tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [[ "$CORE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          core=$(gh api "repos/MCB-SMART-BOY/mcbtodo/commits/refs/tags/v$CORE_VERSION" --jq .sha)
+          desktop=$(gh api "repos/MCB-SMART-BOY/mcbtodo-desktop/commits/refs/tags/v$DESKTOP_VERSION" --jq .sha)
+          echo "CORE_COMMIT=$core" >> "$GITHUB_ENV"
+          echo "DESKTOP_COMMIT=$desktop" >> "$GITHUB_ENV"
+      - name: Install native Rust stable
+        run: rustup toolchain install stable-${{ matrix.target }} --profile minimal
+      - name: Prepare Linux package tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+          sudo apt-get install --yes rpm dpkg-dev desktop-file-utils libxkbcommon-x11-0 libfontconfig1 libfreetype6 libwayland-client0 libvulkan1 libxcb1 libx11-6
+      - name: Replace the previous published archive pair and reopen the data
+        shell: bash
+        run: |
+          cargo xtask release-upgrade archive --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
+            --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
+      - name: Reject mixed releases and upgrade both DEB and RPM packages
+        if: runner.os == 'Linux' && !cancelled() && env.CORE_COMMIT != ''
+        run: |
+          cargo xtask release-upgrade packages --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
+            --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
+      - name: Upgrade the two actual MSI files and verify the standalone WinGet manifest
+        if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != ''
+        shell: pwsh
+        run: |
+          cargo xtask release-upgrade msi --core-version $env:CORE_VERSION --core-commit $env:CORE_COMMIT --desktop-version $env:DESKTOP_VERSION --desktop-commit $env:DESKTOP_COMMIT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: release-upgrade-msi-${{ matrix.target }}
+          path: target/release-upgrade-msi/*.log
+          if-no-files-found: ignore

@@ -266,3 +266,77 @@ pub fn upgrade(old: &Path, core: &Path, first: &Path, next: &Path, next_core: &P
     ensure!(vault.is_dir(), "uninstall lost workspace");
     sandbox.absent(&[CORE, UNIT, VERSION])
 }
+
+/// Unlike aur-upgrade, start with the two real IPC 9 packages already installed.
+pub fn pair_upgrade(
+    old_core: &Path,
+    old_desktop: &Path,
+    core: &Path,
+    desktop: &Path,
+) -> Result<()> {
+    ensure!(
+        !rustix::process::geteuid().is_root(),
+        "run aur-pair-upgrade as an ordinary user"
+    );
+    let old_core = Package::read(old_core)?;
+    let old_desktop = Package::read(old_desktop)?;
+    let core = Package::read(core)?;
+    let desktop = Package::read(desktop)?;
+    core.check_upgrade(&old_core, "mcbtodo")?;
+    desktop.check_upgrade(&old_desktop, NAME)?;
+    ensure!(
+        old_core.upstream()? == "0.10.1" && old_desktop.upstream()? == "0.11.4",
+        "expected the last IPC 9 releases"
+    );
+    let sandbox = Sandbox::new()?;
+    let files = || Ok::<_, anyhow::Error>((sandbox.core_hashes()?, desktop_hashes(&sandbox.root)?));
+    let runtime = sandbox.root.join(CORE);
+    let gui = sandbox.root.join(BIN);
+    run(sandbox
+        .transaction("-U", &old_core.path)
+        .arg(&old_desktop.path))?;
+    for (path, version) in [
+        (&runtime, old_core.upstream()?),
+        (&gui, old_desktop.upstream()?),
+    ] {
+        let info: serde_json::Value = serde_json::from_str(&crate::probe(path, "--build-info")?)?;
+        ensure!(
+            info["workspace_ipc"] == 9 && info["version"] == version,
+            "wrong previous Arch package payload"
+        );
+    }
+    crate::release_upgrade::service(&runtime)?;
+    let mut history = crate::release_upgrade::History::seed(sandbox.work.path(), &runtime)?;
+    let before = files()?;
+    for package in [&desktop.path, &core.path] {
+        sandbox.reject("-U", package)?;
+        ensure!(
+            files()? == before,
+            "rejected mixed transaction changed installed files"
+        );
+        history.unchanged()?;
+    }
+    run(sandbox.transaction("-U", &core.path).arg(&desktop.path))?;
+    sandbox.check_desktop(&desktop, &core)?;
+    let after = files()?;
+    ensure!(
+        before.0[0] != after.0[0] && sha256(&gui)? != before.1[0],
+        "pair upgrade did not replace both executables"
+    );
+    crate::release_upgrade::service(&runtime)?;
+    history.migrate(&runtime)?;
+    sandbox.reject("-R", &core.name)?;
+    run(&mut sandbox.transaction("-R", &desktop.name))?;
+    ensure!(
+        sandbox.core_hashes()? == after.0,
+        "desktop removal changed the core"
+    );
+    run(&mut sandbox.transaction("-R", &core.name))?;
+    sandbox.absent(&[CORE, UNIT, VERSION, BIN, ENTRY, ICON, REQUIRES])?;
+    history.unchanged()?;
+    println!(
+        "Paired Arch upgrade and removal passed for {} and {}",
+        core.name, desktop.name
+    );
+    Ok(())
+}

@@ -424,6 +424,94 @@ pub fn test(core_dir: &Path, desktop_dir: &Path, next: &Path, next_core_dir: &Pa
     Ok(())
 }
 
+/// Exercise IPC-changing upgrades with the original DEB and RPM payloads.
+pub(crate) fn paired(
+    work: &Path,
+    old: &crate::release_upgrade::Pair,
+    new: &crate::release_upgrade::Pair,
+) -> Result<()> {
+    let packages = |pair: &crate::release_upgrade::Pair| -> Result<_> {
+        Ok((
+            Packages::new(&pair.core, CORE, format!("{}-1", pair.core_version))?,
+            Packages::new(&pair.desktop, NAME, format!("{}-1", pair.desktop_version))?,
+        ))
+    };
+    let (prior, previous) = packages(old)?;
+    let (current, desktop) = packages(new)?;
+    fixtures(work, [&prior, &previous, &current, &desktop])?;
+    for format in [Format::Deb, Format::Rpm] {
+        let fixture = match format {
+            Format::Deb => work.join("host.deb"),
+            Format::Rpm => work.join(format!("RPMS/{0}/fixture-host-1-1.{0}.rpm", arch()?)),
+        };
+        let setup = || -> Result<Sandbox> {
+            let db = Sandbox::new(work, format)?;
+            run(db.transaction(true).arg(&fixture))?;
+            Ok(db)
+        };
+        // dpkg may leave a rejected package unpacked. Never reuse that root.
+        for (core, app, required) in [
+            (
+                &prior,
+                &desktop,
+                format!(
+                    "mcbtodo-workspace-ipc-{}-{}",
+                    new.ipc,
+                    new.contract.as_deref().context("missing contract")?
+                ),
+            ),
+            (
+                &current,
+                &previous,
+                format!("mcbtodo-workspace-ipc-{}", old.ipc),
+            ),
+        ] {
+            let db = setup()?;
+            run(db.transaction(true).arg(core.file(format)))?;
+            db.reject(db.transaction(true).arg(app.file(format)), &required)?;
+        }
+        let db = setup()?;
+        let root = db.root.path();
+        let runtime = root.join(CORE_BIN);
+        let gui = root.join(BIN);
+        let install =
+            |core: &Packages, app: &Packages, pair: &crate::release_upgrade::Pair| -> Result<()> {
+                run(db
+                    .transaction(true)
+                    .arg(core.file(format))
+                    .arg(app.file(format)))?;
+                pair.installed(&runtime, &gui)?;
+                crate::release_upgrade::service(&runtime)?;
+                ensure!(
+                    fs::read_to_string(root.join(SERVICE))?
+                        .lines()
+                        .any(|l| l == "ExecStart=/usr/bin/mcbtodo serve"),
+                    "incorrect installed service"
+                );
+                Ok(())
+            };
+        install(&prior, &previous, old)?;
+        let mut history = crate::release_upgrade::History::seed(root, &runtime)?;
+        install(&current, &desktop, new)?;
+        let info = system::verify_desktop(root, arch()?)?;
+        history.migrate(&runtime)?;
+        db.reject(db.transaction(false).arg(CORE), &info.core_dependency())?;
+        run(db.transaction(false).arg(NAME))?;
+        db.absent(&[BIN, ENTRY, ICON, REQUIRES])?;
+        ensure!(
+            sha256(&runtime)? == new.core_hash,
+            "desktop removal changed the core"
+        );
+        run(db.transaction(false).arg(CORE))?;
+        db.absent(&[CORE_BIN, SERVICE])?;
+        history.unchanged()?;
+        println!(
+            "{format:?} rejected both mixed pairs and upgraded both published packages together"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,6 +10,7 @@ mod package;
 mod portable;
 #[cfg(target_os = "linux")]
 mod release;
+mod release_upgrade;
 mod sdk;
 #[cfg(target_os = "linux")]
 mod sources;
@@ -37,6 +38,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Rehearse an upgrade from the last IPC 9 pair with verified, public installers.
+    ReleaseUpgrade(release_upgrade::Options),
+    /// Upgrade two existing Arch packages together in a private pacman database.
+    #[cfg(target_os = "linux")]
+    AurPairUpgrade {
+        old_core: PathBuf,
+        old_desktop: PathBuf,
+        core: PathBuf,
+        desktop: PathBuf,
+    },
     /// Run an Android host task in the isolated Android tool workspace.
     #[cfg(target_os = "linux")]
     #[command(disable_help_flag = true)]
@@ -185,6 +196,14 @@ fn main() -> Result<()> {
     }
     let root = root();
     match cli.task {
+        Task::ReleaseUpgrade(options) => options.run(),
+        #[cfg(target_os = "linux")]
+        Task::AurPairUpgrade {
+            old_core,
+            old_desktop,
+            core,
+            desktop,
+        } => aur::pair_upgrade(&old_core, &old_desktop, &core, &desktop),
         #[cfg(target_os = "linux")]
         Task::Android { args } => {
             let dir = root.join("android");
