@@ -61,7 +61,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
-          sudo apt-get install --yes rpm dpkg-dev desktop-file-utils libxkbcommon-x11-0 libfontconfig1 libfreetype6 libwayland-client0 libvulkan1 libxcb1 libx11-6
+          sudo apt-get install --yes bubblewrap rpm dpkg-dev desktop-file-utils libxkbcommon-x11-0 libfontconfig1 libfreetype6 libwayland-client0 libvulkan1 libxcb1 libx11-6
       - name: Replace the previous published archive pair and reopen the data
         shell: bash
         run: |
@@ -70,13 +70,15 @@ jobs:
       - name: Reject mixed releases and upgrade both DEB and RPM packages
         if: runner.os == 'Linux' && !cancelled() && env.CORE_COMMIT != ''
         run: |
+          cargo xtask setup-runner
           cargo xtask release-upgrade packages --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
             --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
-      - name: Upgrade the two actual MSI files and verify the standalone WinGet manifest
+      - name: Upgrade native MSIs and validate both published WinGet manifests on x64
         if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != ''
-        shell: pwsh
+        shell: bash
         run: |
-          cargo xtask release-upgrade msi --core-version $env:CORE_VERSION --core-commit $env:CORE_COMMIT --desktop-version $env:DESKTOP_VERSION --desktop-commit $env:DESKTOP_COMMIT
+          cargo xtask release-upgrade msi --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
+            --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && runner.os == 'Windows'
         with:

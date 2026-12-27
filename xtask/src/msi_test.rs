@@ -217,17 +217,13 @@ pub(crate) fn paired(
         .join("Microsoft/Windows/Start Menu/Programs/mcbtodo Desktop.lnk");
     let registered = |name: &str, version: &str| -> Result<()> {
         let value = output(
-            Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    r#"$ErrorActionPreference = 'Stop'
+            crate::release_upgrade::powershell(
+                r#"$ErrorActionPreference = 'Stop'
 Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
     Where-Object { $_.DisplayName -eq $env:MCB_TEST_NAME } |
     ForEach-Object { $_.DisplayVersion }"#,
-                ])
-                .env("MCB_TEST_NAME", name),
+            )?
+            .env("MCB_TEST_NAME", name),
         )?;
         ensure!(
             value == version,

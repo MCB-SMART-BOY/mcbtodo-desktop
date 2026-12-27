@@ -92,6 +92,22 @@ impl<'a> Releases<'a> {
                 && previous.desktop_hash != current.desktop_hash,
             "expected distinct releases crossing the IPC 9 boundary"
         );
+        #[cfg(windows)]
+        if matches!(mode, Mode::Msi) && validate_winget(&current.core, ARCH == "aarch64")? {
+            // Only the native pair is returned to msiexec. The other published
+            // CLI installer is data for the manifest and provenance checks.
+            let other = if ARCH == "aarch64" {
+                "x86_64"
+            } else {
+                "aarch64"
+            };
+            let peer = self.0[1][0].download(&dir.join("winget"), Mode::Msi, false, other)?;
+            ensure!(
+                peer.ipc == current.ipc && peer.contract == current.contract,
+                "different workspace contracts across Windows core installers"
+            );
+            validate_winget(&peer.path, false)?;
+        }
         Ok([previous, current])
     }
 }
@@ -106,8 +122,8 @@ struct Asset {
 
 fn pair(releases: &[Release<'_>; 2], dir: &Path, mode: Mode, old: bool) -> Result<Pair> {
     let [core, desktop] = releases;
-    let cli = core.download(&dir.join("core"), mode, old)?;
-    let app = desktop.download(&dir.join("desktop"), mode, old)?;
+    let cli = core.download(&dir.join("core"), mode, old, ARCH)?;
+    let app = desktop.download(&dir.join("desktop"), mode, old, ARCH)?;
     ensure!(
         cli.ipc == app.ipc && cli.contract == app.contract,
         "mismatched release pair"
@@ -202,10 +218,10 @@ impl Release<'_> {
         Ok(())
     }
 
-    fn download(&self, dir: &Path, mode: Mode, old: bool) -> Result<Asset> {
+    fn download(&self, dir: &Path, mode: Mode, old: bool, arch: &str) -> Result<Asset> {
         fs::create_dir_all(dir)?;
         let core = self.repo == "mcbtodo";
-        let platform = format!("{OS}-{ARCH}");
+        let platform = format!("{OS}-{arch}");
         let product = if core { "mcbtodo-cli" } else { self.repo };
         let prefix = if core { "" } else { "desktop-" };
         let record = format!("provenance-{prefix}{platform}.json");
@@ -258,13 +274,13 @@ impl Release<'_> {
                 } else {
                     meta.clone()
                 };
-                let cpu = crate::deb_arch(ARCH)?;
+                let cpu = crate::deb_arch(arch)?;
                 check(
                     &format!("{}_{}-1_{cpu}.deb", self.repo, self.version),
                     &record,
                 )?;
                 check(
-                    &format!("{}-{}-1.{ARCH}.rpm", self.repo, self.version),
+                    &format!("{}-{}-1.{arch}.rpm", self.repo, self.version),
                     &record,
                 )?;
                 dir.to_owned()
@@ -289,28 +305,12 @@ impl Release<'_> {
                 if core && !old {
                     let manifest = format!("{product}-{platform}.winget.yaml");
                     self.file(dir, &manifest)?;
-                    let publication = fs::read_to_string(dir.join(&manifest))?;
-                    // Recreate the expected URL, version, CPU and digest from the actual MSI.
-                    let expected = include_str!("../../../distro/windows/winget.yaml.in")
-                        .replace("@VERSION@", self.version)
-                        .replace("@CPU@", if ARCH == "aarch64" { "arm64" } else { "x64" })
-                        .replace("@ASSET@", &name)
-                        .replace("@SHA256@", &crate::sha256(&installed)?.to_uppercase());
-                    ensure!(
-                        publication.replace("\r\n", "\n") == expected.replace("\r\n", "\n"),
-                        "published WinGet manifest does not describe the published core MSI"
-                    );
-                    match Command::new("winget.exe")
-                        .args(["validate", "--manifest"])
-                        .arg(dir.join(&manifest))
-                        .status()
-                    {
-                        Ok(status) => ensure!(status.success(), "WinGet validation failed"),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            eprintln!("winget.exe unavailable, verified manifest contents only")
-                        }
-                        Err(e) => return Err(e.into()),
-                    }
+                    check_manifest(
+                        &fs::read_to_string(dir.join(&manifest))?,
+                        self.version,
+                        arch,
+                        &crate::sha256(&installed)?,
+                    )?;
                 }
                 installed
             }
@@ -329,10 +329,84 @@ impl Release<'_> {
     }
 }
 
+// Check the downloaded bytes and their sidecar before normalizing Windows
+// line endings for comparison with the committed template.
+#[cfg(any(windows, test))]
+fn check_manifest(publication: &str, version: &str, arch: &str, hash: &str) -> Result<()> {
+    let cpu = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => anyhow::bail!("unknown Windows architecture {arch}"),
+    };
+    let expected = include_str!("../../../distro/windows/winget.yaml.in")
+        .replace("@VERSION@", version)
+        .replace("@CPU@", cpu)
+        .replace("@ASSET@", &format!("mcbtodo-cli-windows-{arch}.msi"))
+        .replace("@SHA256@", &hash.to_uppercase());
+    ensure!(
+        publication.replace("\r\n", "\n") == expected.replace("\r\n", "\n"),
+        "published WinGet manifest does not describe the published core MSI for {arch}"
+    );
+    Ok(())
+}
+
+// The x64 job must validate both manifests. Windows ARM runners may lack
+// App Installer, but any error from an available validator is fatal.
+#[cfg(windows)]
+fn validate_winget(installer: &Path, allow_missing: bool) -> Result<bool> {
+    let manifest = installer.with_extension("winget.yaml");
+    println!("Validating WinGet manifest {}", manifest.display());
+    match Command::new("winget.exe")
+        .args(["validate", "--manifest"])
+        .arg(&manifest)
+        .status()
+    {
+        Ok(status) => {
+            ensure!(
+                status.success(),
+                "WinGet validation failed for {}: {status}",
+                manifest.display()
+            );
+            Ok(true)
+        }
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "winget.exe absent on ARM64; verified native manifest contents, x64 job must validate both manifests"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e).context("winget.exe is required for dual-architecture validation"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn manifest_binds_cpu_url_version_and_installer_digest() -> Result<()> {
+        let version = "0.11.0";
+        let hash = "ab".repeat(32);
+        for (arch, cpu, peer) in [("aarch64", "arm64", "x64"), ("x86_64", "x64", "arm64")] {
+            let yaml = include_str!("../../../distro/windows/winget.yaml.in")
+                .replace("@VERSION@", version)
+                .replace("@CPU@", cpu)
+                .replace("@ASSET@", &format!("mcbtodo-cli-windows-{arch}.msi"))
+                .replace("@SHA256@", &hash.to_uppercase())
+                .replace("\r\n", "\n");
+            check_manifest(&yaml.replace('\n', "\r\n"), version, arch, &hash)?;
+            for bad in [
+                yaml.replace(cpu, peer),
+                yaml.replace("github.com", "example.org"),
+                yaml.replace(version, "0.10.1"),
+                yaml.replace(&hash.to_uppercase(), &"0".repeat(64)),
+            ] {
+                assert!(check_manifest(&bad, version, arch, &hash).is_err());
+            }
+        }
+        Ok(())
+    }
 
     fn options() -> Options {
         Options {
