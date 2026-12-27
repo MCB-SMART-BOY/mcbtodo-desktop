@@ -1,4 +1,6 @@
 use super::*;
+mod startup;
+pub(super) use startup::{Startup, check_closed, show_startup, startup_click, toast};
 
 #[derive(Default)]
 pub(super) struct Dialog {
@@ -16,14 +18,44 @@ pub(super) fn dismiss(owner: &Shared, env: &mut Env) -> Result<()> {
 
 pub(super) fn show(owner: &Shared, env: &mut Env, screen: Panel) -> Result<()> {
     dismiss(owner, env)?;
-    let activity = owner.activity.as_ref();
+    let labels = screen
+        .actions
+        .iter()
+        .map(|(text, _)| *text)
+        .collect::<Vec<_>>();
+    let (window, buttons) = render(
+        owner.activity.as_ref(),
+        env,
+        screen.title,
+        &screen.message,
+        &labels,
+        true,
+    )?;
+    *owner.ui.lock().unwrap() = Dialog {
+        window: Some(window),
+        buttons: buttons
+            .into_iter()
+            .zip(screen.actions.into_iter().map(|(_, action)| action))
+            .collect(),
+    };
+    Ok(())
+}
+
+fn render(
+    activity: &JObject,
+    env: &mut Env,
+    title: &str,
+    message: &str,
+    labels: &[&str],
+    bind: bool,
+) -> Result<(Object, Vec<Object>)> {
     let builder = env.new_object(
         js!("android/app/AlertDialog$Builder"),
         sig!("(Landroid/content/Context;)V"),
         &[activity.into()],
     )?;
-    let title = env.new_string(screen.title)?;
-    let message = env.new_string(screen.message)?;
+    let title = env.new_string(title)?;
+    let message = env.new_string(message)?;
     call!(
         env,
         &builder,
@@ -49,7 +81,7 @@ pub(super) fn show(owner: &Shared, env: &mut Env, screen: Panel) -> Result<()> {
     let window = call!(env, &d, "getWindow", "()Landroid/view/Window;").l()?;
     call!(env, &window, "addFlags", "(I)V", 0x2000i32);
     let keys = [-1, -2, -3];
-    for (key, (text, _)) in keys.iter().zip(screen.actions.iter()) {
+    for (key, text) in keys.iter().zip(labels) {
         let label = env.new_string(text)?;
         call!(
             env,
@@ -62,20 +94,19 @@ pub(super) fn show(owner: &Shared, env: &mut Env, screen: Panel) -> Result<()> {
         );
     }
     call!(env, &d, "show", "()V");
-    let mut dialog = Dialog {
-        window: Some(env.new_global_ref(&d)?),
-        buttons: vec![],
-    };
-    for (key, (_, action)) in keys.into_iter().zip(screen.actions) {
-        let button = call!(env, &d, "getButton", "(I)Landroid/widget/Button;", key).l()?;
-        call!(
-            env,
-            &button,
-            "setOnClickListener",
-            "(Landroid/view/View$OnClickListener;)V",
-            activity
-        );
-        dialog.buttons.push((env.new_global_ref(&button)?, action));
+    let mut buttons = vec![];
+    if bind {
+        for key in keys.into_iter().take(labels.len()) {
+            let button = call!(env, &d, "getButton", "(I)Landroid/widget/Button;", key).l()?;
+            call!(
+                env,
+                &button,
+                "setOnClickListener",
+                "(Landroid/view/View$OnClickListener;)V",
+                activity
+            );
+            buttons.push(env.new_global_ref(&button)?);
+        }
     }
     let id = env
         .get_static_field(js!("android/R$id"), js!("message"), sig!("I"))?
@@ -84,8 +115,7 @@ pub(super) fn show(owner: &Shared, env: &mut Env, screen: Panel) -> Result<()> {
     if !view.is_null() && env.is_instance_of(&view, js!("android/widget/TextView"))? {
         call!(env, &view, "setTextIsSelectable", "(Z)V", true);
     }
-    *owner.ui.lock().unwrap() = dialog;
-    Ok(())
+    Ok((env.new_global_ref(&d)?, buttons))
 }
 
 pub(super) fn pick(

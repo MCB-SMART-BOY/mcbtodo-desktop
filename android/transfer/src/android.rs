@@ -1,6 +1,6 @@
 //! The activity owns one foreground dialog. Delivery is marshalled to the
 //! app loop and claimed exactly once by the matching dialog or picker.
-use super::policy::*;
+use super::policy::{diagnostic::Diagnostic, *};
 use android_activity::{AndroidApp, MainEvent};
 use anyhow::{Result, ensure};
 use jni::{
@@ -50,7 +50,7 @@ enum Event {
     PickerError(i32),
     Done(Action),
     RequestBackup,
-    Fatal,
+    Fatal(Diagnostic),
 }
 struct Shared {
     resumed: AtomicBool,
@@ -106,14 +106,18 @@ pub fn backup() {
         s.post(Event::RequestBackup);
     }
 }
-pub fn startup_error() {
+pub fn startup_error(reason: Diagnostic) {
     if let Some(s) = current() {
-        s.post(Event::Fatal);
+        s.events.lock().unwrap().push_front(Event::Fatal(reason));
+        s.app.create_waker().wake();
     }
 }
 
 extern "system" fn click<'a>(mut raw: EnvUnowned<'a>, this: JObject<'a>, button: JObject<'a>) {
     raw.with_env(|env| -> jni::errors::Result<()> {
+        if ui::startup_click(env, &this, &button)? {
+            return Ok(());
+        }
         let Some(owner) = current() else {
             return Ok(());
         };
@@ -223,45 +227,86 @@ pub fn register(app: &AndroidApp) -> Result<()> {
     })
 }
 
-/// Failure before there is a session cannot be sent through its event queue.
-/// This fallback uses only framework methods, even if native binding failed.
-pub fn failed_start(app: &AndroidApp) {
+/// No session or valid home directory is required. If the full binding
+/// failed, independently try just the generated onClick method.
+pub fn failed_start(app: &AndroidApp, reason: Diagnostic) {
+    let startup = Arc::new(ui::Startup::default());
     let mut done = false;
     let mut shown = false;
+    let mut active = false;
     while !done {
-        app.poll_events(None,|event|{
-            match event {
-                android_activity::PollEvent::Main(MainEvent::Destroy)=>done=true,
-                android_activity::PollEvent::Main(MainEvent::Resume{..}) if !shown=>{
-                    shown=true;
-                    let live=app.clone();
-                    app.run_on_java_main_thread(Box::new(move||{
-                        let _=managed(|env|{
-                            let raw:jni::sys::jobject=live.activity_as_ptr().cast();
-                            // SAFETY: this invocation runs on the current Activity's looper.
-                            let act=unsafe{env.as_cast_raw::<Global<JObject>>(&raw)?};
-                            let message=env.new_string("工作台启动失败，请保留数据，彻底关闭应用后重试。")?;
-                            let toast=env.call_static_method(js!("android/widget/Toast"),js!("makeText"),sig!("(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;"),&[act.as_ref().into(),(&message).into(),1i32.into()])?.l()?;
-                            call!(env,&toast,"show","()V");
-                            Ok(())
-                        });
-                        let _=managed(|env|{
-                            let raw:jni::sys::jobject=live.activity_as_ptr().cast();
-                            // SAFETY: same live Activity as above.
-                            let act=unsafe{env.as_cast_raw::<Global<JObject>>(&raw)?};
-                            call!(env,act.as_ref(),"finish","()V");
-                            Ok(())
-                        });
-                    }));
+        let fallback = active && shown && reason == Diagnostic::Binding;
+        app.poll_events(
+            fallback.then(|| std::time::Duration::from_millis(400)),
+            |event| match event {
+                android_activity::PollEvent::Main(MainEvent::Destroy) => done = true,
+                android_activity::PollEvent::Main(MainEvent::Resume { .. }) => active = true,
+                android_activity::PollEvent::Main(MainEvent::Pause | MainEvent::Stop) => {
+                    active = false
                 }
-                _=>{}
+                _ => {}
+            },
+        );
+        if done || !active {
+            continue;
+        }
+        let weak = Arc::downgrade(&startup);
+        if shown {
+            if fallback {
+                app.run_on_java_main_thread(Box::new(move || {
+                    if let Some(slot) = weak.upgrade() {
+                        let _ = managed(|env| ui::check_closed(&slot, env));
+                    }
+                }));
             }
-        });
+            continue;
+        }
+        shown = true;
+        let live = app.clone();
+        app.run_on_java_main_thread(Box::new(move || {
+            let Some(slot) = weak.upgrade() else {
+                return;
+            };
+            let _ = managed(|env| {
+                let raw: jni::sys::jobject = live.activity_as_ptr().cast();
+                // SAFETY: current Activity's looper, guarded by its live slot.
+                let act = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+                let activity = act.as_ref();
+                let bind = reason != Diagnostic::Binding || {
+                    let class = env.get_object_class(activity)?;
+                    // SAFETY: exact generated View.OnClickListener instance method.
+                    let registered = unsafe {
+                        env.register_native_methods(
+                            class,
+                            &[NativeMethod::from_raw_parts(
+                                js!("onClick"),
+                                js!("(Landroid/view/View;)V"),
+                                click as *mut _,
+                            )],
+                        )
+                    }
+                    .is_ok();
+                    if !registered {
+                        env.exception_clear();
+                    }
+                    registered
+                };
+                if ui::show_startup(&slot, env, activity, reason, bind).is_err() {
+                    env.exception_clear();
+                    if ui::toast(env, activity, reason.details()).is_err() {
+                        env.exception_clear();
+                    }
+                    call!(env, activity, "finish", "()V");
+                }
+                Ok(())
+            });
+        }));
     }
 }
 
 pub struct Session {
     shared: Arc<Shared>,
+    startup: Option<Arc<ui::Startup>>,
     flow: Flow,
     active: bool,
     busy: bool,
@@ -297,6 +342,7 @@ impl Session {
         *CURRENT.lock().unwrap() = Arc::downgrade(&shared);
         Ok(Self {
             shared,
+            startup: None,
             flow: if lab { Flow::Lab } else { Flow::Gate },
             active: false,
             busy: false,
@@ -354,7 +400,7 @@ impl Session {
         }
     }
     pub fn advance(&mut self) -> Option<bool> {
-        if !self.active {
+        if !self.active || self.startup.is_some() {
             return None;
         }
         loop {
@@ -461,7 +507,15 @@ impl Session {
                         Flow::Backup => Action::Close,
                     }
                 }
-                Event::Fatal => Action::Fatal,
+                Event::Fatal(reason) => {
+                    let slot = Arc::new(ui::Startup::default());
+                    self.startup = Some(slot.clone());
+                    self.shared.run_ui(move |owner, env| {
+                        ui::dismiss(owner, env)?;
+                        ui::show_startup(&slot, env, owner.activity.as_ref(), reason, true)
+                    });
+                    return None;
+                }
                 _ => continue,
             };
             if let Action::Open(create) = action {
@@ -509,9 +563,6 @@ impl Session {
                 }
             }
             action => {
-                if action == Action::Fatal {
-                    self.flow = Flow::Gate;
-                }
                 let staged = self
                     .shared
                     .home

@@ -16,11 +16,13 @@ use std::{
     time::Duration,
 };
 
-fn startup_error(_: anyhow::Error) {
-    FAILED.store(true, Ordering::Release);
-    transfer::startup_error()
+use transfer::policy::diagnostic::Diagnostic;
+
+fn startup_error(reason: Diagnostic) {
+    let reason = *FAILED.get_or_init(|| reason);
+    transfer::startup_error(reason);
 }
-static FAILED: AtomicBool = AtomicBool::new(false);
+static FAILED: std::sync::OnceLock<Diagnostic> = std::sync::OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
 fn open_local(home: &Path, create: bool) -> Result<Desk> {
     ensure!(home.is_absolute() && home.is_dir(), "无法取得应用私有目录");
@@ -184,7 +186,14 @@ fn inputs(app: &AndroidApp) {
                 return InputStatus::Unhandled;
             }
             #[cfg(feature = "probe")]
-            if (134..=137).contains(&code) {
+            if code == 132 {
+                if action == 1 {
+                    transfer::startup_error(Diagnostic::Surface);
+                }
+                return InputStatus::Handled;
+            }
+            #[cfg(feature = "probe")]
+            if (133..=137).contains(&code) {
                 if action == 1 {
                     file_probe::run(code as i32);
                 }
@@ -315,32 +324,37 @@ fn launch(home: PathBuf, create: bool) {
                     backup: transfer::backup,
                     export_document,
                 };
-                workbench::open_android(cx, desk, opening, host, startup_error);
+                workbench::open_android(cx, desk, opening, host, |_| {
+                    startup_error(Diagnostic::Workbench)
+                });
                 theme(cx);
                 cx.observe_global::<Theme>(theme).detach();
             }
-            Err(error) => startup_error(error),
+            Err(_) => startup_error(Diagnostic::Workspace),
         }
     });
 }
 
-fn start(app: &AndroidApp) -> Result<()> {
-    transfer::register(app)?;
+fn start(app: &AndroidApp) -> Result<(), Diagnostic> {
+    transfer::register(app).map_err(|_| Diagnostic::Binding)?;
     // The GPUI render thread consumes its opening closure exactly once. A
     // failed opening must never reattach a blank window in the same process.
-    ensure!(!FAILED.load(Ordering::Acquire), "previous opening failed");
-    let (home, lab) = setup(app)?;
+    if let Some(&reason) = FAILED.get() {
+        return Err(reason);
+    }
+    let (home, lab) = setup(app).map_err(|_| Diagnostic::Environment)?;
     let mut running = RUNNING.load(Ordering::Acquire) && !lab;
-    let mut session = transfer::Session::attach(app, &home, lab, running, android::handoff)?;
-    mobile::set_error_reporter(|_| transfer::startup_error());
+    let mut session = transfer::Session::attach(app, &home, lab, running, android::handoff)
+        .map_err(|_| Diagnostic::Session)?;
+    mobile::set_error_reporter(|message| transfer::startup_error(Diagnostic::platform(message)));
     mobile::install_panic_hook();
     let lifecycle = (!lab).then(|| notifications::attach(app));
     let semantics = if lab {
         None
     } else {
         gpui_mobile::android::document_picker::install(transfer::pick_files);
-        native_editor::register().map_err(anyhow::Error::msg)?;
-        Some(gpui_mobile::android::a11y::attach(app).map_err(anyhow::Error::msg)?)
+        native_editor::register().map_err(|_| Diagnostic::Input)?;
+        Some(gpui_mobile::android::a11y::attach(app).map_err(|_| Diagnostic::Accessibility)?)
     };
     let editor = native_editor::attach();
     let pending = Arc::new(Chrome::default());
@@ -428,12 +442,8 @@ fn android_main(app: AndroidApp) {
             })
             .with_tag("GPUI-Rust"),
     );
-    if let Err(error) = start(&app) {
-        #[cfg(feature = "probe")]
-        log::warn!("isolated startup failed: {error}");
-        #[cfg(not(feature = "probe"))]
+    if let Err(reason) = start(&app) {
         log::warn!("Android platform startup failed");
-        drop(error);
-        transfer::failed_start(&app);
+        transfer::failed_start(&app, reason);
     }
 }

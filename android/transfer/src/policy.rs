@@ -1,3 +1,4 @@
+pub mod diagnostic;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -77,7 +78,6 @@ pub enum Action {
     Failed(String),
     Saved(String, Option<u64>),
     Close,
-    Fatal,
 }
 pub struct Panel {
     pub title: &'static str,
@@ -180,11 +180,6 @@ pub fn panel(action: Action, flow: Flow, staged: bool) -> Result<Panel> {
                 vec![("重试", Prompt), ("关闭", Close)],
             ),
         },
-        Fatal => Panel::new(
-            "无法打开工作台",
-            "请保留原应用和全部本机数据，检查存储空间并重新打开。",
-            vec![("关闭", Close)],
-        ),
         _ => bail!("wrong dialog for state"),
     })
 }
