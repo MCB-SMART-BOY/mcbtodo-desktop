@@ -103,6 +103,54 @@ pub(super) fn run(ws: &Workspace, binary: &Path) -> Result<()> {
     win.quit_with("ctrl+q")
 }
 
+// After windowmove Xvfb can briefly return two identical frames with a
+// black strip above a displaced timeline. Require the top bar to be drawn.
+fn top_bar_visible(frame: &[u8]) -> bool {
+    let bar = &frame[..8 * 240];
+    !bar[..240].iter().all(|&pixel| pixel == 0) && Window::painted(bar)
+}
+
+// At 1200×780 the first item starts just below the 90px toolbar, to the
+// right of the 200px sidebar. Compare its checkbox and title in our 240×156
+// captures. Focus, sidebar hover and repainting the exposed bottom of the
+// window must not count as observing the completion.
+fn first_row(frame: &[u8]) -> Vec<u8> {
+    frame.as_chunks::<240>().0[18..27]
+        .iter()
+        .flat_map(|line| &line[41..90])
+        .copied()
+        .collect()
+}
+
+fn wait_for_row_change(win: &Window<'_>, id: &str, before: &[u8], label: &str) -> Result<Vec<u8>> {
+    let start = Instant::now();
+    let mut previous = Vec::new();
+    let mut changed = 0;
+    let observed = poll_for(label, Duration::from_secs(10), || {
+        let frame = win.frame_for(id)?;
+        if !top_bar_visible(&frame) {
+            previous.clear();
+            return Ok(false);
+        }
+        let row = first_row(&frame);
+        changed = row
+            .iter()
+            .zip(before)
+            .filter(|(a, b)| a.abs_diff(**b) > 4)
+            .count();
+        let ready = changed >= 10 && Window::painted(&row) && row == previous;
+        previous = row;
+        Ok(ready)
+    });
+    let status = format!(
+        "{label} after {:?}, {changed} changed pixels",
+        start.elapsed()
+    );
+    observed.with_context(|| status.clone())?;
+    eprintln!("{status}");
+    Ok(previous)
+}
+
 // Both windows start at the same cursor. The second observes the new state
 // using its own GUI query, independently of the first window's receipt.
 pub(super) fn completion(
@@ -158,9 +206,10 @@ pub(super) fn completion(
     let before = query(&["workspace", "head"])?;
     let win = Window::launch_with_runtime(viewer, binary, &["--date", DATE], runtime)?;
     win.title("工作台")?;
-    // Leave the bottom of the second (1200×780) window exposed even while
-    // the first is raised. Xvfb need not preserve obscured window contents.
+    // Keep the second window's first row visible above the raised first
+    // window. Xvfb need not preserve obscured window contents.
     win.viewport("1360", "740")?;
+    win.xdo(&["windowmove", &win.window, "0", "160"])?;
     ensure!(
         viewer.cli(&["next", "--ids"])?.trim() == a,
         "wrong initial work"
@@ -181,7 +230,7 @@ pub(super) fn completion(
         "windowmove",
         &second,
         "0",
-        "60",
+        "0",
         "windowraise",
         &second,
         "windowfocus",
@@ -191,23 +240,34 @@ pub(super) fn completion(
         "2",
         "2",
     ])?;
-    // Pending work now scrolls with the timeline, so it may be off screen.
-    // Use the second window's Work list to observe the work changing groups.
-    win.xdo(&["key", "F8"])?;
+    // Two identical frames immediately after F8 can still be the timeline.
+    // Observe that layout first, then require the switch to the Work list.
     let mut initial = Vec::new();
     poll("second workbench painted", || {
         let frame = win.frame_for(&second)?;
-        let stable = frame == initial && Window::painted(&frame);
+        let stable = frame == initial && top_bar_visible(&frame);
         initial = frame;
         Ok(stable)
     })?;
+    win.xdo(&["key", "F8"])?;
+    let pending = wait_for_row_change(
+        &win,
+        &second,
+        &first_row(&initial),
+        "second window entered Work list",
+    )?;
     // The first window completes the same work, as owner or delegated member.
     win.xdo(&["windowraise", &win.window, "windowfocus", &win.window])?;
     win.key("F8")?;
+    let start = Instant::now();
     win.key("x")?;
     poll("owner CLI saw the newly eligible work", || {
         Ok(ws.cli(&["next", "--ids"])?.trim() == b)
     })?;
+    eprintln!(
+        "completion visible to owner CLI after {:?}, restricted={restricted}",
+        start.elapsed()
+    );
     win.title("工作台")?;
     win.xdo(&["key", "ctrl+w"])?;
     poll(
@@ -223,13 +283,19 @@ pub(super) fn completion(
     win.xdo(&["windowfocus", "--sync", &win.window])?;
     // CLI visibility doesn't mean this window has refreshed yet. Wait for
     // its rows to change before starting a draft bound to its current cursor.
-    win.transition(&initial, "second window work list updated")?;
+    wait_for_row_change(
+        &win,
+        &win.window,
+        &pending,
+        "second window work list updated",
+    )?;
     win.title("工作台")?;
     win.key("ctrl+l")?;
     win.title("会话")?;
     // A changed frame cannot prove the X11 paste reached the composer.
     // Type the ASCII command and copy it back on this fresh private display.
     // Only the application can put /next on the clipboard here.
+    eprintln!("starting /next after {:?}", start.elapsed());
     win.xdo(&[
         "key", "--delay", "40", "slash", "n", "e", "x", "t", "ctrl+a", "ctrl+c",
     ])?;
@@ -241,6 +307,7 @@ pub(super) fn completion(
         Ok(out.status.success() && out.stdout == b"/next")
     })?;
     win.xdo(&["key", "Right"])?;
+    let submitted = Instant::now();
     win.key("Return")?;
     let mut count = 0;
     poll("second window answered /next", || {
@@ -250,10 +317,15 @@ pub(super) fn completion(
     })
     .with_context(|| {
         format!(
-            "window {:?}, {count} archived messages",
-            win.window_name(&win.window)
+            "window {:?}, {count} archived messages after {:?}",
+            win.window_name(&win.window),
+            submitted.elapsed()
         )
     })?;
+    eprintln!(
+        "second window answered /next after {:?}",
+        submitted.elapsed()
+    );
     win.title("会话")?;
     let chat = connect::chat(viewer)?;
     let messages = list(&chat["messages"])?;
