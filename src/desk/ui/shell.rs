@@ -143,7 +143,7 @@ impl Workbench {
     }
 
     fn receipt_banner(&self, cx: &mut Context<Self>) -> Div {
-        let hint = "正在核对上次操作的回执，请勿重复提交。";
+        let hint = crate::workspace_client::pending_hint(self.shown.pending_reason());
         let panel = row().px_4().py_1().flex_wrap().flex_none();
         let Some(pending) = self
             .shown
@@ -235,15 +235,19 @@ impl Workbench {
             surface = surface.child(self.connection_banner(cx));
         }
         if self.shown.write_needs_refresh() {
-            let note = self.shown.write_notice().unwrap_or("正在重新读取工作台。");
+            let note = "写入已保存，等待刷新工作台。无需再次提交。";
             surface = surface.child(row().px_4().py_1().flex_none().child(caption(note)));
         } else if self.shown.pending_write().is_some() {
             surface = surface.child(self.receipt_banner(cx));
         } else if self.page == Page::Chat
             && let Some(note) = self.notice.as_deref()
-            && Some(note) == self.shown.write_notice()
         {
             surface = surface.child(row().px_4().py_1().flex_none().child(caption(note)));
+        }
+        if self.shown.write_cleanup_failed() {
+            surface = surface.child(row().px_4().py_1().flex_none().child(caption(
+                "本机核对记录未清理。下次打开会再次查询回执，不会重发请求。",
+            )));
         }
         // The prototype floats the work surface (main + inspector) as a rounded,
         // bordered paper card on the app background with an independent gutter.

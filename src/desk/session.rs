@@ -457,10 +457,12 @@ impl Workbench {
                     {
                         let date = block.start.with_timezone(&desk.zone).date_naive();
                         if date != desk.view.date
-                            && let Err(error) =
-                                Arc::make_mut(&mut desk).with_feedback(|d| d.set_day(Some(date)))
+                            && Arc::make_mut(&mut desk)
+                                .with_feedback(|d| d.set_day(Some(date)))
+                                .is_err()
                         {
-                            move_error = Some(format!("已保存到 {date}，打开该日期失败。{error}"));
+                            move_error =
+                                Some(format!("已保存到 {date}，打开该日期失败。请刷新查看。"));
                         }
                     }
                     let feedback = Arc::get_mut(&mut desk).and_then(Desk::take_feedback);
@@ -555,13 +557,10 @@ impl Workbench {
                     let plan_unknown = result
                         .as_ref()
                         .is_err_and(|e| e.is::<mcbtodo_client::desk::UnconfirmedPlan>());
-                    app.error = match result {
-                        Err(e) if e.is::<mcbtodo_client::desk::UnconfirmedPlan>() => {
-                            app.notice = Some(e.to_string());
-                            None
-                        }
-                        other => other.err().map(|e| format!("{e:#}")).or(move_error),
-                    };
+                    app.error = result
+                        .err()
+                        .map(|e| crate::workspace_client::message(&e))
+                        .or(move_error);
                     if selecting_agent {
                         app.finish_model_setup(window, cx);
                     }
@@ -739,12 +738,13 @@ impl Workbench {
                         window.focus(&app.focus, cx);
                     }
                     app.read_denied = hide;
-                    let offline = result.err().map(|e| format!("{e:#}"));
+                    let offline = result.err().map(|e| crate::workspace_client::message(&e));
                     let reconciled = app.shown.write_status() != desk.write_status();
                     if !reconnect
                         && !access_changed
                         && !changed
                         && !reconciled
+                        && app.shown.write_cleanup_failed() == desk.write_cleanup_failed()
                         && offline == app.offline
                         && app.queued.is_none()
                     {
@@ -758,7 +758,7 @@ impl Workbench {
                         app.recent_edit = app
                             .notice
                             .clone()
-                            .filter(|_| desk.write_status() == WriteStatus::Ready)
+                            .filter(|_| recovered && desk.write_status() == WriteStatus::Ready)
                             .map(|text| RecentEdit::new(text, desk.view.cursor.seq));
                     }
                     if let Some(queued) = app.queued.take() {

@@ -6,6 +6,90 @@ use mcbtodo_client::{
     model::{Id, workspace::Cursor},
 };
 
+use mcbtodo_client::workspace::{FailureReason, OperationEffect, Phase, WorkspaceError};
+
+pub(crate) fn cause(error: &anyhow::Error) -> Option<ClientError> {
+    error
+        .downcast_ref::<WorkspaceError>()
+        .map(|e| e.cause)
+        .or_else(|| error.downcast_ref::<ClientError>().copied())
+}
+
+fn explanation(error: ClientError) -> &'static str {
+    use ClientError::*;
+    use FailureReason::*;
+    match error {
+        Reason(StalePlanProof) => "计划核对凭据已过期，请重新打开计划并核对差异。",
+        Reason(StaleVersion) | Conflict => "工作区版本已变化，请刷新后核对改动。",
+        Reason(PlanDecided) => "计划已有决定，请查看最新计划和工作记录。",
+        Reason(PlanBlocked) => "计划仍有问题，请先处理审阅页中的阻断项。",
+        Reason(PlanRequired) => "这项改动需要通过计划审阅。",
+        Reason(PlanTimezoneMismatch) => "请切换回原时区后重新核对计划。",
+        PermissionDenied => "当前身份没有所需权限，请联系管理者核对授权。",
+        Authentication => "登录已失效，请重新登录。",
+        RootChanged | ContextMismatch => "工作区或身份已变化，请重新打开并核对。",
+        Incompatible => "核心与桌面的协议不匹配，请核对安装版本。",
+        Unavailable => "暂时无法连接工作区，请检查服务状态。",
+        Timeout => "等待工作区响应超时，请检查连接。",
+        InvalidRequest => "请核对输入与当前工作状态。",
+        ReceiptUnavailable => "暂时无法核对原回执，请勿重复提交。",
+        ReplyTooLarge => "响应超过大小限制，请缩小查看范围。",
+        InvalidResponse => "未能核验服务响应，请检查连接与版本。",
+        _ => "请核对当前工作区和操作条件。",
+    }
+}
+
+pub(crate) fn pending_hint(reason: Option<ClientError>) -> &'static str {
+    match reason {
+        Some(ClientError::Timeout) => "等待响应超时。请保持连接，等待核对原回执，请勿重复提交。",
+        Some(ClientError::ReplyTooLarge) => "响应超过大小限制，正在核对原回执，请勿重复提交。",
+        Some(ClientError::InvalidResponse) => "未能核验响应，正在核对原回执，请勿重复提交。",
+        _ => "正在核对上次操作的回执，请勿重复提交。",
+    }
+}
+
+pub(crate) fn operation_message(
+    phase: Phase,
+    cause: ClientError,
+    effect: OperationEffect,
+) -> String {
+    match phase {
+        Phase::NotSent => format!("请求未发送。{}", explanation(cause)),
+        Phase::Rejected => format!("请求已被拒绝。{}", explanation(cause)),
+        Phase::ReadFailed => format!("读取失败。{}", explanation(cause)),
+        Phase::Unknown => match effect {
+            OperationEffect::Receipt(_) => "写入结果未知，请核对原请求的回执，请勿重复提交。",
+            OperationEffect::Plan => "计划变更结果未知，请重新打开计划并核对工作，请勿重复提交。",
+            OperationEffect::Administration => {
+                "管理操作结果未知，请核对授权和审计记录，请勿重复提交。"
+            }
+            OperationEffect::ReadOnly => "未能确认读取结果，请刷新工作区。",
+        }
+        .into(),
+    }
+}
+
+pub(crate) fn message(error: &anyhow::Error) -> String {
+    if let Some(e) = error.downcast_ref::<WorkspaceError>() {
+        return operation_message(
+            e.phase,
+            e.reason.map(ClientError::Reason).unwrap_or(e.cause),
+            e.effect,
+        );
+    }
+    if error.is::<mcbtodo_client::desk::UnconfirmedPlan>() {
+        return operation_message(
+            Phase::Unknown,
+            ClientError::InvalidResponse,
+            OperationEffect::Plan,
+        );
+    }
+    match cause(error) {
+        Some(cause) => explanation(cause).into(),
+        None => "未能确认操作结果，请先核对当前工作区和输入。".into(),
+    }
+}
+
 // Keep private content hidden after a denied read, including through a later
 // network error. Only a successful read in this session restores visibility.
 pub(crate) fn hide_after_read(hidden: bool, result: &anyhow::Result<bool>) -> bool {
@@ -14,7 +98,7 @@ pub(crate) fn hide_after_read(hidden: bool, result: &anyhow::Result<bool>) -> bo
         Err(error) => {
             hidden
                 || matches!(
-                    error.downcast_ref::<ClientError>(),
+                    cause(error),
                     Some(
                         ClientError::PermissionDenied
                             | ClientError::Authentication
@@ -201,6 +285,58 @@ mod tests {
         assert!(!other_session.current(&desk));
         desk.focus = None;
         assert!(Completion::capture(&desk).is_none());
+    }
+
+    #[test]
+    fn only_ambiguous_writes_offer_the_corresponding_recovery() {
+        let receipt = OperationEffect::Receipt(Id::from_u128(32));
+        for effect in [
+            receipt,
+            OperationEffect::Plan,
+            OperationEffect::Administration,
+        ] {
+            let text = |phase| operation_message(phase, ClientError::Timeout, effect);
+            assert!(text(Phase::NotSent).contains("未发送"));
+            assert!(text(Phase::ReadFailed).contains("读取失败"));
+            assert!(text(Phase::Rejected).contains("已被拒绝"));
+            for phase in [Phase::NotSent, Phase::ReadFailed, Phase::Rejected] {
+                assert!(!text(phase).contains("核对原请求"));
+            }
+            let label = text(Phase::Unknown);
+            assert!(label.contains("请勿重复提交"));
+            assert_eq!(label.contains("原请求的回执"), effect == receipt);
+            assert_eq!(
+                label.contains("核对授权"),
+                effect == OperationEffect::Administration
+            );
+            assert_eq!(
+                label.contains("重新打开计划"),
+                effect == OperationEffect::Plan
+            );
+        }
+        let stale = ClientError::Reason(FailureReason::StalePlanProof);
+        let private = anyhow::Error::new(stale).context("secret /private/path");
+        assert!(message(&private).contains("核对差异"));
+        assert!(!message(&private).contains("secret"));
+        assert!(!message(&anyhow::anyhow!("private")).contains("private"));
+    }
+
+    #[test]
+    fn restarting_without_a_reason_still_requires_the_original_receipt() {
+        for cause in [
+            None,
+            Some(ClientError::Timeout),
+            Some(ClientError::ReplyTooLarge),
+            Some(ClientError::InvalidResponse),
+        ] {
+            let label = pending_hint(cause);
+            assert!(label.contains("回执") && label.contains("请勿重复提交"));
+            assert_eq!(label.contains("超时"), cause == Some(ClientError::Timeout));
+            assert_eq!(
+                label.contains("大小限制"),
+                cause == Some(ClientError::ReplyTooLarge)
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Compare only differences returned by the resident. Scope-local list
 //! positions can move during refresh, so clicks bind to identities.
 use super::*;
+use crate::plan_feedback::{conflict_label, conflict_row, issue_index, issue_label};
 use gpui_kit::prelude::FluentBuilder as _;
 mod comparison;
 use chrome::control;
@@ -22,73 +23,6 @@ pub(super) fn review_labels(desk: &Desk) -> (&'static str, String) {
         desk.pending_redo(),
     );
     (heading, label.to_owned())
-}
-
-// The service numbers blocking issues from one, but identifies parallel
-// intervals by work UUID. Keep unrecognised or hidden rows in the summary.
-fn issue_row(msg: &str, plan: &DayPlan, confirm: bool) -> Option<usize> {
-    let i = msg
-        .split_once(" · ")?
-        .0
-        .parse::<usize>()
-        .ok()?
-        .checked_sub(1)?;
-    let row = plan.rows.get(i)?;
-    (!confirm || row.selected).then_some(i)
-}
-
-fn conflict_row(msg: &str, plan: &DayPlan) -> Option<usize> {
-    let (id, detail) = msg.split_once(" · ")?;
-    let id = id.parse::<Id>().ok()?;
-    let matches = |r: &PlanRow| {
-        r.id == id
-            && r.selected
-            && matches!(r.edit, Edit::Schedule { .. } | Edit::Unschedule { .. })
-    };
-    if let Some((line, _)) = detail
-        .strip_prefix("第 ")
-        .and_then(|s| s.split_once(" 行 · "))
-    {
-        let index = line.parse::<usize>().ok()?.checked_sub(1)?;
-        return matches(plan.rows.get(index)?).then_some(index);
-    }
-    // An unnumbered message cannot distinguish siblings. Preserve it in the
-    // summary rather than assigning it to an arbitrary appointment.
-    let mut rows = plan.rows.iter().enumerate().filter(|(_, row)| matches(row));
-    let (index, _) = rows.next()?;
-    rows.next().is_none().then_some(index)
-}
-
-fn issue_label(msg: &str) -> String {
-    if let Some(subject) = msg.strip_suffix(" changed since approval") {
-        let (work, field) = subject
-            .strip_prefix("dependency of ")
-            .map_or((subject, "内容"), |id| (id, "依赖"));
-        if let Ok(id) = work.parse::<Id>() {
-            return format!("#{} 的{field}已变更。", &id.to_string()[..8]);
-        }
-    }
-    let (line, why) = msg.split_once(" · ").unwrap_or(("", msg));
-    let explanation = match why {
-        "select at least one change" => "请至少选一项改动。",
-        "time block changed. Specify the original interval to move it" => {
-            "原时段已发生变化。请跳过此行，按最新日程重新安排。"
-        }
-        "multiple selections for the same field" => "同一项工作有重复改动，请只选一种。",
-        "no change" => "与原值相同，请调整或跳过。",
-        "more than 64 conflicts. Narrow the selection" => "重叠超过 64 处，请减少选中项。",
-        "created work has event history" => "新建工作已有后续事件。",
-        "created work changed since approval" => "新建工作已被修改。",
-        "created work is referenced by another plan" => "另一份已提交的计划引用了这批工作。",
-        "created work has other relations" => "新建工作还有本批次以外的关系。",
-        "created work or dependency is collected" => "新建工作或依赖已经加入集合。",
-        _ => return msg.to_owned(),
-    };
-    if line.is_empty() {
-        explanation.to_owned()
-    } else {
-        format!("第 {line} 项 · {explanation}")
-    }
 }
 
 fn value(label: &str, edit: &Edit) -> String {
@@ -221,6 +155,7 @@ fn amendable(p: &DayPlan, i: usize) -> bool {
 }
 
 enum Intent {
+    Issue(usize, bool),
     Toggle(usize),
     Edit(usize),
     Inspect(Id),
@@ -290,6 +225,18 @@ impl Observed {
                     || !next_redo(&app.shown.history(), plan.id) => {}
             Intent::Submit(cmd) if cmd == DeskAction::Cancel || app.shown.can_decide() => {
                 app.submit(Source::Button(cmd), w, cx)
+            }
+            Intent::Issue(index, heading) => {
+                if !self.confirm
+                    && plan
+                        .issues
+                        .iter()
+                        .any(|issue| issue_index(issue, plan, false) == Some(index))
+                {
+                    app.review_scroll
+                        .scroll_to_item(index + usize::from(heading));
+                    cx.notify();
+                }
             }
             Intent::Preview(index) => {
                 if let Some(row) = plan.rows.get(index).filter(|r| !self.confirm || r.selected) {
@@ -895,9 +842,9 @@ impl Workbench {
             .children(
                 p.issues
                     .iter()
-                    .filter(|msg| issue_row(msg, p, desk.confirm) == Some(i))
+                    .filter(|msg| issue_index(msg, p, desk.confirm) == Some(i))
                     .map(|msg| {
-                        caption(issue_label(msg))
+                        caption(issue_label(msg, p, desk.confirm))
                             .pl_5()
                             .text_color(rgb(colors().red))
                             .line_height(px(19.))
@@ -908,7 +855,7 @@ impl Workbench {
                     .iter()
                     .filter(|msg| conflict_row(msg, p) == Some(i))
                     .map(|msg| {
-                        caption(conflict_label(msg, desk))
+                        caption(conflict_label(msg, p))
                             .pl_5()
                             .text_color(rgb(colors().amber))
                             .line_height(px(19.))
@@ -925,7 +872,7 @@ impl Workbench {
         let unresolved = p
             .issues
             .iter()
-            .filter(|msg| issue_row(msg, p, self.shown.confirm).is_none())
+            .filter(|msg| issue_index(msg, p, self.shown.confirm).is_none())
             .collect::<Vec<_>>();
         let blocked_undo = !p.issues.is_empty() && p.status == PlanStatus::Applied;
         if unresolved.is_empty() && !blocked_undo && p.conflicts.is_empty() && edges.is_empty() {
@@ -944,7 +891,11 @@ impl Workbench {
                 panel = panel.child(caption("这批工作在采纳后发生过变化，无法直接撤回。"));
             }
             for msg in unresolved {
-                panel = panel.child(div().flex_none().child(issue_label(msg)));
+                panel = panel.child(div().flex_none().child(issue_label(
+                    msg,
+                    p,
+                    self.shown.confirm,
+                )));
             }
         }
         if !p.conflicts.is_empty() {
@@ -970,8 +921,7 @@ impl Workbench {
                 .iter()
                 .filter(|msg| conflict_row(msg, p).is_none())
             {
-                conflict =
-                    conflict.child(div().flex_none().child(conflict_label(msg, &self.shown)));
+                conflict = conflict.child(div().flex_none().child(conflict_label(msg, p)));
             }
             panel = panel.child(conflict);
         }
@@ -1065,22 +1015,12 @@ impl Workbench {
             return bar.child(caption("需有决策权限的用户确认"));
         }
         if !p.issues.is_empty() {
-            if let Some(index) = p.issues.iter().find_map(|msg| issue_row(msg, p, false)) {
-                let (id, proof) = (p.id, p.proof.clone());
+            if let Some(index) = p.issues.iter().find_map(|msg| issue_index(msg, p, false)) {
+                let observed = Observed::new(desk, p);
                 return bar.child(
                     primary_button("first-issue", format!("核对第 {} 项", index + 1)).on_click(
-                        cx.listener(move |app, _, _, cx| {
-                            if !app.shown.confirm
-                                && app
-                                    .shown
-                                    .plan
-                                    .as_ref()
-                                    .is_some_and(|p| p.id == id && p.proof == proof)
-                            {
-                                app.review_scroll
-                                    .scroll_to_item(index + usize::from(inline_heading));
-                                cx.notify();
-                            }
+                        cx.listener(move |app, _, w, cx| {
+                            observed.apply(app, Intent::Issue(index, inline_heading), w, cx)
                         }),
                     ),
                 );
@@ -1356,6 +1296,7 @@ fn next_redo(history: &[mcbtodo_client::desk::HistoryEntry], id: Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcbtodo_client::{PlanConflict, PlanIssueReason};
     #[test]
     fn segment_conflicts_match_the_exact_selected_row_or_stay_in_the_summary() {
         let id = Id::from_u128(2);
@@ -1384,18 +1325,35 @@ mod tests {
             conflicts: vec![],
             issues: vec![],
         };
-        let second = format!("{id} · 第 2 行 · 同时段");
+        let notice = |row| PlanConflict {
+            work: Some(id),
+            row,
+            hidden: false,
+            detail: "第 1 行 · private · 2: unchanged".into(),
+        };
+        let mut second = notice(Some(2));
         assert_eq!(conflict_row(&second, &plan), Some(1));
-        assert_eq!(
-            conflict_row(&format!("{id} · 第 3 行 · 同时段"), &plan),
-            None
+        second.detail.clear();
+        assert_eq!(conflict_row(&second, &plan), Some(1));
+        for n in [None, Some(0), Some(3), Some(usize::MAX)] {
+            assert_eq!(conflict_row(&notice(n), &plan), None);
+        }
+        assert!(
+            !conflict_label(
+                &PlanConflict {
+                    hidden: true,
+                    ..notice(Some(2))
+                },
+                &plan
+            )
+            .contains("private")
         );
-        assert_eq!(conflict_row(&format!("{id} · 同时段"), &plan), None);
         plan.rows[1].selected = false;
         assert_eq!(conflict_row(&second, &plan), None);
+        plan.rows[1].selected = true;
         plan.rows[1].id = Id::from_u128(3);
         assert_eq!(conflict_row(&second, &plan), None);
-        assert_eq!(conflict_row(&format!("{id} · 同时段"), &plan), Some(0));
+        assert_eq!(conflict_row(&notice(None), &plan), Some(0));
     }
 
     #[test]
@@ -1460,12 +1418,24 @@ mod tests {
             Some(1)
         );
         assert_eq!(proposal_label(&plan), "命令行 · 工作");
-        assert_eq!(issue_row("1 · no change", &plan, false), Some(0));
-        assert_eq!(issue_row("1 · no change", &plan, true), None);
-        assert_eq!(issue_row("2 · no change", &plan, true), Some(1));
-        for issue in ["0 · custom", "4 · custom", "not a numbered issue"] {
-            assert_eq!(issue_row(issue, &plan, false), None);
+        let issue = PlanIssueReason::NoChange;
+        assert_eq!(issue_index(&issue.at(1), &plan, false), Some(0));
+        assert_eq!(issue_index(&issue.at(1), &plan, true), None);
+        assert_eq!(issue_index(&issue.at(2), &plan, true), Some(1));
+        assert_eq!(
+            issue_label(&issue.at(3), &plan, true),
+            "第 3 项 · 与原值相同，请调整或跳过。"
+        );
+        for issue in [issue.at(0), issue.at(4), issue.at(usize::MAX), issue.into()] {
+            assert_eq!(issue_index(&issue, &plan, false), None);
+            assert!(!issue_label(&issue, &plan, false).contains('第'));
         }
+        let unknown = serde_json::from_str(r#"{"row":2,"reason":"private · no change"}"#).unwrap();
+        assert_eq!(issue_index(&unknown, &plan, true), Some(1));
+        assert_eq!(
+            issue_label(&unknown, &plan, true),
+            "第 2 项 · 暂时无法识别此问题，请重新核对计划。"
+        );
         plan.rows[0].selected = true;
         assert_eq!(proposal_label(&plan), "命令行 · 跳过等");
         plan.rows.iter_mut().for_each(|r| r.selected = false);
@@ -1541,17 +1511,12 @@ mod tests {
     }
 
     #[test]
-    fn preserve_literal_titles_and_unrecognized_diagnostics() {
+    fn preserve_literal_titles() {
         let title = Edit::Rename {
             target: "".into(),
             title: "—".into(),
             revision: None,
         };
         assert_eq!(value("—", &title), "—");
-        assert_eq!(
-            issue_label("3 · no change"),
-            "第 3 项 · 与原值相同，请调整或跳过。"
-        );
-        assert_eq!(issue_label("1 · custom rule"), "1 · custom rule");
     }
 }

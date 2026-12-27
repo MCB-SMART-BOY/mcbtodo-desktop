@@ -684,24 +684,27 @@ impl WorkspaceApp {
                         let remote = e.downcast_ref::<daemon_client::RemoteError>();
                         let unknown =
                             remote.is_none_or(daemon_client::RemoteError::outcome_unknown);
-                        let changed = remote.is_some_and(|e| {
-                            e.code == mcbtodo_client::model::ErrorCode::StaleRevision
-                        });
-                        panel.stale = publish || unknown || changed;
+                        use mcbtodo_client::model::ErrorCode;
+                        let changed = remote.is_some_and(|e| e.code == ErrorCode::StaleRevision);
+                        let expired = remote.is_some_and(|e| e.code == ErrorCode::StalePlanProof);
+                        panel.stale = publish || unknown || changed || expired;
                         if panel.stale {
                             panel.form = None;
                         }
                         let reason = if unknown {
                             "操作结果未知。请关闭面板，按 P 重新读取计划并核对工作，避免重复提交。"
                                 .into()
+                        } else if expired {
+                            "计划核对凭据已过期。本次操作已拒绝，请按 R 重新读取计划并核对差异。"
+                                .into()
                         } else if changed && panel.plan.is_none() {
                             "工作项已改变。请关闭面板，按 R 刷新工作台后重新起草。".into()
                         } else if changed {
                             "计划或工作项已改变。本次操作未生效，请按 R 刷新后重新核对。".into()
                         } else if publish {
-                            format!("请按 R 刷新并重新核对。{e}")
+                            "提交已被拒绝。请按 R 刷新并重新核对。".into()
                         } else {
-                            format!("草稿未更新。{e}")
+                            "草稿未更新。请核对改动和权限。".into()
                         };
                         panel.error = Some(reason);
                     }
@@ -793,7 +796,12 @@ mod tests {
             proof: "proof".into(),
             rows: vec![item],
             issues: vec![],
-            conflicts: vec!["overlap".into()],
+            conflicts: vec![mcbtodo_client::PlanConflict {
+                work: None,
+                row: None,
+                hidden: false,
+                detail: "overlap".into(),
+            }],
         };
         let can = |plan: &DayPlan, stale| {
             Panel {
@@ -805,7 +813,8 @@ mod tests {
         };
         assert!(can(&plan, false));
         assert!(!can(&plan, true));
-        plan.issues.push("changed".into());
+        plan.issues
+            .push(mcbtodo_client::PlanIssueReason::Unknown.into());
         assert!(!can(&plan, false));
         plan.issues.clear();
         plan.rows[0].selected = false;

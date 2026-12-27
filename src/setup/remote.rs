@@ -97,7 +97,9 @@ impl Remote {
                         app.login = None;
                         match RemoteLogin::from_file(&files[0]) {
                             Ok(login) => app.login = Some(login),
-                            Err(error) => app.error = Some(error.to_string()),
+                            Err(_) => {
+                                app.error = Some("无法读取远程会话，请检查登录文件和权限。".into())
+                            }
                         }
                     }
                     Ok(Ok(_)) => {}
@@ -143,7 +145,7 @@ impl Remote {
                         app.board = Some(cx.new(|cx| Workbench::initial(desk, opening, w, cx)));
                     }
                     Err(error) => {
-                        app.error = Some(match error.downcast_ref::<ClientError>() {
+                        app.error = Some(match crate::workspace_client::cause(&error) {
                             Some(ClientError::Unavailable | ClientError::Timeout) => {
                                 "连接或证书核验失败。请核对服务地址、可信签发者和系统时间。".into()
                             }

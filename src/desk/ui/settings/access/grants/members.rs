@@ -83,9 +83,12 @@ impl Workbench {
         cx.spawn_in(w, async move |this, cx| {
             let (message, result) = cx
                 .background_spawn(async move {
-                    let message = request
-                        .apply(&desk, &list)
-                        .unwrap_or_else(|e| format!("请核对成员和会话列表。{e}"));
+                    let message = request.apply(&desk, &list).unwrap_or_else(|e| {
+                        format!(
+                            "{}请核对成员和会话列表。",
+                            crate::workspace_client::message(&e)
+                        )
+                    });
                     let result = desk.scope_access().map(|list| {
                         let sessions = desk.member_sessions(&list).ok();
                         (list, sessions)

@@ -45,8 +45,8 @@ const LINUX: bool = cfg!(target_os = "linux");
 fn setup_error(error: &anyhow::Error, member: bool) -> String {
     let issue = SetupIssue::classify(error);
     let client = match issue {
-        Some(SetupIssue::Incompatible) => Some(&ClientError::Incompatible),
-        _ => error.downcast_ref::<ClientError>(),
+        Some(SetupIssue::Incompatible) => Some(ClientError::Incompatible),
+        _ => crate::workspace_client::cause(error),
     };
     // A failed member login has no right to owner paths, raw daemon output
     // or the account inventory. The original credentials stay untouched.
@@ -63,15 +63,10 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
         }
         .into();
     }
-    if LINUX
-        && error.chain().any(|cause| {
-            let text = cause.to_string();
-            text.contains("already exists")
-                && text.contains("mcbtodo serve")
-                && text.contains("without overwriting")
-        })
-    {
-        return "检测到已有的后台服务配置，启动命令与当前安装不一致。已保留原配置。请用 mcbtodo doctor 核对服务来源与路径，确认服务使用当前版本的 mcbtodo serve 后再重试。".into();
+    match issue {
+        Some(SetupIssue::UnitRead) => return "无法读取后台服务配置。已保留原配置。请检查文件和目录的读取权限，再用 mcbtodo doctor 核对。".into(),
+        Some(SetupIssue::UnitMismatch) => return "后台服务配置与当前安装不一致。已保留原配置。请用 mcbtodo doctor 核对服务来源、启动命令与路径。".into(),
+        _ => {}
     }
     match client {
         Some(ClientError::Authentication | ClientError::PermissionDenied) => {
@@ -98,7 +93,7 @@ fn setup_error(error: &anyhow::Error, member: bool) -> String {
         Some(SetupIssue::SourceUnavailable) => "无法读取旧库的数据库或配套 WAL。请保留现场，从同一次备份找回整份原库后重试。".into(),
         Some(SetupIssue::OwnerBusy) => "请先退出使用原库的客户端。用 mcbtodo doctor 确认服务来源。若由用户服务管理，请运行 systemctl --user stop mcbtodo-daemon.service 后重试。".into(),
         Some(SetupIssue::DestinationExists) => "核对过的目标位置已被占用。请点「选择…」重新选择原目录，核对新的空闲位置后再继续。".into(),
-        _ => format!("{error:#}"),
+        _ => "无法核对工作区。请保留原目录，检查位置、权限和配套版本。".into(),
     }
 }
 
@@ -420,7 +415,7 @@ impl Setup {
                 self.error = Some(if purpose == Purpose::Member {
                     "无法读取本机时区，请联系管理者检查显示设置。".into()
                 } else {
-                    setup_error(&error, false)
+                    error.to_string()
                 });
                 cx.notify();
                 return;
@@ -858,15 +853,33 @@ impl Render for Setup {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn conflicting_service_is_explained_only_to_the_owner() {
-        let error = anyhow::anyhow!(
-            "private config already exists. Expected /bin/mcbtodo serve. Review the mcbtodo serve unit without overwriting it"
-        );
-        assert!(!super::setup_error(&error, true).contains("private"));
-        if super::LINUX {
-            let summary = super::setup_error(&error, false);
-            assert!(summary.contains("已保留原配置") && summary.contains("mcbtodo doctor"));
+    fn service_read_failure_is_distinct_from_a_mismatch_and_neither_leaks() {
+        for (issue, expected) in [
+            (SetupIssue::UnitRead, "读取权限"),
+            (SetupIssue::UnitMismatch, "启动命令"),
+        ] {
+            let error = anyhow::Error::new(issue).context("private /unit");
+            let owner = setup_error(&error, false);
+            assert!(owner.contains(expected) && owner.contains("已保留原配置"));
+            assert!(!owner.contains("private"));
+            assert_eq!(
+                owner.contains("启动命令"),
+                issue == SetupIssue::UnitMismatch
+            );
+            let member = setup_error(&error, true);
+            assert!(!member.contains("private") && !member.contains("配置"));
         }
+    }
+
+    #[test]
+    fn untrusted_text_cannot_mimic_a_service_conflict() {
+        let err =
+            anyhow::anyhow!("synthetic private already exists mcbtodo serve without overwriting");
+        let msg = setup_error(&err, false);
+        assert!(
+            !msg.contains("启动命令") && !msg.contains("private"),
+            "{msg}"
+        );
     }
 
     use super::*;

@@ -345,58 +345,10 @@ fn finish(desk: &mut Desk, changes: Vec<RunUpdate>) -> Result<()> {
         desk.write_status() == WriteStatus::Ready,
         "请先核对写入回执，再核对执行中的工作，切勿重复运行。"
     );
-    // A different window can commit while a worker is busy. Only rebase a
-    // definitely rejected finish, never a start or an ambiguous receipt.
-    // Retain the original end timestamps and restrict it to the same runs.
-    let identity = |d: &Desk| {
-        (
-            d.view.cursor.root,
-            d.view.cursor.epoch,
-            d.scope,
-            d.user_id(),
-            d.session_id(),
-        )
-    };
-    let before = identity(desk);
-    let write = desk.update_runs(changes.clone());
-    if matches!(
-        write
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<mcbtodo_client::ClientError>()),
-        Some(mcbtodo_client::ClientError::Conflict)
-    ) && desk.write_status() == WriteStatus::Ready
-    {
-        desk.refresh()?;
-        ensure!(
-            before == identity(desk)
-                && desk.can_write_work()
-                && desk.write_status() == WriteStatus::Ready
-                && changes.iter().all(|update| {
-                    let (RunUpdate::Finish { item, run, .. }
-                    | RunUpdate::Receive { item, run, .. }
-                    | RunUpdate::Stop { item, run, .. }) = update
-                    else {
-                        return false;
-                    };
-                    desk.view
-                        .rows
-                        .iter()
-                        .find(|r| r.item.id == *item)
-                        .and_then(|r| r.item.execution.runs.last())
-                        .is_some_and(|r| {
-                            r.started_by == desk.user_id()
-                                && r.id == *run
-                                && r.status == RunStatus::Running
-                        })
-                }),
-            "其他窗口已更改这次执行，请先核对记录。"
-        );
-        desk.update_runs(changes)
-            .context("结果未写入，请刷新核对执行中的工作")?;
-    } else {
-        write.context("结束记录写入未确认。请刷新核对执行中的工作，切勿重复运行")?;
-    }
+    // The result was observed against this exact revision. A stale finish
+    // must be reviewed alongside the original run, never silently rebased.
+    desk.update_runs(changes)
+        .context("请核对执行结束记录，切勿重复运行")?;
     ensure!(
         desk.write_status() == WriteStatus::Ready,
         "请先核对执行结束回执。"

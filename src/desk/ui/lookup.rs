@@ -289,9 +289,17 @@ impl Sources {
                     .rows
                     .iter()
                     .flat_map(|row| [&row.title, &row.before, &row.after])
-                    .chain(p.conflicts.iter())
-                    .chain(&p.issues)
-                    .find_map(|s| excerpt(s, &q));
+                    .find_map(|s| excerpt(s, &q))
+                    .or_else(|| {
+                        p.conflicts
+                            .iter()
+                            .find_map(|c| excerpt(&crate::plan_feedback::conflict_label(c, p), &q))
+                    })
+                    .or_else(|| {
+                        p.issues.iter().find_map(|i| {
+                            excerpt(&crate::plan_feedback::issue_label(i, p, false), &q)
+                        })
+                    });
                 if let Some(hit) = hit {
                     docs.excerpts.insert(Target::Plan(p.id), hit);
                 }

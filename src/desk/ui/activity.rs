@@ -126,7 +126,10 @@ impl Workbench {
             list = list.child(
                 block(
                     "原请求待核对",
-                    format!("{id}\n请先核对原工作和计划。停止查询不会撤回已发出的请求。"),
+                    format!(
+                        "{id}\n{}停止查询不会撤回原请求。",
+                        crate::workspace_client::pending_hint(desk.pending_reason())
+                    ),
                 )
                 .child(row().flex_wrap().child(
                     button("copy-request-id", "复制请求编号").on_click(cx.listener(

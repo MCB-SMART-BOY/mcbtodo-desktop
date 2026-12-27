@@ -114,43 +114,6 @@ fn command(label: &str, action: DeskAction, cx: &mut Context<Workbench>) -> Stat
     }))
 }
 
-// Only expand visible names. Retain the server's interval and redaction.
-fn conflict_label(msg: &str, desk: &Desk) -> String {
-    let Some((target, other)) = msg.split_once(" · ") else {
-        return msg.into();
-    };
-    let Some(row) = desk
-        .view
-        .rows
-        .iter()
-        .find(|r| r.item.id.to_string() == target)
-    else {
-        return msg.into();
-    };
-    let mut label = other.to_owned();
-    if let Some((name, rest)) = other.rsplit_once(" (")
-        && let Some((key, slot)) = rest.split_once(") ")
-        && let Ok(id) = key.parse::<Id>()
-        && desk
-            .view
-            .rows
-            .iter()
-            .any(|r| r.item.id == id && r.item.title == name)
-    {
-        label = if desk
-            .view
-            .rows
-            .iter()
-            .any(|r| r.item.id != id && r.item.title == name)
-        {
-            format!("「{name}」  #{short}   {slot}", short = &key[..8])
-        } else {
-            format!("「{name}」  {slot}")
-        };
-    }
-    format!("「{}」与 {label}", row.item.title)
-}
-
 impl Workbench {
     #[cfg(feature = "team")]
     pub(in crate::desk) fn known_program(&self, name: &str) -> bool {

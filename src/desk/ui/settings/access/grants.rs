@@ -41,25 +41,30 @@ enum Change {
 }
 
 impl Change {
-    fn apply(self, desk: &Desk, base: &ScopeAccess) -> anyhow::Result<()> {
+    fn apply(self, desk: &Desk, base: &ScopeAccess) -> Result<(), String> {
+        use crate::workspace_client::{message, operation_message};
+        use mcbtodo_client::workspace::{OperationEffect::Administration, Phase};
         let result = match self {
             Self::Give {
                 subject: Subject::User(user),
                 rights,
-            } => desk.update_scope_access(base, GrantEdit::Give { user, rights })?,
+            } => desk.update_scope_access(base, GrantEdit::Give { user, rights }),
             Self::Give {
                 subject: Subject::Team(team),
                 rights,
-            } => desk.grant_team_at(base, team, rights)?,
-            Self::Revoke(id) => desk.update_scope_access(base, GrantEdit::Revoke(id))?,
+            } => desk.grant_team_at(base, team, rights),
+            Self::Revoke(id) => desk.update_scope_access(base, GrantEdit::Revoke(id)),
             Self::Roster { team, remove, add } => {
-                return desk.edit_team_at(base, team, remove, add);
+                return desk
+                    .edit_team_at(base, team, remove, add)
+                    .map_err(|e| message(&e));
             }
         };
-        match result {
+        match result.map_err(|e| message(&e))? {
             GrantOutcome::Acknowledged(_) => Ok(()),
-            GrantOutcome::NotSent(e) | GrantOutcome::Rejected(e) => Err(e.into()),
-            _ => anyhow::bail!("授权结果未知，未重新提交，请核对授权和审计记录"),
+            GrantOutcome::NotSent(e) => Err(operation_message(Phase::NotSent, e, Administration)),
+            GrantOutcome::Rejected(e) => Err(operation_message(Phase::Rejected, e, Administration)),
+            _ => Err("授权结果未知，未重新提交。请核对授权和审计记录。".into()),
         }
     }
 }
@@ -246,17 +251,20 @@ impl Workbench {
                     } else {
                         false
                     };
-                    let result = desk.scope_access().map(|list| {
-                        #[cfg(all(feature = "team", target_os = "linux"))]
-                        let sessions = if desk.is_owner() && desk.session_id().is_none() {
-                            desk.member_sessions(&list).ok()
-                        } else {
-                            None
-                        };
-                        #[cfg(not(all(feature = "team", target_os = "linux")))]
-                        let sessions = ();
-                        (list, sessions)
-                    });
+                    let result = desk
+                        .scope_access()
+                        .map_err(|e| crate::workspace_client::message(&e))
+                        .map(|list| {
+                            #[cfg(all(feature = "team", target_os = "linux"))]
+                            let sessions = if desk.is_owner() && desk.session_id().is_none() {
+                                desk.member_sessions(&list).ok()
+                            } else {
+                                None
+                            };
+                            #[cfg(not(all(feature = "team", target_os = "linux")))]
+                            let sessions = ();
+                            (list, sessions)
+                        });
                     (confirmed, result)
                 })
                 .await;
@@ -281,13 +289,11 @@ impl Workbench {
                             page.message = confirmed.then(|| "授权信息已更新".into());
                         }
                         Ok(_) => *page = Default::default(),
-                        Err(e) => {
-                            let error = e.to_string();
-                            let error = error.strip_prefix("workspace: ").unwrap_or(&error);
+                        Err(error) => {
                             page.message = Some(if confirmed {
-                                format!("授权信息已更新，列表读取失败。请刷新授权列表。{error}")
+                                "授权信息已更新，列表读取失败。请只刷新授权列表。".into()
                             } else {
-                                format!("{error}。请刷新授权列表。")
+                                format!("{error}请刷新授权列表。")
                             });
                         }
                     }

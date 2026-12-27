@@ -796,7 +796,7 @@ impl WorkspaceApp {
                         editor.error = Some(
                             if !preview && remote.is_none_or(RemoteError::outcome_unknown) {
                                 editor.locked = true;
-                                format!("提交结果未知，关闭后请先刷新核对，避免重复提交。{err}")
+                                "提交结果未知，关闭后请先刷新核对，避免重复提交。".into()
                             } else if remote.is_some_and(|err| err.code == ErrorCode::StaleRevision)
                             {
                                 editor.locked = true;
@@ -813,7 +813,11 @@ impl WorkspaceApp {
                                 }) {
                                     input.update(cx, |s, cx| s.focus(window, cx));
                                 }
-                                format!("{err:#}")
+                                if preview {
+                                    "无法核对预览，请检查输入和工作区连接。".into()
+                                } else {
+                                    "提交被拒绝，请核对输入和权限。".into()
+                                }
                             },
                         );
                     }
@@ -830,7 +834,7 @@ impl WorkspaceApp {
         let previous = self.visit();
         let mut unlocked = vec![];
         let mut conflicts = 0;
-        let (mut text, updated) = match receipt {
+        let (mut text, warning) = match receipt {
             Receipt::Resolved(_) | Receipt::UndoPreview(_) => unreachable!(),
             Receipt::Done(done) => {
                 if matches!(self.location, Location::Review(_)) {
@@ -848,7 +852,7 @@ impl WorkspaceApp {
                         done.title,
                         unlocked.len()
                     ),
-                    done.projection_updated,
+                    done.projection_warning,
                 )
             }
             Receipt::Edited(r) => {
@@ -922,19 +926,25 @@ impl WorkspaceApp {
                 } else {
                     "未发生变化"
                 };
-                (format!("{action} · {}", r.title), r.projection_updated)
+                (format!("{action} · {}", r.title), r.projection_warning)
             }
         };
         if conflicts > 0 {
             text.push_str(&format!(" · 有 {conflicts} 处时间冲突"));
         }
-        if !updated {
-            text.push_str(" · 已保存，视图待刷新");
+        if let Some(warning) = warning {
+            use mcbtodo_client::ProjectionWarning::*;
+            text.push_str(match warning {
+                Pending => " · 已保存，等待视图刷新",
+                RefreshFailed => " · 已保存，视图刷新失败，请只刷新视图",
+                InvalidGraph => " · 已保存，视图无法更新，请核对工作依赖",
+                StoreUnavailable => " · 已保存，视图存储暂不可用，请稍后刷新",
+            });
         }
         self.notice = Some(Notice {
             text,
             unlocked,
-            warning: !updated || conflicts > 0,
+            warning: warning.is_some() || conflicts > 0,
         });
         if previous.day != self.day {
             self.live_day = None;

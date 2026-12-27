@@ -281,16 +281,17 @@ impl WorkspaceApp {
                     div()
                         .flex_none()
                         .text_color(p.warning.gpui())
-                        .child(format!("时间冲突   {text}")),
+                        .child(format!(
+                            "时间冲突   {}",
+                            crate::plan_feedback::conflict_label(text, plan)
+                        )),
                 );
             }
             for text in &plan.issues {
-                body = body.child(
-                    div()
-                        .flex_none()
-                        .text_color(p.error.gpui())
-                        .child(format!("无法继续   {text}")),
-                );
+                body = body.child(div().flex_none().text_color(p.error.gpui()).child(format!(
+                    "无法继续   {}",
+                    crate::plan_feedback::issue_label(text, plan, panel.confirming)
+                )));
             }
             if !panel.busy {
                 if panel.confirming {

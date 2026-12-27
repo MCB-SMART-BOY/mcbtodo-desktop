@@ -174,7 +174,10 @@ impl Workbench {
                             }
                             Err(e) => {
                                 page.snapshot = None;
-                                page.message = Some(format!("无法核对团队，请刷新。{e}"));
+                                page.message = Some(format!(
+                                    "{}请刷新团队列表。",
+                                    crate::workspace_client::message(&e)
+                                ));
                             }
                         }
                     }

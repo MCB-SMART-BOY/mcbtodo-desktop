@@ -339,17 +339,65 @@ fn creates_completes_and_reopens_work() -> Result<()> {
 /// Drop either the write acknowledgement or the read responses after the
 /// commit until the window acknowledges the interruption. A directory poll
 /// can arrive before the board read. Don't block that read behind the poll.
-/// Observe the commit via the CLI without parsing private IPC messages.
+/// The CLI observes commits. Count synthetic submissions separately so a
+/// duplicate dispatch with the same idempotency key also fails this test.
 #[test]
 #[ignore = "requires MCB_RUNTIME_DIR, Xvfb, xdotool, GNU timeout and Vulkan"]
 fn lost_responses_do_not_leave_a_resubmittable_editor() -> Result<()> {
     for (lost_ack, status) in [(true, "待核对"), (false, "刷新中")] {
-        exercise_write_recovery(lost_ack, status).with_context(|| format!("expected {status}"))?;
+        exercise_write_recovery(lost_ack, false, status)
+            .with_context(|| format!("expected {status}"))?;
     }
     Ok(())
 }
 
-fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR, Xvfb, xdotool, GNU timeout and Vulkan"]
+fn restarting_after_a_lost_ack_only_queries_the_original_receipt() -> Result<()> {
+    exercise_write_recovery(true, true, "待核对")
+}
+
+// This fixture sends only small, single-frame calls. Deserialize the operation
+// alone. Never retain the envelope, login, titles or message bytes in test output.
+#[derive(Default)]
+struct Dispatches {
+    edits: usize,
+    first: Option<String>,
+    original_lookups: usize,
+}
+
+impl Dispatches {
+    fn observe(&mut self, frame: &[u8]) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            body: Call,
+        }
+        #[derive(serde::Deserialize)]
+        struct Call {
+            operation: Value,
+        }
+        let op = serde_json::from_slice::<Envelope>(frame)?.body.operation;
+        let command = op.pointer("/scoped/operation").unwrap_or(&op);
+        if let Some(id) = command
+            .pointer("/daily/request/request_id")
+            .or_else(|| command.pointer("/work/request_id"))
+            .or_else(|| command.pointer("/apply/request_id"))
+            .and_then(Value::as_str)
+        {
+            self.edits += 1;
+            self.first.get_or_insert_with(|| id.to_owned());
+        } else if let Some(id) = command
+            .pointer("/receipt/request_id")
+            .and_then(Value::as_str)
+        {
+            ensure!(self.first.as_deref() == Some(id), "unexpected receipt key");
+            self.original_lookups += 1;
+        }
+        Ok(())
+    }
+}
+
+fn exercise_write_recovery(lost_ack: bool, restart: bool, status: &str) -> Result<()> {
     use std::{
         io::{self, Read, Write},
         net::Shutdown,
@@ -388,7 +436,13 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
             app.xdo(&["key", "Return"])?;
             app.focus(&window, &format!("工作台 · {status}"))?;
             assert_eq!(head()?, 1);
+            if restart {
+                window.stop()?;
+            }
             release.send(())?;
+            if restart {
+                window = app.open_at(client.path(), &["--vault", root.to_str().unwrap()])?;
+            }
             app.focus(&window, "工作台")?;
             // The foreground editor has closed. A completion shortcut acts
             // on the single newly created item, not on its input field.
@@ -408,6 +462,7 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
             Ok(())
         });
 
+        let mut dispatches = Dispatches::default();
         let mut committed = false;
         let mut dropped = false;
         let mut completion_held = false;
@@ -422,12 +477,21 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
                 Err(e) => return Err(e.into()),
             };
             let mut server = UnixStream::connect(&service)?;
-            let mut input = window.try_clone()?;
-            let mut output = server.try_clone()?;
-            input.set_read_timeout(Some(Duration::from_secs(15)))?;
+            window.set_read_timeout(Some(Duration::from_secs(15)))?;
+            let mut size = [0; 4];
+            window.read_exact(&mut size)?;
+            let len = u32::from_be_bytes(size);
+            ensure!(
+                (1..=65536).contains(&len),
+                "expected one small synthetic call"
+            );
+            let mut body = vec![0; len as usize];
+            window.read_exact(&mut body)?;
+            dispatches.observe(&body)?;
+            server.write_all(&size)?;
+            server.write_all(&body)?;
             server.set_read_timeout(Some(Duration::from_secs(15)))?;
-            let drop_reply = thread::scope(|streams| -> Result<bool> {
-                streams.spawn(move || io::copy(&mut input, &mut output));
+            let drop_reply = {
                 let mut reply = Vec::new();
                 server.read_to_end(&mut reply)?;
                 // Status may have changed while waiting for this connection.
@@ -445,8 +509,8 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
                     window.write_all(&reply)?;
                 }
                 window.shutdown(Shutdown::Both)?;
-                Ok(discard)
-            })?;
+                discard
+            };
             dropped |= drop_reply;
             if drop_reply && lost_ack {
                 // A lost acknowledgement has a unique commit boundary.
@@ -458,6 +522,8 @@ fn exercise_write_recovery(lost_ack: bool, status: &str) -> Result<()> {
         ui.join().unwrap()?;
         ensure!(dropped, "test missed the intended fault");
         ensure!(completion_held, "test missed the completion reply");
+        assert_eq!(dispatches.edits, 2, "one addition and one completion");
+        assert_eq!(dispatches.original_lookups > 0, lost_ack);
         Ok(())
     })
 }

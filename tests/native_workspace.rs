@@ -73,6 +73,21 @@ fn desktop_calendar_survives_window_changes_and_restart() -> Result<()> {
     let mut other = desk.independent_view();
     let title = "核对跨日排期";
     desk.execute(DeskAction::Add(title.into()))?;
+    // A second window still has the empty board. This write is explicitly
+    // rejected. No pending operation or fabricated receipt can survive it.
+    let rejection = other.execute(DeskAction::Add("stale".into())).unwrap_err();
+    use mcbtodo_client::workspace::{FailureReason, Phase, WorkspaceError};
+    let evidence = rejection
+        .downcast_ref::<WorkspaceError>()
+        .context("missing write decision")?;
+    assert_eq!(evidence.phase, Phase::Rejected);
+    assert_eq!(evidence.reason, Some(FailureReason::StaleVersion));
+    assert_eq!(evidence.recovery(), None);
+    assert!(other.pending_write().is_none() && other.last_acknowledged_write().is_none());
+    assert_eq!(
+        other.write_status(),
+        mcbtodo_client::desk::WriteStatus::Ready
+    );
     let id = desk.view.rows.first().context("missing new item")?.item.id;
     desk.execute(DeskAction::Focus(id))?;
     desk.execute(DeskAction::Schedule {
