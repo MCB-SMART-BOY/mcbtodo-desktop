@@ -305,6 +305,45 @@ fn collect(builds: &Path, dist: &Path, version: &str) -> Result<BTreeSet<String>
     Ok(all)
 }
 
+fn release_notes(info: &BuildInfo, core_version: &str) -> String {
+    use crate::guide::{MIGRATION, PLATFORMS};
+    let version = &info.version;
+    let tag = format!("v{version}");
+    let download = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let core_repo = "https://github.com/MCB-SMART-BOY/mcbtodo";
+    let core = format!("{core_repo}/releases/download/v{core_version}");
+    format!(
+        r#"## 本次更新
+
+周视图可跨范围查看截止日，同一项工作可安排多个时段。可在独立窗口连接远程工作区，确认前可核对整组计划。Linux 桌面还可查阅 Vault 资料并关联跨库引用，私人摘录需经确认才会共享。
+
+{MIGRATION}
+
+## 下载与安装
+
+按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。IPC 9、10 和两种 IPC 11 预览均不能与本版混用。
+
+| 系统 | x64 · Intel / AMD | ARM64 |
+| --- | --- | --- |
+| Windows ZIP | [桌面]({download}/{NAME}-windows-x86_64.zip) · [核心]({core}/mcbtodo-cli-windows-x86_64.zip) | [桌面]({download}/{NAME}-windows-aarch64.zip) · [核心]({core}/mcbtodo-cli-windows-aarch64.zip) |
+| macOS | [桌面]({download}/{NAME}-macos-x86_64.tar.gz) · [核心]({core}/mcbtodo-cli-macos-x86_64.tar.gz) | [桌面]({download}/{NAME}-macos-aarch64.tar.gz) · [核心]({core}/mcbtodo-cli-macos-aarch64.tar.gz) |
+| Ubuntu / Debian | [桌面]({download}/{NAME}_{version}-1_amd64.deb) · [核心]({core}/mcbtodo_{core_version}-1_amd64.deb) | [桌面]({download}/{NAME}_{version}-1_arm64.deb) · [核心]({core}/mcbtodo_{core_version}-1_arm64.deb) |
+| Fedora | [桌面]({download}/{NAME}-{version}-1.x86_64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.x86_64.rpm) | [桌面]({download}/{NAME}-{version}-1.aarch64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.aarch64.rpm) |
+| 其他 Linux | [桌面]({download}/{NAME}-linux-x86_64.tar.gz) · [核心]({core}/mcbtodo-linux-x86_64.tar.gz) | [桌面]({download}/{NAME}-linux-aarch64.tar.gz) · [核心]({core}/mcbtodo-linux-aarch64.tar.gz) |
+
+安装前请核对同名 `.sha256` 文件。Windows ZIP 将 `mcbtodo.exe` 放在桌面程序旁，macOS 将 `mcbtodo` 放在 `.app` 旁。也可将 `MCB_RUNTIME_DIR` 设为独立核心所在目录。若本页另附 Windows Desktop MSI，保留默认的 **Private core** 即可，无需单独下载核心。
+
+[安装和启动](https://github.com/{REPO}/blob/{tag}/README.md) · [桌面归档校验和]({download}/SHA256SUMS) · [SDK {sdk}](https://crates.io/crates/mcbtodo-client/{sdk})
+
+## 平台支持
+
+{PLATFORMS}"#,
+        ipc = info.workspace_ipc,
+        contract = info.workspace_contract,
+        sdk = info.sdk
+    )
+}
+
 pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result<()> {
     let version = sdk::expected(root)?.version;
     let tag = format!("v{version}");
@@ -344,37 +383,7 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         info.sdk, info.workspace_ipc
     );
     if publish {
-        let download = format!("https://github.com/{REPO}/releases/download/{tag}");
-        let notes = format!(
-            r#"## 本次更新
-
-本版支持跨范围的周视图、多时段排期、远端独立窗口和整组计划核对。Linux 工作台可从 Vault 查阅资料和关联跨库引用，私人摘录需经确认才会共享。安装前请用两端的 `--build-info` 确认工作区 IPC 同为 {ipc}，且 `workspace_contract` 都是 `{contract}`。两个 IPC 11 预览版均不能混用。
-
-升级现有 SQLite 工作区前，请先核对未确认写入、停服并保留旧程序和完整数据。Linux、macOS 和 Windows 均可从启动向导升级旧库或恢复备份，请核对新目录和副本信息后再确认切换。Windows 的 SQLite 工作区须位于本机 NTFS 卷。请复核管理授权、名册和备份后的撤权记录，按需重新签发票据。回退时请使用升级前的备份。
-
-## 选择桌面下载
-
-按系统和处理器选择桌面程序。首次安装或现有核心契约不匹配时，请同时下载[同架构核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases)。
-
-| 系统 | x64 · Intel / AMD | ARM64 |
-| --- | --- | --- |
-| Windows | [ZIP]({download}/{NAME}-windows-x86_64.zip) | [ZIP]({download}/{NAME}-windows-aarch64.zip) |
-| macOS | [Intel]({download}/{NAME}-macos-x86_64.tar.gz) | [Apple Silicon]({download}/{NAME}-macos-aarch64.tar.gz) |
-| Ubuntu / Debian | [DEB]({download}/{NAME}_{version}-1_amd64.deb) | [DEB]({download}/{NAME}_{version}-1_arm64.deb) |
-| Fedora | [RPM]({download}/{NAME}-{version}-1.x86_64.rpm) | [RPM]({download}/{NAME}-{version}-1.aarch64.rpm) |
-| 其他 Linux | [tar.gz]({download}/{NAME}-linux-x86_64.tar.gz) | [tar.gz]({download}/{NAME}-linux-aarch64.tar.gz) |
-
-[安装和启动](https://github.com/{REPO}/blob/{tag}/README.md) · [校验和]({download}/SHA256SUMS) · [SDK {sdk}](https://crates.io/crates/mcbtodo-client/{sdk})
-
-Windows 将 `mcbtodo.exe` 放在桌面程序旁，macOS 将 `mcbtodo` 放在 .app 旁。也可以将 `MCB_RUNTIME_DIR` 设为核心所在目录。用 `mcbtodo --build-info` 查看核心契约。外部接口和协议不变时，核心可独立升级。
-
-三个系统共用 GPUI 桌面和 SQLite 工作区，默认支持收件整理、工作指派、实际执行记录和复核。同窗切换账号、常驻服务、原生与后台 Agent、Markdown 服务和桌面升级恢复限 Linux。
-
-macOS 和 Windows 使用私有子进程。macOS 使用临时签名，未经 Apple 公证。Windows 需要本地 NTFS，程序无发布者签名。"#,
-            ipc = info.workspace_ipc,
-            contract = info.workspace_contract,
-            sdk = info.sdk
-        );
+        let notes = release_notes(&info, &crate::CoreFixture::read(root)?.version);
         run(Command::new("gh")
             .args([
                 "release",
@@ -396,6 +405,62 @@ macOS 和 Windows 使用私有子进程。macOS 使用临时签名，未经 Appl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_link_the_correct_desktop_and_core_releases() -> Result<()> {
+        let info = BuildInfo {
+            version: "0.12.0".into(),
+            sdk: "0.12.0".into(),
+            workspace_ipc: 12,
+            workspace_contract: "segments-v2.plan-set-v1.vault-v1".into(),
+        };
+        let notes = release_notes(&info, "0.11.0");
+        assert!(notes.contains(crate::guide::MIGRATION));
+        assert!(notes.contains(crate::guide::PLATFORMS));
+        assert!(notes.contains("Linux、macOS 和 Windows 均支持本机库主"));
+        assert!(notes.contains("保全新旧两份完整工作区和回执"));
+        assert!(!crate::guide::PLATFORMS.contains("升级"));
+        assert!(!crate::guide::PLATFORMS.contains("恢复"));
+        let mut expected = BTreeSet::new();
+        for cpu in ARCHES {
+            let deb = deb_arch(cpu)?;
+            let [_, tar, deb_file, rpm] = assets(&info.version, cpu)?;
+            for file in [
+                tar,
+                deb_file,
+                rpm,
+                format!("{NAME}-macos-{cpu}.tar.gz"),
+                format!("{NAME}-windows-{cpu}.zip"),
+            ] {
+                expected.insert(format!(
+                    "https://github.com/{REPO}/releases/download/v0.12.0/{file}"
+                ));
+            }
+            for file in [
+                format!("mcbtodo-linux-{cpu}.tar.gz"),
+                format!("mcbtodo_0.11.0-1_{deb}.deb"),
+                format!("mcbtodo-0.11.0-1.{cpu}.rpm"),
+                format!("mcbtodo-cli-macos-{cpu}.tar.gz"),
+                format!("mcbtodo-cli-windows-{cpu}.zip"),
+            ] {
+                expected.insert(format!(
+                    "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/{file}"
+                ));
+            }
+        }
+        expected.extend([
+            format!("https://github.com/{REPO}/releases/download/v0.12.0/SHA256SUMS"),
+            format!("https://github.com/{REPO}/blob/v0.12.0/README.md"),
+            "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.11.0".into(),
+            "https://crates.io/crates/mcbtodo-client/0.12.0".into(),
+        ]);
+        for link in notes.split("](").skip(1) {
+            let (url, _) = link.split_once(')').context("unterminated link")?;
+            ensure!(expected.remove(url), "unexpected or duplicate link: {url}");
+        }
+        ensure!(expected.is_empty(), "missing links: {expected:?}");
+        Ok(())
+    }
 
     // These fixtures exercise metadata and file selection. They are never installed.
     fn builds() -> Result<tempfile::TempDir> {

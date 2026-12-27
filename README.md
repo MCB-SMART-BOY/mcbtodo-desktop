@@ -26,7 +26,7 @@ Linux 默认启用[资料来源与跨库引用](docs/vault-sources.md)。可以�
 
 ## 下载与安装
 
-[桌面 0.12.0][desktop] 配套[核心 0.11.0][core]。**Windows 用户通常只需安装 MSI**，保留默认勾选的 **Private core**。表中其他安装方式请同时下载对应架构的桌面和核心。两端的工作区协议版本和契约都必须匹配。
+[桌面 0.12.0][desktop] 配套[核心 0.11.0][core]。若发行页已提供 Windows Desktop MSI，保留默认勾选的 **Private core** 即可。未提供 MSI 时可用 ZIP。除默认安装的 MSI 外，请同时下载对应架构的桌面和核心。两端的工作区协议版本和契约都必须匹配。
 
 Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
@@ -39,9 +39,9 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
 | Win ZIP | [桌面][windows-x64] · [核心][windows-x64-core] | [桌面][windows-arm] · [核心][windows-arm-core] |
 
-安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。Windows MSI 的校验值也列在发行说明中。
+安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。MSI 单独发布，请核对对应版本的安装包摘要。
 
-- **Windows**　安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。工作区须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](distro/windows/README.md)
+- **Windows**　安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](distro/windows/README.md)
 - **macOS**　解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁，再打开应用。应用采用临时签名，未经 Apple 公证。
 - **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，把两个归档解压到同一目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从旧版 IPC 升级时请[同时升级核心和桌面](distro/aur/README.md)。
 
@@ -72,7 +72,9 @@ done
 
 </details>
 
-**从旧版 SQLite 工作区升级**（包括核心 0.10 系列）时，先核对未决请求和回执，退出客户端并停止旧服务和同步。保留完整原库、原程序、草稿和设备配置。打开原库，核对冷备份和新位置后选择「备份并转换」。核对根标识、世代、序号和管理员，再选择「切换并打开」。普通授权和旧会话将失效。请复核根管理授权和名册，补做备份后的撤权，再重新授权和签发票据。[升级与回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.11.md)
+**从旧版 SQLite 工作区升级**（包括核心 0.10 系列）时，先核对未决请求和回执，退出客户端并停止旧服务和同步。保留完整原库、原程序、草稿和设备配置。打开原库，核对冷备份和新位置后选择「备份并转换」。核对根标识、世代、序号和管理员，再选择「切换并打开」。普通授权和旧会话将失效。请复核根管理授权和名册，补做备份后的撤权，再重新授权和签发票据。
+
+**需要回退时**，只有新库尚无后续写入，才可停用新版程序和服务，用旧程序重新打开完整原库。若新库已有写入，请先停写，保全新旧两份完整工作区和回执，逐项核对新增事件和外部效果。重新授权和签发票据也算写入。不能直接用旧备份覆盖新库，也不要同时写入两份副本。[升级与回退说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.11.0/docs/release-0.11.md)
 
 ## 从第一项工作开始
 

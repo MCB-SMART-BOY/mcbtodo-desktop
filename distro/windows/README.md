@@ -1,6 +1,6 @@
 # Windows 安装
 
-**通常只需下载一份 Desktop MSI。** 从 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases) 选择对应系统架构的文件，在发行说明中展开「Windows 安装包 SHA-256」核对校验值，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
+**使用默认选项时，只需一份 Desktop MSI。** MSI 单独发布。若 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases) 尚未提供对应版本，可先用[桌面与核心 ZIP](../../README.md#下载与安装)。选择对应系统架构的 MSI，核对安装包的 SHA-256，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
 
 | 系统 | Desktop 安装程序 | 可选的独立核心 |
 | --- | --- | --- |
@@ -40,6 +40,8 @@ winget install --manifest .\mcbtodo-cli-windows-aarch64.winget.yaml
 ## 升级、修复和移除
 
 MSI 只更新程序文件。转换旧库前先保留旧程序和完整数据，核对待提交的更改并退出所有相关进程。启动新版桌面，选择旧库或受支持的备份，按[工作区向导](../../docs/gui-daily.md#打开已有工作区)核对新位置和恢复结果后再切换。SQLite 工作区、冷备份及恢复副本都须位于本机 NTFS 卷。
+
+回退前确认新库是否已有写入，包括重新授权或签发票据。如有，请先停写，保全新旧两份完整工作区和回执，逐项核对新增事件和外部效果。不能直接用旧备份覆盖新库。
 
 先关闭所有使用该工作区的窗口，等待私有子进程退出。运行新版同架构 MSI 完成升级。Desktop 的私有核心归 Desktop 管理，位于 `%ProgramFiles%\mcbtodo Desktop`，不要手动覆盖。独立核心和 Desktop 分别安装、升级、卸载。切换到独立核心后只要工作区接口与协议不变，升级核心无需更新 Desktop。
 

@@ -2,6 +2,7 @@
 mod aur;
 mod common;
 mod core_fixture;
+mod guide;
 mod local_sdk;
 mod msi_test;
 mod notices;

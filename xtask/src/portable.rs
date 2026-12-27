@@ -88,39 +88,6 @@ mod native {
         "mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop"
     };
 
-    fn guide(info: &BuildInfo) -> String {
-        let (package, core, app, launch) = if cfg!(windows) {
-            ("zip", "mcbtodo.exe", EXE, r".\mcbtodo-desktop.exe")
-        } else {
-            (
-                "tar.gz",
-                "mcbtodo",
-                APP,
-                "./mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop",
-            )
-        };
-        format!(
-            r#"# mcbtodo Desktop {version} · {OS} {ARCH}
-
-本包提供 SQLite 桌面工作台，核心需要另行安装。请从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases)下载 `mcbtodo-cli-{OS}-{ARCH}.{package}` 并核对摘要。运行核心的 `--build-info` 时，`workspace_ipc` 应为 {ipc}，`workspace_contract` 应为 `{contract}`。
-
-把解压出的 `{core}` 放在 `{app}` 旁边，或将环境变量 `MCB_RUNTIME_DIR` 设为包含核心程序的目录。双击 `{app}`，在首次启动页创建工作区或选择现有的 SQLite 工作区。也可在解压目录中打开终端，替换示例路径后执行以下命令。
-
-```text
-{launch} --vault "path/to/vault" --date 2026-11-20 --timezone Asia/Shanghai
-{launch} --choose
-```
-
-桌面会按需启动符合协议要求的本机核心进程，同一进程里的窗口共享该工作区。其他进程需要先等这些窗口关闭。Windows 请选择本机 NTFS 卷。
-
-本包默认支持收件整理、工作指派、实际执行记录和复核。同窗切换账号、常驻服务、原生与后台 Agent、Markdown 服务和桌面升级恢复限 Linux。macOS 应用采用本地临时签名，未经 Apple 公证。Windows 程序未附发布者签名。
-"#,
-            version = info.version,
-            ipc = info.workspace_ipc,
-            contract = info.workspace_contract
-        )
-    }
-
     fn sign_app(bundle: &Path, version: &str) -> Result<()> {
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -172,11 +139,10 @@ mod native {
     }
 
     // Use the exact published CLI, never a checkout or a runtime from the host.
-    fn test_cli(root: &Path, stage: &Path, info: &BuildInfo) -> Result<PathBuf> {
+    fn test_cli(fixture: &crate::CoreFixture, stage: &Path, info: &BuildInfo) -> Result<PathBuf> {
         let stem = format!("mcbtodo-cli-{OS}-{ARCH}");
         let suffix = if cfg!(windows) { "zip" } else { "tar.gz" };
         let name = format!("{stem}.{suffix}");
-        let fixture = crate::CoreFixture::read(root)?;
         fixture.fetch(stage, &name, None)?;
         run(tar()?.current_dir(stage).args(["-xf", &name]))?;
         let runtime = stage.join(stem);
@@ -296,7 +262,11 @@ mod native {
             root.join("THIRD-PARTY-NOTICES.md"),
             bundle.join("third-party-notices.md"),
         )?;
-        fs::write(bundle.join("README.md"), guide(&info))?;
+        let fixture = crate::CoreFixture::read(root)?;
+        fs::write(
+            bundle.join("README.md"),
+            crate::guide::portable(&info, &fixture.version, OS, ARCH)?,
+        )?;
         fs::write(
             bundle.join("requires.json"),
             format!("{}\n", serde_json::to_string_pretty(&info.requirements())?),
@@ -342,7 +312,7 @@ mod native {
             );
         }
         let unpacked = extracted.join(&stem);
-        let runtime = test_cli(root, stage, &info)?;
+        let runtime = test_cli(&fixture, stage, &info)?;
         verify(&unpacked, &info, &runtime)?;
         let hash = save_digest(&dist, &archive)?;
         let record = format!("provenance-desktop-{platform}.json");

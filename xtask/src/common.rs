@@ -106,8 +106,8 @@ pub fn check_versions(desktop: &str, sdk: &str) -> Result<()> {
     Ok(())
 }
 
-// This pin is only the reproducible CI input. It never enters the Desktop
-// manifest, package dependencies or the linked SDK.
+// The tested core also supplies the version for download links. Its pin never
+// enters the Desktop manifest, package dependencies or the linked SDK.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoreFixture {
