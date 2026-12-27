@@ -4193,6 +4193,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-client"
 version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2937d66c10ce8e3e91ce8e9380691213f520f6ed9d8d1f117a9928a3e9d206d3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4236,6 +4238,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-domain"
 version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "985718886fcd7de28c01d1ca61c62170297b8f2ecb68c5308a8a3569a8ae657d"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4248,6 +4252,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-platform"
 version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3367f9ca22c33ff64093ccc53f63ffbab2b09147005167ec5a634cc69d037574"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4267,6 +4273,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-ports"
 version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e47f781ebb3f18c02587f348abc64df4a8f70a0f618fb02443c42fe818a8b34c"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4282,6 +4290,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-protocol"
 version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebd4852bdd4c2c9410360db6fe7f1a6b0ea65ed80b003788fc74a8c8f5755807"
 dependencies = [
  "chrono",
  "hex",
@@ -4301,6 +4311,8 @@ dependencies = [
 [[package]]
 name = "mcbtodo-workflow"
 version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875bb810d52d0379bf6510834f29a2842f2c3d7e06eeaefe6ca98061811daad9"
 dependencies = [
  "chrono",
  "chrono-tz",
