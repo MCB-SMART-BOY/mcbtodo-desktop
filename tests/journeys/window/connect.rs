@@ -51,6 +51,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
                 "model selection wrote a message"
             );
             send_draft(&win, "personal-probe 继续", native::SECONDARY)?;
+            let original_messages = chat(&ws)?["messages"].clone();
 
             // A new conversation starts disconnected. Reconnecting takes
             // the configured default, while the first keeps its own choice.
@@ -73,12 +74,15 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             poll("explicitly saved default", default_saved)?;
             connect_existing(&win)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
-            // The original conversation is the second recent row in the sidebar.
-            win.click("88", "464")?;
+            click_original_conversation(&win)?;
             win.title("会话")?;
             poll("selected original conversation", || {
                 Ok(chat(&ws)?["id"] == original_chat["id"])
             })?;
+            ensure!(
+                chat(&ws)?["messages"] == original_messages,
+                "switching back did not restore the original conversation history"
+            );
             win.paste("personal-probe 切回")?;
             send_draft(&win, "personal-probe 切回", native::SECONDARY)?;
             ensure!(chat(&ws)?["id"] == original_chat["id"]);
@@ -94,6 +98,32 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
         println!("{name}: desktop connected from the empty agenda and received first reply");
     }
     Ok(())
+}
+
+fn click_original_conversation(win: &Window) -> Result<()> {
+    // The navigation groups above recent chats vary by feature. In the
+    // 240x156 capture, both titles span “personal-probe”, but only the
+    // first continues with “新会话”. Find the shorter title one row below.
+    let prefix = |line: &[u8; 240]| Window::painted(&line[3..9]) && Window::painted(&line[15..21]);
+    let suffix = |line: &[u8; 240]| Window::painted(&line[21..28]);
+    poll("visible recent conversation pair", || {
+        let frame = win.frame()?;
+        let lines = frame.as_chunks::<240>().0;
+        // Allow 4–8 samples between text baselines at this viewport.
+        for (top, rows) in lines.windows(9).enumerate() {
+            if prefix(&rows[0])
+                && suffix(&rows[0])
+                && let Some(offset) = rows[4..]
+                    .iter()
+                    .position(|line| prefix(line) && !suffix(line))
+            {
+                let y = ((top + 4 + offset) * 860 + 430) / lines.len();
+                win.click("88", &y.to_string())?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
 }
 
 fn connect_existing(win: &Window) -> Result<()> {
