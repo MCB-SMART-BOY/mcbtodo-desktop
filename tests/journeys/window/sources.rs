@@ -63,7 +63,16 @@ fn preview(win: &Window, report: &UdpSocket) -> Result<()> {
 
 fn ask(win: &Window, report: &UdpSocket) -> Result<String> {
     preview(win, report)?;
-    select(win, "F10", "本次回复")?;
+    let sent = Instant::now();
+    select(win, "F10", "本次回复").with_context(|| {
+        // Preserve the datagram for the payload assertions. Never log its content.
+        let received = report.peek_from(&mut [0u8; 1]).is_ok();
+        format!(
+            "source Agent after {:?}: fixture received request={received}",
+            sent.elapsed()
+        )
+    })?;
+    eprintln!("source Agent replied after {:?}", sent.elapsed());
     let mut bytes = [0; 65536];
     let len = report.recv(&mut bytes)?;
     let payload: Value = serde_json::from_slice(&bytes[..len])?;

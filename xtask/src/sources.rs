@@ -13,6 +13,7 @@ pub(super) fn paired(root: &Path, core: &Path, test: bool) -> Result<()> {
     let (binary, info) = stage.build(false, test)?;
     println!("{} {}", binary.display(), serde_json::to_string(&info)?);
     if test && let Some(runtime) = std::env::var_os("MCB_RUNTIME_DIR") {
+        crate::runner::check()?;
         let runtime = Path::new(&runtime);
         ensure!(runtime.is_absolute(), "MCB_RUNTIME_DIR must be absolute");
         check_core(

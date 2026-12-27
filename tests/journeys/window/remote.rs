@@ -502,14 +502,39 @@ exec /usr/bin/cat
     capture(&win, "remote-assigned.png")?;
     win.click("1125", "416")?;
     capture(&win, "remote-worker.png")?;
+    let dispatch = Instant::now();
     win.click("912", "646")?;
     let result = || -> Result<Value> {
         Ok(query(&["show", item, "--json"])?["rows"][0]["item"]["execution"]["runs"].take())
     };
+    let mut phase = "not started";
     poll("remote worker publishes its own result", || {
         let runs = result()?;
-        Ok(list(&runs)?.len() == 1 && runs[0]["status"] == "pending_review")
+        let count = list(&runs)?.len();
+        ensure!(count <= 1, "unexpected remote run count: {count}");
+        if count == 0 {
+            return Ok(false);
+        }
+        phase = match runs[0]["status"].as_str() {
+            Some("pending_review") => "pending_review",
+            Some("running") => "running",
+            Some("failed") => "failed",
+            Some("stopped") => "stopped",
+            _ => anyhow::bail!("unexpected remote run status"),
+        };
+        ensure!(
+            matches!(phase, "running" | "pending_review"),
+            "remote run terminated before review"
+        );
+        Ok(phase == "pending_review")
+    })
+    .with_context(|| {
+        format!(
+            "remote worker after {:?}, last observation: {phase}",
+            dispatch.elapsed()
+        )
     })?;
+    eprintln!("remote worker published after {:?}", dispatch.elapsed());
     let audit = query(&["audit"])?;
     let actor = &list(&audit)?.last().context("publication receipt")?["actor"];
     ensure!(actor["session"] == session["id"] && actor["scope"] == scope && actor["user"] == user);

@@ -39,6 +39,8 @@ jobs:
             libxcb1-dev libvulkan-dev libx11-dev desktop-file-utils xvfb xdotool fonts-noto-core \
             fonts-noto-cjk libgl1-mesa-dri mesa-vulkan-drivers x11-xserver-utils x11-xkb-utils \
             xclip imagemagick bubblewrap dpkg-dev rpm rpm2cpio cpio binutils
+      - name: Verify the isolated Agent sandbox on the hosted runner
+        run: cargo xtask setup-runner
       - name: Check desktop release tooling
         run: |
           cargo fmt --manifest-path xtask/Cargo.toml --check

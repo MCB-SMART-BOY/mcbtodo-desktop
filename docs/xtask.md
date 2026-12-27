@@ -16,6 +16,12 @@ cargo xtask check-pair ../mcbtodo/crates/client \
 
 `check-pair` 用相同的临时解析流程核对已构建的桌面和核心。两端的 `workspace_ipc`、`workspace_contract` 都必须一致。桌面的要求来自链接的 SDK。这个命令不验证二进制的出处，请只检查可信的本机构建。正式发行仍需运行 `cargo xtask check-sdk`，它只接受来自 crates.io 的稳定版 SDK，并且使用 `--locked`。
 
+### 检查 Linux 测试沙箱
+
+运行 `cargo xtask check-sandbox` 可单独检查桌面 Agent 隔离。它用 SDK 的文件挂载、网络和权限设置在 Bubblewrap 中执行空操作，报告耗时与失败原因。`cargo xtask gui`（含归档模式）以及实际运行窗口的 `sources --test` 会先做同样的检查。缺少隔离能力会直接失败。请勿关闭宿主机的用户命名空间限制。
+
+CI 安装 Bubblewrap 后在一次性 GitHub 托管运行器执行 `cargo xtask setup-runner`。只有探针失败且 AppArmor 启用了用户命名空间限制，才按核心仓库的做法为 `/usr/bin/bwrap` 加载专用配置并复验。本地检查不会改动系统设置。
+
 ### 在窗口中测试 Vault
 
 Linux 的 `sources` 接受核心仓库根目录。它沿用同一套临时构建逻辑，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。给出绝对运行时目录并加上 `--test` 时，工具还会在检查核心契约后运行本库的 Xvfb 用例。

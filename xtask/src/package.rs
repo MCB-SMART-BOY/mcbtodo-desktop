@@ -241,6 +241,7 @@ pub fn gui(
     previous_core_archive: Option<&Path>,
     runtime_dir: Option<&Path>,
 ) -> Result<()> {
+    crate::runner::check()?;
     let cpu = arch()?;
     let work = tempfile::tempdir()?;
     let mut cmd = Command::new("cargo");

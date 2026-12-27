@@ -12,6 +12,8 @@ mod portable;
 #[cfg(target_os = "linux")]
 mod release;
 mod release_upgrade;
+#[cfg(target_os = "linux")]
+mod runner;
 mod sdk;
 #[cfg(target_os = "linux")]
 mod sources;
@@ -39,6 +41,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
+    /// Check Desktop Agent isolation without changing system configuration.
+    #[cfg(target_os = "linux")]
+    CheckSandbox,
+    /// Provision Bubblewrap for disposable GitHub-hosted Linux runners only.
+    #[cfg(target_os = "linux")]
+    SetupRunner,
     /// Rehearse an upgrade from the last IPC 9 pair with verified, public installers.
     ReleaseUpgrade(release_upgrade::Options),
     /// Upgrade two existing Arch packages together in a private pacman database.
@@ -197,6 +205,10 @@ fn main() -> Result<()> {
     }
     let root = root();
     match cli.task {
+        #[cfg(target_os = "linux")]
+        Task::CheckSandbox => runner::check(),
+        #[cfg(target_os = "linux")]
+        Task::SetupRunner => runner::setup(),
         Task::ReleaseUpgrade(options) => options.run(),
         #[cfg(target_os = "linux")]
         Task::AurPairUpgrade {
