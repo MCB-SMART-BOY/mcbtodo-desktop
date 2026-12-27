@@ -6,6 +6,8 @@
   </picture>
 </h1>
 
+> **当前源码为未发布的 0.13.0 开发版。** 需要配套 SDK 0.13.0、核心 0.12.0 和 IPC 13，见[本地构建](#独立构建与启动)。以下下载与安装说明适用于已发布版本。
+
 > **升级前请保留原库和原程序。** 桌面和 SDK `0.12.0` 配套核心 `0.11.0`。两个程序的 `--build-info` 都应显示 `workspace_ipc` 为 `12`、`workspace_contract` 为 `segments-v2.plan-set-v1.vault-v1`。任一字段不同都不能混用。旧版 SQLite 工作区需要先转换副本。
 
 [mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo) 的原生桌面客户端，支持 **Linux、macOS 和 Windows**。默认使用本机工作区。也可[连接远程工作区](docs/gui-daily.md#连接远程工作区)。Linux 用户可打开[私人摘录](docs/gui-daily.md#浏览来源和保留私人摘录)，先核对原文再决定是否创建工作。
@@ -178,21 +180,23 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 本机工作区所有者可在工作台右上角选择「… → 备份本机工作区…」。**备份文件未加密**，请保存到可信的本地位置。看到「已回读并核对备份」后，另存摘要。全新安装时选择「导入工作区」，[核对并恢复副本](android/BUILD.md#备份与恢复正式版)。已有工作区不能覆盖或合并。
 
-手机在同一个系统窗口内切换独立视图，使用应用私有工作区。当前不支持 Linux 外部程序执行、任意外部工作区和多系统窗口。开发时用 `cargo xtask check-shared-desktop` 核对工作台源码、默认功能和 SDK 依赖，用 `cargo xtask android --help` 查看 Android 构建与验收命令。
+手机在同一个系统窗口内切换独立视图，使用应用私有工作区。当前不支持 Linux 外部程序执行、任意外部工作区和多系统窗口。开发时用 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client` 核对工作台源码、默认功能和 SDK 依赖，用 `cargo xtask android --help` 查看 Android 构建与验收命令。
 
 ## 独立构建与启动
 
-桌面使用 Rust 和 GPUI。使用最新的 Rust stable 和系统编译工具链。先运行 `rustup update stable` 更新本机工具链。Linux 开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。正式构建使用 crates.io 的精确版本 SDK，在桌面仓库根目录运行以下命令。
+桌面使用 Rust 和 GPUI。使用最新的 Rust stable 和系统编译工具链。先运行 `rustup update stable` 更新本机工具链。Linux 开发库见 [Ubuntu CI 配置](.github/workflows/ci.yml)。开发时在同一个父目录并排检出配套的 `libmeros`、`meros`、`mcbtodo` 和 `mcbtodo-desktop`。从桌面仓库根目录执行以下命令。桌面仅依赖核心仓库的客户端 SDK 及其传递依赖。
 
 ```sh
+cargo metadata --locked --format-version 1 > /dev/null
 cargo build --locked
-cargo xtask check-sdk --binary target/debug/mcbtodo-desktop
+cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
+cargo xtask check-pair ../mcbtodo/crates/client target/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo
 ```
 
 在 Linux 上，设置 `MCB_RUNTIME_DIR` 后只检查指定目录中的核心。下例使用默认构建目录，启动前请替换核心所在目录并选择测试工作区。
 
 ```sh
-export MCB_RUNTIME_DIR=/absolute/path/to/usr/bin
+export MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)"
 "$MCB_RUNTIME_DIR/mcbtodo" --build-info
 target/debug/mcbtodo-desktop --build-info
 target/debug/mcbtodo-desktop --choose
@@ -210,7 +214,7 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo xtask gui --runtime-dir "$MCB_RUNTIME_DIR"
 ```
 
-如需[联调本地 SDK](docs/xtask.md#本地-sdk-联调)，先在相邻的核心仓库构建配套核心，再从桌面仓库运行以下命令。路径替换只在工具创建的临时副本中生效。正式发包前仍需通过注册表校验。
+如需[联调本地 SDK](docs/xtask.md#本地-sdk-联调)，先在相邻的核心仓库构建配套核心，再从桌面仓库运行以下命令。两端的 `--build-info` 应显示 IPC 13 和 `segments-v2.plan-set-v2.vault-v1.errors-v1`。发版前须先发布上游并恢复精确的注册表锁。开发源码运行 `cargo xtask check-sdk` 会被拒绝。
 
 ```sh
 cargo xtask local-sdk ../mcbtodo/crates/client --test

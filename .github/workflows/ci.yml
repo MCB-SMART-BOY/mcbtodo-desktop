@@ -25,10 +25,32 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       RUSTUP_TOOLCHAIN: stable
+    defaults:
+      run:
+        working-directory: mcbtodo-desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          path: mcbtodo-desktop
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/libmeros
+          path: libmeros
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/meros
+          path: meros
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/mcbtodo
+          path: mcbtodo
       - name: Prepare native Rust and Linux dependencies
         run: |
           test "$(uname -m)" = "$ARCH"
@@ -46,10 +68,19 @@ jobs:
           cargo fmt --manifest-path xtask/Cargo.toml --check
           cargo test --locked --manifest-path xtask/Cargo.toml
           cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
-      - name: Verify crates.io dependencies and test without a service
+      - name: Verify tagged registry dependencies and Arch recipes
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           cargo xtask check-sdk
           cargo xtask aur-test target/debug/mcbtodo-desktop
+      - name: Verify locked sibling sources and shared Android workbench
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client
+          cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
+      - name: Test without a service
+        run: |
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
@@ -57,7 +88,11 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: cargo test --locked --lib --no-default-features
       - name: Exercise deterministic GUI journeys with the matching released core
+        if: startsWith(github.ref, 'refs/tags/v')
         run: cargo xtask gui
+      - name: Exercise GUI journeys with the sibling core
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: cargo xtask gui --runtime-dir ../mcbtodo/target/debug
       - name: Build from tagged sources and verify the extracted package
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -94,10 +129,32 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
       CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: mcbtodo-desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          path: mcbtodo-desktop
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/libmeros
+          path: libmeros
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/meros
+          path: meros
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        with:
+          persist-credentials: false
+          repository: MCB-SMART-BOY/mcbtodo
+          path: mcbtodo
       - name: Install native toolchain
         run: rustup toolchain install stable-${{ matrix.target }} --profile minimal
       - name: Check native release tooling
@@ -106,13 +163,21 @@ jobs:
         run: |
           cargo build --release --locked --bin mcbtodo-desktop
           cargo test --release --locked --lib --bin mcbtodo-desktop --test cli
+      - name: Verify the sibling SDK and native SQLite workspace
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        shell: bash
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
+          MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd -W 2>/dev/null || pwd)" cargo test --release --locked --test native_workspace -- --ignored --test-threads=1
       - name: Package and exercise with the matching SQLite core
+        if: startsWith(github.ref, 'refs/tags/v')
         run: cargo xtask portable target/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: desktop-${{ matrix.platform }}
-          path: target/dist/
+          path: mcbtodo-desktop/target/dist/
           if-no-files-found: error
           compression-level: 0
 

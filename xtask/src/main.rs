@@ -94,7 +94,7 @@ enum Task {
         #[arg(long)]
         test: bool,
     },
-    /// Build against a local client SDK in a temporary copy of the Desktop sources.
+    /// Build the locked workbench and verify its local client SDK source.
     LocalSdk {
         /// Path to the mcbtodo/crates/client directory. Must match the Desktop version pin.
         client: PathBuf,

@@ -49,8 +49,8 @@ struct Package {
     checksum: Option<String>,
 }
 
-// The SDK may switch between a checkout and crates.io. The DAG library is
-// published independently and must stay pinned across both host workspaces.
+// Release checks require the same published DAG and checksum on both hosts.
+// Development compares the actual Cargo package IDs and source paths in sdk.rs.
 fn dag_pin(root: &Path) -> Result<Package> {
     let path = root.join("Cargo.lock");
     let lock: Lockfile = toml::from_str(&fs::read_to_string(&path)?)
@@ -97,15 +97,27 @@ fn validate(lock: &str, notices: &str, crates: &[&str]) -> Result<()> {
     let lock: Lockfile = toml::from_str(lock).context("parsing Desktop Cargo.lock")?;
     for &name in crates {
         let mut found = lock.package.iter().filter(|p| p.name == name);
-        let version = &found
+        let package = found
             .next()
-            .with_context(|| format!("{FILE}: {name} is absent from Cargo.lock"))?
-            .version;
+            .with_context(|| format!("{FILE}: {name} is absent from Cargo.lock"))?;
+        let version = &package.version;
         ensure!(
             found.next().is_none(),
             "{FILE}: multiple locked versions of {name}, review attribution"
         );
         let prefix = format!("](https://crates.io/crates/{name}/");
+        if name == "meros-dag" && package.source.is_none() {
+            let source =
+                "https://github.com/MCB-SMART-BOY/meros/tree/master/crates/mechanisms/meros-dag";
+            let link = format!("[{name} {version}]({source})");
+            ensure!(
+                notices.contains(&link)
+                    && notices.matches(source).count() == 1
+                    && !notices.contains(&prefix),
+                "{FILE}: expected exactly one {link} for the local DAG"
+            );
+            continue;
+        }
         let link = format!("[{name} {version}{prefix}{version})");
         ensure!(
             notices.contains(&link) && notices.matches(&prefix).count() == 1,
@@ -155,7 +167,10 @@ mod tests {
 
     #[test]
     fn checks_the_label_and_destination_against_the_locked_version() {
-        let check = |text: &str| validate(LOCK, text, &["meros-dag"]);
+        let published =
+            format!("{LOCK}source = 'registry+https://github.com/rust-lang/crates.io-index'\n");
+        let check = |text: &str| validate(&published, text, &["meros-dag"]);
+        assert!(validate(LOCK, LINK, &["meros-dag"]).is_err());
         check(LINK).unwrap();
         let stale = LINK.replace("0.1.1", "0.1.0");
         for text in [

@@ -77,30 +77,39 @@ struct Node {
     dependencies: Vec<String>,
 }
 
-fn host_graph(root: &Path, locked: bool) -> Result<Metadata> {
+fn host_graph(root: &Path) -> Result<Metadata> {
     let rustc = output(Command::new("rustc").current_dir(root).arg("-vV"))?;
     let host = rustc
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .context("rustc did not report a host triple")?;
     let mut cargo = Command::new("cargo");
-    cargo.current_dir(root).arg("metadata");
-    if locked {
-        cargo.arg("--locked");
-    }
+    cargo.current_dir(root).args(["metadata", "--locked"]);
     let json = output(cargo.args(["--format-version", "1", "--filter-platform", host]))?;
     crate::notices::check(root)?;
     serde_json::from_str(&json).context("reading Cargo metadata")
 }
 
 pub fn expected(root: &Path) -> Result<Expected> {
-    validate(host_graph(root, true)?)
+    validate(host_graph(root)?)
 }
 
-/// Only the disposable stage can update its lockfile. Capture the full Cargo ID
-/// so the build can check that it actually compiled the selected SDK.
-pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, String)> {
-    let graph = host_graph(stage, false)?;
+fn local_dag<'a>(graph: &'a Metadata, root: &Path) -> Result<&'a str> {
+    let mut packages = graph.packages.iter().filter(|p| p.name == "meros-dag");
+    let dag = packages.next().context("missing meros-dag")?;
+    let manifest = root.join("../meros/crates/mechanisms/meros-dag/Cargo.toml");
+    ensure!(
+        packages.next().is_none()
+            && dag.source.is_none()
+            && dag.manifest_path.canonicalize()? == manifest.canonicalize()?,
+        "expected one meros-dag from the sibling Meros checkout"
+    );
+    Ok(&dag.id)
+}
+
+pub(super) fn resolve_local(root: &Path, client: &Path) -> Result<(Expected, String)> {
+    let graph = host_graph(root)?;
+    local_dag(&graph, root)?;
     let id = graph
         .packages
         .iter()
@@ -113,29 +122,24 @@ pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, St
 
 #[cfg(target_os = "linux")]
 pub fn check_shared(root: &Path, sdk: Option<&Path>) -> Result<Expected> {
-    let (id, expected, client_id) = if let Some(client) = sdk {
-        // The stage has a temporary root ID. Read the real checkout's ID
-        // separately, without resolving the unpublished registry dependency.
-        let stage = crate::local_sdk::Stage::new(root, client)?;
-        let json = output(Command::new("cargo").current_dir(root).args([
-            "metadata",
-            "--no-deps",
-            "--locked",
-            "--format-version",
-            "1",
-        ]))?;
-        let graph: Value = serde_json::from_str(&json)?;
-        let id = graph["workspace_members"][0]
-            .as_str()
-            .context("missing Desktop package ID")?;
-        (id.to_owned(), stage.expected, Some(stage.client_id))
-    } else {
-        let host = host_graph(root, true)?;
-        (host.resolve.root.clone(), validate(host)?, None)
-    };
+    let host = host_graph(root)?;
+    let id = host.resolve.root.clone();
+    let client_id = host
+        .packages
+        .iter()
+        .find(|p| p.name == "mcbtodo-client")
+        .context("missing client SDK")?
+        .id
+        .clone();
+    let dag = sdk
+        .map(|_| local_dag(&host, root).map(str::to_owned))
+        .transpose()?;
+    let expected = validate_graph(host, sdk)?;
     for name in ["shell", "gpui-test"] {
         let dir = root.join("android").join(name);
-        crate::notices::check_dag(root, &dir)?;
+        if sdk.is_none() {
+            crate::notices::check_dag(root, &dir)?;
+        }
         for target in ["aarch64-linux-android", "x86_64-linux-android"] {
             let json = output(Command::new("cargo").current_dir(&dir).args([
                 "metadata",
@@ -145,13 +149,15 @@ pub fn check_shared(root: &Path, sdk: Option<&Path>) -> Result<Expected> {
                 "--filter-platform",
                 target,
             ]))?;
-            compare_android(
-                &id,
-                &expected,
-                client_id.as_deref(),
-                serde_json::from_str(&json)?,
-            )
-            .with_context(|| format!("checking android/{name} for {target}"))?;
+            let android = serde_json::from_str(&json)?;
+            if let Some(dag) = &dag {
+                ensure!(
+                    local_dag(&android, root)? == dag,
+                    "another Android meros-dag"
+                );
+            }
+            compare_android(&id, &expected, Some(&client_id), android)
+                .with_context(|| format!("checking android/{name} for {target}"))?;
         }
     }
     Ok(expected)
@@ -252,6 +258,10 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
         .join("vendor/gpui_renderer_wgpu/Cargo.toml");
     let mut renderer_seen = false;
     for package in external.clone() {
+        // The local entry points verify the exact DAG manifest and Cargo ID.
+        if candidates.is_some() && package.name == "meros-dag" {
+            continue;
+        }
         if let Some(client) = candidates
             && let Some(name) = package.name.strip_prefix("mcbtodo-")
         {
@@ -359,7 +369,7 @@ pub fn check(root: &Path, binary: &Path) -> Result<BuildInfo> {
 }
 
 /// Candidate version matching and SDK source checks were performed on the
-/// isolated graph. Release-only version rules still apply to check-sdk.
+/// locked graph. Release-only version rules still apply to check-sdk.
 pub(super) fn check_local_binary(expected: &Expected, binary: &Path) -> Result<BuildInfo> {
     let info: BuildInfo = serde_json::from_str(&crate::probe(binary, "--build-info")?)?;
     info.validate_runtime()?;
@@ -558,6 +568,41 @@ mod tests {
                 uses_default_features: false,
             })
         });
+    }
+
+    #[test]
+    fn development_requires_the_exact_dag_checkout_even_with_matching_versions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("desktop");
+        std::fs::create_dir(&root)?;
+        let dag = temp.path().join("meros/crates/mechanisms/meros-dag");
+        std::fs::create_dir_all(&dag)?;
+        let mut host = graph();
+        assert!(local_dag(&host, &root).is_err());
+        let manifest_path = dag.join("Cargo.toml");
+        std::fs::write(&manifest_path, "")?;
+        let package = || Package {
+            name: "meros-dag".into(),
+            id: "local".into(),
+            version: "0.2.0".into(),
+            manifest_path: manifest_path.clone(),
+            source: None,
+            metadata: Value::Null,
+            dependencies: vec![],
+        };
+        host.packages.push(package());
+        assert_eq!(local_dag(&host, &root)?, "local");
+        host.packages.push(package());
+        assert!(local_dag(&host, &root).is_err());
+        host.packages.pop();
+        host.packages.last_mut().unwrap().source = Some(REGISTRY.into());
+        assert!(local_dag(&host, &root).is_err());
+        host.packages.last_mut().unwrap().source = None;
+        let other = root.join("Cargo.toml");
+        std::fs::write(&other, "")?;
+        host.packages.last_mut().unwrap().manifest_path = other;
+        assert!(local_dag(&host, &root).is_err());
+        Ok(())
     }
 
     #[test]

@@ -73,7 +73,7 @@ DEALINGS IN THE SOFTWARE.
 ## WorkUnit graph
 
 The SDK depends on `mcbtodo-domain`, which uses
-[meros-dag 0.1.2](https://crates.io/crates/meros-dag/0.1.2)
+[meros-dag 0.2.0](https://github.com/MCB-SMART-BOY/meros/tree/master/crates/mechanisms/meros-dag) (development checkout)
 under the Apache-2.0 option.
 
 ## Icon notices from gpui-kit-assets

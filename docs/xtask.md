@@ -1,10 +1,10 @@
 # 桌面测试与发行
 
-应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。构建应用和工具均无需核心源码。核心作为独立软件包提供，图形测试默认使用 [CI 固定样本](../tests/core-release.json)，可用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
+应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。工具可独立编译。当前开发版应用需检出同级源码。发行验收使用 [CI 固定样本](../tests/core-release.json)，开发联调请用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
 ## 本地 SDK 联调
 
-在相邻目录检出配套的 mcbtodo 源码可验证尚未发布的 SDK。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
+请把 libmeros、meros、mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.13.0、核心 0.12.0、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
 
 ```sh
 cargo xtask local-sdk ../mcbtodo/crates/client --test
@@ -12,9 +12,9 @@ cargo xtask check-pair ../mcbtodo/crates/client \
   target/local-sdk/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo
 ```
 
-`local-sdk` 复制工作台与锁文件，只在临时副本中加入指定 SDK 的路径。它核对解析后的 SDK 及同库依赖来源、特性、第三方声明和实际编译的 Cargo 包标识，再检查桌面程序报告的版本与契约。临时解析允许切换 SDK 来源，但 `meros-dag` 必须与桌面根锁使用相同的 crates.io 版本及校验和。升级时请一并复核第三方声明和 Android 两个入口各自的锁文件。可用 `--release` 优化构建，`--test` 运行常规测试。设置 `CARGO_TARGET_DIR` 时，请使用命令最后输出的路径。
+`local-sdk` 在当前工作树使用 `--locked`，参数指定的目录必须与清单实际解析的 SDK 一致。它核对解析后的 SDK 及同库依赖来源、特性、第三方声明和实际编译的 Cargo 包标识，再检查桌面程序报告的版本与契约。开发模式下 `meros-dag` 必须来自同级 Meros 仓库。升级时请一并复核第三方声明和 Android 两个入口各自的锁文件。可用 `--release` 优化构建，`--test` 运行常规测试。设置 `CARGO_TARGET_DIR` 时，请使用命令最后输出的路径。
 
-`check-pair` 用相同的临时解析流程核对已构建的桌面和核心。两端的 `workspace_ipc`、`workspace_contract` 都必须一致。桌面的要求来自链接的 SDK。这个命令不验证二进制的出处，请只检查可信的本机构建。正式发行仍需运行 `cargo xtask check-sdk`，它只接受来自 crates.io 的稳定版 SDK，并且使用 `--locked`。
+`check-pair` 用相同的锁定解析流程核对已构建的桌面和核心。两端的 `workspace_ipc`、`workspace_contract` 都必须一致。桌面的要求来自链接的 SDK。这个命令不验证二进制的出处，请只检查可信的本机构建。正式发行仍需运行 `cargo xtask check-sdk`，它只接受来自 crates.io 的稳定版 SDK，并且使用 `--locked`。
 
 ### 检查 Linux 测试沙箱
 
@@ -36,7 +36,7 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 从仓库根目录用 `cargo xtask android --help` 查看 Android 工程命令。例如 `cargo xtask android build --check` 检查工具和源码。该入口在 `android/` 工作区运行对应的 `cargo xtask`，命令中的相对路径以该目录为基准。
 
-在 Linux 上运行 `cargo xtask check-shared-desktop`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发期可用 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，这还要求两份 Android 依赖图使用指定的本地 SDK。两份独立锁中 `meros-dag` 的版本、来源和校验和须与桌面根锁一致。此命令只检查共享工作台的依赖关系，不能证明 Android 正式包已切换至注册表。正式发行需另行运行 `cargo xtask android registry-release --check <新的暂存目录>`，对照正式构建时的暂存锁。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
+在 Linux 开发环境运行 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发检查比对 SDK 与 meros-dag 的真实路径和完整 Cargo 包标识。发行前先发布上游、把依赖切回注册表并同步锁，再运行不带 `--sdk` 的检查，比对注册表来源与校验和。此命令只检查共享工作台的依赖关系，不能证明 Android 正式包已切换至注册表。正式发行需另行运行 `cargo xtask android registry-release --check <新的暂存目录>`，对照正式构建时的暂存锁。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
 
 ### 更新 CI 核心样本
 
@@ -90,7 +90,7 @@ cargo xtask release-install archive \
 
 ## 第三方声明
 
-`cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本和一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
+`cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本。开发期的 meros-dag 链接到源码，已发布依赖需有一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
 
 Linux 的 [GPUI 渲染器](../vendor/gpui_renderer_wgpu/README.md) 使用仓内补丁。Linux 图中必须且只能出现一次位于 `vendor/gpui_renderer_wgpu` 的 `gpui_renderer_wgpu 0.3.0`。升级时核对上游版本、补丁、许可证和锁文件，重新检查弹窗背景与关闭后的重绘。
 
