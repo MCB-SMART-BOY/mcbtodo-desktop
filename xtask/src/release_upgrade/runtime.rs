@@ -21,12 +21,18 @@ impl Process {
         run(Command::new("/bin/kill")
             .arg("-TERM")
             .arg(self.0.id().to_string()))?;
-        self.wait_until(|child| Ok(child.try_wait()?.is_some()))
+        // A normal exit must not race the early-exit check used for startup.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.0.try_wait()?.is_none() {
+            ensure!(Instant::now() < deadline, "installed program did not stop");
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
     }
 
-    fn wait_until(&mut self, mut ready: impl FnMut(&mut Child) -> Result<bool>) -> Result<()> {
+    fn wait_until(&mut self, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !ready(&mut self.0)? {
+        while !ready()? {
             ensure!(
                 self.0.try_wait()?.is_none(),
                 "installed program exited early"
@@ -59,7 +65,7 @@ pub(crate) fn service(core: &Path) -> Result<()> {
     output(isolated(home.path(), core).args(["workspace", "init", "Service"]))?;
     let mut owner = Process(isolated(home.path(), core).arg("serve").spawn()?);
     let socket = home.path().join(".mcbtodo/state/mcbtodo-daemon.sock");
-    owner.wait_until(|_| Ok(UnixStream::connect(&socket).is_ok()))?;
+    owner.wait_until(|| Ok(UnixStream::connect(&socket).is_ok()))?;
     let image = fs::read_link(format!("/proc/{}/exe", owner.0.id()))?;
     ensure!(
         image == core.canonicalize()?,
@@ -94,26 +100,33 @@ pub(super) fn reopen(core: &Path, desktop: &Path) -> Result<()> {
                 .spawn()?,
         );
         let pid = app.0.id().to_string();
-        let mut previous = None;
-        app.wait_until(|_| {
+        let mut previous = std::collections::BTreeSet::new();
+        app.wait_until(|| {
             let children = Command::new("/usr/bin/pgrep")
                 .args(["-P", &pid, "-x", "mcbtodo"])
                 .output()?;
             if !children.status.success() {
-                previous = None;
+                previous.clear();
                 return Ok(false);
             }
-            let child = String::from_utf8(children.stdout)?.trim().parse::<u32>()?;
-            // A one-shot --build-info probe cannot establish a live pairing.
-            if previous.replace(child) != Some(child) {
-                return Ok(false);
+            // One-shot probes can briefly overlap the attached core.
+            let current = String::from_utf8(children.stdout)?
+                .split_whitespace()
+                .map(str::parse::<u32>)
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            for child in current.intersection(&previous) {
+                let active = Command::new("/usr/sbin/lsof")
+                    .args(["-a", "-p", &child.to_string(), "-d", "txt", "-t"])
+                    .arg(core)
+                    .output()?;
+                if active.status.success()
+                    && String::from_utf8(active.stdout)?.trim() == child.to_string()
+                {
+                    return Ok(true);
+                }
             }
-            let active = Command::new("/usr/sbin/lsof")
-                .args(["-a", "-p", &child.to_string(), "-d", "txt", "-t"])
-                .arg(core)
-                .output()?;
-            Ok(active.status.success()
-                && String::from_utf8(active.stdout)?.trim() == child.to_string())
+            previous = current;
+            Ok(false)
         })?;
         app.stop()?;
         // A private pipe closes with its owner. Wait for its write lock to go away.

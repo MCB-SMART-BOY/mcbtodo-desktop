@@ -26,6 +26,7 @@ pub(crate) struct Pair {
     pub desktop: PathBuf,
     pub core_version: String,
     pub desktop_version: String,
+    pub desktop_sdk: String,
     pub core_hash: String,
     pub desktop_hash: String,
     pub ipc: u64,
@@ -96,6 +97,7 @@ impl<'a> Releases<'a> {
 }
 
 struct Asset {
+    sdk: Option<String>,
     path: PathBuf,
     hash: String,
     ipc: u64,
@@ -115,6 +117,7 @@ fn pair(releases: &[Release<'_>; 2], dir: &Path, mode: Mode, old: bool) -> Resul
         desktop: app.path,
         core_version: core.version.into(),
         desktop_version: desktop.version.into(),
+        desktop_sdk: app.sdk.context("missing Desktop SDK version")?,
         core_hash: cli.hash,
         desktop_hash: app.hash,
         ipc: cli.ipc,
@@ -175,6 +178,16 @@ impl Release<'_> {
             "wrong release identity or platform for {}",
             self.repo
         );
+        if self.repo == "mcbtodo-desktop" {
+            let sdk = meta["sdk"]
+                .as_str()
+                .context("missing Desktop SDK version")?;
+            crate::check_versions(self.version, sdk)?;
+            ensure!(
+                !old || sdk == "0.11.1",
+                "unexpected SDK in the IPC 9 Desktop release"
+            );
+        }
         ensure!(
             if old {
                 meta["workspace_ipc"] == 9 && meta.get("workspace_contract").is_none()
@@ -265,6 +278,9 @@ impl Release<'_> {
                 ensure!(
                     msi["platform"] == platform
                         && msi[part]["version"] == self.version
+                        && msi[part]["workspace_ipc"] == meta["workspace_ipc"]
+                        && msi[part]["workspace_contract"] == meta["workspace_contract"]
+                        && (core || msi[part]["sdk"] == meta["sdk"])
                         && msi[format!("{part}_provenance_sha256")] == record_hash,
                     "MSI record is not bound to this repository's release"
                 );
@@ -304,6 +320,7 @@ impl Release<'_> {
             self.repo, self.commit
         );
         Ok(Asset {
+            sdk: meta["sdk"].as_str().map(str::to_owned),
             path,
             hash,
             ipc: meta["workspace_ipc"].as_u64().context("missing IPC")?,
@@ -353,6 +370,9 @@ mod tests {
                     "profile":"release","versions":{"mcbtodo":release.version},"version":release.version,
                     "workspace_ipc":9,"platform":"windows-aarch64","commit":release.commit,
                     "tag":format!("v{}",release.version)});
+                if index == 1 {
+                    data["sdk"] = json!(if previous { "0.11.1" } else { "0.12.0" });
+                }
                 if !previous {
                     assert!(release.record(&data, "windows-aarch64", false).is_err());
                     data["workspace_ipc"] = json!(12);
@@ -360,6 +380,13 @@ mod tests {
                     data["workspace_contract"] = json!("test.v1");
                 }
                 release.record(&data, "windows-aarch64", previous)?;
+                if index == 1 {
+                    for bad_sdk in [Value::Null, json!("0.11.4"), json!("0.12.0-rc.1")] {
+                        let mut wrong = data.clone();
+                        wrong["sdk"] = bad_sdk;
+                        assert!(release.record(&wrong, "windows-aarch64", previous).is_err());
+                    }
+                }
                 for key in [
                     "commit",
                     "repository",

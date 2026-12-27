@@ -82,6 +82,21 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
         };
         (core, desktop)
     };
+    #[cfg(target_os = "linux")]
+    let requirements = root.join(crate::system::REQUIRES);
+    #[cfg(not(target_os = "linux"))]
+    let requirements = core
+        .parent()
+        .context("missing app directory")?
+        .join("requires.json");
+    let mut expected = serde_json::json!({"workspace_ipc":pair.ipc});
+    if let Some(contract) = &pair.contract {
+        expected["workspace_contract"] = contract.clone().into();
+    }
+    ensure!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(requirements)?)? == expected,
+        "archive requirements do not match the release"
+    );
     pair.installed(&core, &desktop)?;
     #[cfg(target_os = "linux")]
     super::service(&core)?;

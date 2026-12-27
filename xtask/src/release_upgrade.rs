@@ -101,7 +101,11 @@ impl Pair {
             crate::portable::check_machine(file, OS, ARCH)?;
             let info: Value = serde_json::from_str(&probe(file, "--build-info")?)?;
             ensure!(
-                info["version"] == *version
+                (if file == core {
+                    info["program"] == "mcbtodo"
+                } else {
+                    info["sdk"] == self.desktop_sdk
+                }) && info["version"] == *version
                     && info["workspace_ipc"] == self.ipc
                     && info.get("workspace_contract").and_then(Value::as_str)
                         == self.contract.as_deref(),
