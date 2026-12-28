@@ -773,7 +773,6 @@ impl Workbench {
         ))
         .w_full();
         let panel = crate::components::dialog_surface("operation-guide")
-            .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss_palette(w, cx)))
             .child(
                 row()
                     .flex_none()
@@ -807,7 +806,7 @@ impl Workbench {
                             })),
                     ),
             );
-        crate::components::dialog_overlay(panel)
+        Self::dismissible(panel, cx, Self::dismiss_palette)
     }
 
     pub(super) fn command_panel(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {

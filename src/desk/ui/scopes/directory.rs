@@ -782,13 +782,7 @@ impl Workbench {
         env: &Environment,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut panel = dialog_surface("directory-menu")
-            .occlude()
-            .gap_1()
-            .on_mouse_down_out(cx.listener(|a, _, _, cx| {
-                a.room.directory_menu = None;
-                cx.notify();
-            }));
+        let mut panel = dialog_surface("directory-menu").gap_1();
         match menu {
             Menu::Detail(id) => {
                 panel = panel.p_0().h(px(380.)).child(
@@ -821,7 +815,10 @@ impl Workbench {
                 }
             }
         }
-        dialog_overlay(panel)
+        Self::dismissible(panel, cx, |a, _, cx| {
+            a.room.directory_menu = None;
+            cx.notify();
+        })
     }
     fn object_info(
         &self,

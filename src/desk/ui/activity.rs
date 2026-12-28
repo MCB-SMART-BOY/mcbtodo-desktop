@@ -354,16 +354,6 @@ impl Workbench {
             .child(self.header(width, cx))
             .child(body)
             .children(crate::components::backdrop::layer(true))
-            .child(
-                dialog_backdrop()
-                    .child(
-                        div()
-                            .id("activity-scrim")
-                            .absolute()
-                            .inset_0()
-                            .on_click(cx.listener(|app, _, w, cx| app.close_activity(w, cx))),
-                    )
-                    .child(card.occlude()),
-            )
+            .child(Self::dismissible(card, cx, Self::close_activity))
     }
 }

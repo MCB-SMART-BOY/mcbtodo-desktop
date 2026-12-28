@@ -1050,8 +1050,6 @@ impl Workbench {
             ))
             .p_3()
             .gap_0()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss_scopes(w, cx)))
             .child(
                 pane::header("切换范围")
                     .child(caption("↑ ↓ 选择    ↵ 进入"))
@@ -1086,7 +1084,7 @@ impl Workbench {
                         })),
                 ),
             );
-        crate::components::dialog_overlay(panel)
+        Self::dismissible(panel, cx, Self::dismiss_scopes)
     }
     fn scope_option(&self, index: usize, depth: usize, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;

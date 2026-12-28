@@ -443,8 +443,6 @@ impl Workbench {
             .max_h(px(height - 32.))
             .p(px(18.))
             .gap(px(12.))
-            .occlude()
-            .on_mouse_down_out(cx.listener(|a, _, w, cx| a.close_context_sheet(w, cx)))
             .child(
                 row()
                     .flex_none()
@@ -747,7 +745,7 @@ impl Workbench {
             .child(self.header(width, cx))
             .child(body)
             .children(crate::components::backdrop::layer(true))
-            .child(dialog_overlay(shell))
+            .child(Self::dismissible(shell, cx, Self::close_context_sheet))
     }
 }
 

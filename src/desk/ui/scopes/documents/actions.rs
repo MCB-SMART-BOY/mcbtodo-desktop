@@ -179,13 +179,7 @@ impl Workbench {
         let doc = env.resources.iter().find(|r| r.id == id)?;
         let rev = doc.revision;
         let editable = env.editable && self.can_write() && self.offline.is_none();
-        let mut panel = dialog_surface("document-menu")
-            .occlude()
-            .gap_1()
-            .on_mouse_down_out(cx.listener(|a, _, _, cx| {
-                a.room.library.menu = None;
-                cx.notify();
-            }));
+        let mut panel = dialog_surface("document-menu").gap_1();
         let collections = matches!(menu, Menu::Collections);
         panel = panel.child(room_dialog_header(
             if collections {
@@ -305,7 +299,10 @@ impl Workbench {
                     })),
                 );
         }
-        Some(dialog_overlay(panel))
+        Some(Self::dismissible(panel, cx, |a, _, cx| {
+            a.room.library.menu = None;
+            cx.notify();
+        }))
     }
     pub(super) fn ask_document(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         self.room.library.menu = None;

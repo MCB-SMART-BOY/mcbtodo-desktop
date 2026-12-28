@@ -167,6 +167,27 @@ impl Workbench {
         self.set_mode(mode, w, cx);
         true
     }
+    // Keep the shield mounted from press through release. A menu closed
+    // on mouse-down would let the same click reach the control beneath it.
+    fn dismissible(
+        panel: Stateful<Div>,
+        cx: &mut Context<Self>,
+        close: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) -> Div {
+        dialog_backdrop()
+            .child(
+                div()
+                    .id("dialog-scrim")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        cx.stop_propagation();
+                        close(app, w, cx);
+                    })),
+            )
+            .child(panel.occlude())
+    }
+
     #[cfg(any(feature = "team", target_os = "linux"))]
     fn reading_overlay(
         &self,
