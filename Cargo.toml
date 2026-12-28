@@ -38,9 +38,18 @@ unicode-normalization = "0.1.25"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_renderer_wgpu = "=0.3.0"
-# X11 needs RGBA pixels for its window icon. The team picker also accepts JPEG photos.
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.29", default-features = false }
+futures-lite = "2"
+async-io = "2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+async-channel = "2"
+# Reuse the app PNG for the window and notification area.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 iana-time-zone = "0.1"

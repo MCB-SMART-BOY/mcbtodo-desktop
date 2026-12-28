@@ -9,6 +9,23 @@ use std::sync::{Arc, LazyLock};
 #[cfg(not(target_os = "android"))]
 use std::{cell::Cell, rc::Rc};
 
+#[cfg(not(target_os = "android"))]
+mod status;
+
+pub(crate) fn guard_close(
+    window: &Window,
+    cx: &mut App,
+    check: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) {
+    #[cfg(not(target_os = "android"))]
+    let check = {
+        let check = Rc::new(check);
+        status::guard(window, cx, check.clone());
+        move |w: &mut Window, cx: &mut App| check(w, cx)
+    };
+    window.on_window_should_close(cx, check);
+}
+
 #[cfg(target_os = "linux")]
 static WINDOW_ICON: LazyLock<Arc<image::RgbaImage>> = LazyLock::new(|| {
     let icon =
@@ -79,6 +96,10 @@ pub(crate) fn open<V: Render>(
         let result = opening.await;
         cx.update(|cx| {
             cx.global_mut::<Opening>().0 -= 1;
+            #[cfg(not(target_os = "android"))]
+            if result.is_ok() {
+                status::start(cx);
+            }
             if let Err(error) = result {
                 failed(error, cx);
                 #[cfg(target_os = "android")]
@@ -100,7 +121,12 @@ pub(crate) fn mount<V: Render>(
 ) {
     gpui_kit::init(cx);
     bind(cx);
-    cx.on_window_closed(|cx, _| quit_if_idle(cx)).detach();
+    cx.on_window_closed(|cx, _id| {
+        #[cfg(not(target_os = "android"))]
+        status::closed(_id, cx);
+        quit_if_idle(cx);
+    })
+    .detach();
     open(cx, build, failed);
 }
 

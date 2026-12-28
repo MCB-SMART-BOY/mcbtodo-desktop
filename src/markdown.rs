@@ -329,7 +329,7 @@ impl WorkspaceApp {
         opening: crate::Opening,
     ) -> Self {
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |w, cx| {
+        crate::windows::guard_close(window, cx, move |w, cx| {
             weak.update(cx, |app, cx| app.can_close(w, cx))
                 .unwrap_or(true)
         });

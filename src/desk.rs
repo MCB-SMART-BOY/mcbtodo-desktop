@@ -862,7 +862,7 @@ impl Workbench {
         #[cfg(not(target_os = "android"))]
         let this = cx.weak_entity();
         #[cfg(not(target_os = "android"))]
-        window.on_window_should_close(cx, move |window, cx| {
+        crate::windows::guard_close(window, cx, move |window, cx| {
             this.update(cx, |app, cx| app.can_close(window, cx))
                 .unwrap_or(true)
         });

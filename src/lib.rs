@@ -19,6 +19,8 @@ pub use setup::{run_setup, setup_error};
 mod appearance;
 mod components;
 mod icons;
+#[cfg(not(target_os = "android"))]
+mod tray;
 mod windows;
 mod workspace_client;
 pub use appearance::Appearance;
