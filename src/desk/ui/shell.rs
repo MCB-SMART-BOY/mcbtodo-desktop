@@ -768,7 +768,6 @@ impl Workbench {
             .child(pane::rule())
             .child(self.nav_group("偏好", &[DrawerLink::Settings], compact, cx));
         let mut rail = pane::frame(pane::Role::Global, width)
-            .pb(px(GUTTER))
             .when(!compact, |d| d.child(pane::header("工作台")))
             .child(content);
         #[cfg(all(feature = "team", target_os = "linux"))]
@@ -1336,7 +1335,7 @@ impl Workbench {
         let panel = if self.panels.list_drawer {
             self.local_list(pane::list_width(width).min((width - 40.).max(160.)), cx)
         } else {
-            self.scope_rail(RAIL_WIDTH, cx)
+            self.scope_rail(RAIL_WIDTH, cx).pb(px(GUTTER))
         };
         root.child(
             pane::overlay()
