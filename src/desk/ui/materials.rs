@@ -759,31 +759,14 @@ pub(super) struct Citation {
     pub extract: String,
 }
 
-fn matching_lines(text: &str, query: &str) -> String {
-    let hit = text.find(query).filter(|_| !query.is_empty());
-    let start = hit
-        .and_then(|i| text[..i].char_indices().rev().nth(40).map(|(i, _)| i))
-        .unwrap_or(0);
-    let sample = &text[start..];
-    let end = sample
-        .char_indices()
-        .nth(200)
-        .map_or(sample.len(), |(i, _)| i);
-    format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        sample[..end].trim(),
-        if end < sample.len() { "…" } else { "" }
-    )
-}
-
 pub(super) fn citations(
     desk: &Desk,
     query: &str,
     selections: &[SearchSource],
 ) -> anyhow::Result<Vec<Citation>> {
     use anyhow::{Context as _, ensure};
-    let env = desk.environment_if_current()?.context("工作区已更新")?;
+    let env = desk.environment()?;
+    let query = crate::search::Query::new(query);
     let mut result = Vec::with_capacity(selections.len());
     for &source in selections {
         let id = source.id();
@@ -814,10 +797,7 @@ pub(super) fn citations(
                     .get(&id)
                     .cloned()
                     .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
-                (
-                    title,
-                    matching_lines(&desk.read_resource(id, revision)?, query),
-                )
+                (title, query.selection(&desk.read_resource(id, revision)?))
             }
             #[cfg(feature = "inbox")]
             SearchSource::Inbox { rev, .. } => {
@@ -848,7 +828,7 @@ mod tests {
             "前".repeat(100),
             "后".repeat(250)
         );
-        let hit = matching_lines(&sample, "命中");
+        let hit = crate::search::Query::new("请问命中在哪里？").selection(&sample);
         assert!(hit.contains("命中🟩"));
         assert!(hit.chars().count() <= 202 && !hit.contains("未选"));
     }

@@ -221,6 +221,8 @@ pub(in crate::desk) struct Lookup {
     scroll: ScrollHandle,
     show_coverage: bool,
     coverage: String,
+    partial: bool,
+    readable: std::collections::HashSet<Id>,
     worker: Option<gpui_kit::Task<()>>,
     live: Arc<()>,
     warning: Option<&'static str>,
@@ -231,6 +233,8 @@ impl Lookup {
         self.pending = false;
         self.hits.clear();
         self.chosen.clear();
+        self.readable.clear();
+        self.partial = false;
         self.selected = 0;
         self.more = Continuations::default();
         self.part = LookupPart::Results;
@@ -262,18 +266,20 @@ impl Workbench {
                 id,
                 rev: item(id).filter(|i| i.inbox)?.rev,
             },
-            Target::Resource(id) => SearchSource::Note {
-                id,
-                revision: env
-                    .resources
-                    .iter()
-                    .find(|d| {
-                        d.id == id
-                            && d.home == desk.scope
-                            && matches!(d.media.as_str(), "text/markdown" | "text/plain")
-                    })?
-                    .revision,
-            },
+            Target::Resource(id) if self.lookup.as_ref()?.readable.contains(&id) => {
+                SearchSource::Note {
+                    id,
+                    revision: env
+                        .resources
+                        .iter()
+                        .find(|d| {
+                            d.id == id
+                                && d.home == desk.scope
+                                && matches!(d.media.as_str(), "text/markdown" | "text/plain")
+                        })?
+                        .revision,
+                }
+            }
             _ => return None,
         })
     }
@@ -385,6 +391,8 @@ impl Workbench {
             more: Continuations::default(),
             part: LookupPart::Results,
             coverage: String::new(),
+            partial: false,
+            readable: Default::default(),
             worker: None,
             live: Arc::new(()),
             warning: None,
@@ -400,26 +408,11 @@ impl Workbench {
         self.close_ai_search(cx);
         let mut sources = Sources {
             desk: self.shown.clone(),
-            docs: Documents {
-                titles: self.resource_titles(),
-                ..Default::default()
-            },
+            docs: Documents::default(),
             #[cfg(feature = "team")]
-            actors: self
-                .members
-                .rows(&self.shown)
-                .unwrap_or_default()
-                .iter()
-                .map(|m| {
-                    (
-                        m.id,
-                        self.members
-                            .label(&self.shown, &mcbtodo_client::desk::Performer::Member(m.id)),
-                    )
-                })
-                .collect(),
+            actors: HashMap::new(),
             #[cfg(feature = "inbox")]
-            inbox: self.inbox_rows().unwrap_or_default(),
+            inbox: vec![],
         };
         #[cfg(feature = "inbox")]
         let load_mail = self.room.visible_env(&self.shown).is_none();
@@ -445,6 +438,8 @@ impl Workbench {
             p.selected = 0;
             p.scroll.scroll_to_item(0);
         }
+        p.partial = false;
+        p.readable.clear();
         if !more {
             p.chosen.clear();
         }
@@ -467,9 +462,24 @@ impl Workbench {
             let result = cx
                 .background_spawn(async move {
                     let inventory = if query.trim().is_empty() {
+                        // Revalidate even cached suggestions before showing their titles.
+                        let env = sources.desk.environment()?;
+                        let scope = sources.desk.scope;
+                        sources.docs.titles =
+                            mcbtodo_client::desk::environment::visible_documents(&env, scope)
+                                .into_iter()
+                                .filter_map(|id| Some((id, env.labels.get(&id)?.clone())))
+                                .collect();
+                        #[cfg(feature = "inbox")]
+                        {
+                            sources.inbox = agenda::inbox_indices(&env, scope)
+                                .into_iter()
+                                .map(|n| (env.items[n].id, env.items[n].title.clone()))
+                                .collect();
+                        }
                         None
                     } else {
-                        let (env, status) =
+                        let (env, status, partial) =
                             sources.full_text(&query, || live.strong_count() == 0)?;
                         // A lookup can populate the room before its normal refresh.
                         // Load the device's source index on the same worker.
@@ -477,7 +487,13 @@ impl Workbench {
                         let mail = load_mail.then(|| MailState::load(&sources.desk, &env));
                         #[cfg(not(feature = "inbox"))]
                         let mail = ();
-                        Some((env, status, mail))
+                        Some((
+                            env,
+                            status,
+                            partial,
+                            std::mem::take(&mut sources.docs.readable),
+                            mail,
+                        ))
                     };
                     Ok::<_, anyhow::Error>((inventory, sources.scan(&query, limit)))
                 })
@@ -507,7 +523,13 @@ impl Workbench {
                 p.pending = false;
                 p.more = more;
                 p.scroll.scroll_to_item(p.selected);
-                if let Some((env, status, _mail)) = inventory {
+                if let Some((env, status, partial, readable, _mail)) = inventory {
+                    p.partial = partial;
+                    p.readable = readable;
+                    p.chosen.retain(|s| match s {
+                        SearchSource::Note { id, .. } => p.readable.contains(id),
+                        _ => true,
+                    });
                     p.coverage = status;
                     if app.room.visible_env(&app.shown).is_none() {
                         app.room.accept_inventory(&app.shown, env);

@@ -221,6 +221,7 @@ fn visible_short_ids_match_with_or_without_a_hash_and_keep_collisions() {
     assert_eq!(rank("abcdef1", a, "同名"), None);
     for id in [Id::from_u128(0x23beef), Id::from_u128(0x56beef)] {
         assert_eq!(rank("#BEEF", id, "同名"), Some(0));
+        assert_eq!(rank("…beef", id, "同名"), Some(0));
     }
     assert_eq!(rank("#beef", a, "同名"), None);
 }
@@ -341,7 +342,7 @@ fn unopened_material_and_unselected_plan_are_searchable_in_a_live_workspace() ->
     assert_ne!(desk.plan.as_ref().unwrap().id, first);
     let mut src = fixture(0);
     src.desk = Arc::new(desk.clone());
-    let (_, status) = src.full_text("专项验收", || false)?;
+    let (_, status, _) = src.full_text("专项验收", || false)?;
     assert!(status.contains("正文 1/1") && status.contains("计划明细 2/2"));
     let hits = src.scan("专项验收", PAGE).0;
     assert!(hits.iter().any(|h| h.target == Target::Resource(doc.id)));
@@ -450,17 +451,24 @@ fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow:
     )?;
     let doc = desk.environment()?.resources[0].id;
     desk.propose_slots(&[work], "14:12 14:44")?;
+    let plan = desk.plan.as_ref().unwrap().id;
     desk.enter_scope(root)?;
     assert!(desk.view.rows.iter().all(|r| r.item.id != work));
     let original = Observation::capture(&desk);
     let mut src = fixture(0);
     src.desk = Arc::new(desk.clone());
     src.full_text("跨日字幕", || false)?;
+    let hits = src.scan("跨日字幕", PAGE).0;
+    assert!(hits.iter().any(|h| h.target == Target::Work(work)));
+    assert!(hits.iter().any(|h| h.target == Target::Plan(sibling, plan)));
+    let mut src = fixture(0);
+    src.desk = Arc::new(desk.clone());
+    src.full_text("14:44", || false)?;
     assert!(
-        src.scan("跨日字幕", PAGE)
+        src.scan("14:44", PAGE)
             .0
             .iter()
-            .any(|h| h.target == Target::Work(work))
+            .any(|h| h.target == Target::Plan(sibling, plan))
     );
     let mut src = fixture(0);
     src.desk = Arc::new(desk.clone());
@@ -469,7 +477,7 @@ fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow:
         src.scan("特殊文字", PAGE)
             .0
             .iter()
-            .any(|h| h.target == Target::Resource(doc))
+            .any(|h| h.target == Target::Resource(doc) && h.note.contains("剪辑部"))
     );
     assert_eq!(original, Observation::capture(&desk));
     assert_eq!(desk.scope, root);
