@@ -892,12 +892,6 @@ impl Workbench {
             {
                 tools = tools.child(self.skill_button(false, cx));
             }
-            tools = tools.child(
-                control("check-turn")
-                    .px_1()
-                    .child("本轮发送范围")
-                    .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx))),
-            );
             let attached = if ask {
                 Desk::shares_focus(&line)
             } else {
@@ -927,7 +921,11 @@ impl Workbench {
                             .then(|| self.model_button(compact, cx)),
                     )
                     .child(self.recipient_menu(cx))
-                    .child(send),
+                    .child(send)
+                    .when(
+                        !self.chat_panel(false, w.viewport_size().width.to_f64() as f32),
+                        |bar| bar.child(self.context_toggle(false, cx)),
+                    ),
             ),
         )
     }

@@ -3,28 +3,57 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Work(u64),
-    Note(Id),
-    #[cfg(feature = "inbox")]
-    Mail(u64),
+fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
+    format!(
+        "{} · {}",
+        inspect::status(row).0,
+        row.item
+            .due
+            .map(|d| format!("{d} 截止"))
+            .unwrap_or_else(|| "无截止日".into())
+    )
 }
-impl Kind {
-    fn label(self) -> (&'static str, Icon) {
+
+/// The lookup and composer carry a typed identity, never a row index or a
+/// copied search snippet. A revision is part of the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchSource {
+    Work {
+        id: Id,
+        rev: u64,
+    },
+    Note {
+        id: Id,
+        revision: Id,
+    },
+    #[cfg(feature = "inbox")]
+    Inbox {
+        id: Id,
+        rev: u64,
+    },
+}
+
+impl SearchSource {
+    pub(super) fn id(self) -> Id {
         match self {
-            Self::Work(_) => ("工作", Icon::List),
-            Self::Note(_) => ("资料", Icon::Book),
+            Self::Work { id, .. } | Self::Note { id, .. } => id,
             #[cfg(feature = "inbox")]
-            Self::Mail(_) => ("收件", Icon::Inbox),
+            Self::Inbox { id, .. } => id,
+        }
+    }
+    pub(super) fn label(self) -> (&'static str, Icon) {
+        match self {
+            Self::Work { .. } => ("工作", Icon::List),
+            Self::Note { .. } => ("资料", Icon::Book),
+            #[cfg(feature = "inbox")]
+            Self::Inbox { .. } => ("收件", Icon::Inbox),
         }
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
-    id: Id,
-    kind: Kind,
+    source: SearchSource,
     title: String,
 }
 struct Material {
@@ -43,7 +72,7 @@ pub(in crate::desk) struct Materials {
 }
 
 #[derive(PartialEq, Eq)]
-struct Recipient {
+pub(super) struct Recipient {
     root: Id,
     epoch: Id,
     actor: Id,
@@ -57,7 +86,7 @@ struct Recipient {
     service: Option<Id>,
 }
 impl Recipient {
-    fn current(d: &Desk) -> Self {
+    pub(super) fn current(d: &Desk) -> Self {
         Self {
             root: d.view.cursor.root,
             epoch: d.view.cursor.epoch,
@@ -78,7 +107,7 @@ impl Materials {
         self.items.is_empty()
     }
     fn remove(&mut self, id: Id) {
-        self.items.retain(|r| r.target.id != id);
+        self.items.retain(|r| r.target.source.id() != id);
         self.preview = None;
         self.warning = None;
         if self.is_empty() {
@@ -86,7 +115,7 @@ impl Materials {
         }
     }
     fn add(&mut self, target: Target, body: &str, desk: &Desk) {
-        self.remove(target.id);
+        self.remove(target.source.id());
         self.recipient
             .get_or_insert_with(|| Recipient::current(desk));
         self.items.push(Material {
@@ -114,7 +143,7 @@ fn compose(line: &str, items: &[Material]) -> Result<String, &'static str> {
     for m in items {
         out.push_str(&format!(
             "\n\n【{} · {}】\n{}",
-            m.target.kind.label().0,
+            m.target.source.label().0,
             m.target.title,
             m.excerpt
         ));
@@ -134,8 +163,10 @@ impl Workbench {
             .iter()
             .filter(|r| !r.item.inbox)
             .map(|r| Target {
-                id: r.item.id,
-                kind: Kind::Work(r.item.rev),
+                source: SearchSource::Work {
+                    id: r.item.id,
+                    rev: r.item.rev,
+                },
                 title: r.item.title.clone(),
             })
             .collect();
@@ -146,8 +177,10 @@ impl Workbench {
                     .into_iter()
                     .filter_map(|(id, title)| {
                         Some(Target {
-                            id,
-                            kind: Kind::Note(*rev.get(&id)?),
+                            source: SearchSource::Note {
+                                id,
+                                revision: *rev.get(&id)?,
+                            },
                             title,
                         })
                     }),
@@ -155,33 +188,28 @@ impl Workbench {
         }
         #[cfg(feature = "inbox")]
         result.extend(self.inbox_entries().map(|(_, item)| Target {
-            id: item.id,
-            kind: Kind::Mail(item.rev),
+            source: SearchSource::Inbox {
+                id: item.id,
+                rev: item.rev,
+            },
             title: item.title.clone(),
         }));
         result
     }
     fn material_text(&self, t: &Target) -> Option<String> {
-        match t.kind {
-            Kind::Work(_) => self
+        match t.source {
+            SearchSource::Work { .. } => self
                 .shown
                 .view
                 .rows
                 .iter()
-                .find(|r| r.item.id == t.id && !r.item.inbox)
-                .map(|r| {
-                    format!(
-                        "{} · {}",
-                        inspect::status(r).0,
-                        r.item
-                            .due
-                            .map(|d| format!("{d} 截止"))
-                            .unwrap_or_else(|| "无截止日".into())
-                    )
-                }),
-            Kind::Note(rev) => self.source_text(t.id, rev).map(str::to_owned),
+                .find(|r| r.item.id == t.source.id() && !r.item.inbox)
+                .map(work_summary),
+            SearchSource::Note { revision: rev, .. } => {
+                self.source_text(t.source.id(), rev).map(str::to_owned)
+            }
             #[cfg(feature = "inbox")]
-            Kind::Mail(_) => self.inbox_reference(t.id),
+            SearchSource::Inbox { .. } => self.inbox_reference(t.source.id()),
         }
     }
     pub(in crate::desk) fn message_with_materials(
@@ -206,7 +234,7 @@ impl Workbench {
         let current = self.targets();
         for item in &m.items {
             if !current.contains(&item.target)
-                || (!matches!(item.target.kind, Kind::Note(_))
+                || (!matches!(item.target.source, SearchSource::Note { .. })
                     && self
                         .material_text(&item.target)
                         .is_none_or(|body| excerpt(&body) != item.excerpt))
@@ -223,17 +251,22 @@ impl Workbench {
         }
         self.chat_panels.cancel_timing();
         self.error = None;
-        if self.materials.items.iter().any(|m| m.target.id == t.id) {
-            self.materials.remove(t.id);
+        if self
+            .materials
+            .items
+            .iter()
+            .any(|m| m.target.source.id() == t.source.id())
+        {
+            self.materials.remove(t.source.id());
         } else if self.targets().contains(&t) {
             if let Some(body) = self.material_text(&t) {
                 self.materials.add(t, &body, &self.shown);
-            } else if let Kind::Note(rev) = t.kind {
+            } else if let SearchSource::Note { revision: rev, .. } = t.source {
                 let desk = self.shown.clone();
                 let ticket = Id::new_v4();
                 self.materials.pending = Some(ticket);
                 cx.spawn(async move |this, cx| {
-                    let id = t.id;
+                    let id = t.source.id();
                     let body = cx
                         .background_spawn(async move { desk.read_resource(id, rev) })
                         .await;
@@ -264,14 +297,19 @@ impl Workbench {
         if self.sending || self.read_denied || self.input.read(cx).is_composing() {
             return;
         }
-        let Some(t) = self.targets().into_iter().find(|t| t.id == id) else {
+        let Some(t) = self.targets().into_iter().find(|t| t.source.id() == id) else {
             self.error = Some("当前范围不可引用该材料。".into());
             cx.notify();
             return;
         };
         self.remember();
         self.navigate(Page::Chat, w, cx);
-        if self.page == Page::Chat && !self.materials.items.iter().any(|item| item.target.id == id)
+        if self.page == Page::Chat
+            && !self
+                .materials
+                .items
+                .iter()
+                .any(|item| item.target.source.id() == id)
         {
             self.toggle_material(t, cx);
         }
@@ -358,8 +396,8 @@ impl Workbench {
             .flex_none()
             .max_h(px(if short { 34. } else { 74. }));
         for m in &self.materials.items {
-            let id = m.target.id;
-            let label = format!("{} · {}", m.target.kind.label().0, m.target.title);
+            let id = m.target.source.id();
+            let label = format!("{} · {}", m.target.source.label().0, m.target.title);
             list = list.child(
                 row()
                     .gap_1()
@@ -369,7 +407,7 @@ impl Workbench {
                             .min_w_0()
                             .flex_1()
                             .justify_start()
-                            .child(icon(m.target.kind.label().1, colors().accent))
+                            .child(icon(m.target.source.label().1, colors().accent))
                             .child(div().truncate().child(label))
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 a.open_materials(w, cx);
@@ -562,7 +600,7 @@ impl Workbench {
                 } else {
                     options
                         .iter()
-                        .filter(|t| label.is_empty() || t.kind.label().0 == label)
+                        .filter(|t| label.is_empty() || t.source.label().0 == label)
                         .count()
                 };
                 filters = filters.child(
@@ -586,12 +624,12 @@ impl Workbench {
             if m.filter == "已选" {
                 options = m.items.iter().map(|m| m.target.clone()).collect();
             } else if !m.filter.is_empty() {
-                options.retain(|t| t.kind.label().0 == m.filter);
+                options.retain(|t| t.source.label().0 == m.filter);
             }
             if let Some(item) = m
                 .items
                 .iter()
-                .find(|m| Some(m.target.id) == self.materials.preview)
+                .find(|m| Some(m.target.source.id()) == self.materials.preview)
             {
                 list = list
                     .child(title(item.target.title.clone()))
@@ -609,15 +647,18 @@ impl Workbench {
             } else {
                 let mut old = "";
                 for t in options.iter() {
-                    let (group, glyph) = t.kind.label();
+                    let (group, glyph) = t.source.label();
                     if group != old {
                         old = group;
                         list = list.child(caption(group).py_2().flex_none());
                     }
-                    let selected = m.items.iter().any(|it| it.target.id == t.id);
+                    let selected = m
+                        .items
+                        .iter()
+                        .any(|it| it.target.source.id() == t.source.id());
                     let target = t.clone();
                     list = list.child(
-                        control(format!("choose-material-{}", t.id))
+                        control(format!("choose-material-{}", t.source.id()))
                             .h(px(37.))
                             .flex_none()
                             .gap_2()
@@ -709,14 +750,116 @@ impl Workbench {
     }
 }
 
+/// An ephemeral collection of checked, same-scope hits. Never copy a search
+/// index, an email body, a provider's live handle, or a conversation into it.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Citation {
+    pub source: SearchSource,
+    pub title: String,
+    pub extract: String,
+}
+
+fn matching_lines(text: &str, query: &str) -> String {
+    let hit = text.find(query).filter(|_| !query.is_empty());
+    let start = hit
+        .and_then(|i| text[..i].char_indices().rev().nth(40).map(|(i, _)| i))
+        .unwrap_or(0);
+    let sample = &text[start..];
+    let end = sample
+        .char_indices()
+        .nth(200)
+        .map_or(sample.len(), |(i, _)| i);
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        sample[..end].trim(),
+        if end < sample.len() { "…" } else { "" }
+    )
+}
+
+pub(super) fn citations(
+    desk: &Desk,
+    query: &str,
+    selections: &[SearchSource],
+) -> anyhow::Result<Vec<Citation>> {
+    use anyhow::{Context as _, ensure};
+    let env = desk.environment_if_current()?.context("工作区已更新")?;
+    let mut result = Vec::with_capacity(selections.len());
+    for &source in selections {
+        let id = source.id();
+        let (title, extract) = match source {
+            SearchSource::Work { rev, .. } => {
+                let row = desk
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| {
+                        r.item.id == id
+                            && r.item.home == desk.scope
+                            && !r.item.inbox
+                            && r.item.rev == rev
+                    })
+                    .context("工作已变化")?;
+                (row.item.title.clone(), work_summary(row))
+            }
+            SearchSource::Note { revision, .. } => {
+                ensure!(
+                    env.resources
+                        .iter()
+                        .any(|r| r.id == id && r.home == desk.scope && r.revision == revision),
+                    "资料已变化"
+                );
+                let title = env
+                    .labels
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
+                (
+                    title,
+                    matching_lines(&desk.read_resource(id, revision)?, query),
+                )
+            }
+            #[cfg(feature = "inbox")]
+            SearchSource::Inbox { rev, .. } => {
+                let entry = env
+                    .items
+                    .iter()
+                    .find(|v| v.id == id && v.home == desk.scope && v.rev == rev && v.inbox)
+                    .context("收件已变化")?;
+                (entry.title.clone(), String::new())
+            }
+        };
+        result.push(Citation {
+            source,
+            title,
+            extract,
+        });
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn search_quotes_the_match_without_the_unrelated_prefix_or_tail() {
+        let sample = format!(
+            "未选开头{}命中🟩{}未选结尾",
+            "前".repeat(100),
+            "后".repeat(250)
+        );
+        let hit = matching_lines(&sample, "命中");
+        assert!(hit.contains("命中🟩"));
+        assert!(hit.chars().count() <= 202 && !hit.contains("未选"));
+    }
+
+    #[test]
     fn explicit_references_never_expand_into_commands() {
         let t = Target {
-            kind: Kind::Work(1),
-            id: Id::new_v4(),
+            source: SearchSource::Work {
+                id: Id::new_v4(),
+                rev: 1,
+            },
             title: "核对".into(),
         };
         let items = [Material {

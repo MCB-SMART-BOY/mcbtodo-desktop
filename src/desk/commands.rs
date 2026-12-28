@@ -700,6 +700,13 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // A resource question shares the selected Desk's cancellation and
+        // approval channel. Never dispatch a second turn on it.
+        if self.ai_search_busy() {
+            self.error = Some("AI 搜索仍在处理。请等待本轮结束再操作。".into());
+            cx.notify();
+            return;
+        }
         if self.sending || (source.is_edit() && !self.can_write()) {
             return;
         }
