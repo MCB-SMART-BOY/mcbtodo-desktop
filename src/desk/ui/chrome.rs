@@ -567,23 +567,6 @@ impl Workbench {
                 .child(day_arrow("next", 1, false, cx));
         }
         bar = bar.child(graph_controls.unwrap_or_else(|| div().flex_1()));
-        #[cfg(feature = "inbox")]
-        if self.nav.in_inbox() {
-            bar = bar.child(self.sources_button(width, cx));
-            if width >= 550.
-                && let Some(n) = self.inbox_count()
-            {
-                bar = bar.child(caption(format!("{n} 项待整理")));
-            }
-            if self.shown.can_write_work() && self.can_write() {
-                bar = bar.child(
-                    primary_button("inbox-add-top", "＋ 记收件")
-                        .h(px(30.))
-                        .on_click(cx.listener(|a, _, w, cx| a.new_capture(w, cx))),
-                );
-            }
-            return bar;
-        }
         if self.nav.mode != Mode::Graph {
             let mut switch = segments();
             for (mode, label, hint) in [
@@ -660,6 +643,15 @@ impl Workbench {
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        if self.page == Page::Board && self.nav.in_inbox() {
+            return self.agenda(
+                self.nav.indices(&self.shown),
+                width,
+                height,
+                inspector_visible,
+                cx,
+            );
+        }
         let body = (height - PAGE_BAR - 2.).max(120.);
         if self.page == Page::Review && !self.nav.review_board {
             return self.plan_comparison(width, height, cx);
@@ -698,8 +690,6 @@ impl Workbench {
             .flex_none()
             .items_stretch()
             .w(px(width))
-            .border_l_1()
-            .border_color(rgb(colors().border))
             .child(pane)
             .when(resizable, |b| b.child(self.divider(cx)))
     }

@@ -181,22 +181,6 @@ impl Workbench {
         .on_click(cx.listener(|a, _, w, cx| a.toggle_program_details(w, cx)))
     }
 
-    // Entry for the old window host during staged assembly.
-    pub(in crate::desk::ui) fn settings_view(
-        &self,
-        _s: &Settings,
-        width: f32,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        if let Some(discard) = self.settings_discard(width, cx) {
-            return discard;
-        }
-        self.settings_root(cx)
-            .child(self.header(width, cx))
-            .child(self.settings_paper(width, height - HEADER_HEIGHT, cx))
-    }
-
     pub(in crate::desk::ui) fn settings_paper(
         &self,
         width: f32,

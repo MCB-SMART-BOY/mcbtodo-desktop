@@ -252,6 +252,10 @@ pub(crate) fn dialog_surface(id: &'static str) -> Stateful<Div> {
 }
 
 pub(crate) fn dialog_overlay(panel: Stateful<Div>) -> Div {
+    dialog_backdrop().child(panel)
+}
+
+pub(crate) fn dialog_backdrop() -> Div {
     div()
         .absolute()
         .inset_0()
@@ -261,7 +265,6 @@ pub(crate) fn dialog_overlay(panel: Stateful<Div>) -> Div {
         .justify_center()
         .p_4()
         .bg(rgba(colors().scrim))
-        .child(panel)
 }
 
 pub(crate) fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {

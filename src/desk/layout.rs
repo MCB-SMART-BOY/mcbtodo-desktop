@@ -20,6 +20,7 @@ const VISIBILITY: Preference = Preference::Device("desktop-sidebar");
 pub(super) enum DrawerTarget {
     Link(ui::DrawerLink),
     Scope(Id),
+    Work(Id),
     Conversation(Id, Id),
     Draft(Id, Id),
     Group(&'static str),
@@ -57,11 +58,10 @@ pub(super) struct Panels {
     pub review_folded: bool,
     pub journal_work: Option<Id>,
     pub tree: UniformListScrollHandle,
-    pub scopes_folded: bool,
+
     pub work_scroll: UniformListScrollHandle,
     pub include_history: bool,
     pub list_drawer: bool,
-    pub quick_folded: bool,
 }
 
 impl Default for Panels {
@@ -95,17 +95,16 @@ impl Default for Panels {
             review_folded: false,
             journal_work: None,
             tree: Default::default(),
-            scopes_folded: false,
+
             work_scroll: UniformListScrollHandle::new(),
             include_history: false,
             list_drawer: false,
-            quick_folded: false,
         }
     }
 }
 impl Panels {
     fn rail(&self, width: f32) -> f32 {
-        if self.sidebar {
+        if self.sidebar && width > 620. {
             rail_width(width, self.compact)
         } else {
             0.
@@ -274,6 +273,9 @@ impl Workbench {
                     .or_else(|| inbox.then(|| detail_width(width) + 60.))
             },
         );
+        if self.panels.list_drawer && self.panels.drawer && self.shell_list().is_some() {
+            panes.drawer = width - panes.rail - paper_inset(width) < 640.;
+        }
         if let Some(key) = self.shell_list() {
             panes.list = self.panels.list_width(width, key);
             if key == ListKey::Schedule {

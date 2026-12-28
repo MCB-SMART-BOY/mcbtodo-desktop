@@ -201,7 +201,7 @@ impl Workbench {
         add(current, "会话改名", usize::from(self.chat_rename.is_some()));
         add(
             None,
-            "设置 / 模型连接",
+            "设置 / 未保存的输入",
             self.settings
                 .as_ref()
                 .map_or(0, |s| s.dirty_connections(cx)),

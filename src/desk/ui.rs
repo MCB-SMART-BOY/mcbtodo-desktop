@@ -573,10 +573,8 @@ impl Workbench {
         }
         let width = viewport.width.to_f64() as f32;
         let height = viewport.height.to_f64() as f32;
-        if let Some(settings) = &self.settings
-            && !settings.desktop_controls()
-        {
-            return self.settings_view(settings, width, height, cx);
+        if let Some(discard) = self.settings_discard(width, cx) {
+            return discard;
         }
         #[cfg(all(target_os = "linux", feature = "inbox"))]
         if let Some(m) = &self.private_mail
@@ -590,9 +588,6 @@ impl Workbench {
         if self.mail.open() {
             return self.mail_overlay(body, width, height, cx);
         }
-        if self.settings.is_some() {
-            return self.desktop_controls(body, width, cx);
-        }
         #[cfg(all(feature = "team", target_os = "linux"))]
         if let Some(menu) = &self.account {
             return self.account_menu(menu, body, width, height, cx);
@@ -600,6 +595,17 @@ impl Workbench {
         #[cfg(target_os = "linux")]
         if self.agents.showing() {
             return self.agent_sheet(body, width, height, cx);
+        }
+        if self.full_settings() {
+            let root = self
+                .settings_root(cx)
+                .relative()
+                .child(self.header(width, cx))
+                .child(body);
+            return self.decorate_navigation(root, width, height, false, cx);
+        }
+        if self.settings.is_some() {
+            return self.desktop_controls(body, width, cx);
         }
         #[cfg(feature = "team")]
         if let Some((item, id)) = self.team_panel.reading {
@@ -937,7 +943,9 @@ impl Workbench {
                     && !event.is_held
                     && !event.keystroke.modifiers.modified()
                 {
-                    if !app.change_view_key(&event.keystroke.key, w, cx) {
+                    if event.keystroke.key == "f4" && app.review_can_fold(app.viewport_width()) {
+                        app.details(w, cx);
+                    } else if !app.change_view_key(&event.keystroke.key, w, cx) {
                         app.plan_key(&event.keystroke.key, w, cx);
                     }
                     return;
@@ -967,13 +975,7 @@ impl Workbench {
                 #[cfg(feature = "inbox")]
                 if app.nav.in_inbox() {
                     let key = event.keystroke.key.as_str();
-                    if key == "f4" && app.nav.inbox_focus.is_none() {
-                        app.inbox_key("enter", w, cx);
-                    } else if key == "f4" {
-                        app.details(w, cx);
-                    } else {
-                        app.inbox_key(key, w, cx);
-                    }
+                    app.inbox_key(key, w, cx);
                     return;
                 }
                 if app.graph_key(&event.keystroke.key, w, cx) {
@@ -1187,10 +1189,8 @@ impl Workbench {
                 } else if app.form.as_ref().is_some_and(|form| form.page == app.page) {
                     app.cancel_form(w, cx);
                 } else if app.page == Page::Board && app.nav.in_inbox() && !app.nav.finding {
-                    app.nav.compact_details = false;
-                    app.nav.hide_details = true;
-                    w.focus(&app.focus, cx);
-                    cx.notify();
+                    #[cfg(feature = "inbox")]
+                    app.back_inbox(w, cx);
                 } else if app.page == Page::Chat
                     && let Some(left) = app.chat_drawer(w)
                 {
