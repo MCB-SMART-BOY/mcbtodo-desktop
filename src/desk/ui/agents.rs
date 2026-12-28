@@ -1,7 +1,10 @@
 //! Device programs and explicit, one-turn Vault attachments.
 use super::*;
+mod catalog;
+mod location;
 mod programs;
 mod project;
+pub(super) use catalog::ProgramSettings;
 use mcbtodo_client::desk::AgentProgram;
 #[cfg(feature = "team")]
 use mcbtodo_client::desk::VaultSkill;

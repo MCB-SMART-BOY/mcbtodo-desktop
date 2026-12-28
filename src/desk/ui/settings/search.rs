@@ -18,6 +18,9 @@ macro_rules! destinations {
         enum Destination { $($item),+ }
         impl Destination {
             const ITEMS: &'static [Self] = &[$(Self::$item),+];
+            const fn key(self) -> &'static str {
+                match self { $(Self::$item => stringify!($item)),+ }
+            }
         }
     }
 }
@@ -66,7 +69,7 @@ impl Destination {
                 "agent 供应商 测试连接 切换 提供商 重新检测 provider model default",
             ),
             Programs => (
-                Tab::Models,
+                Tab::Programs,
                 "全部程序与独立终端",
                 "agent 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
             ),
@@ -87,12 +90,12 @@ impl Destination {
                 "主体 工具审批 工具请求 允许工具 外发 发送消息 附件 附上当前工作 共享计划 共享草稿 草拟 起草 建议 草案 数据 隐私 shell 命令 权限管理 安全 permission privacy agent tools",
             ),
             Rights => (
-                Tab::Privacy,
+                Tab::Members,
                 "查看我的范围权限",
                 "当前用户 主体 权限明细 可用 读取 采纳 编辑 工作 计划 查看 已授权 未授权",
             ),
             Grants => (
-                Tab::Privacy,
+                Tab::Members,
                 "范围授权与来源",
                 "管理本范围授权 授权管理 授权来源 查看授权来源 成员 委托 撤权 撤销授权 收回权限 grant revoke",
             ),
@@ -109,17 +112,50 @@ impl Destination {
         }
     }
 }
+// The workspace picker gets static destinations only. Dynamic connection
+// and program names stay in the window-local Ctrl+F query.
+pub(in crate::desk::ui) fn setting_targets()
+-> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    Destination::ITEMS
+        .iter()
+        .copied()
+        .filter(|d| d.available())
+        .map(|d| {
+            let (_, title, aliases) = d.entry();
+            (d.key(), title, aliases)
+        })
+}
+
+impl Destination {
+    fn available(self) -> bool {
+        cfg!(target_os = "linux") || !matches!(self, Programs | Codex | OpenCode | Local | Models)
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ITEMS
+            .iter()
+            .copied()
+            .find(|d| d.key() == key && d.available())
+    }
+}
+
 fn results(input: &str) -> Vec<Destination> {
     let q = input.trim().to_lowercase().replace('+', " ");
     if q.is_empty() {
-        return vec![Models, Access, Send, Inheritance, Appearance, Keys];
+        return [Models, Access, Send, Inheritance, Appearance, Keys]
+            .into_iter()
+            .filter(|d| d.available())
+            .collect();
     }
     let words = q.split_whitespace().collect::<Vec<_>>();
     let mut matches = Vec::new();
     for &item in Destination::ITEMS {
+        if !item.available() {
+            continue;
+        }
         let (tab, title, aliases) = item.entry();
         let label = title.to_lowercase();
-        let haystack = format!("{} {label} {aliases}", tab.item().0);
+        let haystack = format!("{} {label} {aliases}", tab.item().0.to_lowercase());
         let keyboard = item == Keys
             && palette::guide_keys().any(|(a, b)| {
                 let shortcut = format!("{a} {b}").to_lowercase();
@@ -198,6 +234,38 @@ impl Query {
     }
 }
 impl Workbench {
+    pub(in crate::desk::ui) fn visit_setting(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(destination) = Destination::from_key(key) else {
+            return false;
+        };
+        if self.sending
+            || self.shown.confirm
+            || self.read_denied
+            || self.form.is_some()
+            || self.room.editing()
+            || self.nav.shift.is_some()
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.discard_focus.is_some())
+        {
+            return false;
+        }
+        if self.settings.is_none() {
+            self.open_preferences(w, cx);
+        }
+        if self.settings.is_none() {
+            return false;
+        }
+        self.jump_setting(Hit::Setting(destination), w, cx);
+        true
+    }
+
     pub(super) fn start_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = &mut self.settings else {
             return;
@@ -205,6 +273,8 @@ impl Workbench {
         if self.sending {
             return;
         }
+        state.panels.directory = false;
+        state.quick = false;
         let query = state.query.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索设置"));
             cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
@@ -216,6 +286,9 @@ impl Workbench {
                 else {
                     return;
                 };
+                if field.read(cx).is_composing() {
+                    return;
+                }
                 match e {
                     InputEvent::Change => {
                         q.filter(&field.read(cx).value());
@@ -291,10 +364,6 @@ impl Workbench {
             }
         }
         match item {
-            #[cfg(target_os = "linux")]
-            Programs => self.show_catalog(true, w, cx),
-            #[cfg(target_os = "linux")]
-            Models => self.show_catalog(false, w, cx),
             OpenCode => self.select_program("opencode", w, cx),
             Codex => self.select_program("codex", w, cx),
             Local => self.select_local_services(w, cx),
@@ -334,7 +403,7 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let size = px((width - 230.).clamp(130., 294.));
+        let size = px((width - 125.).clamp(116., 294.));
         if let Some(query) = &settings.query {
             row()
                 .key_context("SettingsQuery")
@@ -356,14 +425,12 @@ impl Workbench {
                 )
                 .into_any_element()
         } else {
-            outline("settings-search")
-                .w(size)
-                .gap_2()
-                .justify_start()
-                .bg(rgb(colors().bg))
+            control("settings-search")
+                .aria_label("搜索设置")
                 .child(icon(Icon::Find, colors().muted))
-                .child(caption("搜索设置").flex_1())
-                .when(width > 550., |b| b.child(chrome::key("Ctrl F")))
+                .tooltip(|w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("搜索设置    Ctrl F").build(w, cx)
+                })
                 .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx)))
                 .into_any_element()
         }
@@ -380,7 +447,7 @@ impl Workbench {
             .px_4()
             .flex_1()
             .min_h_0()
-            .child(row().h(px(55.)).child(title(heading).text_size(px(22.))));
+            .child(row().h(px(40.)).child(caption(heading)));
         if count == 0 {
             return page.child(caption(
                 "没有找到相关设置。试试「模型」「权限」或「换行」。",
@@ -436,6 +503,20 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_destinations_are_stable_and_have_no_configuration_data() {
+        let mut keys = std::collections::HashSet::new();
+        for (key, title, aliases) in setting_targets() {
+            assert!(keys.insert(key));
+            assert_eq!(Destination::from_key(key).unwrap().entry().1, title);
+            assert!(!aliases.is_empty());
+            assert!(!title.contains("://") && !aliases.contains("://"));
+        }
+        assert_eq!(Destination::from_key(""), None);
+        assert_eq!(Destination::from_key("Schedule"), Some(Schedule));
+        assert_eq!(Destination::from_key("agent-address"), None);
+    }
+
     #[test]
     fn search_routes_by_action_category_or_shortcut() {
         for (q, target) in [

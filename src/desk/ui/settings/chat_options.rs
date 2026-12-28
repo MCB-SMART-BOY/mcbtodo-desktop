@@ -204,12 +204,17 @@ impl Workbench {
                     .child(actions),
             );
         }
+        if !cfg!(target_os = "linux") {
+            return page.child(rule()).child(caption(
+                "发送键适用于外接键盘。可使用本机记录，外部 Agent 仅可在 Linux 运行。",
+            ));
+        }
         page.child(rule()).child(
             control("chat-models")
                 .justify_start()
                 .gap_2()
                 .child(icon(Icon::Model, colors().accent))
-                .child("模型与连接")
+                .child("受限连接")
                 .child(div().flex_1())
                 .child(icon(Icon::Right, colors().muted))
                 .on_click(cx.listener(|app, _, w, cx| app.select_settings(Tab::Models, w, cx))),

@@ -189,20 +189,25 @@ fn preferred(providers: &[Provider; 2], requested: &str) -> usize {
 
 impl Settings {
     pub(in crate::desk) fn dirty_connections(&self, cx: &App) -> usize {
-        self.connections.as_ref().map_or(0, |model| {
-            model
-                .forms
-                .iter()
-                .filter(|form| form.editor.dirty(cx))
-                .count()
-        })
+        #[cfg(target_os = "linux")]
+        let paths = self.programs.dirty(cx);
+        #[cfg(not(target_os = "linux"))]
+        let paths = 0;
+        paths
+            + usize::from(self.hours_changed(cx))
+            + self.connections.as_ref().map_or(0, |model| {
+                model
+                    .forms
+                    .iter()
+                    .filter(|form| form.editor.dirty(cx))
+                    .count()
+            })
     }
 }
 
 pub(in crate::desk) struct ModelSettings {
     forms: [Connection; 2],
     selected: usize,
-    catalog: bool,
 }
 
 // Switching clients must not discard a partially entered local address or
@@ -273,9 +278,11 @@ impl Workbench {
                 .position(|f| f.provider.name == requested)
             {
                 panel.selected = index;
-                panel.catalog = false;
             }
             settings.tab = Tab::Models;
+            settings.quick = false;
+            settings.panels.select(Tab::Models);
+            settings.query = None;
             cx.notify();
             return;
         }
@@ -290,27 +297,11 @@ impl Workbench {
             .settings
             .get_or_insert_with(|| Settings::new(Tab::Models));
         settings.tab = Tab::Models;
-        settings.connections = Some(ModelSettings {
-            forms,
-            selected,
-            catalog: requested != "local" && !MODEL_EDITORS.contains(&requested),
-        });
+        settings.quick = false;
+        settings.panels.select(Tab::Models);
+        settings.query = None;
+        settings.connections = Some(ModelSettings { forms, selected });
         cx.notify();
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(super) fn show_catalog(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
-            return;
-        }
-        if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
-            panel.catalog = show;
-            if show {
-                self.load_programs(cx);
-            }
-            w.focus(&self.focus, cx);
-            cx.notify();
-        }
     }
 
     pub(in crate::desk::ui) fn select_program(
@@ -319,15 +310,8 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.sending
-            && let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut())
-            && let Some(index) = panel.forms.iter().position(|f| f.provider.name == name)
-        {
-            panel.selected = index;
-            panel.catalog = false;
-            w.focus(&self.focus, cx);
-            cx.notify();
-        }
+        self.configure_model(name, w, cx);
+        w.focus(&self.focus, cx);
     }
 
     pub(super) fn select_connection(
@@ -367,9 +351,6 @@ impl Workbench {
     }
 
     pub(super) fn select_local_services(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
-            panel.catalog = false;
-        }
         self.switch_source(false, w, cx);
     }
 
@@ -502,8 +483,7 @@ impl Workbench {
             if self
                 .settings
                 .as_ref()
-                .and_then(|s| s.connections.as_ref())
-                .is_some_and(|panel| panel.catalog)
+                .is_some_and(|s| s.tab == Tab::Programs)
             {
                 self.agents.program_status = Some(Err(error));
                 return;
@@ -600,6 +580,8 @@ impl Workbench {
     pub(super) fn model_settings(
         &self,
         panel: &ModelSettings,
+        header: Div,
+        narrow: bool,
         short: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -615,53 +597,12 @@ impl Workbench {
         let settings = &panel.forms[panel.selected];
         let provider = &settings.provider;
         let name = provider.name;
-        let header = row()
-            .px_4()
-            .h(px(if short { 46. } else { 57. }))
-            .flex_none()
-            .child(title("模型与连接 · 受限模式").text_size(px(23.)).flex_1());
-        #[cfg(target_os = "linux")]
-        let header = {
-            let show = !panel.catalog;
-            header.child(
-                control("all-agent-programs")
-                    .child(icon(Icon::Command, colors().info))
-                    .child(if show { "全部程序" } else { "模型设置" })
-                    .on_click(cx.listener(move |app, _, w, cx| app.show_catalog(show, w, cx))),
-            )
-        };
         let header = header.child(
             control("refresh-connections")
                 .child(icon(Icon::Redo, colors().info))
                 .child("重新检测")
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    #[cfg(target_os = "linux")]
-                    {
-                        app.load_programs(cx);
-                        if app
-                            .settings
-                            .as_ref()
-                            .and_then(|s| s.connections.as_ref())
-                            .is_some_and(|panel| panel.catalog)
-                        {
-                            cx.notify();
-                            return;
-                        }
-                    }
-                    app.refresh_provider(name, w, cx)
-                })),
+                .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
         );
-        #[cfg(target_os = "linux")]
-        if panel.catalog {
-            return column()
-                .flex_1().min_h_0()
-                .child(header)
-                .child(column().flex_1().min_h_0().p_4().gap_3()
-                    .child(caption("选择接收方会回到会话。自制程序在 shell-agents.toml 配置，修改后点「重新检测」。").line_height(px(20.)))
-                    .children(self.terminal_notice())
-                    .child(self.programs_list(cx).flex_1())
-                    .children(self.program_status()));
-        }
         let mut content = column()
             .id(format!("models-{name}"))
             .flex_1()
@@ -669,7 +610,9 @@ impl Workbench {
             .px_4()
             .py(px(if short { 8. } else { 16. }))
             .gap(px(if short { 8. } else { 16. }));
-        let mut clients = row().flex_none();
+        let mut clients = row()
+            .flex_none()
+            .when(narrow, |r| r.flex_col().items_stretch().gap_1());
         for other in &panel.forms {
             let p = &other.provider;
             let name = p.name;
@@ -693,7 +636,7 @@ impl Workbench {
                 column()
                     .id(format!("connect-{name}"))
                     .cursor_pointer()
-                    .flex_1()
+                    .when(!narrow, |v| v.flex_1())
                     .min_w_0()
                     .gap_1()
                     .px_3()
@@ -908,12 +851,14 @@ impl Workbench {
                 content = content.child(self.local_fields(settings, cx));
             }
         }
-        column()
-            .flex_1()
-            .overflow_hidden()
-            .child(header)
-            .child(content)
-            .child(self.connection_footer(settings, short, cx))
+        let footer = self.connection_footer(settings, short, cx);
+        let mut body = column().flex_1().min_h_0().overflow_hidden().child(header);
+        if narrow || short {
+            body = body.child(content.child(footer));
+        } else {
+            body = body.child(content).child(footer);
+        }
+        body
     }
 }
 

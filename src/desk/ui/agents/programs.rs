@@ -10,7 +10,7 @@ fn receives(protocol: &str) -> bool {
     )
 }
 
-fn protocol_label(protocol: &str) -> &'static str {
+pub(super) fn protocol_label(protocol: &str) -> &'static str {
     match protocol {
         "codex" => "App Server · 可选模型",
         "opencode" => "ACP · 可选模型",
@@ -118,26 +118,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn program_card(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Div {
+    pub(super) fn program_action(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = p.name.clone();
         let terminal = p.protocol == "tui";
-        let project = self
-            .shown
-            .agent_project()
-            .filter(|a| !terminal && a.agent() == name);
         let chosen = !terminal
             && self.shown.agent_name() == name
-            && (project.is_none() || self.settings.is_none());
-        let path = match project {
-            Some(current) if chosen => format!("本机项目 · {}", current.program().display()),
-            _ => p.program.display().to_string(),
-        };
-        let detail = if chosen && let Some((model, _)) = self.shown.active_model() {
-            format!("{model}  ·  {path}")
-        } else {
-            path
-        };
-        let hint = format!("{name}\n{detail}");
+            && (self.shown.agent_project().is_none() || self.settings.is_none());
         let action = if terminal {
             "打开终端"
         } else if chosen {
@@ -149,7 +135,7 @@ impl Workbench {
             "选择"
         };
         let selected = p.clone();
-        let button = control(format!("use-agent-{name}"))
+        control(format!("use-agent-{name}"))
             .aria_label(format!("{action} · {name}"))
             .flex_none()
             .child(action)
@@ -159,7 +145,8 @@ impl Workbench {
                 colors().accent
             }))
             .on_click(cx.listener(move |app, _, w, cx| {
-                if app.sending
+                if chosen
+                    || app.sending
                     || app.offline.is_some()
                     || app.agents.loading.is_some()
                     || !app.agents.programs.contains(&selected)
@@ -186,7 +173,30 @@ impl Workbench {
                 } else {
                     app.choose_recipient(&name, w, cx);
                 }
-            }));
+            }))
+    }
+
+    fn program_card(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Div {
+        let name = p.name.clone();
+        let terminal = p.protocol == "tui";
+        let project = self
+            .shown
+            .agent_project()
+            .filter(|a| !terminal && a.agent() == name);
+        let chosen = !terminal
+            && self.shown.agent_name() == name
+            && (project.is_none() || self.settings.is_none());
+        let path = match project {
+            Some(current) if chosen => format!("本机项目 · {}", current.program().display()),
+            _ => p.program.display().to_string(),
+        };
+        let detail = if chosen && let Some((model, _)) = self.shown.active_model() {
+            format!("{model}  ·  {path}")
+        } else {
+            path
+        };
+        let hint = format!("{name}\n{detail}");
+        let button = self.program_action(p, cx);
         row()
             .flex_none()
             .gap_2()
