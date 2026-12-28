@@ -132,7 +132,7 @@ impl Task {
             Self::Unschedule => ("取消排期", "N", "unschedule", Icon::Clock),
             Self::Details => ("查看工作详情", "Enter", "why detail 依赖", Icon::Pane),
             Self::Multi => ("切换多选", "V", "select 选区", Icon::Multi),
-            Self::Find => ("在当前范围查找", "Ctrl K", "search find 查找", Icon::Find),
+            Self::Find => ("全局搜索", "Ctrl K", "search find 全局 查找 AI", Icon::Find),
             Self::Today => ("回到今天", "G G", "today", Icon::Calendar),
             Self::Date => ("跳到日期", ":date", "date 日期", Icon::Calendar),
             Self::Week => ("日程 · 周", "F6", "week 周视图", Icon::Calendar),
@@ -656,7 +656,7 @@ impl Workbench {
 type Shortcuts = &'static [(&'static str, &'static str)];
 // Keep the compact F1 reference and the searchable settings list in sync.
 const QUICK_GUIDE: Shortcuts = &[
-    ("在当前范围查找", "Ctrl K"),
+    ("全局搜索", "Ctrl K"),
     ("审阅", "Ctrl P"),
     ("会话", "Ctrl L"),
     ("切换范围", "Ctrl Shift S"),

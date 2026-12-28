@@ -2,7 +2,6 @@
 use super::*;
 use crate::{components::pane, search::Query as Match};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Entity, Pixels, ScrollHandle};
 
 pub(in crate::markdown) struct Query {
@@ -39,7 +38,7 @@ impl Target {
     fn kind(self) -> (&'static str, Icon) {
         match self {
             Self::Work(_) => ("工作", Icon::List),
-            Self::Inbox(_) => ("收件", Icon::Inbox),
+            Self::Inbox(_) => ("收件", Icon::File),
             Self::Plan(_) => ("计划", Icon::Plan),
         }
     }

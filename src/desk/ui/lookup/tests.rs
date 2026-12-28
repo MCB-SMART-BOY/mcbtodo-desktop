@@ -28,7 +28,7 @@ fn equal_names_are_distinct_and_a_large_source_cannot_starve_another() {
     let (rows, more) = page(
         vec![
             hit(Target::Work(B)),
-            hit(Target::Plan(B)),
+            hit(Target::Plan(A, B)),
             hit(Target::Work(A)),
         ],
         1,
@@ -36,7 +36,7 @@ fn equal_names_are_distinct_and_a_large_source_cannot_starve_another() {
     assert!(more.any());
     assert_eq!(
         rows.iter().map(|r| r.target).collect::<Vec<_>>(),
-        [Target::Work(A), Target::Plan(B)]
+        [Target::Work(A), Target::Plan(A, B)]
     );
 }
 
@@ -245,14 +245,14 @@ fn source_groups_remain_contiguous_and_exact_match_leads() {
     let (hits, _) = page(
         vec![
             hit(Target::Work(A), 1),
-            hit(Target::Plan(B), 4),
-            hit(Target::Plan(A), 0),
+            hit(Target::Plan(A, B), 4),
+            hit(Target::Plan(A, A), 0),
         ],
         PAGE,
     );
     assert_eq!(
         hits.into_iter().map(|h| h.target).collect::<Vec<_>>(),
-        [Target::Plan(A), Target::Plan(B), Target::Work(A)]
+        [Target::Plan(A, A), Target::Plan(A, B), Target::Work(A)]
     );
 }
 
@@ -285,14 +285,17 @@ fn expand_preserves_the_id_and_down_reaches_the_ninth_work_before_another_group(
 #[test]
 fn lookup_tab_and_shift_tab_include_only_visible_actions() {
     use LookupPart::*;
-    assert_eq!(Results.cycle(false, true), Coverage);
-    assert_eq!(Coverage.cycle(false, true), More);
-    assert_eq!(More.cycle(false, true), Results);
-    assert_eq!(Results.cycle(true, true), More);
-    assert_eq!(More.cycle(true, true), Coverage);
-    assert_eq!(Coverage.cycle(true, true), Results);
-    assert_eq!(Results.cycle(true, false), Coverage);
-    assert_eq!(Coverage.cycle(false, false), Results);
+    assert_eq!(Results.cycle(false, false, true, true), Include);
+    assert_eq!(Include.cycle(false, true, true, true), Ask);
+    assert_eq!(Ask.cycle(true, false, false, true), Results);
+    assert_eq!(Results.cycle(false, true, false, false), Coverage);
+    assert_eq!(Coverage.cycle(false, true, false, false), More);
+    assert_eq!(More.cycle(false, true, false, false), Results);
+    assert_eq!(Results.cycle(true, true, false, false), More);
+    assert_eq!(More.cycle(true, true, false, false), Coverage);
+    assert_eq!(Coverage.cycle(true, true, false, false), Results);
+    assert_eq!(Results.cycle(true, false, false, false), Coverage);
+    assert_eq!(Coverage.cycle(false, false, false, false), Results);
 }
 
 #[test]
@@ -346,7 +349,10 @@ fn unopened_material_and_unselected_plan_are_searchable_in_a_live_workspace() ->
     src.desk = Arc::new(desk.clone());
     src.full_text("13:27", || false)?;
     let hits = src.scan("13:27", PAGE).0;
-    assert!(hits.iter().any(|h| h.target == Target::Plan(first)));
+    assert!(
+        hits.iter()
+            .any(|h| h.target == Target::Plan(desk.scope, first))
+    );
     let original = desk.view.cursor.clone();
     let mut other = desk.independent_view();
     other.execute(DeskAction::Add("无关工作".into()))?;
@@ -398,4 +404,75 @@ fn a_question_can_find_an_unopened_document_without_sending_its_contents() {
             .any(|h| h.target == Target::Work(Id::from_u128(100)))
     );
     assert!(excerpt("讨论片尾字幕的校对。", "请帮我查找片尾字幕？").is_some());
+}
+
+#[test]
+#[ignore = "requires MCB_RUNTIME_DIR with a matching core binary"]
+fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow::Result<()> {
+    use mcbtodo_client::{
+        desk::{DeskAction, environment::ResourceEdit, workspace::Target as WorkspaceTarget},
+        model::WorkspacePaths,
+    };
+    assert!(
+        std::env::var_os("MCB_RUNTIME_DIR").is_some() && std::env::var_os("MCB_SESSION").is_none()
+    );
+    let home = tempfile::tempdir()?;
+    let paths = WorkspacePaths::from_home(home.path().canonicalize()?);
+    let root = paths.home_dir().join("跨范围");
+    let ws = WorkspaceTarget::discover(&paths, Some(&root))?;
+    let mut desk = ws
+        .connect(
+            &paths,
+            Some(chrono_tz::UTC),
+            Some("2026-12-19".parse()?),
+            "影展",
+        )
+        .1?;
+    let root = desk.scope;
+    desk.edit_resource(
+        desk.view.cursor.clone(),
+        ResourceEdit::Child {
+            home: root,
+            name: "剪辑部".into(),
+        },
+    )?;
+    let sibling = desk.scopes.iter().find(|s| s.name == "剪辑部").unwrap().id;
+    desk.enter_scope(sibling)?;
+    desk.execute(DeskAction::Add("跨日字幕".into()))?;
+    let work = desk.view.rows[0].item.id;
+    desk.edit_resource(
+        desk.view.cursor.clone(),
+        ResourceEdit::Create {
+            home: sibling,
+            markdown: true,
+            text: "# 内页\n来自远处的特殊文字".into(),
+        },
+    )?;
+    let doc = desk.environment()?.resources[0].id;
+    desk.propose_slots(&[work], "14:12 14:44")?;
+    desk.enter_scope(root)?;
+    assert!(desk.view.rows.iter().all(|r| r.item.id != work));
+    let original = Observation::capture(&desk);
+    let mut src = fixture(0);
+    src.desk = Arc::new(desk.clone());
+    src.full_text("跨日字幕", || false)?;
+    assert!(
+        src.scan("跨日字幕", PAGE)
+            .0
+            .iter()
+            .any(|h| h.target == Target::Work(work))
+    );
+    let mut src = fixture(0);
+    src.desk = Arc::new(desk.clone());
+    src.full_text("特殊文字", || false)?;
+    assert!(
+        src.scan("特殊文字", PAGE)
+            .0
+            .iter()
+            .any(|h| h.target == Target::Resource(doc))
+    );
+    assert_eq!(original, Observation::capture(&desk));
+    assert_eq!(desk.scope, root);
+    assert_eq!(desk.environment()?.cursor, desk.view.cursor);
+    Ok(())
 }
