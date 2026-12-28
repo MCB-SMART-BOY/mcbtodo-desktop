@@ -87,7 +87,11 @@ build=$(mktemp -d) &&
 
 `aur-test` 检查两种配方的依赖、下载名、文件归属，验证错误的运行要求会被拒绝。
 
-第二组在 Arch Linux 上使用 fakeroot、pacman、本机运行库、临时根目录和独立包数据库。先把 `CORE`、`DESKTOP` 分别设为当前核心和桌面的**成品包绝对路径**。若要测升级，`NEXT_DESKTOP`、`NEXT_CORE` 分别指向更高版本、同一工作区契约的桌面和核心成品包，可用当前源码构建测试补丁。每个组件的新旧包名必须相同，且按 `vercmp` 比较版本严格递增。源码包和预编译包各验一轮，不能在一次升级中从源码包换成 `-bin`。
+第二组请在 Arch Linux 上用普通账户运行，无需 sudo。工具使用 fakeroot、pacman、本机运行库、临时根目录和独立包数据库。先把 `CORE`、`DESKTOP` 分别设为当前核心和桌面的**成品包绝对路径**。
+
+若要测升级，`NEXT_DESKTOP`、`NEXT_CORE` 分别指向更高版本、同一工作区契约的桌面和核心成品包。每个组件的新旧包名必须相同，且按 `vercmp` 比较版本严格递增。源码包和预编译包各验一轮，不能在一次升级中从源码包换成 `-bin`。
+
+升级测试还会比较两版 `/usr/bin/mcbtodo` 的 SHA-256。只提高核心配方的 `pkgrel`、沿用原程序会被拒绝。没有新版核心程序时，仅运行下面的 `aur-install`。
 
 ```sh
 cargo xtask aur-install "$CORE" "$DESKTOP"
