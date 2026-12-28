@@ -178,11 +178,13 @@ impl Render for Remote {
             "mcbtodo · 连接远程工作区"
         });
         let c = colors();
-        let mut panel=column().w_full().max_w(px(528.)).flex_none().gap_3()
-            .rounded(px(12.)).border_1().border_color(rgb(c.rule)).bg(rgb(c.panel)).p_6()
-            .child(brand(true))
-            .child(title("连接远程工作区").text_size(px(22.)))
-            .child(caption("选择管理者通过可信渠道发给你的远程会话文件。凭证仅限本人使用，不要复制到聊天或共享目录。").line_height(px(21.)));
+        let compact = w.viewport_size().width < px(560.) || w.viewport_size().height < px(740.);
+        let mut panel = setup_panel(
+            compact,
+            "远程工作区  /  身份检查",
+            "连接远程工作区",
+            "选择管理者通过可信渠道发给你的远程会话文件。凭证仅限本人使用，不要复制到聊天或共享目录。",
+        );
         if let Some(login) = &self.login {
             let (address, root, epoch, home) = login.destination();
             panel = panel.child(
@@ -228,24 +230,9 @@ impl Render for Remote {
                 );
             }
         }
-        window_content()
-            .id("remote-login")
-            .overflow_y_scroll()
-            .track_focus(&self.focus)
-            .key_context("WorkspaceSetup")
+        setup_window("remote-login", w, &self.focus, compact, panel)
             .on_action(cx.listener(|app, _: &Continue, w, cx| app.connect(w, cx)))
             .on_action(cx.listener(|app, _: &Browse, _, cx| app.browse(cx)))
-            .on_action(cx.listener(|_, _: &Quit, w, _| w.remove_window()))
-            .child(
-                column()
-                    .w_full()
-                    .flex_none()
-                    .min_h(w.viewport_size().height)
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .child(panel),
-            )
             .into_any_element()
     }
 }

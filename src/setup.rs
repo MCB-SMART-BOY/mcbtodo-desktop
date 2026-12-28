@@ -511,6 +511,84 @@ impl Setup {
     }
 }
 
+// Local, member and TLS entry share one frame. The caller owns identity
+// checks, status text, and which actions are available in each state.
+fn setup_panel(
+    compact: bool,
+    kind: &'static str,
+    heading: &'static str,
+    copy: &'static str,
+) -> gpui_kit::Div {
+    let c = colors();
+    column()
+        .w_full()
+        .max_w(px(506.))
+        .flex_none()
+        .bg(rgb(c.panel))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgb(c.border))
+        .px(px(if compact { 22. } else { 41. }))
+        .py(px(if compact { 21. } else { 34. }))
+        .gap(px(if compact { 10. } else { 16. }))
+        .child(
+            caption(kind)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(c.accent)),
+        )
+        .child(
+            title(heading)
+                .text_size(px(if compact { 22. } else { 26. }))
+                .whitespace_normal(),
+        )
+        .child(
+            div()
+                .text_size(px(14.))
+                .text_color(rgb(c.subtle))
+                .child(copy),
+        )
+}
+
+fn setup_window(
+    id: &'static str,
+    window: &Window,
+    focus: &FocusHandle,
+    compact: bool,
+    panel: gpui_kit::Div,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    window_content()
+        .id(id)
+        .overflow_y_scroll()
+        .key_context("WorkspaceSetup")
+        .track_focus(focus)
+        .child(
+            row()
+                .px(px(if compact { 16. } else { 24. }))
+                .flex_none()
+                .h(px(HEADER_HEIGHT))
+                .child(brand(true))
+                .child(div().flex_1())
+                .child(caption(format!(
+                    "桌面 {}  ·  IPC {}",
+                    env!("CARGO_PKG_VERSION"),
+                    mcbtodo_client::WORKSPACE_IPC
+                ))),
+        )
+        .child(
+            column()
+                .flex_none()
+                .min_h(px((f32::from(window.viewport_size().height)
+                    - HEADER_HEIGHT)
+                    .max(0.)))
+                .items_center()
+                .justify_center()
+                .p_4()
+                .pb(px(if compact { 16. } else { HEADER_HEIGHT + 16. }))
+                .child(panel),
+        )
+        .on_action(|_: &Quit, w, _| w.remove_window())
+}
+
 impl Render for Setup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(board) = &self.board {
@@ -630,39 +708,14 @@ impl Render for Setup {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let mut panel = column()
-            .w_full()
-            .max_w(px(506.))
-            .flex_none()
-            .bg(rgb(c.panel))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(c.rule))
-            .px(px(if compact { 22. } else { 41. }))
-            .py(px(if compact { 21. } else { 34. }))
-            .gap(px(if compact { 10. } else { 16. }))
-            .child(
-                caption(if member {
-                    "成员登录  /  身份检查"
-                } else if separate {
-                    "本机  /  独立窗口"
-                } else {
-                    "本机工作区"
-                })
-                .font_weight(FontWeight::MEDIUM),
-            )
-            .child(
-                div()
-                    .text_size(px(if compact { 22. } else { 26. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(c.subtle))
-                    .child(copy),
-            );
+        let kind_label = if member {
+            "成员登录  /  身份检查"
+        } else if separate {
+            "本机  /  独立窗口"
+        } else {
+            "本机工作区"
+        };
+        let mut panel = setup_panel(compact, kind_label, heading, copy);
         if cfg!(windows) && owner {
             panel = panel.child(caption(
                 "请使用本机 NTFS 卷存放 SQLite 工作区、冷备份及恢复副本。",
@@ -862,39 +915,9 @@ impl Render for Setup {
             }
             panel = panel.child(actions);
         }
-        window_content()
-            .id("setup")
-            .overflow_y_scroll()
-            .key_context("WorkspaceSetup")
-            .track_focus(&self.focus)
+        setup_window("setup", window, &self.focus, compact, panel)
             .on_action(cx.listener(|app, _: &Continue, w, cx| app.open(w, cx)))
             .on_action(cx.listener(|app, _: &Browse, _, cx| app.browse(cx)))
-            .on_action(cx.listener(|_, _: &Quit, w, _| w.remove_window()))
-            .child(
-                row()
-                    .px(px(if compact { 16. } else { 24. }))
-                    .flex_none()
-                    .h(px(HEADER_HEIGHT))
-                    .child(brand(true))
-                    .child(div().flex_1())
-                    .child(caption(format!(
-                        "桌面 {}  ·  IPC {}",
-                        env!("CARGO_PKG_VERSION"),
-                        mcbtodo_client::WORKSPACE_IPC
-                    ))),
-            )
-            .child(
-                column()
-                    .flex_none()
-                    .min_h(px((f32::from(window.viewport_size().height)
-                        - HEADER_HEIGHT)
-                        .max(0.)))
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .pb(px(if compact { 16. } else { HEADER_HEIGHT + 16. }))
-                    .child(panel),
-            )
             .into_any_element()
     }
 }
