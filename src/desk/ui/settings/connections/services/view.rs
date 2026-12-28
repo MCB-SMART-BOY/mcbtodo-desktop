@@ -227,7 +227,7 @@ impl Workbench {
         if !text.is_empty() {
             footer = footer.child(caption(text).line_height(px(21.)).text_color(rgb(ink)));
         }
-        let mut actions = row();
+        let mut actions = row().flex_wrap().gap_1();
         if ready && saved {
             actions = actions.child(
                 control("default-connection")

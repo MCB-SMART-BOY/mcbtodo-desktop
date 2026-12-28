@@ -117,11 +117,18 @@ impl Editor {
             self.model.read(cx).value().trim().to_owned(),
         )
     }
-    pub(super) fn dirty(&self, cx: &App) -> bool {
-        if [&self.name, &self.endpoint, &self.model]
+    pub(super) fn blocked(&self, cx: &App) -> bool {
+        self.confirmation.is_some() || self.composing(cx)
+    }
+
+    fn composing(&self, cx: &App) -> bool {
+        [&self.name, &self.endpoint, &self.model]
             .iter()
             .any(|input| input.read(cx).is_composing())
-        {
+    }
+
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        if self.composing(cx) {
             return true;
         }
         let current = self.values(cx);

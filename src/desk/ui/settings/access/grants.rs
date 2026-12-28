@@ -27,6 +27,22 @@ pub(super) struct Grants {
     sessions: Option<Vec<mcbtodo_client::workspace::SessionInfo>>,
 }
 
+impl super::AccessPage {
+    pub(in crate::desk::ui::settings) fn dirty(&self) -> bool {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.grants.account.is_some() {
+            return true;
+        }
+        self.grants.edit.is_some()
+    }
+    pub(in crate::desk::ui::settings) fn blocked(&self) -> bool {
+        self.pending.is_some()
+            || self.grants.pending.is_some()
+            || self.grants.reviewing
+            || self.dirty()
+    }
+}
+
 enum Change {
     Give {
         subject: Subject,

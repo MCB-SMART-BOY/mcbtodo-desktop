@@ -38,6 +38,12 @@ impl ProgramSettings {
     pub(in crate::desk::ui) fn selected(&self) -> bool {
         self.selected.is_some()
     }
+    pub(in crate::desk::ui) fn composing(&self, cx: &App) -> bool {
+        self.editors
+            .values()
+            .filter_map(|e| e.input.as_ref())
+            .any(|f| f.read(cx).is_composing())
+    }
     pub(in crate::desk::ui) fn dirty(&self, cx: &App) -> usize {
         self.editors
             .values()

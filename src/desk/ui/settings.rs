@@ -364,11 +364,37 @@ impl Workbench {
         }
     }
 
+    pub(in crate::desk) fn settings_blocked(&self, cx: &App) -> bool {
+        let Some(s) = &self.settings else {
+            return false;
+        };
+        if s.discard_focus.is_some() {
+            return true;
+        }
+        if let Some(q) = &s.query {
+            return q.composing(cx);
+        }
+        match s.tab {
+            Tab::Schedule => s
+                .hours
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|f| f.read(cx).is_composing())),
+            Tab::Models => s.connections.as_ref().is_some_and(|c| c.blocked(cx)),
+            Tab::Members | Tab::Privacy => s.access.blocked(),
+            #[cfg(target_os = "linux")]
+            Tab::Programs => s.programs.composing(cx),
+            _ => false,
+        }
+    }
+
     pub(in crate::desk) fn leave_settings_for_navigation(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.settings_blocked(cx) {
+            return false;
+        }
         if self.settings.is_some() {
             self.close_settings(w, cx);
         }
@@ -420,7 +446,9 @@ impl Workbench {
             }))
             .capture_action(cx.listener(|app, _: &Find, w, cx| {
                 cx.stop_propagation();
-                app.start_search(w, cx);
+                if !app.settings_blocked(cx) {
+                    app.start_search(w, cx);
+                }
             }))
             .capture_action(cx.listener(|app, _: &PickPrev, _, cx| app.search_step(-1, cx)))
             .capture_action(cx.listener(|app, _: &PickNext, _, cx| app.search_step(1, cx)))
@@ -563,6 +591,7 @@ impl Workbench {
         settings.discard_focus.as_ref()?;
         Some(
             window_content()
+                .occlude()
                 .key_context("DailyClose")
                 .track_focus(&self.focus)
                 .capture_action(cx.listener(|app, _: &Back, w, cx| {
