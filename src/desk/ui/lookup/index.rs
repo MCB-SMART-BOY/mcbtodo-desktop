@@ -13,6 +13,8 @@ pub(super) struct Documents {
     pub(super) titles: Vec<(Id, String)>,
     pub(super) excerpts: HashMap<Target, String>,
     pub(super) extra: Vec<Hit>,
+    homes: HashMap<Id, String>,
+    pub(super) readable: HashSet<Id>,
 }
 
 fn label(text: &str) -> Option<String> {
@@ -34,6 +36,9 @@ impl Documents {
             .or_else(|| body.and_then(label))
             .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
         self.titles.push((id, title));
+        if body.is_some() {
+            self.readable.insert(id);
+        }
         if let Some(hit) = body.and_then(|s| q.excerpt(s)) {
             self.excerpts.insert(Target::Resource(id), hit);
         }
@@ -216,7 +221,7 @@ impl Sources {
         &mut self,
         query: &str,
         cancelled: impl Fn() -> bool,
-    ) -> anyhow::Result<(Environment, String)> {
+    ) -> anyhow::Result<(Environment, String, bool)> {
         let q = Query::new(query);
         let mut docs = Documents::default();
         let desk = &self.desk;
@@ -231,6 +236,8 @@ impl Sources {
             hits: vec![],
         };
         let mut gaps = 0;
+        #[cfg(feature = "team")]
+        self.actors.clear();
         let mut chat_gap = desk.conversation_warning().is_some();
         #[cfg(feature = "team")]
         let team_gap = if env.editable {
@@ -270,6 +277,11 @@ impl Sources {
                 body.as_deref(),
             );
         }
+        docs.homes = env
+            .resources
+            .iter()
+            .map(|d| (d.id, agenda::scope_name(desk, d.home)))
+            .collect();
         // Build from the full inventory. The view can be a collected subset
         // and has no inbox. Preserve its readiness only for rows it includes.
         let here: HashSet<_> = desk
@@ -357,7 +369,15 @@ impl Sources {
         if team_gap {
             status.push_str(" · 部分成员名称不可读");
         }
-        Ok((env, status))
+        let partial = gaps > 0
+            || chat_gap
+            || coverage.notes_denied
+            || coverage.omitted > 0
+            || coverage.documents > coverage.bodies
+            || coverage.skipped_plans > 0;
+        #[cfg(feature = "team")]
+        let partial = partial || team_gap;
+        Ok((env, status, partial))
     }
 
     pub(super) fn scan(self, query: &str, limit: usize) -> (Vec<Hit>, Continuations) {
@@ -378,16 +398,17 @@ impl Sources {
         for (id, title) in self.docs.titles {
             let target = Target::Resource(id);
             let fragment = self.docs.excerpts.get(&target).cloned();
-            hits.add(
-                target,
-                &title,
-                if fragment.is_some() {
-                    "当前正文"
-                } else {
-                    "标题与编号"
-                },
-                fragment,
-            );
+            let what = if fragment.is_some() {
+                "当前正文"
+            } else {
+                "标题与编号"
+            };
+            let note = self
+                .docs
+                .homes
+                .get(&id)
+                .map_or_else(|| what.to_owned(), |home| format!("{home} · {what}"));
+            hits.add(target, &title, &note, fragment);
         }
         #[cfg(feature = "inbox")]
         for (id, title) in self.inbox {

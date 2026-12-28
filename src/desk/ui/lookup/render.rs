@@ -324,6 +324,8 @@ impl Workbench {
                     })
                     .child(if p.show_coverage {
                         "收起范围"
+                    } else if p.partial {
+                        "部分可查 · 范围"
                     } else {
                         "查看范围"
                     })
