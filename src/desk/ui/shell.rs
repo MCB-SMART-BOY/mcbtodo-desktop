@@ -116,7 +116,7 @@ impl Workbench {
             self.panes(width).paper_width()
         } else {
             self.paper_space(width)
-        }) < 640.
+        }) < pane::LIST_SPLIT
         {
             #[cfg(feature = "inbox")]
             if self.nav.in_inbox() && self.page == Page::Board {
@@ -157,7 +157,7 @@ impl Workbench {
     pub(super) fn toggle_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.panels.drawer {
             self.dismiss_drawer(w, cx);
-        } else if self.viewport_width() <= 620. {
+        } else if self.viewport_width() <= crate::components::SMALL_WINDOW {
             self.show_drawer(false, w, cx);
         } else {
             let visible = !self.panels.sidebar;
@@ -441,8 +441,7 @@ impl Workbench {
     }
 
     pub(super) fn paper_space(&self, width: f32) -> f32 {
-        let panes = self.panes(width);
-        (width - panes.rail - panes.trailing - 2.).max(1.)
+        (width - self.panels.rail(width) - pane::paper_inset(width)).max(1.)
     }
 
     pub(super) fn reopen_rail(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -453,36 +452,13 @@ impl Workbench {
     // The task center replaces the contents of this paper. There is no
     // underlying board or viewport-wide hit target to intercept navigation.
     fn work_paper(&self, work: Div, panes: &layout::Panes, cx: &mut Context<Self>) -> Div {
-        let mut card = div()
-            .flex()
-            .items_stretch()
-            .flex_1()
-            .min_w_0()
-            .mr(px(panes.trailing))
-            .mb(px(GUTTER))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .overflow_hidden()
-            .relative()
-            .child(work)
-            .child(crate::components::paper_corners());
-        let mut content = row()
-            .gap_0()
-            .items_stretch()
-            .min_h_0()
-            .flex_1()
-            .overflow_hidden();
+        let mut content = pane::work_area(self.viewport_width(), panes.rail);
         if panes.drawer {
             content = content.child(div().w(px(panes.rail)).flex_none());
         } else if panes.rail > 0. {
             content = content.child(self.scope_rail(panes.rail, cx))
         }
-        if panes.rail == 0. {
-            card = card.ml(px(trailing_gutter(self.viewport_width())));
-        }
-        content.child(card)
+        content.child(pane::paper().child(work).child(paper_corners()))
     }
 
     fn drawer_rows(&self) -> Vec<(DrawerTarget, Reveal)> {

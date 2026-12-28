@@ -25,7 +25,7 @@ pub(in crate::desk) use picker::ModelPicker;
 const FLOATING_CONTEXT_MAX: f32 = 850.;
 
 fn context_width(viewport: f32, paper: f32) -> f32 {
-    if viewport <= 620. {
+    if viewport <= crate::components::SMALL_WINDOW {
         paper
     } else if viewport <= FLOATING_CONTEXT_MAX {
         paper.min(330.)
@@ -37,7 +37,7 @@ fn context_width(viewport: f32, paper: f32) -> f32 {
 // A narrow paper uses the same list in a keyboard picker. Opening that
 // picker must never change the user's docked layout or its scroll position.
 fn list_fits(paper: f32, context: f32) -> bool {
-    paper - context >= 640.
+    paper - context >= pane::LIST_SPLIT
 }
 
 #[derive(Default)]

@@ -222,10 +222,7 @@ impl Workbench {
                 }));
             dates = dates.child(b);
         }
-        let mut list = column()
-            .id("shift-lines")
-            .overflow_y_scroll()
-            .flex_1()
+        let mut list = pane::scroll("shift-lines")
             .px_4()
             .child(range)
             .child(dates.my_2());

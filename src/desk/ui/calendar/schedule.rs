@@ -830,10 +830,7 @@ impl Workbench {
             scroll.set_offset(point(px(0.), px(-initial_offset(first, hours.start, unit))));
         }
         // One target covers empty and occupied slots alike.
-        column()
-            .id("timeline")
-            .flex_1()
-            .overflow_y_scroll()
+        crate::components::pane::scroll("timeline")
             .track_scroll(scroll)
             .on_drop(cx.listener(|app, item: &DragBlock, w, cx| {
                 if let Some(slot) = app.slot_at(w.mouse_position()) {

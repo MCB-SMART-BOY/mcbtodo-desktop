@@ -28,18 +28,14 @@ pub(super) struct Layout {
 
 impl Layout {
     fn fit(width: f32, folded: bool, visit: Visit, panes: &Inspectors) -> Self {
-        let rail = if folded || width <= 620. {
-            0.
-        } else {
-            rail_width(width, false)
-        };
-        let paper = (width - rail - trailing_gutter(width) - 2.).max(0.);
+        let rail = pane::rail(width, !folded, false);
+        let paper = (width - rail - pane::paper_inset(width)).max(0.);
         let list = match visit.location {
             Location::Day(_) if visit.view != calendar::View::Day => Some(List::Pending),
             Location::Inbox(_) => Some(List::Inbox),
             _ => None,
         }
-        .filter(|_| paper >= 650.);
+        .filter(|_| paper >= pane::LIST_SPLIT);
         let list_width = if list.is_some() && panes.list_visible(visit) {
             pane::list_width(width)
         } else {
@@ -49,7 +45,7 @@ impl Layout {
         let details = panes.visible(visit, dock);
         let right = if dock {
             detail_width(width)
-        } else if width <= 620. {
+        } else if width <= crate::components::SMALL_WINDOW {
             paper
         } else {
             paper.min(330.)
@@ -88,7 +84,7 @@ impl WorkspaceApp {
     }
 
     pub(super) fn toggle_rail(&mut self, cx: &mut Context<Self>) {
-        if self.viewport.width <= px(620.) {
+        if self.viewport.width <= px(crate::components::SMALL_WINDOW) {
             self.rail_open = !self.rail_open;
             if self.rail_open {
                 let entries = self.destinations();

@@ -1073,12 +1073,7 @@ impl Workbench {
             && form.page == Page::Review
             && let Some(index) = form.kind.plan_row()
         {
-            let mut editor = column()
-                .id("edit-plan")
-                .overflow_y_scroll()
-                .flex_1()
-                .gap_2()
-                .p_3();
+            let mut editor = pane::scroll("edit-plan").gap_2().p_3();
             // A refresh may have reordered or replaced the rows. Don't pair
             // an unsaved editor with a different work item's current title.
             let unconfirmed = form.context.awaiting_plan(desk);

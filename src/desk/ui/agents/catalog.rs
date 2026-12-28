@@ -426,11 +426,7 @@ impl Workbench {
         let Some(s) = &self.settings else {
             return div();
         };
-        let mut list = column()
-            .id("program-catalog")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        let mut list = pane::scroll("program-catalog")
             .track_scroll(&s.scroll)
             .px_2()
             .py_2();
@@ -606,11 +602,7 @@ impl Workbench {
         let Some(s) = &self.settings else {
             return div();
         };
-        let mut content = column()
-            .id("program-inspector")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        let mut content = pane::scroll("program-inspector")
             .px_3()
             .py_3()
             .gap_2()

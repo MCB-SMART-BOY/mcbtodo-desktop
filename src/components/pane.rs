@@ -11,6 +11,53 @@ pub(crate) enum Role {
     Inspect,
 }
 
+pub(crate) const LIST_SPLIT: f32 = 640.;
+
+pub(crate) fn rail(width: f32, visible: bool, compact: bool) -> f32 {
+    if visible && width > SMALL_WINDOW {
+        rail_width(width, compact)
+    } else {
+        0.
+    }
+}
+
+pub(crate) fn paper_inset(width: f32) -> f32 {
+    trailing_gutter(width) + 2.
+}
+
+pub(crate) fn work_area(width: f32, rail: f32) -> Div {
+    // The layout reserves one gutter in total. Without a rail divide that
+    // allowance between both edges rather than charging it twice.
+    let gap = trailing_gutter(width);
+    let leading = if rail == 0. { (gap / 2.).floor() } else { 0. };
+    row()
+        .items_stretch()
+        .gap_0()
+        .flex_1()
+        .min_h_0()
+        .pl(px(leading))
+        .pr(px(gap - leading))
+        .pb(px(GUTTER))
+}
+
+pub(crate) fn paper() -> Div {
+    row()
+        .relative()
+        .gap_0()
+        .items_stretch()
+        .flex_1()
+        .min_w_0()
+        .rounded(px(10.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(colors().border))
+        .bg(rgb(colors().panel))
+}
+
+pub(crate) fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {
+    column().id(id).flex_1().overflow_y_scroll()
+}
+
 pub(crate) const ROW_HEIGHT: f32 = if cfg!(target_os = "android") {
     44.
 } else {

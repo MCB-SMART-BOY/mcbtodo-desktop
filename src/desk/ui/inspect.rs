@@ -501,10 +501,7 @@ impl Workbench {
         {
             return inspector_panel(format!("已选 {} 项", self.nav.marked.len()), width, cx)
                 .child(
-                    column()
-                        .id("marked-preview")
-                        .flex_1()
-                        .overflow_y_scroll()
+                    pane::scroll("marked-preview")
                         .px(px(17.))
                         .pt(px(14.))
                         .pb(px(16.))
@@ -522,14 +519,7 @@ impl Workbench {
             _ => inspector_panel("工作详情", width, cx),
         };
         if let Some(form) = self.form.as_ref().filter(|f| !f.kind.adding()) {
-            let mut editor = column()
-                .id("editor")
-                .overflow_y_scroll()
-                .flex_1()
-                .px_5()
-                .pt_2()
-                .pb(px(16.))
-                .gap_3();
+            let mut editor = pane::scroll("editor").px_5().pt_2().pb(px(16.)).gap_3();
             #[cfg(feature = "inbox")]
             if let Some(id) = form.kind.inbox_target() {
                 editor = editor.child(self.inbox_editor_heading(form, id, cx));
@@ -636,11 +626,7 @@ impl Workbench {
             && self.nav.mode == Mode::Graph
             && self.selected().is_none_or(|r| r.item.inbox)
         {
-            let mut hint = column()
-                .id("graph-inspector-hint")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
+            let mut hint = pane::scroll("graph-inspector-hint")
                 .p_4()
                 .gap_2()
                 .child(title("工作依赖").text_size(px(15.)))
@@ -683,11 +669,7 @@ impl Workbench {
                 .iter()
                 .filter(|r| navigation::unscheduled(r))
                 .count();
-            let mut empty = column()
-                .id("work-inspector-empty")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
+            let mut empty = pane::scroll("work-inspector-empty")
                 .p_5()
                 .gap_3()
                 .child(title(date.format("%Y 年 %-m 月 %-d 日").to_string()).text_size(px(15.)))

@@ -15,8 +15,8 @@ pub(crate) const HEADER_HEIGHT: f32 = 43.;
 pub(crate) const PAGE_BAR: f32 = 45.;
 pub(crate) const RAIL_WIDTH: f32 = 224.;
 pub(crate) const ICON_RAIL_WIDTH: f32 = 50.;
-const SMALL_WINDOW: f32 = 620.;
-// On a small canvas the very same navigation opens over its icon column.
+pub(crate) const SMALL_WINDOW: f32 = 620.;
+// Small windows open a temporary drawer.
 // Only an explicit fold is remembered when resizing a window.
 // Keep enough room for the work surface. Give the sidebar only the pixels
 // gained while resizing; crossing the label threshold never moves the paper.

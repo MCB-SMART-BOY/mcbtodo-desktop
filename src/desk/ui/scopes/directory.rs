@@ -752,13 +752,9 @@ impl Workbench {
         if !single_line && !stale {
             return pane;
         }
-        column().flex_1().child(
-            column()
-                .flex_1()
-                .id("edit-object-scroll")
-                .overflow_y_scroll()
-                .child(pane.pb(px(52.)).flex_none()),
-        )
+        column()
+            .flex_1()
+            .child(pane::scroll("edit-object-scroll").child(pane.pb(px(52.)).flex_none()))
     }
     pub(super) fn action(
         &self,
@@ -1066,29 +1062,24 @@ impl Workbench {
         target: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut list = column()
-            .flex_1()
-            .id("picker")
-            .overflow_y_scroll()
-            .gap_1()
-            .child(
-                row()
-                    .flex_none()
-                    .child(
-                        title(if let Some(id) = target {
-                            format!("将「{}」移入…", label(env, id))
-                        } else {
-                            "收录已有对象".into()
-                        })
-                        .flex_1(),
-                    )
-                    .child(control("close-picker").child("取消").on_click(cx.listener(
-                        |a, _, _, cx| {
-                            a.room.picker = None;
-                            cx.notify()
-                        },
-                    ))),
-            );
+        let mut list = pane::scroll("picker").gap_1().child(
+            row()
+                .flex_none()
+                .child(
+                    title(if let Some(id) = target {
+                        format!("将「{}」移入…", label(env, id))
+                    } else {
+                        "收录已有对象".into()
+                    })
+                    .flex_1(),
+                )
+                .child(control("close-picker").child("取消").on_click(cx.listener(
+                    |a, _, _, cx| {
+                        a.room.picker = None;
+                        cx.notify()
+                    },
+                ))),
+        );
         for (id, home, kind) in env
             .scopes
             .iter()

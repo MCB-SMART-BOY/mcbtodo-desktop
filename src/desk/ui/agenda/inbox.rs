@@ -302,7 +302,7 @@ impl Workbench {
     }
 
     fn narrow_inbox(&self) -> bool {
-        self.panes(self.viewport_width()).paper_width() < 640.
+        self.panes(self.viewport_width()).paper_width() < pane::LIST_SPLIT
     }
 
     pub(in crate::desk::ui) fn inbox_key(
@@ -1002,7 +1002,7 @@ impl Workbench {
     }
 
     pub(in crate::desk::ui) fn inbox_list_visible(&self, width: f32) -> bool {
-        if width < 640. {
+        if width < pane::LIST_SPLIT {
             !self.mail.reading || self.inbox_selection().is_none()
         } else {
             !self.panels.hidden_lists.contains(&layout::ListKey::Inbox)
@@ -1016,7 +1016,7 @@ impl Workbench {
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         let count = indices.len();
-        let narrow = width < 640.;
+        let narrow = width < pane::LIST_SPLIT;
         let show_list = self.inbox_list_visible(width);
         let mut panel = column().flex_1();
         if let Some(receipt) = self.inbox_receipt(cx) {

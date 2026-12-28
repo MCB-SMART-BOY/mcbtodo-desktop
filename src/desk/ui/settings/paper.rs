@@ -2,7 +2,7 @@
 //! the current page and an optional program inspector.
 use super::*;
 
-const SPLIT: f32 = 640.;
+use pane::LIST_SPLIT as SPLIT;
 const INSPECT: f32 = 278.;
 
 #[derive(Default)]
@@ -121,11 +121,7 @@ impl Workbench {
     }
 
     fn settings_directory(&self, state: &Settings, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut entries = column()
-            .id("settings-tabs")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        let mut entries = pane::scroll("settings-tabs")
             .px_2()
             .py_2()
             .track_scroll(&state.panels.list_scroll);

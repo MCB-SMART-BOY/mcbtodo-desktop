@@ -1004,11 +1004,7 @@ impl Workbench {
     }
     fn matrix(&self, e: &Environment, t: &Table, result: &Set, cx: &mut Context<Self>) -> Div {
         let p = &self.room.sets;
-        let mut list = column()
-            .id("matrix")
-            .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.room.matrix_scroll);
+        let mut list = pane::scroll("matrix").track_scroll(&self.room.matrix_scroll);
         let groups = matrix_groups(t, p.grouped);
         for (mask, ids) in groups {
             if p.grouped {
@@ -1119,10 +1115,7 @@ impl Workbench {
     }
     fn references(&self, e: &Environment, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = &self.room.sets;
-        let mut pane = column()
-            .flex_1()
-            .id("references")
-            .overflow_y_scroll()
+        let mut pane = pane::scroll("references")
             .track_scroll(&self.room.reference_scroll)
             .gap_2()
             .py_3();

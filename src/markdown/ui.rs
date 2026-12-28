@@ -191,12 +191,7 @@ impl WorkspaceApp {
         };
         let mut head = pane::header(label);
         let mut foot = pane::footer();
-        let mut pane = column()
-            .id("inspector")
-            .overflow_y_scroll()
-            .flex_1()
-            .p(px(17.))
-            .gap_3();
+        let mut pane = pane::scroll("inspector").p(px(17.)).gap_3();
         if matches!(self.location, Location::Inbox(_)) {
             if let Some(i) = self.index() {
                 let row = &self.inbox[i];
@@ -551,7 +546,7 @@ impl Render for WorkspaceApp {
             if self.layout().dock {
                 self.inspectors.overlay = false;
             }
-            if self.viewport.width > px(620.) {
+            if self.viewport.width > px(crate::components::SMALL_WINDOW) {
                 self.rail_open = false;
             }
             if matches!(self.location, Location::Board(..)) {
@@ -962,17 +957,7 @@ impl Render for WorkspaceApp {
             };
             sheet = sheet.child(body);
         }
-        let mut paper = row()
-            .relative()
-            .gap_0()
-            .items_stretch()
-            .flex_1()
-            .min_w_0()
-            .rounded(px(10.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel));
+        let mut paper = pane::paper();
         if layout.list_width > 0.
             && let Some(list) = layout.list
         {
@@ -1046,13 +1031,7 @@ impl Render for WorkspaceApp {
             };
         }
         root = root.child(
-            row()
-                .items_stretch()
-                .gap_0()
-                .flex_1()
-                .min_h_0()
-                .pr(px(trailing_gutter(f32::from(self.viewport.width))))
-                .pb(px(GUTTER))
+            pane::work_area(self.viewport.width.into(), layout.rail)
                 .when(layout.rail > 0., |r| r.child(self.sidebar(cx)))
                 .child(paper.child(crate::components::paper_corners())),
         );

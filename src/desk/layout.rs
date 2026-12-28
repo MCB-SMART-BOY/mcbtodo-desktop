@@ -2,15 +2,12 @@
 //! A narrow drawer never changes the user's regular-width layout.
 use super::*;
 #[cfg(test)]
-use crate::components::{COMPACT_RAIL, DETAIL_WIDTH, RAIL_WIDTH};
-use crate::components::{ICON_RAIL_WIDTH, detail_width, pane, rail_width, trailing_gutter};
+use crate::components::{COMPACT_RAIL, DETAIL_WIDTH, RAIL_WIDTH, rail_width};
+use crate::components::{ICON_RAIL_WIDTH, detail_width, pane, pane::paper_inset};
 use mcbtodo_client::{model::WorkspacePaths, preferences::Preference};
 
 const SPLIT: f32 = 780.;
 const REVIEW_SPLIT: f32 = 900.;
-fn paper_inset(width: f32) -> f32 {
-    trailing_gutter(width) + 2.
-}
 pub(super) use crate::components::RAIL_DOCK as SIDEBAR;
 pub(super) use crate::components::time_grid::{WEEK_AXIS, WEEK_MIN};
 pub(super) const ICON_RAIL: f32 = ICON_RAIL_WIDTH;
@@ -103,14 +100,11 @@ impl Default for Panels {
 }
 impl Panels {
     pub(super) fn rail(&self, width: f32) -> f32 {
-        if self.sidebar && width > 620. {
-            rail_width(width, self.compact)
-        } else {
-            0.
-        }
+        pane::rail(width, self.sidebar, self.compact)
     }
+
     fn list_width(&self, width: f32, key: ListKey) -> f32 {
-        if width - self.rail(width) - paper_inset(width) >= 640.
+        if width - self.rail(width) - paper_inset(width) >= pane::LIST_SPLIT
             && !self.hidden_lists.contains(&key)
         {
             pane::list_width(width)
@@ -126,7 +120,7 @@ impl Panels {
     }
 
     fn inbox_min(&self, width: f32) -> f32 {
-        (self.list_width(width, ListKey::Inbox) + 380.).max(640.)
+        (self.list_width(width, ListKey::Inbox) + 380.).max(pane::LIST_SPLIT)
     }
 
     fn sheet_for(&self, width: f32, key: ListKey) -> bool {
@@ -178,7 +172,7 @@ impl Panels {
 
 pub(super) struct Panes {
     pub list: f32,
-    pub trailing: f32,
+    inset: f32,
     pub floating: bool,
     pub rail: f32,
     pub drawer: bool,
@@ -270,7 +264,7 @@ impl Workbench {
             },
         );
         if self.panels.list_drawer && self.panels.drawer && self.shell_list().is_some() {
-            panes.drawer = width - panes.rail - paper_inset(width) < 640.;
+            panes.drawer = width - panes.rail - paper_inset(width) < pane::LIST_SPLIT;
         }
         if let Some(key) = self.shell_list() {
             panes.list = self.panels.list_width(width, key);
@@ -291,7 +285,7 @@ impl Workbench {
 impl Panes {
     // The panel's outside gutter is not usable scheduling or editing space.
     pub(super) fn paper_width(&self) -> f32 {
-        (self.center - self.list - self.trailing - 2.).max(0.)
+        (self.center - self.list - self.inset).max(0.)
     }
 
     // Preserve the calendar's width and hit testing. The temporary sheet
@@ -304,7 +298,7 @@ impl Panes {
         if !self.inspector || (self.paper_width() >= min && !self.floating) {
             return;
         }
-        let room = width - self.rail - self.list - min - self.trailing - 2.;
+        let room = width - self.rail - self.list - min - self.inset;
         if room >= detail_width(width) {
             self.right = room;
             self.center = width - self.rail - room;
@@ -318,7 +312,7 @@ impl Panes {
     fn overlay(&mut self, width: f32, inbox: bool) {
         self.floating = true;
         self.center = width - self.rail;
-        self.right = if width <= 620. {
+        self.right = if width <= crate::components::SMALL_WINDOW {
             width
         } else if inbox {
             365.
@@ -356,7 +350,7 @@ impl Panes {
         };
         Self {
             list: 0.,
-            trailing: trailing_gutter(width),
+            inset: paper_inset(width),
             floating: false,
             rail,
             drawer,

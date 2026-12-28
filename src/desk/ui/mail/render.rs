@@ -484,7 +484,7 @@ impl Workbench {
             paper = paper.child(m.sidebar(if wide { pane::list_width(width) } else { width }, cx));
         }
         if !list || wide {
-            let mut scroll = column().id("private-document").flex_1().overflow_y_scroll();
+            let mut scroll = pane::scroll("private-document");
             if !m.notice.is_empty() {
                 scroll = scroll.child(
                     caption(&m.notice)
