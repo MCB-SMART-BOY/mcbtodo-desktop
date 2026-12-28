@@ -187,6 +187,13 @@ fn preferred(providers: &[Provider; 2], requested: &str) -> usize {
         .unwrap_or_else(|| usize::from(providers[1].rank() > providers[0].rank()))
 }
 
+impl ModelSettings {
+    pub(super) fn blocked(&self, cx: &App) -> bool {
+        let form = &self.forms[self.selected];
+        form.search.read(cx).is_composing() || form.editor.blocked(cx)
+    }
+}
+
 impl Settings {
     pub(in crate::desk) fn dirty_connections(&self, cx: &App) -> usize {
         #[cfg(target_os = "linux")]
@@ -195,6 +202,7 @@ impl Settings {
         let paths = 0;
         paths
             + usize::from(self.hours_changed(cx))
+            + usize::from(self.access.dirty())
             + self.connections.as_ref().map_or(0, |model| {
                 model
                     .forms

@@ -374,3 +374,33 @@ impl Settings {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_page_and_inspector_do_not_compete_on_a_phone() {
+        let mut p = Panels {
+            detail: true,
+            ..Default::default()
+        };
+        let wide = p.layout(1207., true);
+        assert_eq!((wide.list, wide.body, wide.inspector), (254., 675., 278.));
+        let mid = p.layout(721., true);
+        assert_eq!((mid.list, mid.body, mid.inspector), (232., 0., 489.));
+        assert_eq!(p.layout(344., true).inspector, 344.);
+        p.detail = false;
+        assert_eq!(p.layout(344., true).body, 344.);
+        p.directory = true;
+        assert_eq!(p.layout(344., true).list, 344.);
+        p.select(Tab::Schedule);
+        assert_eq!(p.layout(344., false).body, 344.);
+        for n in 250..=1800 {
+            let w = n as f32;
+            let layout = p.layout(w, true);
+            assert!((layout.list + layout.body + layout.inspector - w).abs() < 0.001);
+            assert!(layout.body >= 250.);
+        }
+    }
+}

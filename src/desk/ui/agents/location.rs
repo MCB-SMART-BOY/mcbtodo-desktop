@@ -263,3 +263,98 @@ pub(super) fn review(desk: &Desk, agent: &str, folder: &Path) -> Check<AgentProj
             .map_err(|_| "请检查目录权限和桌面应用的 PATH，或在「设置 → Agent 程序」核对入口。")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    fn fake(file: &Path) {
+        // Deliberately not a process. Discovery must inspect metadata only.
+        fs::write(file, b"test fixture").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[test]
+    fn gui_path_preserves_priority_and_aliases_without_using_the_cwd() {
+        let home = tempfile::tempdir().unwrap();
+        let [first, second, link, bad] =
+            ["non standard", "other", "same", "broken"].map(|s| home.path().join(s));
+        for dir in [&first, &second, &link, &bad] {
+            fs::create_dir(dir).unwrap();
+        }
+        let name = "my-agent";
+        fake(&first.join(name));
+        fake(&second.join(name));
+        symlink(first.join(name), link.join(name)).unwrap();
+        fs::write(bad.join(name), "not executable").unwrap();
+        let path = env::join_paths([
+            Path::new(""),
+            Path::new("relative"),
+            &bad,
+            &second,
+            &first,
+            &first,
+            &link,
+        ])
+        .unwrap();
+        let hits = search(name, &path).unwrap();
+        assert_eq!(hits.candidates.len(), 3);
+        assert_eq!(hits.automatic().unwrap().entry, second.join(name));
+        assert_eq!(hits.candidates[2].alias_of(&hits.candidates[..2]), Some(1));
+        assert!(search("../other/my-agent", &path).is_err());
+        assert!(search("name\ncmd", &path).is_err());
+        assert!(Candidate::read(&first).is_err());
+        assert!(Candidate::read(&bad.join(name)).is_err());
+        assert!(find(first.join(name).to_str().unwrap()).is_ok());
+    }
+    #[test]
+    fn explicit_entry_invalidated_by_relink_replace_remove_or_permission_loss() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = home.path().join("link");
+        let target = home.path().join("program");
+        fake(&target);
+        symlink(&target, &entry).unwrap();
+        let first = Candidate::read(&entry).unwrap();
+        let second = home.path().join("replacement");
+        symlink(&target, &second).unwrap();
+        fs::rename(&second, &entry).unwrap();
+        assert!(!first.matches());
+        let current = Candidate::read(&entry).unwrap();
+        fake(&second);
+        fs::rename(&second, &target).unwrap();
+        assert!(!current.matches());
+        let current = Candidate::read(&entry).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!current.matches());
+        fs::remove_file(target).unwrap();
+        assert!(!current.matches());
+    }
+    #[test]
+    fn choice_is_local_scoped_compare_and_set_and_never_falls_back_on_corruption() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = WorkspacePaths::from_home(home.path().to_owned());
+        let owner = Owner(Id::new_v4(), Id::new_v4());
+        let path = home.path().join("agent binary");
+        fake(&path);
+        let value = Candidate::read(&path).unwrap();
+        let first = Saved::read(&paths, owner).unwrap();
+        let other = Saved::read(&paths, owner).unwrap();
+        first.write(&paths, "codex", Some(&value)).unwrap();
+        assert!(other.write(&paths, "opencode", Some(&value)).is_err());
+        let read = Saved::read(&paths, owner).unwrap();
+        assert!(read.get("codex") == Some(&value));
+        assert!(read.get("opencode").is_none());
+        for peer in [Owner(owner.0, Id::new_v4()), Owner(Id::new_v4(), owner.1)] {
+            assert!(Saved::read(&paths, peer).unwrap().get("codex").is_none());
+        }
+        fs::remove_file(path).unwrap();
+        assert_eq!(read.write(&paths, "codex", Some(&value)), Err(CHANGED));
+        assert!(!read.get("codex").unwrap().matches());
+        read.write(&paths, "codex", None).unwrap();
+        let reset = Saved::read(&paths, owner).unwrap();
+        assert!(reset.get("codex").is_none());
+        KEY.save(&paths, reset.observed.as_deref(), "unreadable")
+            .unwrap();
+        assert!(Saved::read(&paths, owner).is_err());
+    }
+}

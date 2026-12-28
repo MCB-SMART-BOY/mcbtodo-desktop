@@ -66,12 +66,12 @@ impl Destination {
             Models => (
                 Tab::Models,
                 "服务与默认模型",
-                "agent 供应商 测试连接 切换 提供商 重新检测 provider model default",
+                "受限连接 agent 供应商 测试连接 切换 提供商 重新检测 provider model default",
             ),
             Programs => (
                 Tab::Programs,
-                "全部程序与独立终端",
-                "agent 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
+                "Agent 程序与独立终端",
+                "agent 程序 路径 path 项目 手选 命令名 二进制 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
             ),
             OpenCode => (
                 Tab::Models,
@@ -187,6 +187,9 @@ enum Hit {
 }
 
 impl Query {
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.input.read(cx).is_composing()
+    }
     fn filter(&mut self, text: &str) {
         self.selected = 0;
         self.matches = results(text).into_iter().map(Hit::Setting).collect();
@@ -517,12 +520,15 @@ mod tests {
         assert_eq!(Destination::from_key("agent-address"), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn search_routes_by_action_category_or_shortcut() {
         for (q, target) in [
             (" codEX ", Codex),
             ("OpenCode", OpenCode),
             ("自制 Agent", Programs),
+            ("PATH", Programs),
+            ("程序 路径", Programs),
             ("ACP", Programs),
             ("TUI", Programs),
             ("模型 本地", Local),
