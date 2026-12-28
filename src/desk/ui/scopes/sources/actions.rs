@@ -381,7 +381,11 @@ impl Workbench {
                     self.fetch_source(Read::Open(row.clone()), cx);
                 }
             }
-            (Screen::Read, "q") if state.can_ask() && self.shown.agent_name() != "local" => {
+            (Screen::Read, "q")
+                if state.can_ask()
+                    && self.shown.agent_name() != "local"
+                    && self.shown.agent_project().is_none() =>
+            {
                 let field =
                     cx.new(|cx| InputState::new(w, cx).placeholder("输入关于这份资料的问题"));
                 field.update(cx, |s, cx| s.focus(w, cx));

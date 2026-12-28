@@ -125,7 +125,7 @@ impl Mail {
                 .bg(rgb(colors().field)),
         )
     }
-    fn archive(&self, live: &Live, cx: &mut Context<Workbench>) -> Div {
+    fn archive(&self, live: &Live, desk: &Desk, cx: &mut Context<Workbench>) -> Div {
         let mut pane = section_box()
             .child(title(&live.source.name).text_size(px(16.)))
             .child(caption(&live.list.hint))
@@ -189,7 +189,12 @@ impl Mail {
                             .child(Input::new(&self.subject).aria_label("私人标题").w_full()),
                     )
                     .child(act("keep-source", "保留选段到本机", Keep, cx)),
-            )
+            );
+        if desk.agent_project().is_some() {
+            return pane.child(caption("一次性问答不使用工具，不写入会话。需要提问时，请回到会话，点项目路径，选择「改用受限连接…」。"))
+                .child(act("source-list", "返回目录", ReturnList, cx));
+        }
+        pane = pane
             .child(
                 row()
                     .gap_2()
@@ -201,7 +206,7 @@ impl Mail {
                     .child(act("preview-source", "预览一次性提问", Preview, cx)),
             )
             .child(caption(
-                "如需提问，请先在会话中选择接收程序。只读问答不会发布工作或计划。",
+                "如需提问，请先在会话中选择受限连接。只读问答不会发布工作或计划。",
             ))
             .child(act("source-list", "返回目录", ReturnList, cx));
         if let Some(text) = &live.answer {
@@ -457,7 +462,7 @@ impl Mail {
                 .child(caption("粘贴要保留的邮件或聊天选段。请不要放入密码、令牌或不需要的个人信息。"))
                 .child(self.box_text()).child(Input::new(&self.subject).aria_label("私人标题").w_full())
                 .child(row().gap_2().child(strong("save-paste","只存到本机",Keep,cx)).child(act("cancel-paste","取消",Library,cx))),
-            PageState::Source(live)=>self.archive(live,cx)
+            PageState::Source(live)=>self.archive(live,desk,cx)
         }
     }
 }

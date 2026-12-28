@@ -216,7 +216,14 @@ impl Workbench {
         let Some(turn) = self.live.as_ref().filter(|l| !l.stopping).map(|l| l.id) else {
             return caption("工具请求已结束，无法再批准。");
         };
-        let (accept, reminder) = approval_copy(&request.name);
+        let (accept, reminder) = if self.shown.agent_project().is_some() {
+            (
+                "仅允许这次",
+                "本机操作可能立即修改文件或联网。停止不会撤销已生效的操作。",
+            )
+        } else {
+            approval_copy(&request.name)
+        };
         let write = request.name == "mcbtodo · 变更确认";
         let change = presentation::change(&request);
         let conflicts = change.as_ref().map_or(0, |c| {
@@ -310,6 +317,9 @@ impl Workbench {
             .px_3()
             .py_2()
             .gap_1p5();
+        if let Some(project) = self.shown.agent_project() {
+            body = body.child(caption(format!("启动目录 · {}", project.path().display())));
+        }
         let code = |text: &str| {
             plain(text)
                 .font_family("Maple Mono NF CN")

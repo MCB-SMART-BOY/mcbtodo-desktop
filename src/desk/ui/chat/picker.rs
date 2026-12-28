@@ -128,6 +128,11 @@ impl Workbench {
         let desk = &self.shown;
         let name = desk.agent_name();
         #[cfg(target_os = "linux")]
+        if self.shown.agent_project().is_some() {
+            self.open_active_project(w, cx);
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if name != "local" && !composer::MODEL_EDITORS.contains(&name) {
             self.open_programs(w, cx);
             return;

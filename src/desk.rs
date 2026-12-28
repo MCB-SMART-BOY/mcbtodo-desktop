@@ -79,6 +79,7 @@ actions!(
         ScopeSave,
         NewConversation,
         ChooseModel,
+        ChooseProject,
         ReviewPlan,
         ConfirmPlan,
         HistoryUp,
@@ -204,6 +205,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-n", NewConversation, Some("DailyChat")),
+        #[cfg(target_os = "linux")]
+        KeyBinding::new("ctrl-shift-o", ChooseProject, Some("DailyChat")),
         KeyBinding::new("ctrl-shift-m", ChooseModel, Some("DailyChat")),
         KeyBinding::new("enter", ReviewPlan, Some("DailyPlan")),
         KeyBinding::new("ctrl-enter", ConfirmPlan, Some("DailyPlan")),
@@ -253,6 +256,8 @@ enum Source {
     Chat(ComposerInput),
     #[cfg(feature = "team")]
     TimedChat(ComposerInput, Id, String),
+    #[cfg(target_os = "linux")]
+    Project(Box<mcbtodo_client::desk::AgentProject>),
     VaultPermission(&'static str),
     Form(DeskAction),
     Button(DeskAction),
@@ -475,6 +480,7 @@ struct DraftContext {
     seen: Observation,
     focus: Option<Id>,
     agent: String,
+    project: Option<mcbtodo_client::desk::AgentProject>,
     model: Option<(String, bool)>,
     endpoint: Option<String>,
     service: Option<Id>,
@@ -496,6 +502,7 @@ impl DraftContext {
             seen: Observation::capture(desk),
             focus: desk.focus,
             agent: desk.agent_name().into(),
+            project: desk.agent_project().cloned(),
             model: desk
                 .active_model()
                 .map(|(id, personal)| (id.into(), personal)),
@@ -509,6 +516,7 @@ impl DraftContext {
     fn stale(&self, desk: &Desk, input: &ComposerInput) -> bool {
         if input.asks() && !input.shares_focus() {
             return self.agent != desk.agent_name()
+                || self.project.as_ref() != desk.agent_project()
                 || self.endpoint.as_deref() != desk.active_endpoint()
                 || self.service != desk.active_service_id()
                 || !self.seen.same_scope(desk)

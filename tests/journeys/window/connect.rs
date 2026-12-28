@@ -91,9 +91,43 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             );
         }
         ensure!(
-            ws.cli(&["workspace", "head"])? == head && fs::read_to_string(profile)? == original,
+            ws.cli(&["workspace", "head"])? == head && fs::read_to_string(&profile)? == original,
             "chat changed work or personal configuration"
         );
+        let project = ws.paths.home_dir().join("Film festival");
+        let config = native::project_fixture(&profile, &project, name, &endpoint)?;
+        let previous = chat(&ws)?;
+        win.key("ctrl+shift+o")?;
+        win.title("选择项目")?;
+        win.paste(project.to_str().context("project path")?)?;
+        win.key("Return")?;
+        win.title("核对项目")?;
+        win.key("ctrl+Return")?;
+        win.title("会话")?;
+        ensure!(
+            chat(&ws)? == previous,
+            "selecting a project wrote to history"
+        );
+        win.paste("native-project-probe")?;
+        win.key("Return")?;
+        poll_for("received the project rule", Duration::from_secs(15), || {
+            let archive = chat(&ws)?;
+            let [.., ask, reply] = list(&archive["messages"])? else {
+                return Ok(false);
+            };
+            Ok(ask["user"] == true
+                && ask["text"] == "/ask native-project-probe"
+                && reply["user"] == false
+                && reply["text"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with("Found project rule")))
+        })?;
+        win.title("会话")?;
+        ensure!(
+            fs::read_to_string(profile)? == config && ws.cli(&["workspace", "head"])? == head,
+            "native project changed the profile or shared work"
+        );
+        println!("{name}: loopback model read the chosen project rule");
         win.quit_with("ctrl+q")?;
         println!("{name}: desktop connected from the empty agenda and received first reply");
     }
@@ -176,4 +210,141 @@ fn send_draft(win: &Window, prompt: &str, model: &str) -> Result<()> {
         Ok(true)
     })?;
     win.title("会话")
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb and xclip"]
+fn choosing_a_project_cannot_send_a_draft_or_substitute_another_directory() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "本机项目"])?;
+        let _resident = ws.start()?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        let draft = "留在输入框中的草稿";
+        win.paste(draft)?;
+        let original = chat(ws)?;
+        win.key("ctrl+shift+o")?;
+        win.title("选择项目")?;
+        win.paste("项目目录不可用")?;
+        win.key("Return")?;
+        win.title("请检查项目")?;
+        win.key("Escape")?;
+        win.title("会话")?;
+        ensure!(
+            chat(ws)? == original,
+            "project selection changed the conversation"
+        );
+        win.key("Return")?;
+        poll("only the original local draft was recorded", || {
+            Ok(chat(ws)?["messages"].as_array().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .any(|m| m["user"] == true && m["text"] == draft)
+                    && !messages.iter().any(|m| m["text"] == "项目目录不可用")
+            }))
+        })?;
+        ensure!(ws.cli(&["workspace", "head"])? == head);
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn a_local_project_starts_in_the_reviewed_directory_only_after_send() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "影展准备"])?;
+        let _resident = ws.start()?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let home = ws.paths.home_dir();
+        let project = home.join("影展 演练");
+        fs::create_dir(&project)?;
+        fs::write(project.join("AGENTS.md"), "synthetic-project")?;
+        fs::create_dir(home.join(".codex"))?;
+        fs::write(home.join(".codex/marker"), "native")?;
+        let bin = home.join("bin");
+        fs::create_dir(&bin)?;
+        let probe = bin.join("project-probe");
+        fs::write(&probe, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))?;
+        build_fixture(include_str!("../fixtures/project.rs"), &bin.join("codex"))?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.paste("check-project")?;
+        win.key("ctrl+shift+o")?;
+        win.title("选择项目")?;
+        win.paste(project.to_str().context("valid path")?)?;
+        win.key("Return")?;
+        win.title("核对项目")?;
+        win.key("ctrl+Return")?;
+        win.title("会话")?;
+        let start = home.join("thread.json");
+        ensure!(
+            !home.join("started").exists(),
+            "selection started a process"
+        );
+        win.key("Return")?;
+        poll("project handshake", || Ok(start.exists()))?;
+        let request: Value = serde_json::from_slice(&fs::read(&start)?)?;
+        ensure!(
+            request["method"] == "thread/start"
+                && request["params"]["cwd"] == project.to_str().unwrap()
+        );
+        for key in [
+            "sandbox",
+            "approvalPolicy",
+            "config",
+            "baseInstructions",
+            "dynamicTools",
+        ] {
+            ensure!(
+                request["params"].get(key).is_none(),
+                "desktop overrode {key}"
+            );
+        }
+        poll("project reply in conversation", || {
+            Ok(chat(ws)?["messages"].as_array().is_some_and(|m| {
+                m.last().is_some_and(|reply| {
+                    reply["user"] == false
+                        && reply["text"]
+                            .as_str()
+                            .is_some_and(|s| s.ends_with("Project verified"))
+                })
+            }))
+        })?;
+        let turn: Value = serde_json::from_slice(&fs::read(home.join("turn.json"))?)?;
+        ensure!(
+            turn["method"] == "turn/start"
+                && turn["params"]["input"]
+                    .to_string()
+                    .contains("check-project")
+        );
+        ensure!(
+            !chat(ws)?.to_string().contains("影展 演练"),
+            "persisted project path"
+        );
+        win.title("会话")?;
+        // An identical pathname must not transfer authority to a new directory.
+        fs::rename(&project, home.join("previous"))?;
+        fs::create_dir(&project)?;
+        fs::remove_file(home.join("started"))?;
+        win.paste("wrong-directory")?;
+        win.key("Return")?;
+        win.title("会话 · 需处理")?;
+        ensure!(
+            !home.join("started").exists(),
+            "replaced directory launched a process"
+        );
+        win.key("ctrl+n")?;
+        win.title("会话")?;
+        win.paste("only a note")?;
+        win.key("Return")?;
+        poll("new conversation uses local notes", || {
+            Ok(chat(ws)?["messages"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|line| line["text"] == "only a note")))
+        })?;
+        ensure!(ws.cli(&["workspace", "head"])? == head);
+        win.quit_with("ctrl+q")
+    })
 }

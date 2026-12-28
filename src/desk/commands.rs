@@ -197,6 +197,14 @@ impl Source {
         }
     }
 
+    pub(super) fn selects_agent(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::Project(_)) {
+            return true;
+        }
+        matches!(self, Self::Button(DeskAction::Agent(_)))
+    }
+
     fn replaces_receipt(&self, desk: &Desk) -> bool {
         self.changes_scope(desk)
             || match self {
@@ -358,6 +366,12 @@ impl Submission {
                 !desk.refresh_agent_access() && desk.agent_access().focus,
                 "材料共享权限已改变，请重新核对。"
             );
+            // The board can be older than the resident while the picker is
+            // open. Recheck before any Agent process or timed write starts.
+            anyhow::ensure!(
+                desk.environment_if_current()?.is_some(),
+                "材料版本待核对，未发送。"
+            );
         }
         match &self.source {
             #[cfg(feature = "inbox")]
@@ -455,6 +469,8 @@ impl Submission {
             }
             // Capture the local reply without generating a user message or touching the draft.
             Source::VaultPermission(command) => desk.send_ephemeral(command)?,
+            #[cfg(target_os = "linux")]
+            Source::Project(project) => desk.select_project_agent(project.as_ref().clone())?,
             Source::Chat(input) if input.asks() => {
                 turn.check_cancel()?;
                 let _reservation = input.reserve(desk)?;
@@ -548,6 +564,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if self.agents.showing() {
+            return;
+        }
         if self.sending
             || text.trim().is_empty()
             || self.checking_vault_permission()
@@ -595,7 +615,9 @@ impl Workbench {
         {
             if input.shares_focus()
                 && self.draft.as_ref().is_some_and(|d| {
-                    d.focus != self.shown.focus || d.agent != self.shown.agent_name()
+                    d.focus != self.shown.focus
+                        || d.agent != self.shown.agent_name()
+                        || d.project.as_ref() != self.shown.agent_project()
                 })
             {
                 self.error = Some("将分享的工作或 Agent 已变化，请清空后重新输入。".into());

@@ -58,7 +58,7 @@ fn desktop_binary() -> Result<PathBuf> {
 }
 
 #[test]
-#[ignore = "requires the installed Codex and OpenCode programs, Xvfb and mcbtodo"]
+#[ignore = "requires installed Codex and OpenCode, isolated host with loopback only, Xvfb and mcbtodo"]
 fn native_models() -> Result<()> {
     journeys::window::connect(&runtime_dir()?, &desktop_binary()?)
 }

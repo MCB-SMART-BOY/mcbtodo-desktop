@@ -294,6 +294,11 @@ impl Workbench {
         if let Some((name, _)) = model {
             card = card.child(caption(picker::display_name(name).to_owned()).line_height(px(19.)));
         }
+        if let Some(project) = desk.agent_project() {
+            card = card
+                .child(caption(format!("本机项目 · {}", project.path().display())))
+                .child(caption(format!("程序 · {}", project.program().display())));
+        }
         let connection = match model {
             Some((_, true)) => "已有配置 · 最终上游由外部配置决定，可能联网、计费。",
             Some((_, false)) if desk.active_service_id().is_some() => {
@@ -312,6 +317,7 @@ impl Workbench {
         let protocol: Option<&str> = None;
         let text_only = !desk.accepts_focus_edits();
         let protocol_status = match protocol {
+            _ if desk.agent_project().is_some() => "使用原生配置和登录。项目切换后重新选择。",
             Some("pi") => "已发现 Pi · 本轮仅文字",
             Some("text") => "已发现文字程序 · 本轮仅文字",
             Some("json") => "已发现自定义 JSON 程序",
@@ -360,7 +366,9 @@ impl Workbench {
         } else {
             "程序可能附加说明。外部历史与转发由程序决定。"
         };
-        let tools = if !access.tools {
+        let tools = if desk.agent_project().is_some() {
+            "以你的系统账号工作。原程序可以访问账号可见的文件、配置和工具，可能修改文件或联网。请核对原程序和工作台显示的审批请求。"
+        } else if !access.tools {
             "当前程序、连接或权限未开放工作台工具。"
         } else if protocol == Some("acp") {
             "ACP 工具请求需逐次核对。工作台不提供 Vault 根目录或原生 CLI。"
@@ -382,7 +390,11 @@ impl Workbench {
             .child(caption(tools).line_height(px(20.)))
             .child(
                 caption(
-                    "目录与 CLI 需另核授权。独立 MCP 与自定义程序可能依照自身配置访问其他内容。",
+                    if desk.agent_project().is_some() {
+                        "项目目录仅决定启动位置。工作台不传递私有会话票据。停止请求不会回滚文件更改。"
+                    } else {
+                        "目录与 CLI 需另核授权。独立 MCP 与自定义程序可能依照自身配置访问其他内容。"
+                    },
                 )
                 .line_height(px(20.)),
             )

@@ -87,6 +87,22 @@ impl<'a> Window<'a> {
         if let Some(dir) = core_dir {
             command.env("MCB_RUNTIME_DIR", dir);
         }
+        // Only the project fixture adds a user-installed program. It must
+        // never fall back to an executable from the developer's real HOME.
+        let bin = ws.paths.home_dir().join("bin");
+        if bin.join("project-probe").is_file() {
+            command
+                .env(
+                    "PATH",
+                    std::env::join_paths([
+                        bin.as_path(),
+                        Path::new("/usr/bin"),
+                        Path::new("/bin"),
+                    ])?,
+                )
+                .env("MCB_VAULT_TICKET", "synthetic-not-for-child")
+                .env("MCB_NATIVE_TICKET", "synthetic-not-for-child");
+        }
         let start = Instant::now();
         let mut client = Process(
             command

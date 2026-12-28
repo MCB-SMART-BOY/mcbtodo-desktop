@@ -1538,7 +1538,7 @@ impl Workbench {
                     } else if attached {
                         "请核对要附上的工作和日期，点 × 可移除。"
                     } else if !desk.agent_access().focus {
-                        "此范围的工作附件已关闭。Vault 文件和 CLI 需单独授权。"
+                        "此范围的工作附件已关闭。"
                     } else if self.selected().is_some() && self.input.read(cx).value().is_empty() {
                         "选择一个示例会附上当前工作，核对后再发送。"
                     } else if self.selected().is_some() {
@@ -1577,8 +1577,19 @@ impl Workbench {
                             .mt(px(6.))
                             .text_size(px(12.))
                             .child(icon(Icon::Settings, colors().muted))
-                            .child("选择或连接 Agent")
-                            .on_click(cx.listener(|app, _, w, cx| app.choose_programs(w, cx)))
+                            .child(if desk.can_select_project_agent() {
+                                "选择本机项目与 Agent"
+                            } else {
+                                "选择或连接 Agent"
+                            })
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                #[cfg(target_os = "linux")]
+                                if app.shown.can_select_project_agent() {
+                                    app.open_active_project(w, cx);
+                                    return;
+                                }
+                                app.choose_programs(w, cx);
+                            }))
                     }));
             } else if !local
                 && desk.agent_access().send
@@ -1798,7 +1809,10 @@ impl Workbench {
                 .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx))),
         );
         // Keep this control at the right edge when the transcript toggle appears.
-        if cfg!(target_os = "linux") && self.chat_rename.is_none() {
+        if cfg!(target_os = "linux")
+            && self.chat_rename.is_none()
+            && self.shown.agent_project().is_none()
+        {
             head = head.child(self.vault_menu(compact, cx));
         }
         // The transcript and composer share the prototype's 6% gutters and

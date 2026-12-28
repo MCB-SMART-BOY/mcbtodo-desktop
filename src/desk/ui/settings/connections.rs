@@ -619,7 +619,7 @@ impl Workbench {
             .px_4()
             .h(px(if short { 46. } else { 57. }))
             .flex_none()
-            .child(title("模型与连接").text_size(px(23.)).flex_1());
+            .child(title("模型与连接 · 受限模式").text_size(px(23.)).flex_1());
         #[cfg(target_os = "linux")]
         let header = {
             let show = !panel.catalog;

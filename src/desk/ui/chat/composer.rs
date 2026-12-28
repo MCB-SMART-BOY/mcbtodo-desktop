@@ -18,7 +18,8 @@ const LOCAL_ONLY: &str = "此平台可使用本机记录和工作区命令。外
 // grants are checked separately at dispatch, so the preview stays conditional.
 pub(super) fn cli_eligible(desk: &Desk) -> bool {
     let access = desk.agent_access();
-    MODEL_EDITORS.contains(&desk.agent_name())
+    desk.agent_project().is_none()
+        && MODEL_EDITORS.contains(&desk.agent_name())
         && access.tools
         && access.focus
         && desk.is_owner()
@@ -268,6 +269,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         #[cfg(target_os = "linux")]
+        if MODEL_EDITORS.contains(&name) && self.shown.can_select_project_agent() {
+            self.open_project(name, w, cx);
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if name != "local" && self.agents.protocol(name).is_none() {
             self.error = Some("接收方已变化，请重新检测并选择。".into());
             cx.notify();
@@ -343,23 +349,47 @@ impl Workbench {
                 let selected = app.shown.agent_name();
                 let recipients = std::iter::once("local");
                 #[cfg(target_os = "linux")]
-                let recipients = recipients.chain(app.agents.recipients().map(|p| p.name.as_str()));
+                let recipients = recipients
+                    .chain(
+                        ["codex", "opencode"]
+                            .into_iter()
+                            .filter(|_| app.shown.can_select_project_agent()),
+                    )
+                    .chain(
+                        app.agents
+                            .recipients()
+                            .map(|p| p.name.as_str())
+                            .filter(|name| {
+                                !app.shown.can_select_project_agent()
+                                    || !MODEL_EDITORS.contains(name)
+                            }),
+                    );
+                let project = app.shown.can_select_project_agent();
                 for name in recipients {
                     let target = owner.clone();
                     let name = name.to_owned();
                     menu = menu.item(
-                        PopupMenuItem::new(agent_label(&name).to_owned())
-                            .checked(name == selected)
-                            .on_click(move |_, w, cx| {
-                                let _ = target.update(cx, |app, cx| {
-                                    if app.page == Page::Chat
-                                        && !app.sending
-                                        && app.shown.conversation_id() == conversation
-                                    {
-                                        app.choose_recipient(&name, w, cx)
-                                    }
-                                });
-                            }),
+                        PopupMenuItem::new(if project && MODEL_EDITORS.contains(&name.as_str()) {
+                            format!("{} · 本机项目…", agent_label(&name))
+                        } else {
+                            agent_label(&name).to_owned()
+                        })
+                        .checked(
+                            name == selected
+                                && (!project
+                                    || !MODEL_EDITORS.contains(&name.as_str())
+                                    || app.shown.agent_project().is_some()),
+                        )
+                        .on_click(move |_, w, cx| {
+                            let _ = target.update(cx, |app, cx| {
+                                if app.page == Page::Chat
+                                    && !app.sending
+                                    && app.shown.conversation_id() == conversation
+                                {
+                                    app.choose_recipient(&name, w, cx)
+                                }
+                            });
+                        }),
                     );
                 }
                 let target = owner.clone();
@@ -780,7 +810,47 @@ impl Workbench {
                 .line_height(px(21.45))
                 .bg(rgb(c.soft)),
         );
-        if cfg!(target_os = "linux") && MODEL_EDITORS.contains(&agent) && (!slash || ask) {
+        #[cfg(target_os = "linux")]
+        if let Some(project) = desk.agent_project() {
+            let path = project.path().display().to_string();
+            let detail = format!(
+                "本机项目 · {path}\n程序 · {}\n使用你的系统账号，可修改文件和联网。点击更换项目或改用受限连接。",
+                project.program().display()
+            );
+            input = input.child(
+                control("current-project")
+                    .min_w_0()
+                    .aria_label(detail.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+                    })
+                    .child(icon(Icon::Right, colors().info))
+                    .child(
+                        caption(format!("{} · 本机项目 · {path}", agent_label(agent)))
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(caption("可改文件").text_color(rgb(colors().amber)))
+                    .on_click(cx.listener(|app, _, w, cx| app.open_active_project(w, cx))),
+            );
+        } else if local && desk.can_select_project_agent() && !slash {
+            input = input.child(
+                row()
+                    .child(
+                        control("select-project")
+                            .child("在本机项目中使用 Agent…")
+                            .text_color(rgb(colors().accent))
+                            .on_click(cx.listener(|app, _, w, cx| app.open_active_project(w, cx))),
+                    )
+                    .child(caption("Ctrl+Shift+O").truncate()),
+            );
+        }
+        if cfg!(target_os = "linux")
+            && desk.agent_project().is_none()
+            && MODEL_EDITORS.contains(&agent)
+            && (!slash || ask)
+        {
             input = input.child(
                 row()
                     .flex_none()
@@ -788,13 +858,11 @@ impl Workbench {
                     .px_1()
                     .child(icon(Icon::Lock, colors().muted))
                     .child(
-                        caption(
-                            "Vault 文件与 CLI 需单独授权。即使未附工作，已授权内容也可能发往模型。",
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.))
-                        .line_height(px(18.)),
+                        caption("受限模式 · Vault 与 CLI 另行授权。已授权内容可能发往模型。")
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .line_height(px(18.)),
                     ),
             );
         }
@@ -852,7 +920,10 @@ impl Workbench {
                     .child(self.add_material_button("composer-materials", !compact && local, cx))
                     .child(self.disclosure(&line, compact, cx))
                     .children(
-                        (cfg!(target_os = "linux") && !local && (!slash || ask))
+                        (cfg!(target_os = "linux")
+                            && !local
+                            && desk.agent_project().is_none()
+                            && (!slash || ask))
                             .then(|| self.model_button(compact, cx)),
                     )
                     .child(self.recipient_menu(cx))

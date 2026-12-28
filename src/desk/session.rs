@@ -54,6 +54,7 @@ struct SkillRecipient<'a> {
     scope: Id,
     conversation: Id,
     program: &'a str,
+    project: Option<&'a mcbtodo_client::desk::AgentProject>,
     model: Option<(&'a str, bool)>,
     service: Option<Id>,
     endpoint: Option<&'a str>,
@@ -68,6 +69,7 @@ impl<'a> SkillRecipient<'a> {
             scope: desk.scope,
             conversation: desk.conversation_id(),
             program: desk.agent_name(),
+            project: desk.agent_project(),
             model: desk.active_model(),
             service: desk.active_service_id(),
             endpoint: desk.active_endpoint(),
@@ -554,9 +556,9 @@ impl Workbench {
                 let mut readjust = None;
                 let was_offline = app.offline.is_some();
                 let mut travel = None;
-                let selecting_agent = submission.as_ref().is_some_and(|sent| {
-                    matches!(sent.source, Source::Button(DeskAction::Agent(_)))
-                });
+                let selecting_agent = submission
+                    .as_ref()
+                    .is_some_and(|sent| sent.source.selects_agent());
                 if let Some(sent) = submission {
                     app.sending = false;
                     let failed = result.is_err();
@@ -567,6 +569,19 @@ impl Workbench {
                         .err()
                         .map(|e| crate::workspace_client::message(&e))
                         .or(move_error);
+                    #[cfg(target_os = "linux")]
+                    if failed && matches!(sent.source, Source::Project(_)) {
+                        app.error =
+                            Some("项目未切换。请重新核对账号、会话、目录、程序和工具权限。".into());
+                    }
+                    if failed
+                        && live.is_some()
+                        && desk.agent_project().is_some()
+                        && turn.progress == QuestionProgress::NotSent
+                        && let Some(message) = &mut app.error
+                    {
+                        message.push_str(" 请在原项目核对程序、原生设置、登录与权限。");
+                    }
                     if selecting_agent {
                         app.finish_model_setup(window, cx);
                     }
@@ -627,6 +642,7 @@ impl Workbench {
                         // The selection is explicit. Retain the other facts observed
                         // when composing, so a stale work attachment still fails.
                         draft.agent = desk.agent_name().to_owned();
+                        draft.project = desk.agent_project().cloned();
                         draft.endpoint = desk.active_endpoint().map(str::to_owned);
                         draft.service = desk.active_service_id();
                         draft.model = desk
@@ -804,7 +820,7 @@ impl Workbench {
                             }
                             .into(),
                         );
-                        if matches!(queued.source, Source::Button(DeskAction::Agent(_))) {
+                        if queued.source.selects_agent() {
                             app.finish_model_setup(window, cx);
                         }
                         #[cfg(all(feature = "team", target_os = "linux"))]
@@ -991,6 +1007,7 @@ mod tests {
             scope: Id::from_u128(2),
             conversation: Id::from_u128(3),
             program: "codex",
+            project: None,
             model: Some(("local-model", false)),
             service: Some(Id::from_u128(4)),
             endpoint: Some("http://127.0.0.1:8080/v1"),

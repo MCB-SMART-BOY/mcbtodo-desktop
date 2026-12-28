@@ -1,6 +1,7 @@
 //! Device programs and explicit, one-turn Vault attachments.
 use super::*;
 mod programs;
+mod project;
 use mcbtodo_client::desk::AgentProgram;
 #[cfg(feature = "team")]
 use mcbtodo_client::desk::VaultSkill;
@@ -19,6 +20,7 @@ pub(in crate::desk) struct AgentKit {
     panel: Option<PanelState>,
 }
 enum PanelState {
+    Project(Box<project::Picker>),
     Programs,
     #[cfg(feature = "team")]
     Skills(Box<Selection>),
@@ -34,7 +36,7 @@ struct Selection {
     error: Option<String>,
 }
 impl AgentKit {
-    pub(super) fn showing(&self) -> bool {
+    pub(in crate::desk) fn showing(&self) -> bool {
         self.panel.is_some()
     }
     #[cfg(feature = "team")]
@@ -322,6 +324,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let panel = match self.agents.panel.as_ref().expect("agent sheet") {
+            PanelState::Project(p) => self.project_panel(p, width, height, cx),
             PanelState::Programs => self.programs_panel(width, height, cx),
             #[cfg(feature = "team")]
             PanelState::Skills(s) => self.skills_panel(s, width, height, cx),

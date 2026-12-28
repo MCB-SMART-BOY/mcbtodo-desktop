@@ -515,6 +515,10 @@ impl Workbench {
                 }
             }
             Preview | Ask => {
+                ensure!(
+                    self.shown.agent_project().is_none(),
+                    "一次性问答需在会话中改用受限连接。未发送本次选段。"
+                );
                 ensure!(online, "请在工作台重新连接后核对");
                 let live = m.live()?;
                 let (choice, body) = live.opened.clone().context("请先打开原文")?;

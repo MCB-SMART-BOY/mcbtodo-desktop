@@ -330,8 +330,10 @@ impl Workbench {
         match &state.screen {
             Screen::Read => {
                 if state.can_ask() {
-                    if self.shown.agent_name() == "local" {
-                        body = body.child(caption("在会话页选择 Agent 后可以提问。").flex_none());
+                    if self.shown.agent_project().is_some() {
+                        body = body.child(caption("资料提问需使用受限连接。回到会话，点项目路径，再点「改用受限连接…」。").flex_none());
+                    } else if self.shown.agent_name() == "local" {
+                        body = body.child(caption("在会话页选择受限连接后可以提问。").flex_none());
                     } else {
                         tools = tools.child(self.source_button("q", "提问  Q", true, cx));
                     }

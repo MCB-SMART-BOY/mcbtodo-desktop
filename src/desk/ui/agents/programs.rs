@@ -121,8 +121,17 @@ impl Workbench {
     fn program_card(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Div {
         let name = p.name.clone();
         let terminal = p.protocol == "tui";
-        let chosen = !terminal && self.shown.agent_name() == name;
-        let path = p.program.display().to_string();
+        let project = self
+            .shown
+            .agent_project()
+            .filter(|a| !terminal && a.agent() == name);
+        let chosen = !terminal
+            && self.shown.agent_name() == name
+            && (project.is_none() || self.settings.is_none());
+        let path = match project {
+            Some(current) if chosen => format!("本机项目 · {}", current.program().display()),
+            _ => p.program.display().to_string(),
+        };
         let detail = if chosen && let Some((model, _)) = self.shown.active_model() {
             format!("{model}  ·  {path}")
         } else {

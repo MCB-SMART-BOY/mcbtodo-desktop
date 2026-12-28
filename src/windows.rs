@@ -46,7 +46,7 @@ pub(crate) fn open<V: Render>(
     if !cx.windows().is_empty() || cx.default_global::<Opening>().0 != 0 {
         failed(
             anyhow::anyhow!(
-                "安卓验证包目前只支持应用内的本地工作区。查看同一工作区的其他内容，请使用「新建独立视图」。"
+                "Android 目前只支持应用内的本机工作区。查看同一工作区的其他内容，请使用「新建独立视图」。"
             ),
             cx,
         );

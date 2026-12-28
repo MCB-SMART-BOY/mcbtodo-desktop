@@ -770,7 +770,7 @@ impl Workbench {
                 control("agents")
                     .h(px(38.))
                     .child(icon(Icon::Chat, colors().accent))
-                    .child("连接 Agent 与本机模型")
+                    .child("受限连接与本机模型")
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
             );

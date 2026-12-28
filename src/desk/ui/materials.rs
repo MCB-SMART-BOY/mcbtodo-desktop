@@ -49,6 +49,7 @@ struct Recipient {
     scope: Id,
     chat: Id,
     agent: String,
+    project: Option<mcbtodo_client::desk::AgentProject>,
     model: Option<(String, bool)>,
     endpoint: Option<String>,
     service: Option<Id>,
@@ -61,6 +62,7 @@ impl Recipient {
             scope: d.scope,
             chat: d.conversation_id(),
             agent: d.agent_name().to_owned(),
+            project: d.agent_project().cloned(),
             model: d.active_model().map(|(m, p)| (m.to_string(), p)),
             endpoint: d.active_endpoint().map(str::to_owned),
             service: d.active_service_id(),
@@ -526,6 +528,12 @@ impl Workbench {
             let m = &self.materials;
             let recipient = if self.shown.agent_name() == "local" {
                 "本机记录".to_owned()
+            } else if let Some(project) = self.shown.agent_project() {
+                format!(
+                    "{} · 本机项目 · {}",
+                    chat::agent_label(project.agent()),
+                    project.path().display()
+                )
             } else {
                 format!(
                     "{} · {}",
@@ -642,7 +650,9 @@ impl Workbench {
             }
             shell = shell
                 .child(
-                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.items.len())).truncate(),
+                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.items.len()))
+                        .whitespace_normal()
+                        .line_height(px(19.)),
                 )
                 .child(filters)
                 .child(list)

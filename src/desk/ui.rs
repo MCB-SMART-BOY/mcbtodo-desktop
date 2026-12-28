@@ -431,6 +431,8 @@ impl Workbench {
         } else {
             page
         };
+        #[cfg(target_os = "linux")]
+        let page = self.agents.project_title().unwrap_or(page);
         let mut title = if self.shown.remote_address().is_some() {
             format!("mcbtodo · 远程 · {page}")
         } else {
@@ -1042,6 +1044,13 @@ impl Workbench {
                     return;
                 }
                 app.save_room(w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &ChooseProject, w, cx| {
+                cx.stop_propagation();
+                #[cfg(target_os = "linux")]
+                app.open_active_project(w, cx);
+                #[cfg(not(target_os = "linux"))]
+                let _ = (app, w);
             }))
             .capture_action(cx.listener(|app, _: &ChooseModel, w, cx| {
                 cx.stop_propagation();
