@@ -71,6 +71,27 @@ pub(crate) fn list_width(viewport: f32) -> f32 {
         + ((viewport - 1360.) * 0.175).clamp(0., 14.).round()
 }
 
+/// A visible list uses the whole paper in single-column mode. An
+/// automatic collapse never changes the user's preference.
+pub(crate) fn list_span(viewport: f32, paper: f32, visible: bool) -> f32 {
+    if !visible {
+        0.
+    } else if paper < LIST_SPLIT {
+        paper
+    } else {
+        list_width(viewport)
+    }
+}
+
+pub(crate) fn toggle_hidden<K: Eq + std::hash::Hash>(
+    hidden: &mut std::collections::HashSet<K>,
+    key: K,
+) {
+    if !hidden.remove(&key) {
+        hidden.insert(key);
+    }
+}
+
 pub(crate) fn frame(role: Role, width: f32) -> Div {
     let c = colors();
     let pane = column()
@@ -108,6 +129,12 @@ pub(crate) fn bar() -> Div {
         .border_color(rgb(colors().border))
 }
 
+pub(crate) fn rescan(id: &'static str) -> Stateful<Div> {
+    control(id)
+        .child(icon(Icon::Redo, colors().accent))
+        .child("重新检测")
+}
+
 pub(crate) fn header(label: impl Into<String>) -> Div {
     bar().child(title(label).flex_1().min_w_0().text_size(px(15.)))
 }
@@ -134,15 +161,29 @@ pub(crate) fn restore(
     inspect: Option<Stateful<Div>>,
 ) -> Option<Div> {
     (global.is_some() || list.is_some() || inspect.is_some()).then(|| {
-        row()
-            .flex_none()
-            .h(px(DOCK_HEIGHT))
-            .px(px(7.))
-            .children(global)
-            .children(list)
-            .child(div().flex_1())
-            .children(inspect)
+        controls(
+            row().flex_none().h(px(DOCK_HEIGHT)).px(px(7.)),
+            global,
+            list,
+            div(),
+            inspect,
+        )
     })
+}
+
+/// Keep navigation and list at the leading edge, details at the trailing
+/// edge. An existing action bar can use the middle without a second row.
+pub(crate) fn controls(
+    bar: Div,
+    global: Option<Stateful<Div>>,
+    list: Option<Stateful<Div>>,
+    middle: Div,
+    inspect: Option<Stateful<Div>>,
+) -> Div {
+    bar.children(global)
+        .children(list)
+        .child(middle.min_w_0().flex_1())
+        .children(inspect)
 }
 
 pub(crate) fn footer() -> Div {
@@ -281,6 +322,9 @@ mod tests {
         );
         for width in 390..1800 {
             let x = width as f32;
+            assert!(LIST_SPLIT - list_width(x) >= 380.);
+            assert_eq!(list_span(x, 390., true), 390.);
+            assert_eq!(list_span(x, 900., false), 0.);
             assert!((0. ..=1.).contains(&(list_width(x + 1.) - list_width(x))));
         }
     }

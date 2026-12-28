@@ -1014,7 +1014,7 @@ impl Workbench {
             .collect::<Vec<_>>();
         let count = indices.len();
         let narrow = width < pane::LIST_SPLIT;
-        let show_list = self.inbox_list_visible(width);
+        let track = pane::list_span(self.viewport_width(), width, self.inbox_list_visible(width));
         let mut panel = column().flex_1();
         if let Some(receipt) = self.inbox_receipt(cx) {
             panel = panel.child(receipt);
@@ -1026,14 +1026,8 @@ impl Workbench {
             panel = panel.child(self.inbox_heading(count, cx).px_3().my_2());
         }
         let mut body = row().flex_1().min_h_0().items_stretch().gap_0();
-        let mut remaining = width;
-        if show_list {
-            let track = if narrow {
-                width
-            } else {
-                pane::list_width(self.viewport_width())
-            };
-            remaining -= track;
+        let remaining = width - track;
+        if track > 0. {
             let mut list = pane::frame(Role::List, track)
                 .child(pane::header("收件箱"))
                 .child(

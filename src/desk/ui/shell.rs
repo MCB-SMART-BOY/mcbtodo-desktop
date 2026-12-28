@@ -101,9 +101,7 @@ impl Workbench {
         if self.paper_space(self.viewport_width()) < pane::LIST_SPLIT {
             return self.show_drawer(true, w, cx);
         }
-        if !self.panels.hidden_lists.remove(&key) {
-            self.panels.hidden_lists.insert(key);
-        }
+        pane::toggle_hidden(&mut self.panels.hidden_lists, key);
         cx.notify();
     }
 

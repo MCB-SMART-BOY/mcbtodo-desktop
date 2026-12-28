@@ -452,7 +452,7 @@ fn list_button(open: bool, cx: &mut Context<Workbench>) -> Stateful<Div> {
 }
 impl Workbench {
     fn toggle_private_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let wide = self.viewport_width() >= 640.;
+        let wide = self.viewport_width() >= pane::LIST_SPLIT;
         if let Some(mail) = &mut self.private_mail
             && !mail.blocks_lookup(cx)
         {
@@ -472,7 +472,7 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let wide = width >= 640.;
+        let wide = width >= pane::LIST_SPLIT;
         let list = m.list_open.unwrap_or(wide) && (wide || !m.editing(cx));
         let available = !self.sending && self.offline.is_none() && !self.read_denied;
         let mut paper = row()
@@ -481,7 +481,7 @@ impl Workbench {
             .items_stretch()
             .bg(rgb(colors().panel));
         if list {
-            paper = paper.child(m.sidebar(if wide { pane::list_width(width) } else { width }, cx));
+            paper = paper.child(m.sidebar(pane::list_span(width, width, list), cx));
         }
         if !list || wide {
             let mut scroll = pane::scroll("private-document");

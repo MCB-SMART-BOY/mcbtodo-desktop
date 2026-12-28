@@ -107,33 +107,24 @@ impl Panels {
     }
 
     fn list_width(&self, width: f32, key: ListKey) -> f32 {
-        if width - self.rail(width) - paper_inset(width) >= pane::LIST_SPLIT
-            && !self.hidden_lists.contains(&key)
-        {
-            pane::list_width(width)
-        } else {
-            0.
-        }
+        let paper = width - self.rail(width) - paper_inset(width);
+        pane::list_span(
+            width,
+            paper,
+            paper >= pane::LIST_SPLIT && !self.hidden_lists.contains(&key),
+        )
     }
 
-    // Measure the reader once, before deciding whether the inspector can
-    // dock. In particular, docking must never collapse an open inbox list.
-    fn room(&self, width: f32, key: ListKey) -> f32 {
-        width - self.rail(width) - self.list_width(width, key) - paper_inset(width)
-    }
-
-    fn inbox_min(&self, width: f32) -> f32 {
-        (self.list_width(width, ListKey::Inbox) + 380.).max(pane::LIST_SPLIT)
-    }
-
+    // Inbox owns its list inside the reader. LIST_SPLIT already leaves at
+    // least 380 px after the widest list. Folding it must not change docking.
     fn sheet_for(&self, width: f32, key: ListKey) -> bool {
-        let left = self.room(width, key);
-        let min = match key {
-            ListKey::Schedule => WEEK_MIN,
-            ListKey::Inbox => self.inbox_min(width) - self.list_width(width, key),
-            _ => 470.,
+        let paper = width - self.rail(width);
+        let min = if key == ListKey::Inbox {
+            pane::LIST_SPLIT
+        } else {
+            self.list_width(width, key) + WEEK_MIN
         };
-        left < min + detail_width(width) || width - self.rail(width) < SPLIT
+        paper < SPLIT || paper - paper_inset(width) < min + detail_width(width)
     }
 
     fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
@@ -267,7 +258,7 @@ impl Workbench {
         // live in the shell and can temporarily open as a drawer.
         let key = self.list_key();
         if key == Some(ListKey::Inbox) {
-            panes.reserve(width, self.panels.inbox_min(width), true);
+            panes.reserve(width, pane::LIST_SPLIT, true);
         } else if let Some(key) = key {
             if self.panels.list_drawer && self.panels.drawer {
                 panes.drawer = width - panes.rail - paper_inset(width) < pane::LIST_SPLIT;
@@ -382,7 +373,10 @@ mod tests {
                 let mut docked = false;
                 for width in 360..=1700 {
                     let width = width as f32;
-                    let paper = panels.room(width, key);
+                    let paper = width
+                        - panels.rail(width)
+                        - paper_inset(width)
+                        - panels.list_width(width, key);
                     let sheet = panels.sheet_for(width, key);
                     assert!(!docked || !sheet, "lost inspector at {width}");
                     docked = !sheet;
@@ -423,7 +417,7 @@ mod tests {
                 for right in [detail_width(width) + 60., 540.] {
                     let mut panes =
                         Panes::fit(width, panels.rail(width), false, false, true, Some(right));
-                    panes.reserve(width, panels.inbox_min(width), true);
+                    panes.reserve(width, pane::LIST_SPLIT, true);
                     assert_eq!(
                         panes.floating,
                         panels.sheet_for(width, ListKey::Inbox),

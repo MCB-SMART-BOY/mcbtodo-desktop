@@ -596,8 +596,9 @@ impl Render for WorkspaceApp {
             .on_action(cx.listener(|app, _: &FindMarkdown, w, cx| app.start_search(w, cx)))
             .on_action(cx.listener(|app, _: &ToggleRail, _, cx| app.toggle_rail(cx)))
             .on_action(cx.listener(|app, _: &ToggleList, _, cx| {
+                let layout = app.layout();
                 if !app.inspectors.overlay
-                    && (app.layout().list.is_some() || app.has_pending_tray())
+                    && (layout.list.is_some() || app.has_pending_tray(&layout))
                 {
                     app.inspectors.toggle_list(app.visit());
                     app.reveal();
@@ -978,7 +979,8 @@ impl Render for WorkspaceApp {
                     .child(pane::header(heading).child(caption(count.to_string())))
                     .child(items)
                     .child(
-                        self.leading_toggle(pane::footer())
+                        pane::footer()
+                            .children(self.leading_toggle(&layout))
                             .child(self.app_toggle(Role::List, true))
                             .when(
                                 list == List::Pending && !self.schedule.pending.is_empty(),
@@ -990,7 +992,7 @@ impl Render for WorkspaceApp {
         if !board && !graph && !matches!(self.location, Location::Review(_)) {
             if matches!(self.location, Location::Inbox(_)) && layout.list.is_none() {
                 sheet = sheet.child(self.page_footer(caption("选一条按 F4 查看详情").truncate()));
-            } else if self.has_pending_tray() {
+            } else if self.has_pending_tray(&layout) {
                 sheet = sheet.child(self.page_footer(
                     caption(format!("待安排  {}", self.schedule.pending.len())).truncate(),
                 ));

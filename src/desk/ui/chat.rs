@@ -257,18 +257,9 @@ impl Workbench {
             .filter(|left| *left || w.viewport_size().width.to_f64() as f32 <= FLOATING_CONTEXT_MAX)
     }
 
-    fn sessions_fit(&self, viewport: f32) -> bool {
-        let context = if viewport > FLOATING_CONTEXT_MAX && self.chat_panel(false, viewport) {
-            crate::components::detail_width(viewport)
-        } else {
-            0.
-        };
-        list_fits(self.paper_space(viewport), context)
-    }
-
-    fn session_width(&self, viewport: f32) -> f32 {
-        if self.sessions_fit(viewport) && !self.chat_panels.list_hidden {
-            pane::list_width(viewport)
+    fn docked_context(&self, viewport: f32, paper: f32) -> f32 {
+        if viewport > FLOATING_CONTEXT_MAX && self.chat_panel(false, viewport) {
+            context_width(viewport, paper)
         } else {
             0.
         }
@@ -286,7 +277,8 @@ impl Workbench {
         let width = self.viewport_width();
         self.panels.drawer = false;
         if left && self.chat_panels.drawer != Some(true) {
-            if self.sessions_fit(width) {
+            let paper = self.paper_space(width);
+            if list_fits(paper, self.docked_context(width, paper)) {
                 self.chat_panels.list_hidden = !self.chat_panels.list_hidden;
                 cx.notify();
             } else {
@@ -1700,12 +1692,22 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let width = self.paper_space(viewport);
-        let list = self.session_width(viewport);
+        let docked = self.docked_context(viewport, width);
+        let list = pane::list_span(
+            viewport,
+            width - docked,
+            list_fits(width, docked) && !self.chat_panels.list_hidden,
+        );
+
         let picker = self.chat_panel(true, viewport);
         let right = self.chat_panel(false, viewport);
         let drawer = viewport <= FLOATING_CONTEXT_MAX;
-        let context = context_width(viewport, width);
-        let center = width - list - if right && !drawer { context } else { 0. };
+        let context = if drawer {
+            context_width(viewport, width)
+        } else {
+            docked
+        };
+        let center = width - list - docked;
         let compact = center < 600.;
         let dock = pane::restore(
             (list == 0.).then(|| self.reopen_rail(cx)).flatten(),

@@ -433,9 +433,7 @@ impl Workbench {
         let available = self.offline.is_none() && !self.read_denied;
         let heading = heading.when(available, |h| {
             h.child(
-                control("refresh-programs")
-                    .child(icon(Icon::Redo, colors().muted))
-                    .child("重新检测")
+                pane::rescan("refresh-programs")
                     .on_click(cx.listener(|a, _, w, cx| a.refresh_program_catalog(w, cx))),
             )
         });

@@ -36,11 +36,7 @@ impl Layout {
             _ => None,
         }
         .filter(|_| paper >= pane::LIST_SPLIT);
-        let list_width = if list.is_some() && panes.list_visible(visit) {
-            pane::list_width(width)
-        } else {
-            0.
-        };
+        let list_width = pane::list_span(width, paper, list.is_some() && panes.list_visible(visit));
         let dock = paper - list_width >= detail_width(width) + time_grid::WEEK_MIN;
         let details = panes.visible(visit, dock);
         let right = if dock {
@@ -120,35 +116,29 @@ impl WorkspaceApp {
 
     /// The outer toggle belongs at the leading edge, even when only the
     /// second column is showing. Do not add a second strip below page actions.
-    pub(super) fn leading_toggle(&self, footer: Div) -> Div {
-        footer.when(self.layout().rail == 0. && !self.rail_open, |f| {
-            f.child(self.app_toggle(Role::Global, false))
-        })
+    pub(super) fn leading_toggle(&self, l: &Layout) -> Option<Stateful<Div>> {
+        (l.rail == 0. && !self.rail_open).then(|| self.app_toggle(Role::Global, false))
     }
 
-    pub(super) fn has_pending_tray(&self) -> bool {
+    pub(super) fn has_pending_tray(&self, l: &Layout) -> bool {
         matches!(self.location, Location::Day(_))
             && self.calendar.view != calendar::View::Day
-            && self.layout().list.is_none()
+            && l.list.is_none()
             && !self.schedule.pending.is_empty()
     }
 
     pub(super) fn page_footer(&self, content: Div) -> Div {
         let l = self.layout();
-        pane::footer()
-            .when(l.list_width == 0., |f| {
-                self.leading_toggle(f)
-                    .when(l.list.is_some() || self.has_pending_tray(), |f| {
-                        f.child(
-                            self.app_toggle(Role::List, self.inspectors.list_visible(self.visit())),
-                        )
-                    })
-            })
-            .child(content.flex_1().min_w_0())
-            .when(
-                !l.details && !matches!(self.location, Location::Board(..)),
-                |f| f.child(self.app_toggle(Role::Inspect, false)),
-            )
+        let left = l.list_width == 0.;
+        pane::controls(
+            pane::footer(),
+            left.then(|| self.leading_toggle(&l)).flatten(),
+            (left && (l.list.is_some() || self.has_pending_tray(&l)))
+                .then(|| self.app_toggle(Role::List, self.inspectors.list_visible(self.visit()))),
+            content,
+            (!l.details && !matches!(self.location, Location::Board(..)))
+                .then(|| self.app_toggle(Role::Inspect, false)),
+        )
     }
 
     pub(super) fn app_bar(&self) -> Div {

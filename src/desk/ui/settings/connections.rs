@@ -587,15 +587,10 @@ impl Workbench {
         let provider = &settings.provider;
         let name = provider.name;
         let header = header.child(
-            control("refresh-connections")
-                .child(icon(Icon::Redo, colors().info))
-                .child("重新检测")
+            pane::rescan("refresh-connections")
                 .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
         );
-        let mut content = column()
-            .id(format!("models-{name}"))
-            .flex_1()
-            .overflow_y_scroll()
+        let mut content = pane::scroll(format!("models-{name}"))
             .px_4()
             .py(px(if short { 8. } else { 16. }))
             .gap(px(if short { 8. } else { 16. }));

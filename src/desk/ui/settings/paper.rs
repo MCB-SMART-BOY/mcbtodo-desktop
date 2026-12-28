@@ -24,13 +24,11 @@ impl Panels {
 
     fn layout(&self, width: f32, viewport: f32, can_inspect: bool) -> Layout {
         let solo = width < SPLIT;
-        let list = if solo && self.directory {
-            width
-        } else if solo || self.folded {
-            0.
-        } else {
-            pane::list_width(viewport)
-        };
+        let list = pane::list_span(
+            viewport,
+            width,
+            if solo { self.directory } else { !self.folded },
+        );
         let available = width - list;
         let inspector = if !can_inspect
             || !self.detail.unwrap_or(available >= INSPECT + 360.)
@@ -251,11 +249,8 @@ impl Workbench {
                             Tab::Programs => vec![],
                         };
                         body = body.child(heading).child(
-                            column()
-                                .id(("settings-page", tab as usize))
-                                .flex_1()
+                            pane::scroll(("settings-page", tab as usize))
                                 .min_h_0()
-                                .overflow_y_scroll()
                                 .px_4()
                                 .py_3()
                                 .gap_3()
@@ -269,20 +264,16 @@ impl Workbench {
                     }
                 }
             }
-            if layout.list == 0. || (inspect && layout.inspector == 0.) {
-                let mut footer = pane::footer();
-                if layout.list == 0. {
-                    footer = footer
-                        .children(self.reopen_rail(cx))
-                        .child(self.directory_toggle(false, cx))
-                        .child(self.return_to_workspace(cx));
-                }
-                if inspect && layout.inspector == 0. {
-                    footer = footer
-                        .child(div().flex_1())
-                        .child(self.program_toggle(false, cx));
-                }
-                body = body.child(footer);
+            let restore_list = layout.list == 0.;
+            let restore_inspect = inspect && layout.inspector == 0.;
+            if restore_list || restore_inspect {
+                body = body.child(pane::controls(
+                    pane::footer(),
+                    restore_list.then(|| self.reopen_rail(cx)).flatten(),
+                    restore_list.then(|| self.directory_toggle(false, cx)),
+                    row().children(restore_list.then(|| self.return_to_workspace(cx))),
+                    restore_inspect.then(|| self.program_toggle(false, cx)),
+                ));
             }
             paper = paper.child(body);
         }

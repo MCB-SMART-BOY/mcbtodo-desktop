@@ -749,7 +749,8 @@ impl WorkspaceApp {
     }
 
     pub(super) fn calendar_grid(&self, cx: &mut Context<Self>) -> AnyElement {
-        let viewport = self.layout().body;
+        let layout = self.layout();
+        let viewport = layout.body;
         let day = self.day.weekday().num_days_from_monday() as usize;
         let anchor = Some(Anchor {
             day: self.day,
@@ -805,7 +806,7 @@ impl WorkspaceApp {
         let grid =
             time_grid::with_horizontal_scrollbar(body, &self.calendar.horizontal, width, viewport);
         // A compact window still needs a drag source without covering the calendar.
-        if self.has_pending_tray() && self.inspectors.list_visible(self.visit()) {
+        if self.has_pending_tray(&layout) && self.inspectors.list_visible(self.visit()) {
             column()
                 .flex_1()
                 .min_h_0()

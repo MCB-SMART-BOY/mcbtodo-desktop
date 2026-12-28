@@ -118,10 +118,8 @@ impl Inspectors {
     }
 
     pub fn toggle_list(&mut self, visit: Visit) {
-        if let Some(p) = visit.pane()
-            && !self.hidden_lists.remove(&p)
-        {
-            self.hidden_lists.insert(p);
+        if let Some(p) = visit.pane() {
+            crate::components::pane::toggle_hidden(&mut self.hidden_lists, p);
         }
     }
 
