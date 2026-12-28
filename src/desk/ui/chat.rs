@@ -34,7 +34,12 @@ fn context_width(viewport: f32, paper: f32) -> f32 {
     }
 }
 
-/// Sessions are a transient picker. Only the context panel reserves space.
+// A narrow paper uses the same list in a keyboard picker. Opening that
+// picker must never change the user's docked layout or its scroll position.
+fn list_fits(paper: f32, context: f32) -> bool {
+    paper - context >= 640.
+}
+
 #[derive(Default)]
 pub(in crate::desk) struct ChatPanels {
     answer: Option<Box<answers::Search>>,
@@ -42,6 +47,8 @@ pub(in crate::desk) struct ChatPanels {
     search: Option<Entity<InputState>>,
     session_cursor: Option<Id>,
     session_scroll: UniformListScrollHandle,
+    dock_scroll: UniformListScrollHandle,
+    list_hidden: bool,
     recent_folded: bool,
     recent_scroll: gpui_kit::ScrollHandle,
     context: bool,
@@ -260,6 +267,23 @@ impl Workbench {
             .filter(|left| *left || w.viewport_size().width.to_f64() as f32 <= FLOATING_CONTEXT_MAX)
     }
 
+    fn sessions_fit(&self, viewport: f32) -> bool {
+        let context = if viewport > FLOATING_CONTEXT_MAX && self.chat_panel(false, viewport) {
+            crate::components::detail_width(viewport)
+        } else {
+            0.
+        };
+        list_fits(self.chat_width(viewport), context)
+    }
+
+    fn session_width(&self, viewport: f32) -> f32 {
+        if self.sessions_fit(viewport) && !self.chat_panels.list_hidden {
+            pane::list_width(viewport)
+        } else {
+            0.
+        }
+    }
+
     pub(in crate::desk) fn toggle_chat_panel(
         &mut self,
         left: bool,
@@ -271,35 +295,17 @@ impl Workbench {
         }
         let width = w.viewport_size().width.to_f64() as f32;
         self.panels.drawer = false;
+        if left && self.chat_panels.drawer != Some(true) {
+            if self.sessions_fit(width) {
+                self.chat_panels.list_hidden = !self.chat_panels.list_hidden;
+                cx.notify();
+            } else {
+                self.search_conversations(w, cx);
+            }
+            return;
+        }
         self.chat_panels.toggle(left, width);
-        if self.chat_panels.drawer == Some(true) {
-            self.chat_panels.session_scroll = UniformListScrollHandle::default();
-            let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索会话标题"));
-            cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
-                if app.chat_panels.search.as_ref() != Some(field) || field.read(cx).is_composing() {
-                    return;
-                }
-                match e {
-                    InputEvent::Change => {
-                        app.chat_panels.session_cursor = None;
-                        app.chat_panels
-                            .session_scroll
-                            .scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        let items = app.matching_sessions(cx);
-                        if let Some(i) = session_index(&items, app.chat_panels.session_cursor) {
-                            app.select_conversation(app.shown.scope, items[i].id, w, cx);
-                        }
-                    }
-                    _ => {}
-                }
-            })
-            .detach();
-            input.update(cx, |s, cx| s.focus(w, cx));
-            self.chat_panels.search = Some(input);
-        } else if left || width <= FLOATING_CONTEXT_MAX {
+        if left || width <= FLOATING_CONTEXT_MAX {
             if self.chat_panels.drawer.is_some() || self.live.is_some() {
                 w.focus(&self.focus, cx);
             } else if let Some(name) = &self.chat_rename {
@@ -308,6 +314,48 @@ impl Workbench {
                 self.input.update(cx, |s, cx| s.focus(w, cx));
             }
         }
+        cx.notify();
+    }
+
+    pub(in crate::desk) fn search_conversations(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Chat
+            || self.settings.is_some()
+            || self.model_picker.is_some()
+            || self.lookup.is_some()
+            || self.chat_panels.drawer == Some(true)
+            || self.input.read(cx).is_composing()
+        {
+            return;
+        }
+        self.chat_panels
+            .toggle(true, w.viewport_size().width.into());
+
+        self.chat_panels.session_scroll = UniformListScrollHandle::default();
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索会话标题"));
+        cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
+            if app.chat_panels.search.as_ref() != Some(field) || field.read(cx).is_composing() {
+                return;
+            }
+            match e {
+                InputEvent::Change => {
+                    app.chat_panels.session_cursor = None;
+                    app.chat_panels
+                        .session_scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let items = app.matching_sessions(cx);
+                    if let Some(i) = session_index(&items, app.chat_panels.session_cursor) {
+                        app.select_conversation(app.shown.scope, items[i].id, w, cx);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+        input.update(cx, |s, cx| s.focus(w, cx));
+        self.chat_panels.search = Some(input);
         cx.notify();
     }
 
@@ -572,79 +620,62 @@ impl Workbench {
         } else {
             format!("recent-chat-{id}")
         };
-        let mut line = row()
-            .id(line_id)
-            .cursor_pointer()
-            .flex_none()
-            .h(px(if full_list { 46. } else { 31. }))
-            .w_full()
-            .px(px(10.))
-            .rounded(px(6.))
-            .hover(|s| s.bg(rgb(colors().hover)))
-            .aria_label(format!("{} · {summary}", session.title))
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-            })
-            .child(
-                column()
-                    .flex_1()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .line_height(px(19.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(colors().text))
-                            .child(session.title.clone()),
-                    )
-                    .when(full_list, |r| {
-                        r.child(
-                            caption(summary)
-                                .truncate()
-                                .text_size(px(10.))
-                                .line_height(px(15.)),
-                        )
-                    }),
-            )
-            .when(!full_list && draft, |r| {
-                r.child(caption("草稿").text_size(px(11.)))
-            })
-            .when(!full_list && pinned, |r| {
-                r.child(caption("置顶").text_size(px(11.)))
-            });
-        if picker_selected.unwrap_or(active) {
-            line = line.bg(rgb(colors().select));
-        }
-        if full_list {
-            if active {
-                line = line.child(icon(Icon::Check, colors().muted));
-            }
-            line = line.child(
-                control(format!("pin-chat-{id}"))
-                    .px_1()
-                    .child(caption(if pinned { "已置顶" } else { "置顶" }).text_size(px(11.)))
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("仅在本窗口置顶或取消置顶")
-                            .build(w, cx)
+        let mut line = pane::entry(
+            line_id,
+            if active { Icon::Check } else { Icon::Chat },
+            session.title.clone(),
+            Some(summary.clone()),
+            picker_selected.unwrap_or(active),
+        )
+        .aria_label(format!("{} · {summary}", session.title))
+        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .child(
+            control(format!("pin-chat-{full_list}-{id}"))
+                .size(px(if cfg!(target_os = "android") {
+                    44.
+                } else {
+                    28.
+                }))
+                .px_0()
+                .aria_label(if pinned { "取消置顶" } else { "置顶" })
+                .child(icons::icon_at(
+                    Icon::Pin,
+                    if pinned {
+                        colors().accent
+                    } else {
+                        colors().muted
+                    },
+                    14.,
+                ))
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(if pinned {
+                        "取消置顶"
+                    } else {
+                        "在本窗口置顶"
                     })
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        cx.stop_propagation();
-                        if app.shown.scope == scope {
-                            if !app.chat_panels.pinned.remove(&(scope, id)) {
-                                app.chat_panels.pinned.insert((scope, id));
-                            }
-                            app.chat_panels.session_cursor = Some(id);
-                            if let Some(i) = session_index(&app.matching_sessions(cx), Some(id)) {
-                                app.chat_panels
-                                    .session_scroll
-                                    .scroll_to_item(i, ScrollStrategy::Nearest);
-                            }
-                            cx.notify();
+                    .build(w, cx)
+                })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    cx.stop_propagation();
+                    if app.shown.scope == scope && app.shown.conversation_id() == current {
+                        if !app.chat_panels.pinned.remove(&(scope, id)) {
+                            app.chat_panels.pinned.insert((scope, id));
                         }
-                    })),
-            );
-        }
+                        if full_list {
+                            app.chat_panels.session_cursor = Some(id);
+                        }
+                        if let Some(i) = session_index(&app.matching_sessions(cx), Some(id)) {
+                            let scroll = if full_list {
+                                &app.chat_panels.session_scroll
+                            } else {
+                                &app.chat_panels.dock_scroll
+                            };
+                            scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                        }
+                        cx.notify();
+                    }
+                })),
+        );
         if !full_list {
             line = self.drawer_mark(DrawerTarget::Conversation(scope, id), line);
         }
@@ -739,100 +770,153 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx))),
             )
             .child(
-                self.conversation_picker(cx)
+                self.session_list(None, cx)
                     .occlude()
                     .shadow(flyout_shadow()),
             )
     }
 
-    fn conversation_picker(&self, cx: &mut Context<Self>) -> Div {
+    fn session_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane::toggle(
+            "chat-sessions",
+            Role::List,
+            open,
+            if open {
+                "收起会话列表"
+            } else {
+                "展开会话列表"
+            },
+        )
+        .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx)))
+    }
+
+    fn session_list(&self, dock: Option<f32>, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
-        let items = self.matching_sessions(cx);
+        let picker = dock.is_none();
+        let items = if picker {
+            self.matching_sessions(cx)
+        } else {
+            self.ordered_sessions(usize::MAX)
+        };
         let cursor = session_index(&items, self.chat_panels.session_cursor);
-        let picker_height = 176. + items.len().clamp(2, 7) as f32 * 46.;
+        let (id, scroll) = if picker {
+            ("chat-picker", &self.chat_panels.session_scroll)
+        } else {
+            ("chat-threads", &self.chat_panels.dock_scroll)
+        };
+        let count = items.len();
         let list = column()
             .min_h_0()
             .flex_1()
             .px_2()
             .py_1()
-            .when(items.is_empty(), |l| {
-                l.child(caption("没有匹配的会话").p_2())
+            .when(count == 0, |l| {
+                l.child(
+                    caption(if picker {
+                        "没有匹配的会话"
+                    } else {
+                        "新建会话后可在这里切换"
+                    })
+                    .p_2(),
+                )
             })
-            .when(!items.is_empty(), |l| {
+            .when(count > 0, |l| {
                 l.child(
                     uniform_list(
-                        "chat-threads",
-                        items.len(),
+                        id,
+                        count,
                         cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                             range
                                 .filter_map(|i| {
-                                    items
-                                        .get(i)
-                                        .map(|s| app.session_item(s, Some(cursor == Some(i)), cx))
+                                    items.get(i).map(|s| {
+                                        app.session_item(s, picker.then_some(cursor == Some(i)), cx)
+                                    })
                                 })
                                 .collect::<Vec<_>>()
                         }),
                     )
-                    .track_scroll(&self.chat_panels.session_scroll)
+                    .track_scroll(scroll)
                     .flex_1(),
                 )
             });
-        let heading = row()
-            .h(px(PAGE_BAR))
-            .flex_none()
-            .px(px(15.))
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(section("全部会话"))
-            .child(div().flex_1())
-            .child(caption("↑ ↓ 选择    ↵ 打开").text_size(px(11.)))
-            .child(Self::new_chat_button("chat-new", 16., cx))
-            .child(
-                control("chat-picker-close")
-                    .aria_label("关闭会话列表")
-                    .child(icon(Icon::Close, colors().muted))
-                    .on_click(cx.listener(|a, _, w, cx| a.toggle_chat_panel(true, w, cx))),
+        let mut heading =
+            pane::header(if picker { "查找会话" } else { "会话" }).when(!self.sending, |h| {
+                h.child(Self::new_chat_button(
+                    if picker { "picker-new" } else { "chat-new" },
+                    16.,
+                    cx,
+                ))
+            });
+        let mut footer = pane::footer().child(self.session_toggle(true, cx));
+        let frame = if let Some(width) = dock {
+            heading = heading.child(
+                control("filter-sessions")
+                    .aria_label("查找会话")
+                    .child(icon(Icon::Find, colors().muted))
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("按标题查找会话").build(w, cx)
+                    })
+                    .on_click(cx.listener(|a, _, w, cx| a.search_conversations(w, cx))),
             );
-        column()
-            .w(px(430.))
-            .max_w(gpui_kit::relative(0.92))
-            .h(px(picker_height))
-            .max_h(gpui_kit::relative(0.85))
-            .flex_none()
-            .rounded(px(12.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .child(heading)
-            .when_some(self.chat_panels.search.as_ref(), |p, input| {
-                p.child(div().px_3().pt_2().child(Input::new(input)))
-            })
+            if cfg!(target_os = "linux") && !self.sending {
+                footer = footer.child(div().flex_1()).child(
+                    control("chat-settings")
+                        .child(icon(Icon::Settings, colors().muted))
+                        .child("连接设置")
+                        .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
+                );
+            }
+            pane::frame(Role::List, width).child(heading)
+        } else {
+            footer = footer.child(caption("↑ ↓ 选择    ↵ 打开").truncate());
+            let height = 225. + count.clamp(2, 7) as f32 * pane::SUMMARY_HEIGHT;
+            column()
+                .w(px(430.))
+                .max_w(gpui_kit::relative(0.92))
+                .h(px(height))
+                .max_h(gpui_kit::relative(0.91))
+                .flex_none()
+                .rounded(px(12.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgb(colors().border))
+                .bg(rgb(colors().panel))
+                .child(heading)
+                .when_some(self.chat_panels.search.as_ref(), |p, input| {
+                    p.child(div().px_3().pt_2().child(Input::new(input)))
+                })
+        };
+        frame
             .child(list)
             .child(
-                column()
-                    .flex_none()
-                    .px_2()
-                    .pb_2()
-                    .child(caption("本机保留最近 100 条消息").px_2().text_size(px(12.)))
-                    .child(
-                        control("chat-identity")
-                            .justify_start()
-                            .h(px(42.))
-                            .child(icon(Icon::Lock, colors().muted))
-                            .child(div().flex_1().truncate().child(desk.user_name().to_owned()))
-                            .child(caption(if desk.can_write_work() {
-                                "可编辑工作"
-                            } else {
-                                "工作只读"
-                            }))
-                            .child(icon(Icon::Right, colors().muted))
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.dismiss_chat_controls(w, cx);
-                                app.submit(Source::Button(DeskAction::Whoami), w, cx)
-                            })),
-                    ),
+                caption("本机保留最近 100 条消息")
+                    .px_3()
+                    .text_size(px(12.))
+                    .truncate()
+                    .flex_none(),
             )
+            .child(
+                control(if picker {
+                    "picker-identity"
+                } else {
+                    "chat-identity"
+                })
+                .justify_start()
+                .h(px(38.))
+                .child(icon(Icon::Lock, colors().muted))
+                .child(div().flex_1().truncate().child(desk.user_name().to_owned()))
+                .child(caption(if desk.can_write_work() {
+                    "可编辑工作"
+                } else {
+                    "工作只读"
+                }))
+                .child(icon(Icon::Right, colors().muted))
+                .on_click(cx.listener(|app, _, w, cx| {
+                    app.dismiss_chat_controls(w, cx);
+                    app.submit(Source::Button(DeskAction::Whoami), w, cx)
+                })),
+            )
+            .child(footer)
     }
 
     fn chat_work(&self, r: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -892,9 +976,9 @@ impl Workbench {
                             .text_color(rgb(colors().subtle)),
                     ),
             )
-            .child(rule().my(px(10.)));
+            .child(pane::rule());
         if !local_note {
-            rail = rail.child(self.turn_preview(cx)).child(rule().my(px(10.)));
+            rail = rail.child(self.turn_preview(cx)).child(pane::rule());
         }
         rail = rail.child(section(if self.chat_share.is_some() {
             "当前工作 · 已附上"
@@ -980,7 +1064,7 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Items, w, cx))),
             );
         }
-        rail = rail.child(rule().my(px(10.))).child(section("共享计划"));
+        rail = rail.child(pane::rule()).child(section("共享计划"));
         if let Some(p) = &desk.plan {
             let n = p.rows.iter().filter(|r| r.selected).count();
             let (symbol, tint) = match p.status {
@@ -1080,7 +1164,7 @@ impl Workbench {
             );
         }
         if local_note {
-            rail = rail.child(rule().my(px(10.))).child(self.turn_preview(cx));
+            rail = rail.child(pane::rule()).child(self.turn_preview(cx));
         }
         pane::frame(Role::Inspect, width)
             .child(pane::header("会话上下文").child(self.add_material_button(
@@ -1733,11 +1817,12 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let width = self.chat_width(viewport);
-        let left = self.chat_panel(true, viewport);
+        let list = self.session_width(viewport);
+        let picker = self.chat_panel(true, viewport);
         let right = self.chat_panel(false, viewport);
         let drawer = viewport <= FLOATING_CONTEXT_MAX;
         let context = context_width(viewport, width);
-        let center = width - if right && !drawer { context } else { 0. };
+        let center = width - list - if right && !drawer { context } else { 0. };
         let compact = center < 600.;
         let short = height < 610.;
         let sessions = desk.conversations();
@@ -1750,7 +1835,9 @@ impl Workbench {
             .overflow_hidden();
         let name = sessions.first().map_or("新会话", |t| t.title.as_str());
         let mut head = pane::bar().gap(px(if compact { 4. } else { 8. }));
-        if !left && !self.sending && self.chat_rename.is_none() {
+        if list > 0. {
+            body = body.child(self.session_list(Some(list), cx));
+        } else if !picker && !self.sending && self.chat_rename.is_none() {
             head = head.child(Self::new_chat_button("chat-inline-new", 16., cx));
         }
         head = head.child(self.conversation_title(name, cx));
@@ -1786,23 +1873,6 @@ impl Workbench {
             }
             head = head.child(toggle);
         }
-        head = head.child(
-            control("chat-sessions")
-                .size(px(28.))
-                .px_0()
-                .child(icon(
-                    Icon::List,
-                    if left {
-                        colors().accent
-                    } else {
-                        colors().muted
-                    },
-                ))
-                .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("全部会话").build(w, cx)
-                })
-                .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx))),
-        );
         // Keep this control at the right edge when the transcript toggle appears.
         if cfg!(target_os = "linux")
             && self.chat_rename.is_none()
@@ -1872,7 +1942,7 @@ impl Workbench {
             page = page.child(error);
         }
         if !hide_composer
-            && !left
+            && !picker
             && self.model_picker.is_none()
             && self.input.focus_handle(cx).is_focused(w)
             && !self.sending
@@ -1883,8 +1953,14 @@ impl Workbench {
         if !hide_composer {
             page = page.child(self.composer(compact, short, height, w, cx));
         }
-        if !right && (hide_composer || self.live.is_some()) {
-            page = page.child(self.context_toggle(false, cx).self_end());
+        if (hide_composer || self.live.is_some()) && (list == 0. || !right) {
+            page = page.child(
+                row()
+                    .flex_none()
+                    .when(list == 0., |bar| bar.child(self.session_toggle(false, cx)))
+                    .child(div().flex_1())
+                    .when(!right, |bar| bar.child(self.context_toggle(false, cx))),
+            );
         }
         if let Some(warning) = desk.conversation_warning() {
             let warning = if desk.agent_name() == "local"
@@ -1919,7 +1995,7 @@ impl Workbench {
                         .absolute()
                         .inset_0()
                         .on_click(
-                            cx.listener(move |app, _, w, cx| app.toggle_chat_panel(left, w, cx)),
+                            cx.listener(move |app, _, w, cx| app.toggle_chat_panel(false, w, cx)),
                         ),
                 );
             let overlay = overlay.justify_end().child(
@@ -1936,6 +2012,20 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{completions, plan_source, reply_text, request_text, tool_status};
+
+    #[test]
+    fn only_dock_sessions_when_the_editor_and_existing_context_fit() {
+        assert!(!super::list_fits(639., 0.));
+        assert!(super::list_fits(640., 0.));
+        assert!(!super::list_fits(885., 246.));
+        assert!(super::list_fits(886., 246.));
+        for viewport in [1360., 1440.] {
+            let paper = viewport - crate::components::rail_width(viewport, false) - 9.;
+            let context = super::context_width(viewport, paper);
+            assert!(super::list_fits(paper, context));
+            assert!(paper - context - super::pane::list_width(viewport) >= 600.);
+        }
+    }
 
     #[test]
     fn narrow_chat_context_covers_only_the_paper_and_matches_the_docked_inspector() {
