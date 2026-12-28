@@ -20,7 +20,7 @@ rustup target add --toolchain stable aarch64-linux-android x86_64-linux-android
 
 ## 开发构建
 
-根清单仍使用相对路径时，在同级目录放置 `libmeros`、`meros`、`mcbtodo` 和 `mcbtodo-desktop` 的配套源码。两个 Android 入口与私有宿主使用同一个本地 SDK。保持依赖版本和锁一致，缺少配套源码时先补齐检出。
+把配套的 `mcbtodo` 和 `mcbtodo-desktop` 放在同级目录。核心使用已发布的 Meros 依赖时，这两个检出就够了。只有核心也使用本地路径时，才要在同级补齐 `meros` 和 `libmeros`。两个 Android 入口与私有宿主使用同一个本地 SDK。下面的命令用于 Desktop 根清单也引用同级 SDK 的开发树。
 
 ```bash
 cd mcbtodo-desktop
@@ -37,6 +37,8 @@ cargo xtask build
 ## 从已发布的 SDK 构建
 
 取 [Desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.13.0) 与[核心](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.13.0) 的 `android-v0.13.0` 标签，按 `mcbtodo-desktop` 和 `mcbtodo` 放在同级目录。逐一核对发行页 `provenance-android.json` 中的源码提交。使用独立的 Cargo 环境，排除外部路径补丁、源替换和镜像。Desktop 根锁应指向确切的 crates.io SDK。若该依赖仍是开发路径，工具会在创建暂存目录前停止。
+
+建议将配对源码与 Cargo 缓存放在独立构建环境的固定路径下。Rust 和 C/C++ 库可能把构建路径写入诊断信息。必要时用 Rust 的 `--remap-path-prefix` 和编译器的 `-ffile-prefix-map` 映射本机目录。发布前解包检查每个成员，排除个人目录、私有测试内容和调试入口。
 
 在两仓的父目录执行，最后两条命令各自需要全新目录。
 
