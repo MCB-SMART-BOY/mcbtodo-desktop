@@ -6,9 +6,8 @@ fn block(name: &str, note: impl Into<String>) -> Div {
     column()
         .gap_1()
         .flex_none()
-        .py_3()
-        .border_t_1()
-        .border_color(rgb(colors().rule))
+        .px_2()
+        .py_2()
         .child(title(name).text_size(px(14.)))
         .child(caption(note).line_height(px(21.)).whitespace_normal())
 }
@@ -63,7 +62,7 @@ impl Workbench {
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    fn close_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = self.activity_focus.take() {
             w.focus(&focus, cx);
             cx.notify();
@@ -156,29 +155,28 @@ impl Workbench {
                 ),
             ));
         }
-        if self
-            .last_turn
-            .as_ref()
-            .is_some_and(TurnReceipt::needs_check)
-        {
-            let note = if self.last_turn.as_ref().is_some_and(|t| t.plan_unknown) {
+        if let Some(turn) = self.last_turn.as_ref().filter(|t| t.needs_check()) {
+            let note = if turn.plan_unknown {
                 "计划回执待核对。请检查原计划，避免重复提问。"
-            } else if self.last_turn.as_ref().is_some_and(|t| t.only_here) {
+            } else if turn.only_here {
                 "回复可能仅在本窗口可见。请回到原会话复制内容。"
             } else {
                 "请核对本轮派发与执行记录，避免重复提问。"
             };
             let mut pending = block("会话待核对", note);
             if drawer {
+                let id = turn.id;
                 pending = pending.child(
                     row().child(
                         control("activity-turn")
                             .text_color(rgb(colors().accent))
                             .child("查看本轮")
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.close_activity(w, cx);
-                                if app.page != Page::Chat {
-                                    app.navigate(Page::Chat, w, cx);
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if app.last_turn.as_ref().is_some_and(|t| t.id == id) {
+                                    app.close_activity(w, cx);
+                                    if app.page != Page::Chat {
+                                        app.navigate(Page::Chat, w, cx);
+                                    }
                                 }
                             })),
                     ),
@@ -192,7 +190,11 @@ impl Workbench {
     }
 
     pub(super) fn activity_view(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut list = column().flex_none().gap_2();
+        let mut list = column()
+            .id("activity-entries")
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2();
         if let Some(live) = &self.live {
             let state = if live.stopping {
                 "已请求停止，正在等待程序返回。"
@@ -223,9 +225,8 @@ impl Workbench {
                 list = list.child(
                     column()
                         .flex_none()
-                        .border_t_1()
-                        .border_color(rgb(colors().rule))
-                        .py_3()
+                        .px_2()
+                        .py_2()
                         .gap_2()
                         .child(
                             row()
@@ -273,9 +274,6 @@ impl Workbench {
                 format!("本窗口当前范围最近一笔\n{id}"),
             ));
         }
-        // Status and refresh stay together. Only the rows below this divider
-        // leave the activity sheet for another destination.
-        list = list.child(div().h(px(1.)).bg(rgb(colors().rule)).flex_none());
         #[cfg(feature = "team")]
         {
             let reviews = self.review_count().map_or_else(
@@ -283,12 +281,7 @@ impl Workbench {
                 |n| format!("本人待复核 {n} 项"),
             );
             list = list.child(
-                control("activity-work")
-                    .px_0()
-                    .justify_start()
-                    .child(icon(Icon::Run, colors().subtle))
-                    .child("任务中心")
-                    .child(div().flex_1())
+                pane::entry("activity-work", Icon::Run, "任务中心", None, false)
                     .child(caption(reviews))
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(|app, _, w, cx| {
@@ -302,25 +295,21 @@ impl Workbench {
                 column()
                     .flex_none()
                     .child(
-                        control("activity-history")
-                            .px_0()
-                            .justify_start()
-                            .child(icon(Icon::History, colors().subtle))
-                            .child("本窗口操作历史")
-                            .child(div().flex_1())
-                            .child(icon(Icon::Right, colors().muted))
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.close_activity(w, cx);
-                                app.perform(Task::Log, w, cx);
-                            })),
+                        pane::entry(
+                            "activity-history",
+                            Icon::History,
+                            "本窗口操作历史",
+                            None,
+                            false,
+                        )
+                        .child(icon(Icon::Right, colors().muted))
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            app.close_activity(w, cx);
+                            app.perform(Task::Log, w, cx);
+                        })),
                     )
                     .child(
-                        control("activity-data")
-                            .px_0()
-                            .justify_start()
-                            .child(icon(Icon::Settings, colors().subtle))
-                            .child("数据与恢复")
-                            .child(div().flex_1())
+                        pane::entry("activity-data", Icon::Settings, "数据与恢复", None, false)
                             .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 app.close_activity(w, cx);
@@ -335,27 +324,25 @@ impl Workbench {
             .background
             .observed_time(&self.shown)
             .map_or(scope.clone(), |at| format!("{scope}  ·  上次核对 {at}"));
-        let mut status = row()
-            .flex_none()
-            .child(caption(scope).min_w_0().flex_1().truncate());
+        let mut status = pane::footer().child(caption(scope).min_w_0().flex_1().truncate());
         if self.offline.is_none() && !self.sending {
             status = status.child(self.refresh_activity(cx));
         }
         let card = dialog_surface("activity-list")
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
             .child(
-                row()
-                    .flex_none()
-                    .child(title("后台活动").text_size(px(15.)).flex_1())
-                    .child(
-                        control("dismiss-activity")
-                            .px_0()
-                            .aria_label("关闭活动")
-                            .child(icon(Icon::Close, colors().subtle))
-                            .on_click(cx.listener(|app, _, w, cx| app.close_activity(w, cx))),
-                    ),
+                pane::header("后台活动").child(
+                    control("dismiss-activity")
+                        .px_0()
+                        .aria_label("关闭活动")
+                        .child(icon(Icon::Close, colors().subtle))
+                        .on_click(cx.listener(|app, _, w, cx| app.close_activity(w, cx))),
+                ),
             )
-            .child(status)
-            .child(list);
+            .child(list)
+            .child(status);
         window_content()
             .relative()
             .key_context("DailyPalette")

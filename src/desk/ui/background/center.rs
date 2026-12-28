@@ -6,6 +6,7 @@ use gpui_kit::Focusable as _;
 mod cards;
 mod render;
 const PAGE_SIZE: usize = 40;
+const SPLIT: f32 = 820.;
 
 pub(super) struct Center {
     query: Entity<InputState>,
@@ -15,6 +16,8 @@ pub(super) struct Center {
     scroll: ScrollHandle,
     limit: usize,
     origin: FocusHandle,
+    // Folding hides only the inspector, not its selected work or run.
+    folded: bool,
     details: bool,
     show_previous: bool,
     feedback: Entity<TextareaState>,
@@ -60,6 +63,7 @@ impl Center {
     fn choose(&mut self, key: Option<(RunKey, u64)>) {
         self.expanded = key.map(|pair| pair.0);
         self.review_at = key;
+        self.folded = false;
         self.details = false;
         self.confirming = None;
         self.show_previous = false;
@@ -226,7 +230,7 @@ impl Workbench {
         let width = w.viewport_size().width.to_f64() as f32;
         let rows = self.center_entries(&self.shown.view.rows, source);
         let target = if source == SourceView::Scope
-            && (selected.is_some() || self.chat_width(width) >= 820.)
+            && (selected.is_some() || self.chat_width(width) >= SPLIT)
         {
             rows.iter()
                 .find(|e| e.accepts(segment) && selected.is_none_or(|key| key == e.key()))
@@ -245,6 +249,7 @@ impl Workbench {
             segment,
             origin,
             feedback,
+            folded: false,
             details: false,
             show_previous: false,
             review_at: target,

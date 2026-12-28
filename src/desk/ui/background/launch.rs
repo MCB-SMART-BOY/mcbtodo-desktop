@@ -423,7 +423,7 @@ impl Workbench {
                     .child(caption(result).line_height(px(20.)));
             }
         }
-        let mut buttons = row().flex_none().justify_end().child(
+        let mut buttons = pane::footer().flex_wrap().justify_end().child(
             button(
                 "cancel-launch",
                 if jobs.is_empty() {
@@ -510,6 +510,7 @@ impl Workbench {
         // the explicit actions stay readable on the smallest desktop window.
         let mut panel = dialog_surface("agent-review-sheet")
             .w(px(560.))
+            .p_0()
             .h(px((height * 0.85).min(if jobs.is_empty() {
                 270.
             } else {
@@ -518,25 +519,22 @@ impl Workbench {
             .overflow_hidden()
             .gap(px(9.))
             .child(
-                row()
-                    .flex_none()
-                    .child(
-                        title(if jobs.is_empty() {
-                            "未派发 · 保留了交付要求".into()
-                        } else {
-                            format!("在后台运行 {} 项工作", jobs.len())
-                        })
-                        .flex_1()
-                        .text_size(px(15.)),
-                    )
-                    .child(
-                        caption(format!("{} · {}", self.shown.view.date, self.shown.zone))
-                            .truncate(),
-                    ),
+                pane::header(if jobs.is_empty() {
+                    "未派发 · 保留了交付要求".to_owned()
+                } else {
+                    format!("在后台运行 {} 项工作", jobs.len())
+                })
+                .child(
+                    caption(format!("{} · {}", self.shown.view.date, self.shown.zone))
+                        .max_w(px(168.))
+                        .truncate(),
+                ),
             )
-            .children(pinned);
+            .children(pinned.map(|row| row.px_4()));
+
         let mut content = column()
             .id("review-body")
+            .px_4()
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()
@@ -571,11 +569,11 @@ impl Workbench {
                     colors().amber,
                 )
             };
-            panel = panel.child(paragraph(summary).text_color(rgb(ink)));
+            panel = panel.child(paragraph(summary).px_4().text_color(rgb(ink)));
             content = content.child(list);
-            content=content
+            content = content
                 .child(Textarea::new(prompt).bg(rgb(colors().field)).aria_label("本次交付要求").w_full().h(px(78.)).flex_none())
-                .child(row().flex_none().child(self.skill_button(true,cx))
+                .child(row().flex_none().flex_wrap().child(self.skill_button(true,cx))
                     .child(caption(format!("{bytes} / 4,096 字节 · 不计首尾空白")).text_size(px(11.))))
                 .child(paragraph("每项分别发送标题、计划、截止日和就绪状态，实际执行单独计时。默认不附对话和历史。技能按批次使用，修订材料仅附给对应工作。后台不提供工作台工具和计划起草。"))
                 .child(paragraph(RESULT_NOTICE).text_color(rgb(colors().amber)));

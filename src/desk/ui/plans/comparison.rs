@@ -119,13 +119,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let desk = &self.shown;
-        let mut bar = row()
-            .h(px(PAGE_BAR))
-            .px_5()
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(title("计划审阅").text_size(px(15.)));
+        let mut bar = pane::bar().child(title("计划审阅").text_size(px(15.)));
         let Some(p) = desk.plan.as_ref() else {
             return column().flex_1().child(bar).child(
                 column()
@@ -148,28 +142,12 @@ impl Workbench {
             .truncate()
             .text_size(px(12.)),
         );
-        let n = desk.plans.iter().position(|entry| entry.id == p.id);
-        for step in [-1, 1] {
-            if step == 1
-                && let Some(i) = n
-            {
-                bar = bar
-                    .child(caption(format!("{} / {}", i + 1, desk.plans.len())).text_size(px(12.)));
+        if desk.plans.len() > 1 {
+            bar = bar.child(self.plan_step(p.id, -1, cx));
+            if let Some(i) = desk.plans.iter().position(|entry| entry.id == p.id) {
+                bar = bar.child(caption(format!("{} / {}", i + 1, desk.plans.len())));
             }
-            let mut jump = control(format!("compare-{step}")).px_1();
-            let symbol = if step < 0 { Icon::Left } else { Icon::Right };
-            if self.plan_available()
-                && !desk.confirm
-                && let Some(id) = adjacent(&desk.plans, Some(p.id), step)
-            {
-                let scope = desk.scope;
-                jump = jump
-                    .child(icon(symbol, colors().muted))
-                    .on_click(cx.listener(move |app, _, w, cx| app.select_plan(scope, id, w, cx)));
-            } else {
-                jump = jump.child(icon(symbol, colors().disabled)).cursor_default();
-            }
-            bar = bar.child(jump);
+            bar = bar.child(self.plan_step(p.id, 1, cx));
         }
         let reverse = desk.confirm && p.status == PlanStatus::Applied;
         let preview = p.status == PlanStatus::Draft || reverse;

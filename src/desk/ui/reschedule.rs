@@ -115,13 +115,7 @@ impl Workbench {
         }
     }
     fn date_arrow(&self, n: i64, cx: &mut Context<Self>) -> Stateful<Div> {
-        control(format!("offset-{n}"))
-            .px_1()
-            .child(icon(
-                if n < 0 { Icon::Left } else { Icon::Right },
-                colors().info,
-            ))
-            .on_click(cx.listener(move |app, _, _, cx| app.offset_day(n, cx)))
+        editor::day_step(n).on_click(cx.listener(move |app, _, _, cx| app.offset_day(n, cx)))
     }
     fn draft_shift(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some((from, to)) = self.nav.shift else {
@@ -174,17 +168,14 @@ impl Workbench {
             app.nav.shift = None;
             cx.notify();
         };
-        let head = row()
-            .flex_none()
-            .child(icon(Icon::Calendar, colors().accent))
-            .child(title("改期预览"))
+        let head = pane::header("改期预览")
             .child(caption(format!(
                 "{n} 项 / {count} 段  ·  {}",
                 minutes(total)
             )))
-            .child(div().flex_1())
             .child(
                 control("dismiss-dates")
+                    .aria_label("取消改期")
                     .child(icon(Icon::Close, colors().muted))
                     .on_click(cx.listener(close)),
             );
@@ -223,22 +214,21 @@ impl Workbench {
             let Some(target) = from.checked_add_signed(TimeDelta::days(offset)) else {
                 continue;
             };
-            let mut b = control(label)
-                .px_2()
-                .text_size(px(13.))
-                .border_1()
-                .border_color(rgb(colors().border))
-                .child(label)
+            let b = editor::time_choice(label, to == target)
+                .tooltip(move |w, cx| calendar::hover_note(&day_label(target)).build(w, cx))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.nav.shift = Some((from, target));
                     cx.notify()
                 }));
-            if to == target {
-                b = b.bg(rgb(colors().select)).text_color(rgb(colors().info));
-            }
             dates = dates.child(b);
         }
-        let mut list = column().id("shift-lines").overflow_y_scroll().flex_1();
+        let mut list = column()
+            .id("shift-lines")
+            .overflow_y_scroll()
+            .flex_1()
+            .px_4()
+            .child(range)
+            .child(dates.my_2());
         let hours = self.preference_layers.hours();
         let zone = self.shown.zone;
         let calendar = self.calendar_items();
@@ -285,11 +275,15 @@ impl Workbench {
             let mut notes = Vec::new();
             let mut line = row()
                 .flex_none()
-                .gap_3()
-                .h(px(46.))
-                .border_b_1()
-                .border_color(rgb(colors().border))
-                .child(mono((i + 1).to_string()).text_color(rgb(colors().muted)));
+                .gap_2()
+                .min_w_0()
+                .min_h(px(44.))
+                .py_1()
+                .flex_wrap();
+            let label = format!("{} · {}", i + 1, r.item.title);
+            if narrow {
+                line = line.child(div().w_full().min_w_0().truncate().child(label.clone()));
+            }
             if let Some(block) = moved.as_ref().map(|slots| slots[i]) {
                 notes = limit.notes(Some(block), zone, &self.shown.view.rows);
                 let conflicts = overlap_minutes(block, &busy);
@@ -326,14 +320,14 @@ impl Workbench {
                     old.start.with_timezone(&zone).format("%F %R").to_string(),
                 ));
             }
-            line = line.child(div().flex_1().truncate().child(r.item.title.clone()));
             if !narrow {
+                line = line.child(div().flex_1().min_w_0().truncate().child(label));
                 line = line.child(
                     mono(minutes((old.end - old.start).num_minutes()))
                         .text_color(rgb(colors().muted)),
                 );
             }
-            list = list.child(line);
+            list = list.child(line.border_t_1().border_color(rgb(colors().rule)));
             if !notes.is_empty() {
                 list = list.child(
                     caption(format!("第 {} 项 · {}", i + 1, notes.join("，")))
@@ -415,39 +409,36 @@ impl Workbench {
                 }));
             }
         }
-        let mut foot = row().flex_none().justify_end().child(
-            control("keep-dates")
-                .child("取消")
-                .on_click(cx.listener(close)),
-        );
+        let mut foot = pane::footer()
+            .flex_wrap()
+            .justify_end()
+            .child(caption(hint).min_w_0().flex_1().whitespace_normal())
+            .child(
+                control("keep-dates")
+                    .child("取消")
+                    .on_click(cx.listener(close)),
+            );
         if valid && delta != 0 {
             foot = foot.child(
                 primary_button("draft-dates", "创建共享草案")
                     .on_click(cx.listener(|app, _, w, cx| app.draft_shift(w, cx))),
             );
         }
-        let card = dialog(width)
-            .h(px((height - 24.).min(
-                312. + count as f32 * 46. + if warning { 64. } else { 0. },
-            )))
-            .gap_3()
-            .p(px(if narrow { 12. } else { 22. }))
-            .child(head)
-            .child(range)
-            .child(dates)
-            .child(list)
-            .children(warning.then_some(advice))
-            .child(caption(hint).flex_none())
-            .child(foot);
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(gpui_kit::rgba(colors().scrim))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(card)
+        // The whole preview scrolls, including alternatives and long warnings.
+        // Keep the submit action reachable without covering the last item.
+        let desired =
+            260. + count as f32 * if narrow { 70. } else { 46. } + if warning { 100. } else { 0. };
+        dialog_overlay(
+            dialog_surface("shift-dates")
+                .w(px(630.))
+                .p_0()
+                .gap_0()
+                .overflow_hidden()
+                .h(px((height - 32.).max(0.).min(desired)))
+                .child(head)
+                .child(list.py_2().children(warning.then_some(advice)))
+                .child(foot),
+        )
     }
 }
 
