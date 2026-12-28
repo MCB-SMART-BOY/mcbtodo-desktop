@@ -10,8 +10,9 @@ use anyhow::{Context, Result, ensure};
 use tempfile::TempDir;
 use walkdir::WalkDir;
 
+use super::{BINARY_CORE, PREBUILT, validate_core_deps};
 use crate::{
-    build_info, check_core, output, run, sha256,
+    BuildInfo, build_info, check_core, output, run, sha256,
     system::{BIN, ENTRY, ICON, NAME, REQUIRES, desktop_hashes},
 };
 
@@ -42,6 +43,24 @@ impl Package {
             name: name.into(),
             version: version.into(),
         })
+    }
+
+    // The previously installed release can predate the provider requirement.
+    // Enforce the new policy on the candidate package's actual ALPM metadata.
+    fn check_dependencies(&self, info: &BuildInfo) -> Result<()> {
+        let metadata = output(
+            Command::new("bsdtar")
+                .arg("-xqOf")
+                .arg(&self.path)
+                .arg(".PKGINFO"),
+        )?;
+        validate_core_deps(
+            &self.name,
+            info,
+            metadata
+                .lines()
+                .filter_map(|line| line.strip_prefix("depend = ")),
+        )
     }
 
     fn upstream(&self) -> Result<&str> {
@@ -177,7 +196,7 @@ impl Sandbox {
         Ok(())
     }
 
-    fn check_desktop(&self, app: &Package, core: &Package) -> Result<()> {
+    fn check_desktop(&self, app: &Package, core: &Package) -> Result<BuildInfo> {
         ensure!(
             self.root.join(ENTRY).is_file() && self.root.join(ICON).is_file(),
             "missing desktop launcher or icon"
@@ -194,7 +213,7 @@ impl Sandbox {
             info.version == app.upstream()? && req == info.requirements(),
             "installed desktop disagrees with package requirements"
         );
-        Ok(())
+        Ok(info)
     }
 }
 
@@ -227,16 +246,16 @@ pub fn upgrade(core: &Path, first: &Path, next: &Path, next_core: &Path) -> Resu
     };
     workspace(&["init", "Regression"])?;
     let head = workspace(&["head"])?;
-    let install_desktop = |app: &Package, runtime: &Package| -> Result<()> {
+    let install_desktop = |app: &Package, runtime: &Package| -> Result<BuildInfo> {
         let hashes = sandbox.core_hashes()?;
         run(&mut sandbox.transaction("-U", &app.path))?;
         ensure!(
             sandbox.core_hashes()? == hashes && workspace(&["head"])? == head,
             "desktop installation changed core files or workspace"
         );
-        sandbox.check_desktop(app, runtime)?;
+        let info = sandbox.check_desktop(app, runtime)?;
         sandbox.reject("-R", &runtime.name)?;
-        Ok(())
+        Ok(info)
     };
     install_desktop(&first, &core)?;
     let desktop = desktop_hashes(&sandbox.root)?;
@@ -249,7 +268,7 @@ pub fn upgrade(core: &Path, first: &Path, next: &Path, next_core: &Path) -> Resu
         desktop == desktop_hashes(&sandbox.root)? && workspace(&["head"])? == head,
         "core upgrade changed the desktop payload or workspace"
     );
-    install_desktop(&next, &updated)?;
+    next.check_dependencies(&install_desktop(&next, &updated)?)?;
     run(&mut sandbox.transaction("-R", &next.name))?;
     sandbox.absent(&[BIN, ENTRY, ICON, "usr/share/doc/mcbtodo-desktop"])?;
     ensure!(
@@ -271,17 +290,14 @@ pub fn install_pair(core: &Path, desktop: &Path) -> Result<()> {
     let core = Package::read(core)?;
     let desktop = Package::read(desktop)?;
     ensure!(
-        matches!(core.name.as_str(), "mcbtodo" | "mcbtodo-bin")
-            && matches!(
-                desktop.name.as_str(),
-                "mcbtodo-desktop" | "mcbtodo-desktop-bin"
-            ),
+        matches!(core.name.as_str(), "mcbtodo" | BINARY_CORE)
+            && matches!(desktop.name.as_str(), NAME | PREBUILT),
         "unexpected Arch package names"
     );
     let sandbox = Sandbox::new()?;
     sandbox.reject("-U", &desktop.path)?;
     run(sandbox.transaction("-U", &core.path).arg(&desktop.path))?;
-    sandbox.check_desktop(&desktop, &core)?;
+    desktop.check_dependencies(&sandbox.check_desktop(&desktop, &core)?)?;
     let hashes = sandbox.core_hashes()?;
     let files = desktop_hashes(&sandbox.root)?;
     ensure!(
