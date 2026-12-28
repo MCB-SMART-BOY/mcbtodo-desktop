@@ -1,26 +1,61 @@
 # 构建 Android GPUI 工作台
 
-[安装、更新和备份](README.md) · [主机与设备验收](TESTING.md) · [Android 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)
+[在手机上安装或更新](README.md) · [核对已下载的 APK](#签名后核对) · [修改共享界面](#开发构建) · [按正式版本构建](#从已发布的-sdk-构建) · [运行回归测试](TESTING.md)
 
-工作台 0.13.0 使用核心 0.12.0、SDK 0.13.0 和 IPC 13。构建工具只生成未签名 APK。日常设备请安装从发行页核验过的签名文件。开发联调使用同级源码，复现正式包使用两仓同名标签和已发布的公开依赖。
+0.13.0 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请使用[正式签名件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)，不需要构建源码。
+
+## 签名后核对
+
+在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/mcbtodo-android-0.13.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/provenance-android.json)和[校验清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
+
+```bash
+sha256sum -c SHA256SUMS-android
+apk=mcbtodo-android-0.13.0.apk
+apksigner verify --verbose --print-certs "$apk"
+aapt2 dump badging "$apk"
+zipalign -c -P 16 4 "$apk"
+```
+
+| 检查项 | 0.13.0 正式件 |
+| --- | --- |
+| APK 文件 SHA-256 | `48faddab8d9f4c21667c33270262dec026a8e1191729d2b712e1a88f2da883d8` |
+| 唯一签名者证书 SHA-256 | `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`，和 0.12.0 相同，v2 和 v3 均通过 |
+| 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.13.0，版本码 6 |
+| 设备与入口 | 最低 API 26，目标 API 37，arm64-v8a 和 x86_64，启动入口 `dev.gpui.mobile.GpuiActivity` |
+| 权限与对齐 | 只声明通知权限，APK 与两个原生库通过 16 KiB 对齐检查 |
+
+文件摘要核对下载内容，证书指纹核对签名者。任一项不符请停止安装，保留原工作区。旧版迁出工具、实验包和测试键盘各有独立用途，请勿用它们替换正式应用。
 
 ## 准备环境
 
-使用 Linux 主机、C/C++ 工具链和最新 Rust stable。主机工具、两个 Android 入口、工作区回归测试和配套宿主分别使用独立的 Cargo workspace 与锁。Linux x86_64 可用 SDK 管理器安装 Android SDK Platform 37、Build Tools 37.0.0 和 NDK r30。SDK 管理器与签名工具可使用主机 JDK。首次构建需取得锁定依赖。
+以下步骤面向开发者。使用 Linux、C/C++ 工具链和最新 Rust stable。主机工具、Android 入口、配套宿主和工作区回归测试分别有自己的 Cargo workspace 和锁文件。首次构建需要取得锁定依赖。
+
+在 Linux x86_64 主机安装 JDK、Android SDK 命令行工具，按实际目录设置 `ANDROID_HOME`。SDK 管理器中选择 Android SDK Platform 37、Build Tools 37.0.0 和 NDK r30。已经安装时可直接核对路径。
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
-export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/build-tools/37.0.0:$PATH"
 sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;30.0.16248370"
 rustup update stable
 rustup target add --toolchain stable aarch64-linux-android x86_64-linux-android
 ```
 
-独立工具可设置 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR`。Linux ARM64 主机还需要原生 Clang、LLVM、readelf、qemu-x86_64-static 和 `MCB_ANDROID_TOOLS`。目录应包含 NDK r30 的 `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/{sysroot,lib/clang/21}`、`ld.lld`、与 rustc 匹配的两份 `sysroot/lib/rustlib/<triple>/lib`、`tools/android-37.0` 下的构建工具及 android.jar、`x64/usr/lib` 下的 x86_64 动态加载器和配套库。ARM64 主机须显式指定 `MCB_ANDROID_TOOLS` 的绝对路径。`xtask` 在构建目录创建临时编译入口，使用宿主 PATH 中的 clang。x86_64 目标使用宿主 Clang 对应的内置头和 NDK 的 Android 运行时。
+分开安装的工具可用 `ANDROID_NDK_HOME`、`BT`、`ANDROID_JAR` 指定。工具查找规则见 [toolchain.rs](xtask/src/toolchain.rs)。在 Linux ARM64 主机还要准备原生 Clang、LLVM、readelf、qemu-x86_64-static，并设置绝对路径 `MCB_ANDROID_TOOLS`。该目录包含下列文件。
+
+| 相对路径 | 用途 |
+| --- | --- |
+| `android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/` | NDK 的 `sysroot` 和 `lib/clang/21` |
+| `ld.lld`、`sysroot/lib/rustlib/<triple>/lib` | 宿主链接器和与当前 stable 匹配的两个 Android 目标标准库 |
+| `tools/android-37.0/` | 构建工具和 `android.jar` |
+| `x64/usr/lib/` | 执行 x86_64 工具所需的动态加载器和库 |
+
+ARM64 主机的 xtask 会在构建目录创建临时编译入口，调用 PATH 中的 clang。构建 x86_64 目标时使用宿主 Clang 的内置头文件和 NDK 的 Android 运行时。
 
 ## 开发构建
 
-把配套的 `mcbtodo` 和 `mcbtodo-desktop` 放在同级目录。核心使用已发布的 Meros 依赖时，这两个检出就够了。只有核心也使用本地路径时，才要在同级补齐 `meros` 和 `libmeros`。两个 Android 入口与私有宿主使用同一个本地 SDK。下面的命令用于 Desktop 根清单也引用同级 SDK 的开发树。
+把 `mcbtodo-desktop` 和 `mcbtodo` 放在同一父目录。查看或修改本版代码可从下方[同名标签](#从已发布的-sdk-构建)开始。开发时 Desktop 根清单使用公开 SDK，Android 的 shell 和 gpui-test 通过开发补丁使用同级 SDK，这样可以同时调试手机界面与配套宿主。
+
+从两个仓库的父目录执行。前两项检查不生成 APK。
 
 ```bash
 cd mcbtodo-desktop
@@ -30,17 +65,29 @@ cargo xtask build --check
 cargo xtask build
 ```
 
-若使用发行标签，请改用[注册表构建](#从已发布的-sdk-构建)。此时根清单使用已发布 SDK，而两个 Android 入口的开发补丁仍指向同级源码。直接执行普通 `build` 只能验证本地联调。
-
-在 `android/` 运行 `cargo xtask` 查看命令。Desktop 根目录也可用 `cargo xtask android <命令与参数>`。普通 `build --check` 检查工具与输入文件。`native` 仅编译两种 ABI 的库。`build` 默认写入 `$CARGO_TARGET_DIR/mcbtodo-unsigned.apk`，未设置变量时使用 `android/target/`。可在命令末尾指定其他 APK 路径。工具运行 `cargo build --locked --release`，检查原生库的 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限与 APK 对齐，打印 SHA-256。
+- `check-shared-desktop` 检查两个 Android 入口是否都指向当前 Desktop，并核对 SDK 来源、版本、特性和 DAG 依赖。0.13.0 配对应返回 `{"version":"0.13.0","sdk":"0.13.0"}`。保留 `--sdk`，否则会要求两入口也使用注册表来源。
+- `build --check` 检查工具和输入。`build` 使用 `cargo build --locked --release` 生成两种 ABI 的库，检查 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限和 APK 对齐，输出 SHA-256。默认文件为 `android/target/mcbtodo-unsigned.apk`，设置 `CARGO_TARGET_DIR` 后在该目录下。也可在 `build` 后指定新的 APK 路径。
+- 在 `android/` 执行 `cargo xtask` 列出命令，`cargo xtask native` 仅编译两种 ABI 的库。Desktop 根目录也可用 `cargo xtask android --help`，转发命令的相对路径以 `android/` 为准。
 
 ## 从已发布的 SDK 构建
 
-取 [Desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.13.0) 与[核心](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.13.0) 的 `android-v0.13.0` 标签，按 `mcbtodo-desktop` 和 `mcbtodo` 放在同级目录。逐一核对发行页 `provenance-android.json` 中的源码提交。使用独立的 Cargo 环境，排除外部路径补丁、源替换和镜像。Desktop 根锁应指向确切的 crates.io SDK。若该依赖仍是开发路径，工具会在创建暂存目录前停止。
+[Android 0.13.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/provenance-android.json)记录两个 `android-v0.13.0` 标签的实际提交、七份暂存锁和公开包摘要。Desktop 发行用的 `v0.13.0` 另含桌面安装包测试配对和文档，复核 Android 时用下表中的标签。
 
-建议将配对源码与 Cargo 缓存放在独立构建环境的固定路径下。Rust 和 C/C++ 库可能把构建路径写入诊断信息。必要时用 Rust 的 `--remap-path-prefix` 和编译器的 `-ffile-prefix-map` 映射本机目录。发布前解包检查每个成员，排除个人目录、私有测试内容和调试入口。
+| 同级目录 | 本版源码 | 用途 |
+| --- | --- | --- |
+| [mcbtodo-desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.13.0) | `7524be513113f1d71507c4844dd6b8876c13b3b0` | 共享工作台、Android 宿主和打包工具 0.13.0 |
+| [mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.13.0) | `2911f187bbdde840cf02b155c7966bff97a5bd40` | 核心 0.12.0、客户端 SDK 0.13.0、IPC 13 |
 
-在两仓的父目录执行，最后两条命令各自需要全新目录。
+若还没有源码，在空目录执行以下命令。分别核对 `rev-parse` 的结果。
+
+```bash
+git clone --branch android-v0.13.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo.git
+git clone --branch android-v0.13.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
+git -C mcbtodo rev-parse HEAD
+git -C mcbtodo-desktop rev-parse HEAD
+```
+
+保持两个检出干净。使用独立的 Cargo 环境，排除额外路径补丁、源替换和镜像。从两个仓库的父目录执行，两个输出目录都应尚未创建。
 
 ```bash
 cd mcbtodo-desktop/android
@@ -48,34 +95,30 @@ cargo xtask registry-release --check ../../android-preflight
 cargo xtask registry-release ../../android-release
 ```
 
-1. 两条命令都检查七份输入锁，分别对应 Desktop、Android 工具、shell、gpui-test、history-tests、android-owner 和 native。将必要源码复制到指定目录，保留私有宿主的路径依赖，移除公开包的本地路径和 Android 入口的 SDK 开发补丁。Android 入口已注明的 SDK 版本必须与 Desktop 根清单完全相同。只有暂存副本的锁会补入注册表来源和摘要。
-2. 对后五个工程分别按 ARM64、x86_64 用锁重新解析，逐一比对公开包的版本、来源和各份锁中的校验和，核对 `meros-dag` 与 Desktop 根锁身份一致。两个入口都必须使用唯一的九个公开 mcbtodo 包、同一份 Desktop、六项 SDK 功能和工作台的默认功能。
-3. `--check` 在暂存目录继续做工具预检。完整命令在该目录用已核对的依赖构建，输出 `android-release/mcbtodo-unsigned.apk`。保存两个源码提交、暂存锁、构建环境版本和文件摘要。构建过程不读取签名材料。正式签名由维护者在构建外单独完成。
+1. 两条命令均检查七份锁，分别来自 Desktop、Android 工具、shell、gpui-test、history-tests、android-owner 和 native。工具把必要源码复制到新目录，保留私有宿主的路径依赖，移除公开包的本地路径和 SDK 开发补丁。仅暂存副本的清单与锁会调整。根清单仍引用开发路径时，工具会在暂存前停止。
+2. 对后五个工程分别按 ARM64、x86_64 用锁解析，逐项核对公开包版本、来源和校验和。两个入口均须使用同一份 Desktop、九个公开 mcbtodo 包各一份、相同 SDK 特性及工作台默认功能。`meros-dag` 也必须与根锁一致。
+3. `--check` 在暂存目录做工具预检。完整命令在已核对的暂存目录构建，输出两仓父目录下的 `android-release/mcbtodo-unsigned.apk`。保存源码提交、暂存锁、工具版本和摘要。构建不读取签名材料，正式签名另行完成。
 
-## 签名后核对
+### 怎样比对复建结果
 
-从同一发行页下载 APK、`provenance-android.json` 和 `SHA256SUMS-android`。将 SDK Build Tools 加入 PATH，在三份文件所在目录运行。
+0.13.0 使用同一批解压后的依赖、相同工具和路径，从空编译目录完整重编得到相同的未签名 APK。重新解压依赖会改变 `gpui-kit-assets` 中图标的文件创建时刻。`rust-embed` 将这些时刻写入库，实测 107 个 SVG 的时间字段和两库 GNU build ID 随之变化。跨环境复核时先逐项比对来源证明、锁、依赖和 APK 内容。安装前按[签名后核对](#签名后核对)检查公开文件。
 
-```bash
-apk=mcbtodo-android-0.13.0.apk
-sha256sum -c SHA256SUMS-android
-apksigner verify --verbose --print-certs "$apk"
-aapt2 dump badging "$apk"
-zipalign -c -P 16 4 "$apk"
-```
-
-- 应只有一个签名者，APK 签名方案 v2 通过，签名证书 SHA-256 为 `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`。证书指纹与 APK 文件摘要要分别核对。
-- 正式包名为 `io.github.mcbsmartboy.mcbtodo`，版本名 0.13.0，版本码 6。最低 API 26，目标 API 37。一个 APK 同时包含 arm64-v8a 和 x86_64。唯一启动入口为 `dev.gpui.mobile.GpuiActivity`，只声明通知权限。
-- 任一项不符就停止。发布前还需在[隔离设备](TESTING.md#隔离设备)验证更新、输入、回执和恢复。历史迁出工具与测试包不得混入正式制品。完整源码的 `build --lab-export` 只用于原实验签名的迁出工具，正式暂存目录不含 Lab 清单。
+Rust 和 C/C++ 可能把构建目录写入诊断信息。使用独立、固定的源码和 Cargo 缓存路径，必要时用 `--remap-path-prefix` 和 `-ffile-prefix-map` 映射本机目录。解包核对每个成员，排除个人目录、私有测试内容和调试入口。发布前在[隔离设备](TESTING.md#隔离设备)验证更新、输入、回执和恢复。
 
 ## 工作台和平台范围
 
-`shell/` 与 `gpui-test/` 都从 `../..` 引用同一个 Desktop 包。Android Activity 提供窗口、表面、触摸、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区，SDK 与工作台共用业务操作和回执。唯一的前台组件是 `dev.gpui.mobile.GpuiActivity`。首次打开时由 Rust 通过 `apps/android/native` 检查本机工作区，只有状态明确、已确认导入或明确选择新建后才启动工作台。从最近任务或旧通知恢复冷进程也要通过检查。
+桌面端的 [run_desk](../src/lib.rs) 与 Android [视图容器](../src/desk/views.rs) 都通过 `Workbench::initial` 创建工作台。手机的 [shell](shell/Cargo.toml) 与 [gpui-test](gpui-test/Cargo.toml) 直接依赖仓库根目录的 `mcbtodo-desktop`。要调整日程、工作项和计划审阅，先查看[共用界面](../src/desk/ui.rs)。涉及触摸、软键盘、系统栏和旋转时，再看 [Android 入口](shell/src/lib.rs)和 [GPUI 移动适配](gpui-mobile/README.md)。
 
-Android 支持离线本地工作。查看已授权的任务中心记录不代表设备可以启动外部 Agent、MCP 服务或 Worker。此 APK 不使用远程替代服务，不声明网络与共享存储权限。外部工作区、Markdown 文件夹、多个独立系统窗口和完整团队身份管理仍以 Linux 客户端为准。
+Android Activity 提供窗口、绘图表面、按键、输入法和应用私有目录。配套核心的 `apps/android-owner` 在进程内持有 SQLite 工作区。Rust 入口先通过 `apps/android/native` 检查本机工作区。已有工作区可安全打开、确认导入或明确选择新建后，才启动工作台。从最近任务或旧通知恢复冷进程也会执行该检查。
+
+手机支持离线本机工作区，在同一屏幕切换多个视图。查看授权范围内的任务记录不需要在手机启动外部程序。外部 Agent、MCP 服务、Worker、外部工作区和 Markdown 文件夹请使用 Linux 上相应的入口。
 
 ## 平台回调
 
-`cargo xtask` 调用配套仓的 `apps/android/native/platform-dex` 生成一份最小 `classes.dex`。它只声明平台子类、透传父构造器的构造方法和 native 回调。构建和运行都不需要应用自有 Java 源码、Gradle、预制 DEX 或动态代码加载。正式应用使用 5 个类和 20 个回调，Lab 只用一个 Activity 和两个回调。原生入口在首次事件循环之前显式注册回调。IME 和无障碍桥仅在完整工作台启用。AccessKit 使用不含注入器的适配器。
+`cargo xtask` 调用配套仓的 `apps/android/native/platform-dex` 生成最小 `classes.dex`，声明平台子类、透传父构造器的构造方法和 native 回调。正式应用使用 5 个类和 20 个回调，原生入口在首次事件循环之前显式注册。构建与运行均无需应用自有 Java 源码、Gradle、预制 DEX 或动态代码加载。IME 和无障碍桥只在完整工作台启用，AccessKit 使用不含注入器的适配器。
 
-系统文件选择器区分工作区导入、备份、Lab 迁出和普通文件。普通文件单选与多选只接受系统临时授权的文档，将副本保存到应用私有缓存，保留扩展名并清理路径分隔符。每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。可通过独立测试包的 F6 和 F4 验证。头像与登录文件入口仅在启用 `team` 的 Linux 客户端开放。工作台的 Markdown 和文本导出走独立的新建、保存和回读流程。应用在打开输出流后、写入正文前再次检查当前修订和读取权限。复核未通过时不会写入正文，系统可能已创建空文件。无法核验或回读不符时请保留原文。不会将 URI 当成普通路径。文件选择中途丢失进程时，只有带匹配恢复状态的首次导入可以重新核对。写出需要重新选择目标。
+系统文件选择器区分工作区导入、备份、旧版迁出和普通文件。普通文件单选或多选只接受临时授权，将副本保存到应用私有缓存，清理路径分隔符并保留扩展名。每次选择合计最多 256 MiB，进程下次冷启动时清理专属暂存目录。验证步骤见[文件与通知回归](TESTING.md#验证普通文件和通知回归)。
+
+导出 Markdown 或文本会重新检查修订和读取权限，先打开输出流，再在首字节写出前复核。复核失败可能留下空文件，源文档保留。URI 不作为普通路径使用。文件选择期间进程中断时，只有带匹配恢复状态的首次导入可以重新核对，写出须重新选目标。
+
+完整源码的 `build --lab-export` 只用于历史实验版的迁出工具，使用独立的 Activity 和两个回调。正式暂存目录不含 Lab 清单。
