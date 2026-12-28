@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::pane::{self, Role};
 use crate::private_mail::Delivery;
 use Intent::*;
 use gpui_kit::{component::input::Textarea, prelude::FluentBuilder as _};
@@ -9,16 +10,9 @@ fn act(
     action: Intent,
     cx: &mut Context<Workbench>,
 ) -> Stateful<Div> {
-    button(id, label)
-        .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(action.clone(), w, cx)))
-}
-fn strong(
-    id: &'static str,
-    label: &str,
-    action: Intent,
-    cx: &mut Context<Workbench>,
-) -> Stateful<Div> {
-    primary_button(id, label)
+    let primary = matches!(action, Ask | Commit | Capture | Browse | Keep | Paste);
+    action_button(id, label, primary)
+        .px_2()
         .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(action.clone(), w, cx)))
 }
 fn lines(text: &str, cx: &mut Context<Workbench>) -> Stateful<Div> {
@@ -56,14 +50,7 @@ fn lines(text: &str, cx: &mut Context<Workbench>) -> Stateful<Div> {
     list
 }
 fn section_box() -> Div {
-    column()
-        .bg(rgb(colors().panel))
-        .border_1()
-        .border_color(rgb(colors().border))
-        .rounded_lg()
-        .p_4()
-        .gap_2()
-        .flex_none()
+    column().p_4().gap_2().flex_none()
 }
 fn mark(s: Status) -> &'static str {
     match s {
@@ -74,48 +61,43 @@ fn mark(s: Status) -> &'static str {
     }
 }
 impl Mail {
-    fn sidebar(&self, cx: &mut Context<Workbench>) -> Div {
-        let mut side = column().gap_1().flex_none().child(
-            row()
-                .items_center()
-                .justify_between()
-                .child(caption(format!("本机摘录 · {}", self.items.len())))
-                .child(act("reload-private", "刷新", Library, cx)),
-        );
+    fn sidebar(&self, width: f32, cx: &mut Context<Workbench>) -> Div {
+        let mut side = column()
+            .id("private-sidebar")
+            .flex_1()
+            .p_2()
+            .overflow_y_scroll();
         if self.items.is_empty() {
             side = side.child(caption("没有已保留的摘录").p_3());
         }
-        for (i, e) in self.items.iter().enumerate() {
-            let selected = self.selected == Some(i);
+        for e in &self.items {
+            let (id, rev) = (e.id, e.message.revision);
+            let subtitle = format!(
+                "{} · 修订 {} · {} 条记录",
+                mark(e.status),
+                rev,
+                e.decisions.len()
+            );
             side = side.child(
-                column()
-                    .id(("private-entry", i))
-                    .gap_1()
-                    .p_2()
-                    .cursor_pointer()
-                    .rounded_md()
-                    .bg(rgb(if selected {
-                        colors().selected_tint
-                    } else {
-                        colors().panel
-                    }))
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(e.message.subject.clone()),
-                    )
-                    .child(caption(format!(
-                        "{} · 修订 {} · {} 条记录",
-                        mark(e.status),
-                        e.message.revision,
-                        e.decisions.len()
-                    )))
-                    .on_click(cx.listener(move |a, _, w, cx| a.mail_intent(View(i), w, cx))),
+                pane::entry(
+                    format!("private-entry-{id}"),
+                    Icon::File,
+                    &e.message.subject,
+                    Some(subtitle),
+                    self.selected == Some(id),
+                )
+                .on_click(cx.listener(move |a, _, w, cx| a.mail_intent(View(id, rev), w, cx))),
             );
         }
-        side
+        pane::frame(Role::List, width)
+            .child(pane::header(format!("本机摘录 · {}", self.items.len())))
+            .child(side)
+            .child(
+                pane::footer()
+                    .child(list_button(true, cx))
+                    .child(div().flex_1())
+                    .child(act("reload-private", "刷新列表", Library, cx)),
+            )
     }
     fn box_text(&self) -> Div {
         column().flex_none().child(
@@ -172,7 +154,7 @@ impl Mail {
                 .child(div().child(review.target.clone())).child(caption("问题")).child(div().child(review.question.clone()))
                 .child(caption(format!("实际选段 · {} 字节",review.excerpt.len())))
                 .child(div().bg(rgb(colors().soft)).p_3().child(review.excerpt.clone()))
-                .child(row().gap_2().child(act("cancel-private-agent","取消",Intent::Back,cx)).child(strong("send-private","确认本次发送",Ask,cx)));
+                .child(row().gap_2().child(act("cancel-private-agent","取消",Intent::Back,cx)).child(act("send-private","确认本次发送",Ask,cx)));
         }
         pane = pane
             .child(caption(
@@ -300,7 +282,7 @@ impl Mail {
                         .gap_2()
                         .child(act("cancel-decision", "返回", Intent::Back, cx))
                         .when(valid, |r| {
-                            r.child(strong(
+                            r.child(act(
                                 "confirm-decision",
                                 if link.is_some() {
                                     "确认关联"
@@ -390,7 +372,7 @@ impl Mail {
                                     .w_full(),
                             ),
                         )
-                        .child(strong("capture-private", "预览工作收件", Capture, cx)),
+                        .child(act("capture-private", "预览工作收件", Capture, cx)),
                 );
         }
         for (i, d) in entry.decisions.iter().enumerate() {
@@ -448,112 +430,144 @@ impl Mail {
                 Ok(e)=>self.local_item(e,desk,connected,cx),
                 Err(_)=>section_box().child(title("先阅读，再决定留下什么"))
                     .child(div().line_height(px(24.)).child("从当前范围查阅资料，或连接本机的邮件归档。浏览与问答只在本次窗口中使用。"))
-                    .child(caption("选中原文并填写自己的标题，才能在本机保留摘录。把标题记入工作收件需要另行确认。"))
-                    .child(row().flex_wrap().gap_2().child(strong("paste-mail","粘贴来件",Paste,cx))
-                       .child(act("local-mail","当前范围资料",Native,cx)).child(act("connect-mail","连接邮件归档",Connect,cx))),
+                    .child(caption("选中原文并填写自己的标题，才能在本机保留摘录。把标题记入工作收件需要另行确认。")),
             },
             PageState::Connect=>section_box().child(title("连接本机 msgvault"))
                 .child(caption("使用只授权一个来源的委托文件。工作台仅读取目录和你打开的纯文本，关闭时释放连接。"))
                 .child(caption("请选择本人独有的文件（0600），不要粘贴令牌或邮箱密码。"))
                 .child(Input::new(&self.path).aria_label("委托文件路径").w_full())
-                .child(row().gap_2().child(strong("load-source","打开目录",Browse,cx)).child(act("cancel-source","取消",Library,cx))),
+                .child(row().gap_2().child(act("load-source","打开目录",Browse,cx)).child(act("cancel-source","取消",Library,cx))),
             PageState::Paste(old)=>section_box()
                 .child(title(if old.is_some(){"记录更正"}else{"保留一份私人摘录"}))
                 .child(caption("粘贴要保留的邮件或聊天选段。请不要放入密码、令牌或不需要的个人信息。"))
                 .child(self.box_text()).child(Input::new(&self.subject).aria_label("私人标题").w_full())
-                .child(row().gap_2().child(strong("save-paste","只存到本机",Keep,cx)).child(act("cancel-paste","取消",Library,cx))),
+                .child(row().gap_2().child(act("save-paste","只存到本机",Keep,cx)).child(act("cancel-paste","取消",Library,cx))),
             PageState::Source(live)=>self.archive(live,desk,cx)
         }
     }
 }
+fn list_button(open: bool, cx: &mut Context<Workbench>) -> Stateful<Div> {
+    pane::toggle(
+        "private-list",
+        Role::List,
+        open,
+        if open {
+            "收起本机摘录"
+        } else {
+            "展开本机摘录"
+        },
+    )
+    .on_click(cx.listener(|app, _, w, cx| app.toggle_private_list(w, cx)))
+}
 impl Workbench {
+    fn toggle_private_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let wide = self.viewport_width() >= 640.;
+        if let Some(mail) = &mut self.private_mail
+            && !mail.blocks_lookup(cx)
+        {
+            if !wide && mail.editing(cx) {
+                mail.notice = "请先处理私人输入或关闭原文，再查看摘录列表。".into();
+            } else {
+                mail.list_open = Some(!mail.list_open.unwrap_or(wide));
+                w.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
     pub(in crate::desk::ui) fn mail_view(
         &self,
         m: &Mail,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let wide = width >= 795.;
+        let wide = width >= 640.;
+        let list = m.list_open.unwrap_or(wide) && (wide || !m.editing(cx));
         let available = !self.sending && self.offline.is_none() && !self.read_denied;
-        let top = row()
-            .gap_2()
-            .flex_none()
-            .flex_wrap()
-            .child(title("私人摘录"))
-            .child(caption(format!(
-                "{} · {}",
-                self.shown.user_name(),
-                self.shown.scope_label()
-            )))
-            .when_some(self.shown.remote_address(), |r, a| {
-                r.child(caption(format!("工作区在 {a}")))
-            })
-            .child(div().flex_1())
-            .child(act("exit-mail", "关闭  Esc", Close, cx));
-        let tabs = row()
-            .gap_1()
-            .flex_none()
-            .flex_wrap()
-            .child(act("private-list", "本机摘录", Library, cx))
-            .child(act("private-paste", "粘贴来件", Paste, cx))
-            .child(act("private-native", "范围资料", Native, cx))
-            .child(act("private-mail", "邮件归档", Connect, cx))
-            .child(div().flex_1())
-            .child(act("private-export", "导出私人记录", Export, cx));
-        let rail = column()
-            .id("private-sidebar")
-            .overflow_y_scroll()
-            .gap_1()
-            .when(wide, |s| s.w(px(245.)).h_full())
-            .when(!wide, |s| s.max_h(px(132.)).w_full())
-            .child(m.sidebar(cx));
-        let mut detail = column().gap_3().flex_1();
-        if !m.notice.is_empty() {
-            detail = detail.child(
-                caption(&m.notice)
-                    .line_height(px(21.))
-                    .max_h(px(95.))
-                    .bg(rgb(colors().info_fill))
-                    .rounded_md()
-                    .p_2(),
-            );
+        let mut paper = row()
+            .gap_0()
+            .flex_1()
+            .items_stretch()
+            .bg(rgb(colors().panel));
+        if list {
+            paper = paper.child(m.sidebar(if wide { pane::list_width(width) } else { width }, cx));
         }
-        if m.busy.is_none() {
-            detail = detail.child(
+        if !list || wide {
+            let mut scroll = column().id("private-document").flex_1().overflow_y_scroll();
+            if !m.notice.is_empty() {
+                scroll = scroll.child(
+                    caption(&m.notice)
+                        .line_height(px(21.))
+                        .bg(rgb(colors().info_fill))
+                        .p_2(),
+                );
+            }
+            if m.busy.is_none() {
+                scroll = scroll.child(m.content(&self.shown, available, cx));
+            }
+            let mut footer = pane::footer();
+            if !list {
+                footer = footer.child(list_button(false, cx));
+            }
+            paper = paper.child(
                 column()
-                    .id("private-document")
-                    .overflow_y_scroll()
                     .flex_1()
-                    .child(m.content(&self.shown, available, cx)),
+                    .child(
+                        pane::header("私人摘录")
+                            .child(
+                                caption(format!(
+                                    "{} · {}",
+                                    self.shown.user_name(),
+                                    self.shown.scope_label()
+                                ))
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .when_some(self.shown.remote_address(), |r, a| {
+                                r.child(caption(format!("工作区在 {a}")).min_w_0().truncate())
+                            })
+                            .child(act("exit-mail", "关闭  Esc", Close, cx)),
+                    )
+                    .child(
+                        row()
+                            .flex_none()
+                            .flex_wrap()
+                            .p_2()
+                            .child(act("private-paste", "粘贴来件", Paste, cx))
+                            .child(act("private-native", "范围资料", Native, cx))
+                            .child(act("private-mail", "邮件归档", Connect, cx))
+                            .child(act("private-export", "导出私人记录", Export, cx)),
+                    )
+                    .child(scroll)
+                    .child(
+                        footer.child(
+                            caption("记录按设备、账号与范围隔离，未加密。导出文件请自行保管。")
+                                .flex_1()
+                                .whitespace_normal(),
+                        ),
+                    ),
             );
         }
-        let main = if wide { row().min_h_0() } else { column() };
         window_content()
             .key_context("DailyPalette")
             .track_focus(&self.focus)
-            .capture_action(cx.listener(|app, _: &Dismiss, w, cx| {
-                cx.stop_propagation();
-                app.mail_intent(Close, w, cx)
+            .on_action(cx.listener(|app, _: &ToggleList, w, cx| app.toggle_private_list(w, cx)))
+            .on_action(cx.listener(|_, _: &SwitchRail, _, cx| cx.stop_propagation()))
+            .capture_action(cx.listener(move |app, _: &Dismiss, w, cx| {
+                if app.private_mail.as_ref().is_some_and(|m| m.composing(cx)) {
+                    cx.propagate();
+                } else if list && !wide {
+                    app.toggle_private_list(w, cx)
+                } else {
+                    cx.stop_propagation();
+                    app.mail_intent(Close, w, cx)
+                }
             }))
             .on_action(cx.listener(|app, _: &Exit, w, cx| {
                 if app.can_close(w, cx) {
                     w.remove_window()
                 }
             }))
-            .p_4()
-            .gap_3()
-            .child(top)
-            .child(tabs)
-            .child(
-                main.gap_4()
-                    .flex_1()
-                    .items_start()
-                    .child(rail)
-                    .child(detail.h_full()),
-            )
-            .child(
-                caption("当前设备 · 记录按账号与范围隔离，未加密。导出文件请自行保管。")
-                    .flex_none(),
-            )
+            .child(paper)
     }
 }
