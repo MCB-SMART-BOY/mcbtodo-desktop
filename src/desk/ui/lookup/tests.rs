@@ -1,9 +1,15 @@
 use super::*;
+fn rank(q: &str, id: Id, title: &str) -> Option<u8> {
+    Query::new(q).rank(id, title)
+}
+fn excerpt(text: &str, q: &str) -> Option<String> {
+    Query::new(q).excerpt(text)
+}
 const A: Id = Id::from_u128(1);
 const B: Id = Id::from_u128(2);
 #[test]
 fn unicode_and_latin_width_are_normalized_without_rewriting_the_source() {
-    assert_eq!(rank(&fold("CAFÉ"), A, "Ｃａｆｅ\u{301}"), Some(1));
+    assert_eq!(rank("CAFÉ", A, "Ｃａｆｅ\u{301}"), Some(1));
     assert_eq!(rank("影展", A, "影展会议"), Some(2));
     assert_eq!(rank("影展", A, "参加影展会议"), Some(3));
     assert_eq!(rank("影展", A, "电影策展"), Some(4));
@@ -209,12 +215,12 @@ fn visible_short_ids_match_with_or_without_a_hash_and_keep_collisions() {
     let b = Id::from_u128((0xabcdef11 << 96) + 1);
     for q in ["abcdef11", "#ABCDEF11"] {
         for id in [a, b] {
-            assert_eq!(rank(&fold(q), id, "同名"), Some(0));
+            assert_eq!(rank(q, id, "同名"), Some(0));
         }
     }
     assert_eq!(rank("abcdef1", a, "同名"), None);
     for id in [Id::from_u128(0x23beef), Id::from_u128(0x56beef)] {
-        assert_eq!(rank(&fold("#BEEF"), id, "同名"), Some(0));
+        assert_eq!(rank("#BEEF", id, "同名"), Some(0));
     }
     assert_eq!(rank("#beef", a, "同名"), None);
 }
@@ -379,4 +385,17 @@ fn unopened_material_and_unselected_plan_are_searchable_in_a_live_workspace() ->
     desk.propose_slots(&[other], "16:00 17:00")?;
     assert!(desk.plan.as_ref().unwrap().basis.is_none());
     Ok(())
+}
+
+#[test]
+fn a_question_can_find_an_unopened_document_without_sending_its_contents() {
+    let src = fixture(2);
+    let q = "请问影展工作什么时候开始？";
+    assert!(
+        src.scan(q, PAGE)
+            .0
+            .iter()
+            .any(|h| h.target == Target::Work(Id::from_u128(100)))
+    );
+    assert!(excerpt("讨论片尾字幕的校对。", "请帮我查找片尾字幕？").is_some());
 }

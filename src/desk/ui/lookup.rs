@@ -1,11 +1,11 @@
 //! Read-only search. There is no command or composer path from this module.
 //! A query owns one checked projection and only retains matching excerpts.
 use super::*;
+use crate::search::Query;
 use mcbtodo_client::desk::{
     Environment,
     environment::{Coverage, Material},
 };
-use unicode_normalization::UnicodeNormalization;
 
 const PAGE: usize = 8;
 
@@ -64,41 +64,6 @@ struct Hit {
     title: String,
     note: String,
     rank: u8,
-}
-
-fn fold(text: &str) -> String {
-    text.nfkc().flat_map(char::to_lowercase).collect()
-}
-
-fn rank(q: &str, id: Id, title: &str) -> Option<u8> {
-    if q.is_empty() {
-        return Some(5);
-    }
-    let key = id.to_string();
-    let number = q.strip_prefix('#').unwrap_or(q);
-    // Lists use the variable end of the UUID. Earlier versions and resource
-    // references show a prefix. Preserve every collision as its own target.
-    if number == key
-        || (number.len() == 8 && key.starts_with(number))
-        || (number.len() == 4 && key.ends_with(number))
-    {
-        return Some(0);
-    }
-    let title = fold(title);
-    if title == q {
-        return Some(1);
-    }
-    if title.starts_with(q)
-        || q.strip_prefix('#')
-            .is_some_and(|s| !s.is_empty() && key.starts_with(s))
-    {
-        return Some(2);
-    }
-    if title.contains(q) {
-        return Some(3);
-    }
-    let mut text = title.chars();
-    q.chars().all(|c| text.any(|v| v == c)).then_some(4)
 }
 
 #[derive(Default)]
@@ -179,37 +144,6 @@ fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
     (hits, Continuations(groups.map(|n| n > limit)))
 }
 
-// Work in scalar boundaries even when a query matches a composed form.
-// Preserve original spelling when possible and never return the whole source.
-fn excerpt(text: &str, q: &str) -> Option<String> {
-    if text.is_empty() || q.is_empty() {
-        return None;
-    }
-    let normalized;
-    let (source, pos) = if let Some(n) = text.find(q) {
-        (text, n)
-    } else {
-        normalized = fold(text);
-        (normalized.as_str(), normalized.find(q)?)
-    };
-    let prefix = &source[..pos];
-    let start = prefix.char_indices().rev().nth(10).map_or(0, |(n, _)| n);
-    let end = source[start..]
-        .char_indices()
-        .nth(52)
-        .map_or(source.len(), |(n, _)| start + n);
-    let excerpt = source[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        excerpt,
-        if end < source.len() { "…" } else { "" }
-    ))
-}
-
 #[derive(Default)]
 struct Documents {
     titles: Vec<(Id, String)>,
@@ -269,7 +203,7 @@ impl Sources {
         query: &str,
         cancelled: impl Fn() -> bool,
     ) -> anyhow::Result<(Environment, String)> {
-        let q = fold(query.trim());
+        let q = Query::new(query);
         let mut docs = Documents {
             scanned: true,
             ..Default::default()
@@ -280,7 +214,7 @@ impl Sources {
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
                 docs.titles.push((id, name));
-                if let Some(hit) = text.and_then(|s| excerpt(s, &q)) {
+                if let Some(hit) = text.and_then(|s| q.excerpt(s)) {
                     docs.excerpts.insert(Target::Resource(id), hit);
                 }
             }
@@ -289,15 +223,15 @@ impl Sources {
                     .rows
                     .iter()
                     .flat_map(|row| [&row.title, &row.before, &row.after])
-                    .find_map(|s| excerpt(s, &q))
+                    .find_map(|s| q.excerpt(s))
                     .or_else(|| {
                         p.conflicts
                             .iter()
-                            .find_map(|c| excerpt(&crate::plan_feedback::conflict_label(c, p), &q))
+                            .find_map(|c| q.excerpt(&crate::plan_feedback::conflict_label(c, p)))
                     })
                     .or_else(|| {
                         p.issues.iter().find_map(|i| {
-                            excerpt(&crate::plan_feedback::issue_label(i, p, false), &q)
+                            q.excerpt(&crate::plan_feedback::issue_label(i, p, false))
                         })
                     });
                 if let Some(hit) = hit {
@@ -328,16 +262,16 @@ impl Sources {
     }
 
     fn scan(self, query: &str, limit: usize) -> (Vec<Hit>, Continuations) {
-        let q = fold(query.trim());
+        let q = Query::new(query);
         let mut hits = Vec::new();
         let mut add = |target: Target, title: &str, note: &str, context: &[&str]| {
-            let title_rank = rank(&q, target.id(), title);
+            let title_rank = q.rank(target.id(), title);
             let fragment = self
                 .docs
                 .excerpts
                 .get(&target)
                 .cloned()
-                .or_else(|| context.iter().find_map(|s| excerpt(s, &q)));
+                .or_else(|| context.iter().find_map(|s| q.excerpt(s)));
             if let Some(rank) = title_rank.or_else(|| fragment.as_ref().map(|_| 5)) {
                 let note = match fragment {
                     Some(part) if !note.contains(&part) => format!("{note}  ·  {part}"),
