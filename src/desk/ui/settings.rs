@@ -17,7 +17,7 @@ mod search;
 pub(super) use search::setting_targets;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Tab {
+pub(super) enum Tab {
     Appearance,
     Schedule,
     Chat,
@@ -82,7 +82,6 @@ pub(in crate::desk) struct Settings {
     #[cfg(target_os = "linux")]
     pub(super) programs: agents::ProgramSettings,
     highlighted_option: Option<usize>,
-    quick: bool,
     discard_focus: Option<gpui_kit::FocusHandle>,
     drafts_expanded: bool,
     access: access::AccessPage,
@@ -94,13 +93,6 @@ pub(in crate::desk) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn desktop_controls(&self) -> bool {
-        self.quick
-            && self.tab == Tab::Appearance
-            && self.query.is_none()
-            && self.discard_focus.is_none()
-    }
-
     fn hours_changed(&self, cx: &App) -> bool {
         self.hours.as_ref().is_some_and(|fields| {
             fields.iter().any(|field| field.read(cx).is_composing())
@@ -116,7 +108,6 @@ impl Settings {
                 .insert(self.tab, std::mem::replace(&mut self.scroll, next));
         }
         self.tab = tab;
-        self.quick = false;
         self.panels.select(tab);
         self.query = None;
         self.highlighted_option = None;
@@ -131,7 +122,6 @@ impl Settings {
             #[cfg(target_os = "linux")]
             programs: Default::default(),
             highlighted_option: None,
-            quick: false,
             discard_focus: None,
             drafts_expanded: false,
             access: Default::default(),
@@ -292,58 +282,47 @@ impl Workbench {
             .child(caption("输入起止时间，按 Enter 或「应用」一次保存。已有安排保持原样，偏好时段之外也可排期。").line_height(px(22.)))
             .child(caption("工作可同时进行。想错开时间时，可选用建议空档。建议会避开可见的未完成事项，并在需要时查看后续 31 天。").line_height(px(22.)))
     }
-    pub(in crate::desk) fn open_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending
-            || self.shown.confirm
-            || self.form.is_some()
-            || self.room.editing()
-            || self.nav.shift.is_some()
-        {
-            self.notice = Some("请先结束当前操作再打开设置。".into());
-            cx.notify();
-            return;
-        }
-        self.close_chat_popovers(w);
-        Appearance::reload(w, cx);
-        self.preference_layers.reload();
-        if self.panels.drawer {
-            self.dismiss_drawer(w, cx);
-        }
-        self.select_settings(Tab::Appearance, w, cx);
-        if let Some(settings) = &mut self.settings {
-            settings.quick = true;
-        }
-    }
-
-    pub(super) fn open_all_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // Reopening the current destination keeps its filter, focus and drafts.
         if self.settings.is_none() {
-            self.open_preferences(w, cx);
-        }
-        if let Some(settings) = &mut self.settings {
-            settings.quick = false;
-            cx.notify();
+            self.select_settings(Tab::Appearance, w, cx);
+        } else if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
         }
     }
 
     #[cfg(all(feature = "team", target_os = "linux"))]
     pub(super) fn open_member_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_preferences(w, cx);
-        if self.settings.is_some() {
-            self.select_settings(Tab::Members, w, cx);
+        if self.select_settings(Tab::Members, w, cx) {
             self.show_grants(w, cx);
         }
     }
 
-    pub(super) fn open_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_preferences(w, cx);
-        if self.settings.is_some() {
-            self.select_settings(Tab::Keys, w, cx);
+    pub(super) fn select_settings(
+        &mut self,
+        tab: Tab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.sending
+            || self.read_denied
+            || self.shown.confirm
+            || self.form.is_some()
+            || self.room.editing()
+            || self.nav.shift.is_some()
+            || self.settings_blocked(cx)
+        {
+            self.notice = Some("请先结束当前操作再打开设置。".into());
+            cx.notify();
+            return false;
         }
-    }
-
-    fn select_settings(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
-            return;
+        if self.settings.is_none() {
+            if !self.begin_shell_navigation(w, cx) {
+                return false;
+            }
+            self.close_chat_popovers(w);
+            Appearance::reload(w, cx);
+            self.preference_layers.reload();
         }
         let settings = self.settings.get_or_insert_with(|| Settings::new(tab));
         settings.show(tab);
@@ -354,24 +333,12 @@ impl Workbench {
         if tab == Tab::Programs && self.offline.is_none() {
             self.refresh_program_catalog(w, cx);
         }
-        self.load_connections_if_needed(w, cx);
+        if tab == Tab::Models {
+            self.load_connections_if_needed(w, cx);
+        }
         w.focus(&self.focus, cx);
         cx.notify();
-    }
-
-    pub(in crate::desk) fn load_connections_if_needed(
-        &mut self,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.offline.is_none()
-            && self
-                .settings
-                .as_ref()
-                .is_some_and(|s| s.tab == Tab::Models && s.connections.is_none())
-        {
-            self.open_agent_settings(w, cx);
-        }
+        true
     }
 
     pub(in crate::desk) fn settings_blocked(&self, cx: &App) -> bool {
@@ -481,8 +448,6 @@ impl Workbench {
             }))
     }
 
-    /// Common device controls live over the current work. Search and the
-    /// detailed pages still share the same session and pending connection edits.
     fn appearance_choices(&self, cx: &mut Context<Self>) -> Div {
         let mut theme_choices = chrome::segments();
         for theme in [Appearance::Light, Appearance::Dark, Appearance::System] {
@@ -533,67 +498,10 @@ impl Workbench {
             .gap_3()
             .child(group("外观", theme_choices))
             .child(group("侧边栏", sidebar_choices));
-        if let Some(err) = preferences_error().or_else(|| self.error.clone()) {
+        if let Some(err) = &self.error {
             panel = panel.child(caption(err).text_color(rgb(colors().red)));
         }
         panel
-    }
-
-    pub(super) fn desktop_controls(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
-        let heading = row()
-            .flex_none()
-            .child(title("桌面设置").text_size(px(15.)).flex_1())
-            .child(
-                control("find-setting")
-                    .aria_label("搜索设置")
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("搜索设置    Ctrl F")
-                            .build(w, cx)
-                    })
-                    .child(icon(Icon::Find, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
-            )
-            .child(
-                control("close-settings")
-                    .aria_label("关闭设置")
-                    .child(icon(Icon::Close, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.close_settings(w, cx))),
-            );
-        let panel = dialog_surface("desktop-settings")
-            .child(heading)
-            .child(self.appearance_choices(cx));
-        let mut more = column()
-            .flex_none()
-            .pt_2()
-            .mt_1()
-            .border_t_1()
-            .border_color(rgb(colors().border));
-        for (tab, label, glyph) in [
-            #[cfg(target_os = "linux")]
-            (Tab::Programs, "Agent 程序", Icon::Command),
-            #[cfg(target_os = "linux")]
-            (Tab::Models, "受限连接", Icon::Model),
-            (Tab::Keys, "操作说明与快捷键", Icon::Command),
-            (Tab::Appearance, "全部设置", Icon::Settings),
-        ] {
-            more = more.child(
-                control(label)
-                    .w_full()
-                    .h(px(34.))
-                    .justify_start()
-                    .child(icon(glyph, colors().subtle))
-                    .child(label)
-                    .child(div().flex_1())
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(move |app, _, w, cx| app.select_settings(tab, w, cx))),
-            );
-        }
-        self.settings_root(cx)
-            .relative()
-            .child(self.header(width, cx))
-            .child(body)
-            .children(crate::components::backdrop::layer(true))
-            .child(dialog_overlay(panel.child(more)))
     }
 
     pub(super) fn settings_discard(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {

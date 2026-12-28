@@ -189,9 +189,7 @@ impl Workbench {
                     return;
                 };
                 app.close_lookup(w, cx);
-                let within_settings =
-                    app.settings.is_some() && matches!(target, Target::Setting(_));
-                if !within_settings && !app.begin_shell_navigation(w, cx) {
+                if !matches!(target, Target::Setting(_)) && !app.begin_shell_navigation(w, cx) {
                     return;
                 }
                 if jump.scope == app.shown.scope {

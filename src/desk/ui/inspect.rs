@@ -146,7 +146,11 @@ impl Workbench {
             (
                 Task::Schedule,
                 "schedule-work",
-                "编辑排期",
+                if r.item.block.is_some() {
+                    "编辑排期"
+                } else {
+                    "安排时间"
+                },
                 "调整选中时段或安排时间",
             ),
             (Task::Done, "complete-work", "标为完成", done_hint),
@@ -788,7 +792,7 @@ impl Workbench {
         }
         if r.yesterday {
             properties = properties
-                .child(caption("原排期早于当前日期，可点排期调整").text_color(rgb(colors().amber)));
+                .child(caption("原排期早于当前日期，可在下方调整").text_color(rgb(colors().amber)));
         }
         if let Some(due) = item.due.filter(|_| r.overdue) {
             properties = properties.child(
@@ -910,9 +914,11 @@ impl Workbench {
                     colors().text,
                 ));
             }
-            if self.enabled(task) {
+            let first = item.block;
+            // The footer already edits the focused segment. A separate pencil is
+            // useful only when the first segment really is a different target.
+            if self.enabled(task) && (task != Task::Schedule || first != self.selected_segment(r)) {
                 let seen = Observation::capture(&self.shown);
-                let first = item.block;
                 properties = properties.child(
                     row()
                         .flex_none()
@@ -1073,6 +1079,7 @@ impl Workbench {
         let mut show_links = has_edges && self.nav.mode != Mode::Graph;
         if let Some(b) = self.selected_segment(r).or(item.block)
             && overview::on_calendar(r)
+            && !self.week_slot_visible(b)
         {
             let id = item.id;
             show_links = true;

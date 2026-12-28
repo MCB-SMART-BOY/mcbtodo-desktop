@@ -194,7 +194,7 @@ impl Workbench {
     }
 
     pub(super) fn separate_page(&self) -> bool {
-        self.weekly.is_open() || self.task_center_active() || self.full_settings()
+        self.weekly.is_open() || self.task_center_active() || self.settings.is_some()
     }
 
     pub(super) fn list_key(&self) -> Option<ListKey> {

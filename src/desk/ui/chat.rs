@@ -1061,11 +1061,9 @@ impl Workbench {
             rail = rail.child(rule()).child(self.turn_preview(cx));
         }
         pane::frame(Role::Inspect, width)
-            .child(pane::header("会话上下文").child(self.add_material_button(
-                "context-materials",
-                !floating,
-                cx,
-            )))
+            .child(pane::header("会话上下文").children(
+                floating.then(|| self.add_material_button("context-materials", false, cx)),
+            ))
             .child(rail)
             .child(
                 pane::footer()
@@ -1539,28 +1537,7 @@ impl Workbench {
                             })),
                     );
                 }
-                empty = empty
-                    .child(choices)
-                    .children(cfg!(target_os = "linux").then(|| {
-                        outline("connect-agent")
-                            .h(px(33.))
-                            .mt(px(6.))
-                            .text_size(px(12.))
-                            .child(icon(Icon::Settings, colors().muted))
-                            .child(if desk.can_select_project_agent() {
-                                "选择本机项目与 Agent"
-                            } else {
-                                "选择或连接 Agent"
-                            })
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                #[cfg(target_os = "linux")]
-                                if app.shown.can_select_project_agent() {
-                                    app.open_active_project(w, cx);
-                                    return;
-                                }
-                                app.choose_programs(w, cx);
-                            }))
-                    }));
+                empty = empty.child(choices);
             } else if !local
                 && desk.agent_access().send
                 && self.input.read(cx).value().is_empty()

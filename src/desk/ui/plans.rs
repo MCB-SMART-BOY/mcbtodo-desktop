@@ -425,17 +425,7 @@ impl Workbench {
                     })),
             );
         }
-        head.child(
-            control("close-review")
-                .px_1()
-                .aria_label("退出计划审阅")
-                .child(icon(Icon::Close, colors().muted))
-                .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("关闭审阅，保留已保存的草案")
-                        .build(w, cx)
-                })
-                .on_click(cx.listener(|app, _, w, cx| app.close_review(w, cx))),
-        )
+        head
     }
 
     fn review_directory(&self, split: bool, cx: &mut Context<Self>) -> Div {

@@ -109,7 +109,6 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.viewport("1360", "860")?;
     win.key("ctrl+comma")?;
     win.title("设置 · 重连中")?;
-    win.click("551", "564")?;
     win.xdo(&["key", "F5"])?;
     win.title("设置")?;
     win.key("Escape")?;

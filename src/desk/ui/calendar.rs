@@ -96,19 +96,39 @@ impl Workbench {
         let y = (hour - 1.).max(0.) * self.hour_height();
         self.week_scroll.set_offset(point(px(0.), px(-y)));
     }
-    pub(in crate::desk) fn reveal_saved_slot(&self, block: TimeBlock, date: NaiveDate, zone: Tz) {
-        let Some((start, end)) = project_minutes(block, date, zone) else {
-            return;
-        };
+    pub(super) fn week_slot_visible(&self, block: TimeBlock) -> bool {
+        if self.page != Page::Board || self.nav.mode != Mode::Week {
+            return false;
+        }
+        let date = self.shown.view.date;
+        let start = block.start.with_timezone(&self.shown.zone).date_naive();
+        let panes = self.panes(self.viewport_width());
+        if panes.floating
+            || monday(start) != monday(date)
+            || !timeline_days(panes.paper_width(), date)
+                .contains(&(start.weekday().num_days_from_monday() as usize))
+        {
+            return false;
+        }
+        self.slot_scroll(block, start, self.shown.zone).is_none()
+    }
+
+    fn slot_scroll(&self, block: TimeBlock, date: NaiveDate, zone: Tz) -> Option<f32> {
+        let (start, end) = project_minutes(block, date, zone)?;
         let scroll = &self.week_scroll;
-        let offset = scroll.offset();
-        if let Some(top) = saved_slot_scroll(
-            -f32::from(offset.y),
+        saved_slot_scroll(
+            -f32::from(scroll.offset().y),
             scroll.bounds().size.height.into(),
             self.hour_height(),
             start,
             end,
-        ) {
+        )
+    }
+
+    pub(in crate::desk) fn reveal_saved_slot(&self, block: TimeBlock, date: NaiveDate, zone: Tz) {
+        if let Some(top) = self.slot_scroll(block, date, zone) {
+            let scroll = &self.week_scroll;
+            let offset = scroll.offset();
             scroll.set_offset(point(offset.x, px(-top)));
         }
     }

@@ -225,7 +225,7 @@ impl WorkspaceApp {
                 }
                 header = header
                     .child(button("plan-reload", "刷新 R", PlanReload).bg(rgb(colors().card)))
-                    .when(panel.error.is_none(), |r| {
+                    .when(!draft && panel.error.is_none(), |r| {
                         r.child(primary_action("start-plan", "起草计划  A", PlanAppend))
                     });
             }

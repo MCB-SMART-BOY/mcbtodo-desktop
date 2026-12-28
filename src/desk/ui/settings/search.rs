@@ -246,27 +246,7 @@ impl Workbench {
         let Some(destination) = Destination::from_key(key) else {
             return false;
         };
-        if self.sending
-            || self.shown.confirm
-            || self.read_denied
-            || self.form.is_some()
-            || self.room.editing()
-            || self.nav.shift.is_some()
-            || self
-                .settings
-                .as_ref()
-                .is_some_and(|s| s.discard_focus.is_some())
-        {
-            return false;
-        }
-        if self.settings.is_none() {
-            self.open_preferences(w, cx);
-        }
-        if self.settings.is_none() {
-            return false;
-        }
-        self.jump_setting(Hit::Setting(destination), w, cx);
-        true
+        self.jump_setting(Hit::Setting(destination), w, cx)
     }
 
     pub(super) fn start_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -277,7 +257,6 @@ impl Workbench {
             return;
         }
         state.panels.directory = false;
-        state.quick = false;
         let query = state.query.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索设置"));
             cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
@@ -336,7 +315,7 @@ impl Workbench {
         w.focus(&self.focus, cx);
         cx.notify()
     }
-    fn jump_setting(&mut self, hit: Hit, w: &mut Window, cx: &mut Context<Self>) {
+    fn jump_setting(&mut self, hit: Hit, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let item = match hit {
             Hit::Setting(item) => item,
             Hit::Connection(index) => {
@@ -347,14 +326,15 @@ impl Workbench {
                     .and_then(|q| q.connections.get(index))
                     .cloned()
                 else {
-                    return;
+                    return false;
                 };
-                self.select_settings(Tab::Models, w, cx);
                 self.select_connection(&target, w, cx);
-                return;
+                return true;
             }
         };
-        self.select_settings(item.entry().0, w, cx);
+        if !self.select_settings(item.entry().0, w, cx) {
+            return false;
+        }
         if let Some(s) = &mut self.settings {
             s.highlighted_option = [Send, Tools, Sidebar].iter().position(|d| *d == item);
             if let Some(i) = s.highlighted_option {
@@ -367,8 +347,12 @@ impl Workbench {
             }
         }
         match item {
-            OpenCode => self.configure_model("opencode", w, cx),
-            Codex => self.configure_model("codex", w, cx),
+            OpenCode => {
+                self.select_model_provider("opencode");
+            }
+            Codex => {
+                self.select_model_provider("codex");
+            }
             Local => self.select_local_services(w, cx),
             Grants | Rights if !self.lost_access() => {
                 if item == Grants {
@@ -384,6 +368,7 @@ impl Workbench {
             }
             _ => {}
         }
+        true
     }
     pub(super) fn search_step(&mut self, step: isize, cx: &mut Context<Self>) {
         if let Some(q) = self.settings.as_mut().and_then(|s| s.query.as_mut()) {
@@ -483,7 +468,7 @@ impl Workbench {
                                         .child(caption(category))
                                         .child(icon(Icon::Right, colors().muted))
                                         .on_click(cx.listener(move |app, _, w, cx| {
-                                            app.jump_setting(item, w, cx)
+                                            app.jump_setting(item, w, cx);
                                         })),
                                 ),
                             )

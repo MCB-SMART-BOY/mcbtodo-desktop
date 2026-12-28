@@ -43,7 +43,6 @@ fn history_hint(desk: &Desk, selected: Option<&HistoryEntry>) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
     Actions,
-    Guide,
     Log,
 }
 pub(in crate::desk) struct Palette {
@@ -191,12 +190,7 @@ impl Task {
                 Icon::Contrast,
             ),
             Self::Log => ("操作历史", "Ctrl H", "history log 记录", Icon::History),
-            Self::Help => (
-                "操作指南",
-                "F1",
-                "help shortcuts 帮助 快捷键",
-                Icon::Command,
-            ),
+            Self::Help => ("快捷键", "F1", "help shortcuts 帮助 快捷键", Icon::Command),
         }
     }
     pub(super) fn label(self, desk: &Desk) -> String {
@@ -391,7 +385,6 @@ impl Workbench {
         let n = match p.panel {
             Panel::Actions => matches(&p.query).len(),
             Panel::Log => self.shown.history().len(),
-            Panel::Guide => QUICK_GUIDE.len(),
         };
         p.selected = p
             .selected
@@ -405,9 +398,6 @@ impl Workbench {
         let Some(p) = &self.palette else { return };
         if p.panel == Panel::Log {
             self.locate(p.selected, w, cx);
-            return;
-        }
-        if p.panel == Panel::Guide {
             return;
         }
         if let Some(&task) = matches(&p.query).get(p.selected) {
@@ -566,7 +556,7 @@ impl Workbench {
         }
         match t {
             NewWindow => self.spawn_view(cx),
-            Preferences => self.open_preferences(w, cx),
+            Preferences => self.open_settings(w, cx),
             Theme => {
                 let name = crate::Appearance::cycle(w, cx);
                 self.notice = Some(format!("外观 · {name}"));
@@ -605,7 +595,9 @@ impl Workbench {
             Chat => self.navigate(Page::Chat, w, cx),
             Plans => self.toggle_review(w, cx),
             Log => self.open_panel(Panel::Log, w, cx),
-            Help => self.open_panel(Panel::Guide, w, cx),
+            Help => {
+                self.select_settings(settings::Tab::Keys, w, cx);
+            }
             Today => {
                 if self.page != Page::Board {
                     self.set_mode(Mode::Week, w, cx);
@@ -654,21 +646,22 @@ impl Workbench {
 
 // Gestures that don't belong to a single menu entry.
 type Shortcuts = &'static [(&'static str, &'static str)];
-// Keep the compact F1 reference and the searchable settings list in sync.
-const QUICK_GUIDE: Shortcuts = &[
-    ("全局搜索", "Ctrl K"),
-    ("审阅", "Ctrl P"),
-    ("会话", "Ctrl L"),
-    ("切换范围", "Ctrl Shift S"),
-    ("右侧面板", "F4"),
-    ("周历", "F6"),
-    ("月历", "F7"),
-    ("工作项", "F8"),
-    ("关系图", "F9"),
-];
-
 pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
-    ("常用操作", QUICK_GUIDE),
+    (
+        "常用操作",
+        &[
+            ("全局搜索", "Ctrl K"),
+            ("审阅", "Ctrl P"),
+            ("会话", "Ctrl L"),
+            ("切换范围", "Ctrl Shift S"),
+            ("导航栏、列表栏", "Ctrl Alt B  /  Ctrl Shift B"),
+            ("右侧面板", "F4"),
+            ("周历", "F6"),
+            ("月历", "F7"),
+            ("工作项", "F8"),
+            ("关系图", "F9"),
+        ],
+    ),
     (
         "窗口与导航",
         &[
@@ -749,78 +742,11 @@ impl Workbench {
         }
         b
     }
-    fn guide_dialog(&self, p: &Palette, height: f32, cx: &mut Context<Self>) -> Div {
-        let rows = uniform_list(
-            "quick-guide",
-            QUICK_GUIDE.len(),
-            cx.processor(|_, range: std::ops::Range<usize>, _, _| {
-                range
-                    .map(|index| {
-                        let (label, shortcut) = QUICK_GUIDE[index];
-                        row()
-                            .w_full()
-                            .h(px(38.))
-                            .px(px(7.))
-                            .child(div().flex_1().child(label))
-                            .child(key(shortcut))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&p.scroll)
-        .h(px(
-            (height * 0.85 - 152.).clamp(38., QUICK_GUIDE.len() as f32 * 38.)
-        ))
-        .w_full();
-        let panel = crate::components::dialog_surface("operation-guide")
-            .child(
-                row()
-                    .flex_none()
-                    .child(title("操作说明").text_size(px(15.)).flex_1())
-                    .child(
-                        control("close-guide")
-                            .aria_label("关闭操作说明")
-                            .child(icon(Icon::Close, colors().muted))
-                            .on_click(cx.listener(|app, _, w, cx| app.dismiss_palette(w, cx))),
-                    ),
-            )
-            .child(rows)
-            .child(
-                column()
-                    .flex_none()
-                    .gap_1()
-                    .rounded(px(6.))
-                    .p_2()
-                    .bg(rgb(colors().card))
-                    .child(caption("输入文字时，工作台的单键命令暂停。"))
-                    .child(
-                        control("all-shortcuts")
-                            .h(px(24.))
-                            .px_0()
-                            .justify_start()
-                            .text_color(rgb(colors().accent))
-                            .child("查看全部快捷键")
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.dismiss_palette(w, cx);
-                                app.open_shortcuts(w, cx);
-                            })),
-                    ),
-            );
-        Self::dismissible(panel, cx, Self::dismiss_palette)
-    }
-
     pub(super) fn command_panel(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let p = self.palette.as_ref().unwrap();
-        if p.panel == Panel::Guide {
-            return self.guide_dialog(p, height, cx);
-        }
         let small = width < 570.;
         let mut sections = row().gap_1().flex_none();
-        for (page, label) in [
-            (Panel::Actions, "命令"),
-            (Panel::Log, "历史"),
-            (Panel::Guide, "指南"),
-        ] {
+        for (page, label) in [(Panel::Actions, "命令"), (Panel::Log, "历史")] {
             let mut tab = control(label).child(label);
             if page == p.panel {
                 tab = tab.bg(rgb(colors().select)).text_color(rgb(colors().info));
@@ -939,7 +865,6 @@ impl Workbench {
                     ));
                 }
             }
-            Panel::Guide => unreachable!("the read-only guide has its own dialog"),
         }
         let panel = p.panel;
         let empty = rows.is_empty();

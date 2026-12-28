@@ -881,17 +881,9 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         if !self.sending && !local && (!slash || ask) {
-            let mut tools = row().min_w_0().gap_1();
-            tools = tools.child(
-                control("programs-chat")
-                    .child("Agent")
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx))),
-            );
+            let tools = row().min_w_0().gap_1();
             #[cfg(feature = "team")]
-            {
-                tools = tools.child(self.skill_button(false, cx));
-            }
+            let tools = tools.child(self.skill_button(false, cx));
             let attached = if ask {
                 Desk::shares_focus(&line)
             } else {

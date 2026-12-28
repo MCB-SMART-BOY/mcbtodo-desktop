@@ -523,56 +523,29 @@ impl Workbench {
         })
     }
 
-    // The modal and settings display the very same inventory, in the same order.
-    // Only the modal exposes a direct command alongside the entry.
-    pub(super) fn installed_programs(
-        &self,
-        mut list: Stateful<Div>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(in crate::desk::ui) fn open_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Chat
+            && self.select_settings(settings::Tab::Programs, w, cx)
+            && let Some(s) = &mut self.settings
+        {
+            s.programs.other_entries = true;
+        }
+    }
+
+    fn installed_programs(&self, mut list: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         if self.agents.loading.is_some() {
             return list.child(note("正在检测…").px_2());
         }
         if let Some(error) = &self.agents.error {
             return list.child(note(error.clone()).text_color(rgb(colors().red)).px_2());
         }
-        list = list.child(pane::group(if self.settings.is_some() {
-            "受限连接与自定义接收方"
-        } else {
-            "会话接收方"
-        }));
+        list = list.child(pane::group("受限连接与自定义接收方"));
         if self.agents.recipients().next().is_none() {
             list = list.child(note("尚未检测到可用接收方。").px_2());
         }
         let entry = |p: &AgentProgram, cx: &mut Context<Self>| {
             let protocol = programs::protocol_label(&p.protocol);
-            if self.settings.is_some() {
-                return self.catalog_row(Selected::Installed(p.clone()), protocol.into(), cx);
-            }
-            let name = &p.name;
-            let active = p.protocol != "tui" && self.shown.agent_name() == name;
-            let path = if active && let Some(project) = self.shown.agent_project() {
-                format!("本机项目 · {}", project.program().display())
-            } else {
-                format!("{protocol} · {}", p.program.display())
-            };
-            let detail = if active && let Some((model, _)) = self.shown.active_model() {
-                format!("{model} · {path}")
-            } else {
-                path
-            };
-            pane::entry(
-                format!("program-info-{name}"),
-                Icon::Command,
-                chat::agent_label(name),
-                Some(detail.clone()),
-                active,
-            )
-            .cursor_default()
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
-            })
-            .child(self.program_action(p, cx))
+            self.catalog_row(Selected::Installed(p.clone()), protocol.into(), cx)
         };
         for p in self.agents.recipients() {
             list = list.child(entry(p, cx));

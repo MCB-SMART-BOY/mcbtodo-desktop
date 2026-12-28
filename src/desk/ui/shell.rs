@@ -244,12 +244,6 @@ impl Workbench {
         )
     }
 
-    pub(in crate::desk) fn full_settings(&self) -> bool {
-        self.settings
-            .as_ref()
-            .is_some_and(|s| !s.desktop_controls())
-    }
-
     pub(in crate::desk) fn task_center_active(&self) -> bool {
         #[cfg(feature = "team")]
         {
@@ -306,7 +300,7 @@ impl Workbench {
         }
         let height = (height - HEADER_HEIGHT).max(120.);
         let work_h = (height - GUTTER - 2.).max(120.);
-        if self.weekly.is_open() || self.full_settings() {
+        if self.weekly.is_open() || self.settings.is_some() {
             let page = if self.weekly.is_open() {
                 self.week_paper(panes.paper_width(), work_h, cx)
             } else {
@@ -485,7 +479,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         use DrawerTarget::Link;
-        if !matches!(target, DrawerTarget::Group(_)) && !self.begin_shell_navigation(w, cx) {
+        if !matches!(target, DrawerTarget::Group(_) | Link(DrawerLink::Settings))
+            && !self.begin_shell_navigation(w, cx)
+        {
             return;
         }
         match target {
@@ -527,7 +523,7 @@ impl Workbench {
             Link(DrawerLink::MyReviews) => self.open_my_reviews(w, cx),
             #[cfg(all(feature = "team", target_os = "linux"))]
             Link(DrawerLink::Identity) => self.accounts(w, cx),
-            Link(DrawerLink::Settings) => self.open_all_settings(w, cx),
+            Link(DrawerLink::Settings) => self.open_settings(w, cx),
         }
     }
 
@@ -581,9 +577,9 @@ impl Workbench {
         )
     }
 
-    fn destination(&self) -> Option<DrawerLink> {
+    pub(super) fn destination(&self) -> Option<DrawerLink> {
         use DrawerLink::*;
-        if self.full_settings() {
+        if self.settings.is_some() {
             return Some(Settings);
         }
         #[cfg(feature = "team")]

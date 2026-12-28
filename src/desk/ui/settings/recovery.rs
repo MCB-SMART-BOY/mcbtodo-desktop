@@ -3,13 +3,6 @@
 use super::*;
 
 impl Workbench {
-    pub(in crate::desk::ui) fn open_recovery(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_preferences(w, cx);
-        if self.settings.is_some() {
-            self.select_settings(Tab::Recovery, w, cx);
-        }
-    }
-
     pub(super) fn recovery_page(&self, cx: &mut Context<Self>) -> Div {
         let threads = self.shown.conversations();
         let messages = threads.iter().map(|c| c.count).sum::<usize>();

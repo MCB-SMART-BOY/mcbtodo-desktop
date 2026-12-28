@@ -313,7 +313,7 @@ impl Workbench {
                             .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(|app, _, w, cx| {
                                 app.close_activity(w, cx);
-                                app.open_recovery(w, cx);
+                                app.select_settings(settings::Tab::Recovery, w, cx);
                             })),
                     ),
             );

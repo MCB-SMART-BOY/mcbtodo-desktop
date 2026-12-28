@@ -247,7 +247,23 @@ impl Workbench {
         } else {
             search
         };
-        let right = row().flex_none().justify_end().gap_1();
+        let right = row().flex_none().justify_end().gap_1().when(
+            self.destination() == Some(shell::DrawerLink::Review),
+            |r| {
+                r.child(
+                    control("close-review")
+                        .aria_label("退出计划审阅")
+                        .px_1()
+                        .child(icon(Icon::Left, colors().muted))
+                        .when(!tiny, |b| b.child("退出审阅"))
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("退出审阅，保留已保存的草案")
+                                .build(w, cx)
+                        })
+                        .on_click(cx.listener(|app, _, w, cx| app.close_review(w, cx))),
+                )
+            },
+        );
         #[cfg(all(target_os = "linux", feature = "inbox"))]
         let right = right.when(width >= 885., |r| {
             r.child(
@@ -378,7 +394,7 @@ impl Workbench {
                 .ghost()
                 .tab_stop(false)
                 .icon(IconName::Ellipsis)
-                .tooltip("更多视图、命令与外观")
+                .tooltip("更多视图与命令")
                 .dropdown_menu(move |mut menu, window, cx| {
                     menu = menu
                         .scrollable(true)
@@ -453,13 +469,13 @@ impl Workbench {
                     if include_history {
                         extra.extend([Task::Back, Task::Forward]);
                     }
-                    extra.extend([
-                        Task::Preferences,
-                        Task::Log,
-                        Task::Undo,
-                        Task::Redo,
-                        Task::NewWindow,
-                    ]);
+                    if owner
+                        .upgrade()
+                        .is_some_and(|v| v.read(cx).settings.is_none())
+                    {
+                        extra.push(Task::Preferences);
+                    }
+                    extra.extend([Task::Log, Task::Undo, Task::Redo, Task::NewWindow]);
                     for task in extra {
                         let view = owner.clone();
                         let Some(entity) = owner.upgrade() else {
@@ -481,7 +497,7 @@ impl Workbench {
                                 view.update(cx, |app, cx| app.open_panel(Panel::Actions, w, cx));
                         },
                     ));
-                    crate::Appearance::menu(menu.separator())
+                    menu
                 }),
         )
     }
@@ -528,30 +544,27 @@ impl Workbench {
             .min_w_0()
             .text_size(px(if small_label { 11. } else { 15. }))
             .id("board-page-name");
+        let today_button = self.page == Page::Board && width >= 564.;
         bar = bar.child(match self.nav.mode {
-            Mode::Month => label
-                .cursor_pointer()
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(format!(
-                        "{} 年 {} 月 · 点击回到今天",
-                        date.year(),
-                        date.month()
-                    ))
-                    .build(w, cx)
-                })
-                .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
-            Mode::Week => label
-                .cursor_pointer()
-                .tooltip(move |w, cx| {
+            Mode::Month | Mode::Week => {
+                let mut hint = if self.nav.mode == Mode::Month {
+                    format!("{} 年 {} 月", date.year(), date.month())
+                } else {
                     let monday = date - Days::new(date.weekday().num_days_from_monday().into());
-                    gpui_kit::component::tooltip::Tooltip::new(format!(
-                        "{} – {} · 点击回到今天",
-                        monday,
-                        monday + Days::new(6)
-                    ))
-                    .build(w, cx)
-                })
-                .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx))),
+                    format!("{} – {}", monday, monday + Days::new(6))
+                };
+                if !today_button {
+                    hint.push_str(" · 点击回到今天");
+                }
+                label
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                    })
+                    .when(!today_button, |b| {
+                        b.cursor_pointer()
+                            .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx)))
+                    })
+            }
             Mode::Items if !self.nav.in_inbox() => label.tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(format!("排期参考日 {}", date))
                     .build(w, cx)
@@ -566,7 +579,7 @@ impl Workbench {
             bar =
                 bar.child(day_arrow("prev", -1, false, cx))
                     .child(day_arrow("next", 1, false, cx))
-                    .when(width >= 564., |bar| {
+                    .when(today_button, |bar| {
                         bar.child(
                             control("calendar-today").px_1().child("今天").on_click(
                                 cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx)),

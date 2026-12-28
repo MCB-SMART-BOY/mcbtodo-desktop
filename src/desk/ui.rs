@@ -409,6 +409,18 @@ impl Workbench {
         }
         window_content()
             .key_context("Workspace")
+            .capture_action(cx.listener(|app, _: &OpenSettings, w, cx| {
+                cx.stop_propagation();
+                if app.shell_ready(cx) {
+                    app.open_settings(w, cx);
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &Guide, w, cx| {
+                cx.stop_propagation();
+                if app.shell_ready(cx) {
+                    app.select_settings(settings::Tab::Keys, w, cx);
+                }
+            }))
             .capture_action(cx.listener(|app, _: &GlobalLookup, w, cx| {
                 cx.stop_propagation();
                 app.global_lookup(w, cx);
@@ -459,7 +471,6 @@ impl Workbench {
                 .live
                 .as_ref()
                 .is_none_or(|live| live.approval.is_none())
-            && self.settings.as_ref().is_none_or(|s| !s.desktop_controls())
     }
 
     fn shell_ready(&self, cx: &App) -> bool {
@@ -659,14 +670,11 @@ impl Workbench {
         if self.panels.drawer && !cx.has_active_drag() {
             return self.navigation_drawer(body, width, cx);
         }
-        if self.full_settings() {
+        if self.settings.is_some() {
             return self
                 .settings_root(cx)
                 .child(self.header(width, cx))
                 .child(body);
-        }
-        if self.settings.is_some() {
-            return self.desktop_controls(body, width, cx);
         }
         #[cfg(feature = "team")]
         if let Some((item, id)) = self.team_panel.reading {
@@ -794,10 +802,6 @@ impl Workbench {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|app, _: &OpenSettings, w, cx| {
-                cx.stop_propagation();
-                app.open_preferences(w, cx);
-            }))
             .capture_action(cx.listener(|app, _: &AppendSegment, w, cx| {
                 cx.stop_propagation();
                 app.edit_segment(None, w, cx);
@@ -830,10 +834,6 @@ impl Workbench {
             .capture_action(cx.listener(|app, _: &OpenPanel, w, cx| {
                 cx.stop_propagation();
                 app.open_panel(Panel::Actions, w, cx)
-            }))
-            .capture_action(cx.listener(|app, _: &Guide, w, cx| {
-                cx.stop_propagation();
-                app.open_panel(Panel::Guide, w, cx)
             }))
             .capture_action(cx.listener(|app, _: &MyWeek, w, cx| {
                 cx.stop_propagation();

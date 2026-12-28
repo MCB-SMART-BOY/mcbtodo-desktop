@@ -82,7 +82,6 @@ impl Workbench {
     ) {
         let solo = self.paper_space(self.viewport_width()) < SPLIT;
         if let Some(s) = &mut self.settings
-            && !s.quick
             && s.discard_focus.is_none()
         {
             if solo {
@@ -98,7 +97,6 @@ impl Workbench {
 
     pub(super) fn settings_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = &self.settings
-            && !s.quick
             && !s.panels.directory
         {
             let viewport = self.viewport_width();
@@ -130,10 +128,11 @@ impl Workbench {
             for &tab in tabs {
                 let (name, glyph) = tab.item();
                 let current = state.tab == tab && state.query.is_none();
-                entries = entries.child(
-                    pane::entry(name, glyph, name, None, current)
-                        .on_click(cx.listener(move |a, _, w, cx| a.select_settings(tab, w, cx))),
-                );
+                entries = entries.child(pane::entry(name, glyph, name, None, current).on_click(
+                    cx.listener(move |a, _, w, cx| {
+                        a.select_settings(tab, w, cx);
+                    }),
+                ));
             }
         }
         pane::frame(Role::List, width)

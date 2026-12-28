@@ -158,7 +158,7 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.viewport("1360", "860")?;
         win.key("ctrl+comma")?;
         win.title("设置")?;
-        win.click("554", "495")?; // Models and connections in the centered preferences.
+        win.click("337", "357")?; // Restricted connections in the settings directory.
         win.click("1111", "223")?;
         win.xdo(&[
             "mousemove",

@@ -24,7 +24,6 @@ pub(in crate::desk) struct AgentKit {
 }
 enum PanelState {
     Project(Box<project::Picker>),
-    Programs,
     #[cfg(feature = "team")]
     Skills(Box<Selection>),
 }
@@ -328,7 +327,6 @@ impl Workbench {
     ) -> Div {
         let panel = match self.agents.panel.as_ref().expect("agent sheet") {
             PanelState::Project(p) => self.project_panel(p, width, height, cx),
-            PanelState::Programs => self.programs_panel(width, height, cx),
             #[cfg(feature = "team")]
             PanelState::Skills(s) => self.skills_panel(s, width, height, cx),
         };

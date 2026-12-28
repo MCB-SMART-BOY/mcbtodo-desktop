@@ -165,7 +165,7 @@ impl Workbench {
         let expanded = self.weekly.expanded == Some(key);
         control(format!("week-{name}-{id}"))
             .aria_expanded(expanded)
-            .child(label.into())
+            .child(div().min_w_0().truncate().child(label.into()))
             .child(icon(Icon::Down, colors().muted))
             .when(expanded, |s| s.bg(rgb(colors().select)))
             .on_click(cx.listener(move |app, _, _, cx| {
@@ -223,35 +223,44 @@ impl Workbench {
                     .child(caption(state).flex_none()),
             )
             .child(
-                caption(format!("{home} · {rights}"))
+                row()
+                    .gap_1()
                     .id(format!("weekly-work-{id}"))
-                    .whitespace_normal()
+                    .child(if r.targets.is_empty() {
+                        caption(home.to_owned())
+                            .min_w_0()
+                            .truncate()
+                            .into_any_element()
+                    } else {
+                        self.week_disclosure(Expand::Targets(id), home, cx)
+                            .aria_label(format!("打开范围 · {home}"))
+                            .min_w_0()
+                            .into_any_element()
+                    })
+                    .child(caption(rights).flex_none())
                     .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx)),
             )
             .when(!times.is_empty(), |info| {
                 info.child(caption(times.join(" · ")).line_height(px(20.)))
             });
-        let mut actions = row().flex_none().gap_1().flex_wrap();
-        if !r.targets.is_empty() {
-            actions = actions.child(self.week_disclosure(Expand::Targets(id), "打开范围", cx));
-        }
         let editable = r.can_draft && !r.inbox && r.status.is_active();
+        let mut body = column().flex_none().gap_1();
         if editable {
             let action = choice.map_or_else(
                 || "拟定截止".into(),
                 |c| format!("拟定 {}", c.due.format("%m/%d")),
             );
-            actions = actions.child(
-                self.week_disclosure(Expand::Due(id), action, cx)
-                    .when(choice.is_some(), |d| d.text_color(rgb(colors().accent))),
-            );
-        }
-        let mut body = column().flex_none().gap_1();
-        body = if compact {
-            body.child(info).child(actions)
+            let due = self
+                .week_disclosure(Expand::Due(id), action, cx)
+                .when(choice.is_some(), |d| d.text_color(rgb(colors().accent)));
+            body = if compact {
+                body.child(info).child(row().child(due))
+            } else {
+                body.child(row().gap_4().child(info.flex_1()).child(due))
+            };
         } else {
-            body.child(row().gap_4().child(info.flex_1()).child(actions))
-        };
+            body = body.child(info);
+        }
         if self.weekly.expanded == Some(Expand::Targets(id)) {
             let mut open = row().flex_wrap().gap_1();
             for &scope in &r.targets {

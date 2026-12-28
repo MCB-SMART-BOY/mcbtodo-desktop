@@ -21,7 +21,7 @@ fn icon_rail_survives_drawer_and_restart_without_changing_work() -> Result<()> {
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         win.key("ctrl+comma")?;
-        win.click("555", "416")?;
+        win.click("555", "211")?;
         win.key("Escape")?;
         poll("icon preference", || saved("icons"))?;
         win.click("25", "151")?;

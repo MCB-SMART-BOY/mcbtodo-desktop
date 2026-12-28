@@ -244,21 +244,35 @@ struct Connection {
 
 impl Workbench {
     pub(in crate::desk) fn open_agent_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
-            return;
-        }
-        if self.form.is_some() || self.shown.confirm {
-            self.error = Some("请先完成当前编辑或退出确认。".into());
-            cx.notify();
-            return;
-        }
+        self.select_settings(Tab::Models, w, cx);
+    }
 
+    pub(in crate::desk) fn load_connections_if_needed(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.offline.is_some()
+            || !self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.tab == Tab::Models && s.connections.is_none())
+        {
+            return;
+        }
         let current = match (self.shown.agent_name(), self.shown.last_model()) {
             ("local", Some((name, _, _))) => name,
             (name, _) => name,
+        };
+        let providers = MODEL_EDITORS.map(|name| Provider::probe(&self.shown, name));
+        let selected = preferred(&providers, current);
+        #[cfg(target_os = "linux")]
+        self.load_programs(cx);
+        let forms = providers.map(|provider| self.connection_form(provider, w, cx));
+        if let Some(settings) = &mut self.settings {
+            settings.connections = Some(ModelSettings { forms, selected });
+            cx.notify();
         }
-        .to_owned();
-        self.configure_model(&current, w, cx);
     }
 
     fn connection_mut(&mut self) -> Option<&mut Connection> {
@@ -277,34 +291,22 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if let Some(settings) = &mut self.settings
-            && let Some(panel) = &mut settings.connections
-        {
-            if let Some(index) = panel
+        if self.select_settings(Tab::Models, window, cx) {
+            self.select_model_provider(requested);
+        }
+    }
+
+    pub(super) fn select_model_provider(&mut self, requested: &str) -> bool {
+        if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut())
+            && let Some(index) = panel
                 .forms
                 .iter()
                 .position(|f| f.provider.name == requested)
-            {
-                panel.selected = index;
-            }
-            settings.show(Tab::Models);
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return;
+        {
+            panel.selected = index;
+            return true;
         }
-        let providers = MODEL_EDITORS.map(|name| Provider::probe(&self.shown, name));
-        let selected = preferred(&providers, requested);
-        #[cfg(target_os = "linux")]
-        self.load_programs(cx);
-        let forms = providers.map(|provider| self.connection_form(provider, window, cx));
-        self.close_chat_popovers(window);
-        window.focus(&self.focus, cx);
-        let settings = self
-            .settings
-            .get_or_insert_with(|| Settings::new(Tab::Models));
-        settings.show(Tab::Models);
-        settings.connections = Some(ModelSettings { forms, selected });
-        cx.notify();
+        false
     }
 
     pub(super) fn select_connection(
@@ -316,7 +318,9 @@ impl Workbench {
         if self.sending || self.offline.is_some() {
             return;
         }
-        self.configure_model(target.agent, w, cx);
+        if !self.select_settings(Tab::Models, w, cx) || !self.select_model_provider(target.agent) {
+            return;
+        }
         self.switch_source(matches!(target.source, SourceRow::Existing(_)), w, cx);
         let Some(form) = self.connection_mut() else {
             return;

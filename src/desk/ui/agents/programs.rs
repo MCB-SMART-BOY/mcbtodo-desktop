@@ -76,17 +76,6 @@ impl Workbench {
         .detach();
     }
 
-    pub(in crate::desk::ui) fn open_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.page != Page::Chat {
-            return;
-        }
-        self.close_chat_popovers(w);
-        self.agents.panel = Some(PanelState::Programs);
-        self.load_programs(cx);
-        w.focus(&self.focus, cx);
-        cx.notify();
-    }
-
     // No composer submission. Keep the active identity, recipient, history,
     // draft, skills and any pending approval untouched.
     fn launch_terminal(&mut self, selected: AgentProgram, cx: &mut Context<Self>) {
@@ -121,15 +110,13 @@ impl Workbench {
     pub(super) fn program_action(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = p.name.clone();
         let terminal = p.protocol == "tui";
-        let chosen = !terminal
-            && self.shown.agent_name() == name
-            && (self.shown.agent_project().is_none() || self.settings.is_none());
+        let chosen =
+            !terminal && self.shown.agent_name() == name && self.shown.agent_project().is_none();
         let action = if terminal {
             "打开终端"
         } else if chosen {
             "本会话在用"
-        } else if self.settings.is_some() && chat::composer::MODEL_EDITORS.contains(&name.as_str())
-        {
+        } else if chat::composer::MODEL_EDITORS.contains(&name.as_str()) {
             "配置模型"
         } else {
             "选择"
@@ -158,21 +145,14 @@ impl Workbench {
                     app.launch_terminal(selected.clone(), cx);
                     return;
                 }
-                app.agents.panel = None;
-                if app.settings.is_some() {
-                    if let Some(&editor) =
-                        chat::composer::MODEL_EDITORS.iter().find(|n| **n == name)
-                    {
-                        app.configure_model(editor, w, cx);
-                    } else {
-                        app.submit(
-                            Source::Button(DeskAction::Agent(AgentSelection::Select(name.clone()))),
-                            w,
-                            cx,
-                        );
-                    }
+                if let Some(&editor) = chat::composer::MODEL_EDITORS.iter().find(|n| **n == name) {
+                    app.configure_model(editor, w, cx);
                 } else {
-                    app.choose_recipient(&name, w, cx);
+                    app.submit(
+                        Source::Button(DeskAction::Agent(AgentSelection::Select(name.clone()))),
+                        w,
+                        cx,
+                    );
                 }
             }))
     }
@@ -195,47 +175,6 @@ impl Workbench {
                 Ok(text) => caption(text).text_color(rgb(colors().positive)),
                 Err(error) => caption(error).text_color(rgb(colors().red)),
             })
-    }
-
-    pub(super) fn programs_panel(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        dialog(width)
-            .p_5()
-            .gap_3()
-            .max_h(px((height - 24.).max(170.)))
-            .child(
-                row()
-                    .justify_between()
-                    .child(title("选择 Agent"))
-                    .child(self.close_kit(cx)),
-            )
-            .children(self.terminal_notice())
-            .child(
-                self.installed_programs(
-                    column()
-                        .id("installed-programs")
-                        .min_h_0()
-                        .overflow_y_scroll(),
-                    cx,
-                )
-                .max_h(px((height - 228.).max(88.))),
-            )
-            .children(self.program_status())
-            .child(
-                row()
-                    .justify_between()
-                    .child(button("reload-drivers", "重新检测").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.load_programs(cx);
-                            cx.notify();
-                        },
-                    )))
-                    .child(button("more-drivers", "连接设置…").on_click(cx.listener(
-                        |app, _, w, cx| {
-                            app.agents.panel = None;
-                            app.open_agent_settings(w, cx);
-                        },
-                    ))),
-            )
     }
 }
 

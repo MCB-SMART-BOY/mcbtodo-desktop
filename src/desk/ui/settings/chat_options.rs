@@ -217,7 +217,7 @@ impl Workbench {
                 .child("受限连接")
                 .child(div().flex_1())
                 .child(icon(Icon::Right, colors().muted))
-                .on_click(cx.listener(|app, _, w, cx| app.select_settings(Tab::Models, w, cx))),
+                .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),
         )
     }
 }

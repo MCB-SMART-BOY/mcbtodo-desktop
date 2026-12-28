@@ -73,29 +73,6 @@ impl Appearance {
             Self::Dark => "深色",
         }
     }
-    pub(crate) fn menu(
-        mut menu: gpui_kit::component::menu::PopupMenu,
-    ) -> gpui_kit::component::menu::PopupMenu {
-        use gpui_kit::component::menu::PopupMenuItem;
-        for option in [Self::System, Self::Light, Self::Dark] {
-            menu = menu.item(
-                PopupMenuItem::new(option.name())
-                    .checked(Self::preference() == option)
-                    .on_click(move |_, w, cx| {
-                        if let Err(message) = option.choose(w, cx) {
-                            drop(w.prompt(
-                                gpui_kit::PromptLevel::Warning,
-                                "无法保存外观",
-                                Some(&message),
-                                &["知道了"],
-                                cx,
-                            ));
-                        }
-                    }),
-            );
-        }
-        menu
-    }
 }
 
 fn sync(window: &mut Window, cx: &mut App) {
