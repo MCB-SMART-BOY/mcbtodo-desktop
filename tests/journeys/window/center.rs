@@ -21,6 +21,7 @@ fn assignment_text_can_be_copied_when_the_last_work_leaves_the_scope() -> Result
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
+        win.key("F4")?;
         win.click("1180", "285")?;
         win.click("1314", "325")?;
         win.xdo(&[
@@ -93,6 +94,7 @@ fn assignment_draft_survives_selecting_another_work() -> Result<()> {
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
+        win.key("F4")?;
         win.click("1180", "285")?; // Expand the executor row.
         win.click("1314", "325")?; // Assign.
         win.xdo(&[
@@ -157,13 +159,13 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.key("ctrl+comma")?;
         win.title("设置")?;
         win.click("554", "495")?; // Models and connections in the centered preferences.
-        win.click("969", "240")?;
+        win.click("1111", "223")?;
         win.xdo(&[
             "mousemove",
             "--window",
             &win.window,
             "672",
-            "362",
+            "308",
             "click",
             "1",
         ])?;
@@ -172,8 +174,8 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
             "mousemove",
             "--window",
             &win.window,
-            "503",
-            "503",
+            "604",
+            "455",
             "click",
             "1",
         ])?;
@@ -183,8 +185,8 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.key("Escape")?;
         // The second client doesn't own this form. Even while it is hidden
         // the draft must be counted by both exit routes.
-        win.click("840", "164")?;
-        win.click("204", "20")?;
+        win.click("1043", "151")?;
+        win.click("1305", "818")?;
         win.title("设置")?;
         win.key("Escape")?;
         win.key("ctrl+w")?;
@@ -192,8 +194,8 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.key("Escape")?;
         win.title("设置")?;
         ensure!(desk.services("opencode")?.is_empty());
-        win.click("512", "164")?;
-        win.click("1094", "544")?;
+        win.click("667", "151")?;
+        win.click("1301", "498")?;
         poll("explicitly saved local service", || {
             let saved = desk.services("opencode")?;
             Ok(saved.len() == 1
@@ -290,7 +292,7 @@ fn review_pair(inline: bool) -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("68", "774")?;
+        win.click("68", "460")?;
         win.xdo(&["key", "slash"])?;
         if inline {
             win.paste(&format!("工作 {second}\n执行 {run}"))?;
@@ -340,7 +342,7 @@ fn review_pair(inline: bool) -> Result<()> {
                 work(second)? == before,
                 "opening the final confirmation submitted the review"
             );
-            win.click("1305", "824")?;
+            win.click("1264", "830")?;
         } else {
             win.click("1298", "640")?;
         }
@@ -471,6 +473,7 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
         win.viewport("1360", "860")?;
         win.key("F8")?;
         win.click("400", "110")?;
+        win.key("F4")?;
         win.click("1176", "285")?;
         win.click("1125", "417")?;
         win.viewport("480", "380")?;
@@ -537,12 +540,12 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         let runs = || -> Result<Value> {
             Ok(ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take())
         };
-        win.click("320", "591")?;
+        win.click("552", "591")?;
         ensure!(
             !inputs.exists() && list(&runs()?)?.is_empty(),
             "timing started before confirmation"
         );
-        win.click("390", "591")?;
+        win.click("622", "591")?;
         poll("one local fixture invocation", || Ok(inputs.exists()))?;
         ensure!(
             runs()?[0]["status"] == "running",
@@ -726,12 +729,12 @@ fn recovery_requires_fresh_confirmation_when_device_evidence_changes() -> Result
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         // Xvfb can keep the old board in the top-left of the resized
-        // surface. Its horizontal edge crosses y=774 and can look like a
+        // surface. Its horizontal edge crosses y=460 and can look like a
         // stable transition. Wait for the task center label itself, testing
         // contrast along each scanline so that edge cannot count as text.
         poll("task center navigation at the resized height", || {
             let frame = win.frame()?;
-            let row = 774 * 156 / 860;
+            let row = 460 * 156 / 860;
             Ok(frame.as_chunks::<240>().0[row - 1..=row + 1]
                 .iter()
                 .any(|line| {
@@ -741,7 +744,7 @@ fn recovery_requires_fresh_confirmation_when_device_evidence_changes() -> Result
                     hi.saturating_sub(lo) > 22
                 }))
         })?;
-        win.click("68", "774")?;
+        win.click("68", "460")?;
         // Synchronize on the control text, below the changing elapsed time.
         // The only evidence of a write is an independent service readback.
         let wait_for_control = |y: usize| {
@@ -853,8 +856,8 @@ fn timed_question_stops_a_confirmed_run_if_launch_cannot_send() -> Result<()> {
         win.key("Return")?;
         win.title("会话")?;
         win.paste("/ask --focus 私人问题")?;
-        win.click("320", "591")?;
-        win.click("390", "591")?;
+        win.click("552", "591")?;
+        win.click("622", "591")?;
         poll("definitely unsent run stopped without disclosure", || {
             let runs = ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take();
             Ok(list(&runs)?.len() == 1
@@ -897,7 +900,7 @@ fn long_question_updates_the_task_center_before_the_reply_arrives() -> Result<()
         win.paste("/ask 继续生成")?;
         win.key("Return")?;
         poll("delayed question", || Ok(dir.join("inputs").exists()))?;
-        win.click("68", "774")?;
+        win.click("68", "460")?;
         let before = win.frame()?;
         let run = Id::new_v4();
         desk.update_runs(vec![RunUpdate::Start {

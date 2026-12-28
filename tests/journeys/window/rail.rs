@@ -20,11 +20,13 @@ fn icon_rail_survives_drawer_and_restart_without_changing_work() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("167", "826")?;
+        win.key("ctrl+comma")?;
+        win.click("555", "416")?;
+        win.key("Escape")?;
         poll("icon preference", || saved("icons"))?;
-        win.click("25", "114")?;
+        win.click("25", "151")?;
         win.title("手账")?;
-        win.viewport("768", "510")?;
+        win.viewport("600", "510")?;
         win.click("25", "484")?;
         win.key("Escape")?;
         win.title("手账")?;
@@ -42,7 +44,9 @@ fn icon_rail_survives_drawer_and_restart_without_changing_work() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("25", "834")?; // The same lower-left toggle at every width.
+        win.click("25", "834")?; // Hide the compact rail completely.
+        poll("hidden preference", || saved("hidden"))?;
+        win.click("34", "824")?;
         poll("expanded preference", || saved("shown"))?;
         win.click("1290", "21")?; // Activity over the expanded rail
         win.key("Escape")?;
@@ -65,7 +69,7 @@ fn narrow_drawer_cannot_complete_work_or_confirm_a_plan() -> Result<()> {
         let work = work.trim();
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
-        win.viewport("768", "510")?;
+        win.viewport("600", "510")?;
         win.key("F8")?;
         let before = ws.cli(&["workspace", "head"])?;
         let original = ws.json(&["show", work])?["rows"][0]["item"].clone();
@@ -171,7 +175,7 @@ fn inbox_navigation_and_cancelled_close_keep_the_unsent_note() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("64", "68")?;
+        win.click("64", "147")?;
         // The reader already selects the first item. Exercise both directions
         // and make sure Enter can reopen the collapsed details on another note.
         win.key("Down")?;
@@ -266,6 +270,8 @@ fn narrow_drawer_tab_and_enter_reach_the_selected_page() -> Result<()> {
         win.click("25", "354")?;
         win.key("End")?;
         win.key("Return")?;
+        win.title("设置")?;
+        win.key("Escape")?; // settings directory
         win.title("设置")?;
         win.key("Escape")?;
         win.title("手账")?;

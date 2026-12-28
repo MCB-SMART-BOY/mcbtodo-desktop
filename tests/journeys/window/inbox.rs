@@ -24,7 +24,7 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("64", "68")?; // Inbox in the sidebar
+        win.click("64", "147")?; // Inbox in the sidebar
         // The wide reader initially shows the only note. Collapse it first.
         // V must not enter the work list's multi-select, and Down on the
         // last note must not change the target. Enter reopens the inspector.
@@ -36,7 +36,7 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
             ws.json(&["inbox"])?["cursor"] == before["cursor"],
             "preview wrote work"
         );
-        win.click("1290", "68")?; // The inbox page bar owns capture at every width.
+        win.click("408", "782")?; // Record in the list footer.
         win.paste("同名")?;
         // Refocusing an already active field need not repaint a single pixel.
         // Verify the original prefix and the subsequently typed suffix together.
@@ -44,8 +44,8 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
             "mousemove",
             "--window",
             &win.window,
-            "1290",
-            "68",
+            "408",
+            "782",
             "click",
             "1",
         ])?;
@@ -151,7 +151,7 @@ fn private_excerpt_is_local_until_confirmed_and_reopens_with_one_receipt() -> Re
         let win = open()?;
         let head = ws.cli(&["workspace", "head"])?;
         ensure!(files("private-excerpts-")?.is_empty());
-        win.click("135", "78")?;
+        win.click("279", "65")?;
         win.paste("Private entrance details")?;
         win.click("417", "287")?;
         win.paste("Private heading")?;
@@ -162,11 +162,11 @@ fn private_excerpt_is_local_until_confirmed_and_reopens_with_one_receipt() -> Re
         ensure!(fs::metadata(private)?.permissions().mode() & 0o777 == 0o600);
         ensure!(fs::read_to_string(private)?.contains("Private entrance details"));
         // The sidebar must dispose of any active source and return to this record.
-        win.click("300", "77")?;
-        win.click("77", "157")?;
-        win.click("416", "549")?;
+        win.click("362", "70")?;
+        win.click("77", "84")?;
+        win.click("416", "530")?;
         win.paste("Confirm venue")?;
-        win.click("1274", "551")?;
+        win.click("1298", "530")?;
         ensure!(ws.cli(&["workspace", "head"])? == head);
         win.click("410", "363")?;
         poll("only the reviewed title entered work", || {
@@ -179,8 +179,8 @@ fn private_excerpt_is_local_until_confirmed_and_reopens_with_one_receipt() -> Re
         win.key("Escape")?;
         win.quit_with("ctrl+q")?;
         let win = open()?;
-        win.click("77", "156")?;
-        win.click("1290", "78")?;
+        win.click("77", "84")?;
+        win.click("519", "66")?;
         let exported = files("private-export-")?;
         ensure!(exported.len() == 1 && fs::read(&exported[0])? == fs::read(private)?);
         ensure!(ws.json(&["inbox"])?["cursor"]["seq"] == 1);

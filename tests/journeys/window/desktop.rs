@@ -57,8 +57,8 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     // The inspector and sidebar toggles only change the layout. Reopening the editor
     // restores its local time and duration until the user cancels.
     for (x, y) in [
-        ("1327", "66"),
-        ("170", "826"),
+        ("1328", "827"),
+        ("199", "827"),
         ("25", "834"),
         ("1335", "835"),
     ] {
@@ -209,16 +209,16 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.key("ctrl+f")?;
     win.paste("换行")?;
     win.key("Return")?;
-    win.click("1078", "300")?; // Ctrl Enter at device level
-    win.click("634", "175")?; // Scope
-    win.click("1001", "300")?; // override with Enter
-    win.click("688", "175")?; // Conversation inherits the scope
-    win.click("634", "175")?;
-    win.click("922", "300")?; // remove the scope override
+    win.click("1283", "248")?; // Ctrl Enter at device level
+    win.click("656", "121")?; // Scope
+    win.click("1200", "248")?; // override with Enter
+    win.click("713", "121")?; // Conversation inherits the scope
+    win.click("656", "121")?;
+    win.click("1116", "248")?; // remove the scope override
     win.key("ctrl+f")?;
     win.paste("工具审批")?;
     win.key("Return")?;
-    win.click("1107", "466")?; // restrict work attachments for this User + Scope
+    win.click("1318", "321")?; // restrict work attachments for this User + Scope
     let attachments_blocked = || -> Result<bool> {
         for entry in fs::read_dir(ws.paths.state_dir())? {
             let entry = entry?;
@@ -270,7 +270,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     win.paste("完成评审")?;
     // Interrupt an in-progress title edit. Enter should save the name,
     // with the unfinished multiline note still in the composer.
-    win.click("334", "66")?;
+    win.click("549", "66")?;
     win.paste("评审记录")?;
     win.key("ctrl+comma")?;
     win.title("设置")?;

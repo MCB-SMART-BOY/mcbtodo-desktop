@@ -50,13 +50,17 @@ impl<'a> Window<'a> {
         // Some Xvfb builds set the framebuffer but leave the virtual output
         // at 1280×1024. Windows render at full size while pointer warps clamp
         // to x=1279. Match the output before GPUI discovers its display.
-        let geometry = ws
-            .command("/usr/bin/xdotool")
-            .env("DISPLAY", &display)
-            .arg("getdisplaygeometry")
-            .output()?;
-        ensure!(geometry.status.success(), "cannot query Xvfb output");
-        if geometry.stdout.trim_ascii() != b"1400 900" {
+        let geometry = || -> Result<bool> {
+            let output = ws
+                .command("/usr/bin/xrandr")
+                .env("DISPLAY", &display)
+                .arg("--current")
+                .output()?;
+            ensure!(output.status.success(), "cannot query Xvfb output");
+            let text = std::str::from_utf8(&output.stdout)?;
+            Ok(text.contains("current 1400 x 900") && text.contains("1400x900+0+0"))
+        };
+        if !geometry()? {
             for args in [
                 &[
                     "--newmode",
@@ -82,6 +86,27 @@ impl<'a> Window<'a> {
                     .context("setting private Xvfb output with xrandr")?;
                 ensure!(status.success(), "cannot set Xvfb output: {args:?}");
             }
+        }
+        ensure!(
+            geometry()?,
+            "Xvfb framebuffer and output must both be 1400×900"
+        );
+        {
+            use x11rb::{
+                connection::Connection,
+                protocol::xproto::{AtomEnum, PropMode},
+                wrapper::ConnectionExt,
+            };
+            let (server, screen) = x11rb::connect(Some(&display))?;
+            server
+                .change_property8(
+                    PropMode::REPLACE,
+                    server.setup().roots[screen].root,
+                    AtomEnum::RESOURCE_MANAGER,
+                    AtomEnum::STRING,
+                    b"Xft.dpi: 96\n",
+                )?
+                .check()?;
         }
         let mut command = ws.command(binary.to_str().context("GUI executable path")?);
         if let Some(dir) = core_dir {
@@ -202,6 +227,18 @@ impl<'a> Window<'a> {
 
     fn click(&self, x: &str, y: &str) -> Result<()> {
         self.xdo(&["mousemove", "--window", &self.window, x, y])?;
+        // A clipped warp can hit a neighbouring write action.
+        use x11rb::protocol::xproto::ConnectionExt;
+        let (server, _) = x11rb::connect(Some(&self.display))?;
+        let point = server.query_pointer(self.window.parse()?)?.reply()?;
+        ensure!(
+            point.same_screen
+                && point.win_x == x.parse::<i16>()?
+                && point.win_y == y.parse::<i16>()?,
+            "pointer clipped at {},{} instead of {x},{y}",
+            point.win_x,
+            point.win_y
+        );
         let before = self.frame()?;
         self.xdo(&["click", "1"])?;
         self.transition(&before, &format!("click at {x},{y}"))
@@ -813,7 +850,7 @@ fn resume(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     // details title cannot be mistaken for permission to close the window.
     win.xdo(&["key", "r"])?;
     win.key("ctrl+k")?;
-    win.title("搜索工作项")?;
+    win.title("全局搜索")?;
     win.paste(&format!("#{id}"))?;
     win.key("Return")?;
     win.title("工作详情")?;
@@ -1234,11 +1271,11 @@ fn markdown_calendar_switches_views_without_modifying_the_selected_block() -> Re
         let days = || -> Result<Vec<u8>> {
             Ok(win.frame()?.as_chunks::<240>().0[18..25]
                 .iter()
-                .flat_map(|row| row[51..187].iter().copied())
+                .flat_map(|row| row[90..231].iter().copied())
                 .collect())
         };
         let week = days()?;
-        win.click("328", "65")?;
+        win.click("563", "65")?;
         let next = days()?;
         ensure!(week != next, "week navigation left the same date labels");
         for (key, expected) in [
@@ -1278,12 +1315,12 @@ fn markdown_sidebar_search_and_history() -> Result<()> {
         let win = Window::open(ws, binary, &["--markdown"])?;
         win.viewport("1200", "760")?;
         // The same rail entry works as a labelled button and as an icon.
-        win.click("55", "169")?;
+        win.click("55", "214")?;
         win.title("工作详情")?;
         win.key("ctrl+k")?;
-        win.title("搜索工作项")?;
+        win.title("全局搜索")?;
         win.xdo(&["type", "--delay", "25", "qiwax"])?;
-        win.title("搜索工作项")?;
+        win.title("全局搜索")?;
         win.key("Escape")?;
         win.title("工作详情")?;
         win.key("w")?;
@@ -1305,8 +1342,14 @@ fn markdown_sidebar_search_and_history() -> Result<()> {
             v["item"]["title"] == "核对清单 · 第二项"
         })?;
         ensure!(ws.show(first)?["item"]["title"] == "核对清单");
-        win.click("24", "101")?;
-        win.click("24", "152")?;
+        win.viewport("780", "620")?;
+        win.key("w")?;
+        win.click("25", "166")?;
+        win.title("工作详情")?;
+        win.viewport("480", "380")?;
+        win.key("w")?;
+        win.click("28", "344")?;
+        win.click("56", "214")?;
         win.title("工作详情")?;
         win.close()
     })
@@ -1455,14 +1498,16 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
             Ok(())
         };
         capture("week.png")?;
-        win.click("455", "490")?;
+        win.click("1290", "210")?;
         capture("week-a.png")?;
-        win.click("566", "651")?;
-        capture("week-b.png")?;
         win.click("371", "253")?;
+        win.click("1290", "337")?;
+        win.click("439", "312")?;
+        capture("week-b.png")?;
+        win.click("309", "823")?;
         capture("groups.png")?;
         ensure!(ws.cli(&["workspace", "head"])? == head);
-        win.click("678", "480")?;
+        win.click("319", "250")?;
         win.title("共享计划 · 草案")?;
         capture("week-drafted.png")?;
         let (first, second) = if course < project {

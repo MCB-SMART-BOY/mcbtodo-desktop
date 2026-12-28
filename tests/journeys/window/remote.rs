@@ -458,6 +458,7 @@ exec /usr/bin/cat
     supervisor.viewport("1360", "860")?;
     supervisor.key("F8")?;
     supervisor.click("400", "110")?;
+    supervisor.key("F4")?;
     supervisor.click("1176", "285")?;
     capture(&supervisor, "remote-management.png")?;
     supervisor.click("1125", "416")?;
@@ -498,6 +499,7 @@ exec /usr/bin/cat
     win.viewport("1360", "860")?;
     win.key("F8")?;
     win.click("400", "110")?;
+    win.key("F4")?;
     win.click("1176", "285")?;
     capture(&win, "remote-assigned.png")?;
     win.click("1125", "416")?;

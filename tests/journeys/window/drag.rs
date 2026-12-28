@@ -28,7 +28,7 @@ fn drag(win: &Window, source: Source, to: (u32, u32), cancel: bool) -> Result<()
             // The pending chips follow the final hour. Reach them by scrolling
             // the same viewport as the schedule.
             scroll("5")?;
-            (273, 768)
+            (273, 729)
         }
         Source::Appointment(x, y) => (x, y),
     };
@@ -79,6 +79,7 @@ pub(super) fn run(ws: &Workspace, gui: &Path) -> Result<()> {
     let win = Window::open(ws, gui, &["--timezone", "UTC"])?;
     win.title("工作台")?;
     win.viewport("1360", "840")?;
+    win.key("ctrl+shift+b")?;
     // With day totals in the tooltip, making the first reservation no
     // longer shifts the grid. The 09:00 target must stay under the pointer.
     let nine = (1110, 663);
@@ -128,6 +129,7 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("ctrl+shift+b")?;
         // The Sunday continuation is a handle on the whole appointment.
         drag(&win, Source::Appointment(1026, 186), (1026, 186), false)?;
         win.title("工作台")?;
@@ -220,6 +222,7 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("ctrl+shift+b")?;
         drag(&win, Source::Appointment(1026, 186), (1026, 214), false)?;
         poll("move only second interval", || {
             let row = item()?;
@@ -237,6 +240,7 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("ctrl+shift+b")?;
         win.click("1026", "186")?;
         win.title("工作台")?;
         win.key("n")?;
@@ -289,6 +293,7 @@ fn drafting_moves_the_selected_second_interval_only_after_approval() -> Result<(
         win.xdo(&["key", "Escape"])?;
         win.xdo(&["key", "F6"])?;
         win.title("工作台")?;
+        win.key("ctrl+shift+b")?;
         win.frame()?;
         win.xdo(&[
             "mousemove",
@@ -375,16 +380,16 @@ fn graph_double_click_preserves_the_target_and_opens_its_schedule() -> Result<()
         };
         // The upper node has no time. The second click must still land
         // on it after the first click changes the selection.
-        open_node("172")?;
+        open_node("215")?;
         check_selection("访谈")?;
         win.key("alt+Left")?;
         // Back restores the selection while the original work stays centered.
         check_selection("访谈")?;
-        open_node("354")?;
+        open_node("395")?;
         check_selection("放映")?;
         win.title("工作台")?;
         // Only the week offers creation at an empty point on the time grid.
-        win.click("433", "588")?;
+        win.click("773", "588")?;
         win.xdo(&["key", "--delay", "55", "q", "w", "z", "ctrl+a", "ctrl+c"])?;
         poll("calendar slot editor", || win.clipboard_matches("qwz"))?;
         win.key("Escape")?;
@@ -393,11 +398,11 @@ fn graph_double_click_preserves_the_target_and_opens_its_schedule() -> Result<()
         win.key("i")?;
         // Reach the second row at the far right, beyond the intrinsic
         // width of its text. Enter explicitly centers the selected work.
-        win.click("1028", "155")?;
+        win.click("1028", "218")?;
         check_selection("访谈")?;
         win.key("Return")?;
         // Only after recentering is the scheduled prerequisite at the top.
-        win.click("648", "172")?;
+        win.click("648", "215")?;
         check_selection("放映")?;
         ensure!(
             ws.cli(&["workspace", "head"])? == before,
