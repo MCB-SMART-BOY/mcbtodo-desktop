@@ -424,7 +424,8 @@ impl Workbench {
                 width,
                 cx,
             )
-            .child(content),
+            .child(content)
+            .child(inspect::inspector_footer(cx)),
         )
     }
 

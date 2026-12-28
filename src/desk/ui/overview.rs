@@ -168,11 +168,16 @@ impl Workbench {
         let label = row()
             .flex_none()
             .min_h(px(32.))
-            .child(caption("总览").w(px(65.)));
+            .min_w_0()
+            .gap(px(6.))
+            .child(icon(Icon::Layers, colors().muted).flex_none())
+            .child(caption("总览").flex_1());
         if linked {
-            let mut line = label
-                .child(icon(Icon::Check, colors().positive))
-                .child(caption("已收录到根范围").text_color(rgb(colors().positive)));
+            let mut line = label.child(icon(Icon::Check, colors().positive)).child(
+                caption("已收录到根范围")
+                    .whitespace_normal()
+                    .text_color(rgb(colors().positive)),
+            );
             if desk.scope != root && self.page == Page::Board {
                 line = line.child(
                     control("overview-root")
