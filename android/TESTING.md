@@ -72,7 +72,59 @@ cargo xtask test-accessibility
 
 合成键盘来自配套核心的 `xtask/src/android_device/ime-fixture`。仅在一次性模拟器、指定包的新增工作标题框里点「预编辑+」和「确认+」。结果应只有一份「安卓排程验证🙂」。确认后旋转、暂停恢复、保存再冷启动两次。输入框请求多行文本、禁止个性化学习、禁止整屏提取和全屏编辑。Android 17 可能追加建议选择标识。测试键盘、测试权限和合成文本不进入正式 APK。
 
-在 `android/` 执行 `cargo xtask device-tests` 交叉编译设备测试程序。在对应架构的独立虚拟机上，用临时可写的 HOME、TMPDIR 和当前目录，设置 `RUST_MIN_STACK=8388608`。运行 `android_desk-<hash> --test-threads=1` 和 `mcbtodo-android-gpui-test --keys` 核验视图与按键。GPU 首帧、旋转、暂停、冷启动、文件选择和真实输入连接要用 APK 另验。
+**在 Linux 主机编译。** 按[准备环境](BUILD.md#准备环境)配置好两种架构，在 `mcbtodo-desktop/android/` 用 Bash 一次执行下面整段。它在 `CARGO_TARGET_DIR` 指定的目录下新建一次性目录，未设置时用当前目录下的 `target/`。只在子进程里改动目标目录。
+
+```bash
+(
+  set -euo pipefail
+  base=${CARGO_TARGET_DIR:-"$PWD/target"}
+  mkdir -p -- "$base"
+  run=$(mktemp -d -- "$base/device.XXXXXXXX")
+  run=$(realpath -- "$run")
+  export CARGO_TARGET_DIR="$run/target" CARGO_TERM_COLOR=never
+  cargo xtask device-tests 2>&1 | tee "$run/cargo.log" || exit 1
+
+  shopt -s globstar nullglob
+  for target in aarch64-linux-android x86_64-linux-android; do
+    debug="$CARGO_TARGET_DIR/$target/debug"
+    desk=()
+    for f in "$debug"/**/android_desk-*; do
+      if [[ -f $f && -x $f ]]; then desk+=("$f"); fi
+    done
+    gui="$debug/mcbtodo-android-gpui-test"
+    if (( ${#desk[@]} != 1 )) || [[ ! -f $gui || ! -x $gui ]]; then
+      echo "$target 的测试程序缺失或不唯一" >&2
+      exit 1
+    fi
+    grep -F 'Executable tests/android_desk.rs (' "$run/cargo.log" |
+      grep -F "/$target/debug/${desk[0]#"$debug"/})" >/dev/null || {
+        echo "$target 的文件路径与 Cargo 输出不符" >&2
+        exit 1
+      }
+    install -Dm700 "${desk[0]}" "$run/$target/android_desk"
+    install -m700 "$gui" "$run/$target/"
+  done
+  printf '两种架构均已就绪，取件目录为 %s\n' "$run"
+)
+```
+
+以本次输出的 `Cargo output` 和两行 `Executable tests/android_desk.rs` 为准。测试程序名带哈希，所在子目录随 Cargo 版本而变。脚本核对路径后将它复制为 `android_desk`，另一个程序保留原名。**只有最后一行显示「两种架构均已就绪」时，才使用该行给出的目录。** 若构建失败或没有这一行，检查工具链和本次 `cargo.log`，修好后重跑整段。不要沿用旧目录或从多个结果里挑一个。
+
+**在隔离虚拟机上核验。** ARM64 选 `aarch64-linux-android`，x86_64 选 `x86_64-linux-android`。只将对应子目录里的两个程序复制到一次性 Android 虚拟机上可写、允许执行的空目录，核对传输前后的 SHA-256。进入该目录后在设备终端运行。
+
+```sh
+(
+  set -eu
+  unset MCB_SESSION
+  export RUST_MIN_STACK=8388608
+  chmod 700 ./android_desk ./mcbtodo-android-gpui-test
+  mkdir desk gpui
+  (cd desk && HOME="$PWD" TMPDIR="$PWD" ../android_desk --test-threads=1)
+  (cd gpui && HOME="$PWD" TMPDIR="$PWD" ../mcbtodo-android-gpui-test --keys)
+)
+```
+
+配套 0.13.0 的 `android_desk` 应报告 `test result: ok`、9 项通过、0 项失败。按键测试应打印 `PASS independent views` 和 `PASS Android GPUI TestPlatform` 开头的两行。若执行失败，先核对架构、权限和错误输出，换空目录再试。图形首帧、旋转、暂停、冷启动、文件选择和真实输入连接仍需用 APK 另验。
 
 ## 验证普通文件和通知回归
 
