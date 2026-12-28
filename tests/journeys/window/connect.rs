@@ -532,3 +532,72 @@ fn changed_project_cannot_receive_a_previous_attachment() -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(feature = "vault-sources")]
+#[test]
+#[ignore = "requires paired runtime, Xvfb, xclip and isolated loopback"]
+fn search_sends_only_checked_sources_once_and_hands_off_a_draft() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "核对影展"])?;
+        let _service = ws.start()?;
+        ws.cli(&["add", "票数 37 SelectedProof"])?;
+        ws.cli(&["add", "票数 55 OmittedProof"])?;
+        let before = ws.cli(&["workspace", "head"])?;
+        let report = sources::agent(ws)?;
+        let win = sources::launch(ws, binary)?;
+        let history = chat(ws)?;
+        win.key("ctrl+k")?;
+        win.paste("SelectedProof")?;
+        for key in ["Tab", "Return", "Tab", "Tab", "Return"] {
+            win.key(key)?;
+        }
+        ensure!(
+            report.peek_from(&mut [0]).is_err(),
+            "local lookup or preview invoked the program"
+        );
+        // Explicitly focus Confirm. A plain Enter on opening has no submit action.
+        win.xdo(&["key", "Return"])?;
+        win.key("Tab")?;
+        win.key("Tab")?;
+        ensure!(
+            report.peek_from(&mut [0]).is_err(),
+            "program called before confirmation"
+        );
+        win.key("Return")?;
+        poll("single checked call", || {
+            Ok(report.peek_from(&mut [0]).is_ok())
+        })?;
+        let mut bytes = [0; 65536];
+        let n = report.recv(&mut bytes)?;
+        let payload: Value = serde_json::from_slice(&bytes[..n])?;
+        let prompt = text(&payload["prompt"])?;
+        ensure!(
+            payload["focus"].is_null()
+                && prompt.contains("票数 37 SelectedProof")
+                && !prompt.contains("OmittedProof")
+        );
+        for key in ["Tab", "Tab", "Tab", "Return"] {
+            win.key(key)?;
+        }
+        win.title("会话")?;
+        ensure!(
+            chat(ws)? == history,
+            "read-only reply was added to the conversation"
+        );
+        ensure!(
+            report.peek_from(&mut [0]).is_err(),
+            "handoff repeated the question"
+        );
+        ensure!(
+            ws.cli(&["workspace", "head"])? == before,
+            "search changed shared work"
+        );
+        win.xdo(&["key", "--delay", "45", "ctrl+a", "ctrl+c"])?;
+        poll("the reviewed reply is only a draft", || {
+            win.clipboard_matches("搜索问题\nSelectedProof\n\n只读回答\n已核对本次提问\n\n参考来源\n[1] 票数 37 SelectedProof\n")
+        })?;
+        win.key("ctrl+q")?;
+        win.title("会话 · 未保存输入")?;
+        win.quit_with("ctrl+d")
+    })
+}
