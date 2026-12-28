@@ -25,25 +25,10 @@ pub(super) struct Documents {
     pub(super) options: HashMap<Target, Choice>,
 }
 
-fn label(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let title: String = line
-        .trim_start_matches('#')
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(60)
-        .collect();
-    (!title.is_empty()).then_some(title)
-}
-
 impl Documents {
     fn document(&mut self, q: &Query, id: Id, title: Option<&str>, body: Option<&str>) {
-        let title = title
-            .map(str::to_owned)
-            .or_else(|| body.and_then(label))
-            .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
-        self.titles.push((id, title));
+        self.titles
+            .push((id, materials::note_title(id, title, body)));
         if body.is_some() {
             self.readable.insert(id);
         }

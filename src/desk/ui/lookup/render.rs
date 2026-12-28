@@ -231,11 +231,11 @@ impl Workbench {
         let mut prev = None;
         for (index, h) in p.hits.iter().enumerate() {
             let target = h.target;
-            let (group, kind) = target.group();
+            let (group, kind, label) = target.group();
             let active = p.selected == index;
             let mut block = column().flex_none();
             if prev != Some(group) {
-                block = block.child(pane::group(target.label()));
+                block = block.child(pane::group(label));
                 prev = Some(group);
             }
             let number = target.id().map(|id| match target {
