@@ -7,7 +7,7 @@ use gpui_kit::{
     component::input::{IndentInline, Textarea},
 };
 use gpui_kit::{Focusable as _, prelude::FluentBuilder as _};
-use layout::DrawerTarget;
+pub(super) use pane::rule;
 
 use mcbtodo_client::desk::{Conversation, Tool};
 mod answers;
@@ -49,8 +49,6 @@ pub(in crate::desk) struct ChatPanels {
     session_scroll: UniformListScrollHandle,
     dock_scroll: UniformListScrollHandle,
     list_hidden: bool,
-    recent_folded: bool,
-    recent_scroll: gpui_kit::ScrollHandle,
     context: bool,
     drawer: Option<bool>,
     permission: Option<vault::Panel>,
@@ -216,9 +214,6 @@ pub(super) fn section(label: &'static str) -> Div {
         .text_color(rgb(colors().text))
         .font_weight(FontWeight::SEMIBOLD)
         .flex_none()
-}
-pub(super) fn rule() -> Div {
-    div().h(px(1.)).bg(rgb(colors().border)).flex_none().my_2()
 }
 fn open_page(
     id: &'static str,
@@ -487,7 +482,7 @@ impl Workbench {
         header
     }
 
-    fn ordered_sessions(&self, limit: usize) -> Vec<Conversation> {
+    fn ordered_sessions(&self) -> Vec<Conversation> {
         let mut sessions = self.shown.conversations();
         let rank = |s: &Conversation| {
             (
@@ -497,18 +492,12 @@ impl Workbench {
                 s.id,
             )
         };
-        // Only the full picker needs all rows ordered. Keep recent sessions in
-        // the same deterministic order even when timestamps coincide.
-        if limit < sessions.len() {
-            sessions.select_nth_unstable_by_key(limit, rank);
-            sessions.truncate(limit);
-        }
         sessions.sort_unstable_by_key(rank);
         sessions
     }
 
     fn matching_sessions(&self, cx: &Context<Self>) -> Vec<Conversation> {
-        let mut items = self.ordered_sessions(usize::MAX);
+        let mut items = self.ordered_sessions();
         if let Some(field) = &self.chat_panels.search {
             let query = field.read(cx).value().trim().to_lowercase();
             if !query.is_empty() {
@@ -539,26 +528,6 @@ impl Workbench {
         self.chat_panels
             .session_scroll
             .scroll_to_item(next, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    pub(super) fn has_recent_group(&self) -> bool {
-        self.page == Page::Chat && self.chat_panels.drawer != Some(true)
-    }
-
-    pub(super) fn recent_targets(&self) -> Vec<Id> {
-        if self.chat_panels.recent_folded {
-            return Vec::new();
-        }
-        self.ordered_sessions(5).into_iter().map(|s| s.id).collect()
-    }
-
-    pub(super) fn reveal_recent(&self, index: usize) {
-        self.chat_panels.recent_scroll.scroll_to_item(index);
-    }
-
-    pub(super) fn fold_recent(&mut self, cx: &mut Context<Self>) {
-        self.chat_panels.recent_folded = !self.chat_panels.recent_folded;
         cx.notify();
     }
 
@@ -595,7 +564,7 @@ impl Workbench {
         let current = desk.conversation_id();
         let scope = desk.scope;
         let id = session.id;
-        let full_list = picker_selected.is_some();
+        let picker = picker_selected.is_some();
         let active = current == id;
         let pinned = self.chat_panels.pinned.contains(&(scope, id));
         let draft = self.drafts.0.contains_key(&(scope, id))
@@ -615,13 +584,8 @@ impl Workbench {
             if draft { "草稿 · " } else { "" },
             session.count
         );
-        let line_id = if full_list {
-            format!("thread-{id}")
-        } else {
-            format!("recent-chat-{id}")
-        };
-        let mut line = pane::entry(
-            line_id,
+        pane::entry(
+            format!("thread-{picker}-{id}"),
             if active { Icon::Check } else { Icon::Chat },
             session.title.clone(),
             Some(summary.clone()),
@@ -630,7 +594,7 @@ impl Workbench {
         .aria_label(format!("{} · {summary}", session.title))
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
         .child(
-            control(format!("pin-chat-{full_list}-{id}"))
+            control(format!("pin-chat-{picker}-{id}"))
                 .size(px(if cfg!(target_os = "android") {
                     44.
                 } else {
@@ -661,11 +625,11 @@ impl Workbench {
                         if !app.chat_panels.pinned.remove(&(scope, id)) {
                             app.chat_panels.pinned.insert((scope, id));
                         }
-                        if full_list {
+                        if picker {
                             app.chat_panels.session_cursor = Some(id);
                         }
                         if let Some(i) = session_index(&app.matching_sessions(cx), Some(id)) {
-                            let scroll = if full_list {
+                            let scroll = if picker {
                                 &app.chat_panels.session_scroll
                             } else {
                                 &app.chat_panels.dock_scroll
@@ -675,11 +639,8 @@ impl Workbench {
                         cx.notify();
                     }
                 })),
-        );
-        if !full_list {
-            line = self.drawer_mark(DrawerTarget::Conversation(scope, id), line);
-        }
-        line.on_click(cx.listener(move |app, _, w, cx| {
+        )
+        .on_click(cx.listener(move |app, _, w, cx| {
             if app.shown.conversation_id() == current {
                 app.select_conversation(scope, id, w, cx);
             }
@@ -703,68 +664,12 @@ impl Workbench {
             }))
     }
 
-    pub(super) fn recent_chats(&self, cx: &mut Context<Self>) -> Div {
-        let folded = self.chat_panels.recent_folded;
-        let heading = row()
-            .flex_none()
-            .h(px(29.))
-            .child(
-                self.drawer_mark(
-                    DrawerTarget::Link(DrawerLink::FoldRecent),
-                    control("fold-recent-chats"),
-                )
-                .flex_1()
-                .justify_start()
-                .h(px(29.))
-                .px(px(6.))
-                .gap(px(5.))
-                .child(icons::icon_at(
-                    if folded { Icon::Right } else { Icon::Down },
-                    colors().muted,
-                    13.,
-                ))
-                .child(caption("最近会话").text_size(px(11.)))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.fold_recent(cx);
-                })),
-            )
-            .child(self.drawer_mark(
-                DrawerTarget::Link(DrawerLink::NewChat),
-                Self::new_chat_button("recent-chat-new", 13., cx),
-            ));
-        let rail = column()
-            .min_h_0()
-            .px(px(10.))
-            .gap(px(3.))
-            .mt(px(8.))
-            .child(heading);
-        if folded {
-            return rail;
-        }
-        let mut list = column()
-            .id("recent-thread-list")
-            .track_scroll(&self.chat_panels.recent_scroll)
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(px(2.));
-        for session in self.ordered_sessions(5) {
-            list = list.child(self.session_item(&session, None, cx));
-        }
-        rail.child(list)
-    }
-
     pub(super) fn session_overlay(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
+        pane::overlay()
             .items_center()
             .justify_center()
-            .bg(gpui_kit::rgba(colors().scrim))
             .child(
-                div()
-                    .id("close-session-picker")
+                pane::scrim("close-session-picker")
                     .absolute()
                     .inset_0()
                     .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx))),
@@ -796,7 +701,7 @@ impl Workbench {
         let items = if picker {
             self.matching_sessions(cx)
         } else {
-            self.ordered_sessions(usize::MAX)
+            self.ordered_sessions()
         };
         let cursor = session_index(&items, self.chat_panels.session_cursor);
         let (id, scroll) = if picker {
@@ -976,9 +881,9 @@ impl Workbench {
                             .text_color(rgb(colors().subtle)),
                     ),
             )
-            .child(pane::rule());
+            .child(rule());
         if !local_note {
-            rail = rail.child(self.turn_preview(cx)).child(pane::rule());
+            rail = rail.child(self.turn_preview(cx)).child(rule());
         }
         rail = rail.child(section(if self.chat_share.is_some() {
             "当前工作 · 已附上"
@@ -1064,7 +969,7 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Items, w, cx))),
             );
         }
-        rail = rail.child(pane::rule()).child(section("共享计划"));
+        rail = rail.child(rule()).child(section("共享计划"));
         if let Some(p) = &desk.plan {
             let n = p.rows.iter().filter(|r| r.selected).count();
             let (symbol, tint) = match p.status {
@@ -1164,7 +1069,7 @@ impl Workbench {
             );
         }
         if local_note {
-            rail = rail.child(pane::rule()).child(self.turn_preview(cx));
+            rail = rail.child(rule()).child(self.turn_preview(cx));
         }
         pane::frame(Role::Inspect, width)
             .child(pane::header("会话上下文").child(self.add_material_button(
@@ -1983,26 +1888,16 @@ impl Workbench {
             body = body.child(self.chat_context(context, false, cx));
         }
         if drawer && right {
-            let overlay = row()
-                .absolute()
-                .inset_0()
-                .items_stretch()
-                .occlude()
-                .bg(gpui_kit::rgba(colors().scrim))
+            let overlay = pane::overlay()
                 .child(
-                    div()
-                        .id("chat-dismiss-drawer")
-                        .absolute()
-                        .inset_0()
-                        .on_click(
-                            cx.listener(move |app, _, w, cx| app.toggle_chat_panel(false, w, cx)),
-                        ),
+                    pane::scrim("chat-dismiss-drawer")
+                        .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx))),
+                )
+                .child(
+                    self.chat_context(context, true, cx)
+                        .occlude()
+                        .shadow(flyout_shadow()),
                 );
-            let overlay = overlay.justify_end().child(
-                self.chat_context(context, true, cx)
-                    .occlude()
-                    .shadow(flyout_shadow()),
-            );
             body = body.child(overlay);
         }
         body
