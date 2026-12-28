@@ -4,7 +4,6 @@ use super::*;
 use materials::{Material, Recipient, SearchSource, citations};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const CHANGED: &str = "来源或授权已变化。请返回结果，重新选取当前范围的材料。";
 const CANCELLED: &str = "已停止等待。已发出的内容无法撤回，没有自动重发。";
 
 pub(in crate::desk::ui) struct Search {
@@ -178,13 +177,15 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.guard_ai_search();
-                if let Some(s) = app.ai_review_mut().filter(|s| s.id == id) {
+                if let Some(p) = &mut app.lookup
+                    && let Some(s) = p.answer.as_mut().filter(|s| s.id == id)
+                {
                     match result {
                         Ok(hits) => {
                             s.hits = hits;
                             s.phase = Phase::Review;
                         }
-                        Err(_) => s.phase = Phase::Problem(CHANGED),
+                        Err(_) => p.invalidate_with("无法核对来源或权限。请刷新工作区后重新查找。"),
                     }
                     cx.notify();
                 }
@@ -216,8 +217,14 @@ impl Workbench {
             cancelled: stop.clone(),
         });
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { ask(desk, id, question, hits, stop) })
+            let (result, stale) = cx
+                .background_spawn(async move {
+                    let result = ask(desk.clone(), id, question, hits, stop);
+                    // The SDK revalidates a successful answer. A failed turn may
+                    // precede the normal workspace poll that clears old results.
+                    let stale = result.is_err() && desk.environment().is_err();
+                    (result, stale)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.guard_ai_search();
@@ -229,17 +236,18 @@ impl Workbench {
                     .question
                     .take()
                     .is_some_and(|r| r.cancelled.load(Ordering::Acquire));
-                if let Some(s) = app.ai_review_mut().filter(|s| s.id == id) {
-                    s.phase = if cancelled {
-                        Phase::Problem(CANCELLED)
-                    } else {
-                        match result {
-                            Ok(text) => Phase::Answer(text),
-                            Err(message) => Phase::Problem(message),
+                if let Some(p) = &mut app.lookup
+                    && let Some(s) = p.answer.as_mut().filter(|s| s.id == id)
+                {
+                    let result = if cancelled { Err(CANCELLED) } else { result };
+                    match result {
+                        Err(message) if stale => p.invalidate_with(message),
+                        _ => {
+                            s.phase = result.map_or_else(Phase::Problem, Phase::Answer);
+                            s.selected = None;
+                            s.scroll.set_offset(Default::default());
                         }
-                    };
-                    s.selected = None;
-                    s.scroll.set_offset(Default::default());
+                    }
                 }
                 cx.notify();
             });

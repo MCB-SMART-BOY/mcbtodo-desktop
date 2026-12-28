@@ -216,6 +216,10 @@ pub(in crate::desk) struct Lookup {
 
 impl Lookup {
     fn invalidate(&mut self) {
+        self.invalidate_with("请刷新工作区后重新查找。");
+    }
+
+    pub(super) fn invalidate_with(&mut self, message: &'static str) {
         self.pending = false;
         self.hits.clear();
         self.chosen.clear();
@@ -226,7 +230,7 @@ impl Lookup {
         self.more = Continuations::default();
         self.part = LookupPart::Results;
         self.coverage = "本次无法核对资料和权限".into();
-        self.warning = Some("请刷新工作区后重新查找。");
+        self.warning = Some(message);
     }
 
     fn source(&self, target: Target) -> Option<SearchSource> {
