@@ -4,7 +4,7 @@ resolver = "3"
 exclude = ["xtask", "android", "vendor/gpui_renderer_wgpu"]
 
 [workspace.dependencies]
-mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.13.0", path = "../mcbtodo/crates/client" }
+mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.13.0" }
 
 [patch.crates-io]
 # Two on-device passes between GPUI content and modal controls.

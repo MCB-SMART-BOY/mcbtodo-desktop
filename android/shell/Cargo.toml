@@ -41,3 +41,7 @@ opt-level = 1
 lto = false
 codegen-units = 16
 strip = "debuginfo"
+
+# Use the same SDK as the local Android owner. The release stage verifies the published SDK.
+[patch.crates-io]
+mcbtodo-client = { path = "../../../mcbtodo/crates/client" }
