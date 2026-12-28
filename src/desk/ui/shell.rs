@@ -94,25 +94,63 @@ impl Workbench {
         width >= 640. && !self.panels.hidden_lists.contains(&self.list_key())
     }
 
+    pub(super) fn viewport_width(&self) -> f32 {
+        self.panels.viewport
+    }
+
+    pub(super) fn toggle_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Chat {
+            self.toggle_chat_panel(true, w, cx);
+        } else if matches!(self.page, Page::Board | Page::Scopes) {
+            let key = self.list_key();
+            if !self.panels.hidden_lists.remove(&key) {
+                self.panels.hidden_lists.insert(key);
+            }
+            cx.notify()
+        }
+    }
+
     pub(super) fn list_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = self.list_key();
         pane::toggle(
-            "toggle-local-list",
+            "toggle-list",
             pane::Role::List,
             open,
             if open { "收起列表" } else { "展开列表" },
         )
-        .on_click(cx.listener(move |app, _, _, cx| {
+        .on_click(cx.listener(move |app, _, w, cx| {
             cx.stop_propagation();
             if key == app.list_key() {
-                if open {
-                    app.panels.hidden_lists.insert(key);
-                } else {
-                    app.panels.hidden_lists.remove(&key);
-                }
-                cx.notify()
+                app.toggle_list(w, cx)
             }
         }))
+    }
+
+    pub(super) fn details_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane::toggle(
+            "toggle-details",
+            pane::Role::Inspect,
+            open,
+            if open { "收起详情" } else { "展开详情" },
+        )
+        .on_click(cx.listener(|app, _, w, cx| {
+            cx.stop_propagation();
+            app.details(w, cx)
+        }))
+    }
+
+    pub(super) fn toggle_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panels.drawer {
+            self.dismiss_drawer(w, cx);
+        } else if self.viewport_width() < layout::SIDEBAR {
+            self.show_drawer(false, w, cx);
+        } else {
+            let compact = self.panels.sidebar && !self.panels.compact;
+            if let Err(e) = self.panels.set_sidebar(true, compact) {
+                self.error = Some(format!("未能记住侧栏偏好。{e}"));
+            }
+            cx.notify();
+        }
     }
 
     pub(super) fn lost_access(&self) -> bool {

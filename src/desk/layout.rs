@@ -37,6 +37,7 @@ pub(super) enum ListKey {
 }
 
 pub(super) struct Panels {
+    pub viewport: f32,
     pub sidebar: bool,
     pub hidden_lists: std::collections::HashSet<ListKey>,
     pub compact: bool,
@@ -69,6 +70,7 @@ impl Default for Panels {
             .as_deref()
             .is_none_or(|s| s.trim() != "hidden");
         Self {
+            viewport: 0.,
             sidebar,
             hidden_lists: Default::default(),
             compact: sidebar_setting

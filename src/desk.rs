@@ -85,6 +85,9 @@ actions!(
         HistoryUp,
         Find,
         ToggleDetails,
+        ToggleList,
+        SwitchRail,
+        GlobalLookup,
         HistoryDown
     ]
 );
@@ -102,8 +105,11 @@ pub fn bind_keys(cx: &mut App) {
     #[cfg(all(target_os = "linux", feature = "inbox"))]
     cx.bind_keys([KeyBinding::new("ctrl-shift-i", PrivateMail, Some(CONTEXT))]);
     cx.bind_keys([
-        #[cfg(feature = "team")]
-        KeyBinding::new("ctrl-k", Find, Some("DailyTaskCenter")),
+        KeyBinding::new("ctrl-alt-b", SwitchRail, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-b", ToggleList, Some("Workspace")),
+        KeyBinding::new("ctrl-k", GlobalLookup, Some("Workspace")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-k", GlobalLookup, Some("Workspace")),
         #[cfg(feature = "team")]
         KeyBinding::new("ctrl-shift-s", PickScope, Some("DailyTaskCenter")),
         KeyBinding::new("escape", Back, Some("DailyDrawer")),
@@ -152,9 +158,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-y", RepeatEdit, Some("DailyScopes")),
         KeyBinding::new("ctrl-shift-z", RepeatEdit, Some("DailyScopes")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyReschedule")),
-        KeyBinding::new("ctrl-k", Find, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-k", Find, Some(CONTEXT)),
         KeyBinding::new("ctrl-q", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-w", Exit, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-n", SpawnView, Some(CONTEXT)),
@@ -193,14 +196,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", ScopeNext, Some("DailyScopePicker")),
         KeyBinding::new("shift-tab", ScopePrev, Some("DailyScopePicker")),
         KeyBinding::new("ctrl-shift-p", OpenPanel, Some("DailyDrawer")),
-        KeyBinding::new("ctrl-k", Find, Some("DailyDrawer")),
         KeyBinding::new("ctrl-shift-s", PickScope, Some("DailyDrawer")),
         KeyBinding::new("up", ScopePrev, Some("DailyScopes")),
         KeyBinding::new("down", ScopeNext, Some("DailyScopes")),
         KeyBinding::new("tab", ScopeNext, Some("DailyReferences")),
         KeyBinding::new("shift-tab", ScopePrev, Some("DailyReferences")),
         KeyBinding::new("enter", ScopeEnter, Some("DailyScopes")),
-        KeyBinding::new("ctrl-k", Find, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-enter", ScopeSave, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-s", ScopeSave, Some("DailyScopeEditor")),
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
@@ -1020,6 +1021,9 @@ impl Workbench {
         self.review_picker = false;
         if self.page != page {
             self.nav.review_board = false;
+        }
+        if page == Page::Review {
+            self.panels.review_folded = false;
         }
         self.page = page;
         #[cfg(feature = "inbox")]
