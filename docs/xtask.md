@@ -54,12 +54,17 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，从已核对的核心发行标签取得完整提交号。先用注册表 SDK 构建桌面，再运行以下命令。工具只读取本机归档并输出 JSON。请在成功后核对差异。主线只保留一份当前配套核心的样本。
+收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.0` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
 
 ```sh
-cargo xtask core-fixture "$CORE_DIST" --version 0.12.0 --commit "$CORE_COMMIT" --binary target/debug/mcbtodo-desktop > target/core-release.json &&
-  cp target/core-release.json tests/core-release.json
+build=$(mktemp -d) &&
+  cargo build --locked --target-dir "$build" --bin mcbtodo-desktop &&
+  cargo xtask core-fixture "$CORE_DIST" --version 0.12.0 --commit "$CORE_COMMIT" \
+    --binary "$build/debug/mcbtodo-desktop" > "$build/core-release.json" &&
+  diff -u tests/core-release.json "$build/core-release.json"
 ```
+
+同一发行组合应无差异。更换配套版本时同步调整版本号和标签，`diff` 退出 1 表示样本有差异。逐项核准六份摘要和来源后，才在同一终端执行 `cp "$build/core-release.json" tests/core-release.json` 更新样本。若构建或校验失败，请保留仓库原件并重新核对下载。
 
 ### Windows 安装包
 
@@ -95,7 +100,7 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 | `system-packages.sh` | `cargo xtask system-packages STAGE OUT` | 用已准备的桌面文件生成并解包检查 DEB、RPM，两个目录都须存在 |
 | `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR` | 核心套件以这四个参数验证同契约的 DEB、RPM 测试补丁 |
 | `aur.sh` | `cargo xtask aur ASSETS NEW_OUT` | 验证标签源码和两架构归档，生成两份 PKGBUILD 和 .SRCINFO |
-| `aur-test.sh` | `cargo xtask aur-test target/debug/mcbtodo-desktop` | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
+| `aur-test.sh` | [`cargo xtask aur-test BINARY`](../distro/aur/README.md#回归验证) | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
 | `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用当前配套和同契约测试补丁验证独立更新 |
 | CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` 或 `cargo xtask gui --runtime-dir DIR [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
 | CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
