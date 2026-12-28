@@ -1,4 +1,4 @@
-//! Shared frame for destinations, local selections, object details and chat.
+//! Shared frame for destinations, local selections, object details.
 //! The page supplies one scroll viewport between the fixed header and footer.
 use super::*;
 use crate::icons::{Icon, icon};
@@ -9,8 +9,14 @@ pub(crate) enum Role {
     Global,
     List,
     Inspect,
-    Assistant,
 }
+
+pub(crate) const ROW_HEIGHT: f32 = if cfg!(target_os = "android") {
+    44.
+} else {
+    36.
+};
+pub(crate) const SUMMARY_HEIGHT: f32 = 56.;
 
 pub(crate) fn list_width(viewport: f32) -> f32 {
     // 232 at 910, 234 at 1066, 240 at 1360 and 254 at 1440.
@@ -28,7 +34,7 @@ pub(crate) fn frame(role: Role, width: f32) -> Div {
     match role {
         Role::Global => pane.bg(rgb(c.bg)),
         Role::List => pane.border_r_1().bg(rgb(c.panel)),
-        Role::Inspect | Role::Assistant => pane.border_l_1().bg(rgb(c.panel)),
+        Role::Inspect => pane.border_l_1().bg(rgb(c.panel)),
     }
 }
 
@@ -88,13 +94,7 @@ pub(crate) fn entry(
     let label = label.into();
     let c = colors();
     let two = subtitle.is_some();
-    let h = if two {
-        56.
-    } else if cfg!(target_os = "android") {
-        44.
-    } else {
-        36.
-    };
+    let h = if two { SUMMARY_HEIGHT } else { ROW_HEIGHT };
     let text = column()
         .flex_1()
         .child(
@@ -156,7 +156,6 @@ pub(crate) fn toggle(
         (Role::List, false) => Icon::OpenList,
         (Role::Inspect, true) => Icon::CloseDetails,
         (Role::Inspect, false) => Icon::OpenDetails,
-        (Role::Assistant, _) => Icon::Chat,
     };
     let c = colors();
     let size = if cfg!(target_os = "android") {
@@ -165,6 +164,7 @@ pub(crate) fn toggle(
         32.
     };
     control(id)
+        .debug_selector(|| id.to_owned())
         .aria_label(label)
         .aria_expanded(open)
         .px_0()
