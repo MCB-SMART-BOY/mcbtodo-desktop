@@ -92,6 +92,7 @@ enum Pane {
 #[derive(Default)]
 pub(super) struct Inspectors {
     folded: std::collections::HashSet<Pane>,
+    hidden_lists: std::collections::HashSet<Pane>,
     pub overlay: bool,
     pub expanded: [bool; 2],
 }
@@ -110,6 +111,20 @@ impl Visit {
 }
 
 impl Inspectors {
+    pub fn list_visible(&self, visit: Visit) -> bool {
+        visit
+            .pane()
+            .is_some_and(|p| !self.hidden_lists.contains(&p))
+    }
+
+    pub fn toggle_list(&mut self, visit: Visit) {
+        if let Some(p) = visit.pane()
+            && !self.hidden_lists.remove(&p)
+        {
+            self.hidden_lists.insert(p);
+        }
+    }
+
     pub fn visible(&self, visit: Visit, dock: bool) -> bool {
         visit.pane().is_some_and(|pane| {
             if dock {
@@ -148,6 +163,8 @@ impl WorkspaceApp {
     }
 
     pub(super) fn jump(&mut self, day: NaiveDate, location: Location, cx: &mut Context<Self>) {
+        let recheck_inbox = matches!(self.location, Location::Inbox(_))
+            && matches!(location, Location::Inbox(Some(_)));
         self.navigate(
             Visit {
                 day,
@@ -156,6 +173,11 @@ impl WorkspaceApp {
             },
             cx,
         );
+        // Search can target the very item that was just moved by another client.
+        // Selecting a row locally does not use this jump path.
+        if recheck_inbox {
+            self.read_inbox(cx);
+        }
     }
 
     pub(super) fn navigate(&mut self, next: Visit, cx: &mut Context<Self>) {

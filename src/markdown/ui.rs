@@ -22,21 +22,20 @@ use gpui_kit::{
     uniform_list,
 };
 use mcbtodo_client::model::{CalendarKind, Occurrence, WorkSummary, WorkUnitStatus, time::Span};
+use pane::Role;
+use shell::List;
 
 fn button(key: &'static str, label: &'static str, action: impl Action) -> gpui_kit::Stateful<Div> {
-    control(key)
-        .px_3()
+    crate::components::button(key, label)
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        .child(label)
 }
 fn primary_action(
     key: &'static str,
     label: &'static str,
     action: impl Action,
 ) -> gpui_kit::Stateful<Div> {
-    primary(clickable(key))
+    primary_button(key, label)
         .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        .child(label)
 }
 
 fn abbreviated(id: Id) -> String {
@@ -105,20 +104,6 @@ impl WorkspaceApp {
         } else {
             status
         };
-        let (hint, label, action) = if matches!(
-            d.item.status,
-            WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
-        ) {
-            ("重新打开工作项   O", "重开", Reopen.boxed_clone())
-        } else if d.item.blocked {
-            (
-                "查看未完成的前置工作   gd",
-                "看前置",
-                Prerequisite.boxed_clone(),
-            )
-        } else {
-            ("核对并标记完成   X", "标为完成", Done.boxed_clone())
-        };
         let field = |name: &'static str| {
             row()
                 .min_h(px(32.))
@@ -148,16 +133,7 @@ impl WorkspaceApp {
             .child(
                 field("工作状态")
                     .child(agenda::progress_mark(Some(d.item.status), d.item.blocked))
-                    .child(div().flex_1().text_color(color).child(status))
-                    .child(
-                        control("work-status")
-                            .px_1()
-                            .text_size(px(12.))
-                            .aria_label(hint)
-                            .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
-                            .child(caption(label).text_color(rgb(colors().accent)))
-                            .on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx)),
-                    ),
+                    .child(div().flex_1().text_color(color).child(status)),
             );
         if d.item.blocked {
             col = col.child(
@@ -195,45 +171,8 @@ impl WorkspaceApp {
         )
     }
 
-    // Only the free space changes on resize. The same inspector and commands
-    // are used when docked or opened over a narrow list.
-    fn inspector_width(&self) -> f32 {
-        detail_width(f32::from(self.viewport.width))
-    }
-
-    fn can_dock(&self) -> bool {
-        match self.location {
-            Location::Board(..) => false,
-            Location::Graph { .. } => {
-                self.content_width() >= px(graph_paper::RING_MIN_W + self.inspector_width())
-            }
-            Location::Day(_) if self.calendar.view != calendar::View::Day => {
-                self.content_width() >= px(time_grid::WEEK_MIN + self.inspector_width())
-            }
-            _ => self.content_width() >= px(660.),
-        }
-    }
-
-    fn inspector_visible(&self) -> bool {
-        self.inspectors.visible(self.visit(), self.can_dock())
-    }
-
     fn set_inspector(&mut self, open: bool) {
-        self.inspectors.set(self.visit(), self.can_dock(), open);
-    }
-
-    fn pane_button(&self) -> gpui_kit::Stateful<Div> {
-        let tip = if self.inspector_visible() {
-            "收起详情栏    F4"
-        } else {
-            "展开详情栏    F4"
-        };
-        control("toggle-markdown-inspector")
-            .px_1p5()
-            .aria_label(tip)
-            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-            .child(icon(Icon::Pane, colors().muted))
-            .on_click(|_, w, cx| w.dispatch_action(ToggleDetails.boxed_clone(), cx))
+        self.inspectors.set(self.visit(), self.layout().dock, open);
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> Div {
@@ -245,6 +184,8 @@ impl WorkspaceApp {
         } else {
             "工作详情"
         };
+        let mut head = pane::header(label);
+        let mut foot = pane::footer();
         let mut pane = column()
             .id("inspector")
             .overflow_y_scroll()
@@ -255,24 +196,36 @@ impl WorkspaceApp {
             if let Some(i) = self.index() {
                 let row = &self.inbox[i];
                 pane = pane
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(26.))
-                            .child(row.title.clone()),
-                    )
-                    .child(self.muted(format!(
-                            "收集于 {}",
-                            row.captured_at
-                                .with_timezone(&self.timezone)
-                                .format("%Y-%m-%d %H:%M")
-                        )))
-                    .child(primary_action("file-item", "转为工作项    Enter", FileItem));
+                    .when(self.layout().list.is_none(), |p| {
+                        p.child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(row.title.clone()),
+                        )
+                    })
+                    .child(pane::fact("编号", abbreviated(row.id)))
+                    .child(pane::fact(
+                        "收集于",
+                        row.captured_at
+                            .with_timezone(&self.timezone)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string(),
+                    ))
+                    .child(pane::fact("时区", self.timezone.name()));
+                if self.inbox_task.is_none() && self.inbox_error.is_none() {
+                    foot = foot.child(primary_action("file-item", "转为工作项    Enter", FileItem));
+                }
             } else {
-                pane = pane.child(self.muted("先收集，想清楚再转为工作项。"));
+                pane = pane.child(self.muted("选中收件后可以转为工作项。"));
             }
-        } else if let Some(d) = &self.details {
+        } else if let Some(d) = self
+            .details
+            .as_ref()
+            .filter(|d| Some(d.item.id) == self.selected_work())
+        {
+            head = head.child(self.work_menu(d));
+            foot = self.work_footer(d);
             pane = pane.child(self.summary(d)).child(self.edit_actions(d, cx));
             if !matches!(self.location, Location::Day(_)) && !d.blocks.is_empty() {
                 let id = d.item.id;
@@ -305,14 +258,7 @@ impl WorkspaceApp {
                 if edges.is_empty() {
                     continue;
                 }
-                pane = pane.child(
-                    title(format!("{name}工作   {}", edges.len()))
-                        .text_size(px(12.))
-                        .flex_none()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(colors().rule)),
-                );
+                pane = pane.child(pane::group(format!("{name}工作   {}", edges.len())));
                 let expanded = self.inspectors.expanded[side];
                 for item in edges.iter().take(if expanded { edges.len() } else { 4 }) {
                     let id = item.id;
@@ -352,15 +298,10 @@ impl WorkspaceApp {
                     );
                 }
             }
-            pane = pane.child(
-                column()
-                    .flex_none()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(colors().rule))
-                    .child(self.muted(format!("项目    {}", d.item.project)))
-                    .child(self.muted(format!("任务    {}", d.item.task))),
-            );
+            pane = pane
+                .child(pane::rule())
+                .child(pane::fact("项目", d.item.project.clone()))
+                .child(pane::fact("任务", d.item.task.clone()));
         } else if self.selected_work().is_some() {
             pane = pane.child(
                 div().child(
@@ -369,7 +310,9 @@ impl WorkspaceApp {
                         .unwrap_or_else(|| "正在读取依赖…".into()),
                 ),
             );
-        } else if let Some(index) = self.index() {
+        } else if let Location::Day(_) = self.location
+            && let Some(index) = self.index()
+        {
             let item = self.agenda_row(index);
             let (kind, color) = self.kind(item.kind);
             pane = pane
@@ -382,41 +325,66 @@ impl WorkspaceApp {
                 .child(self.muted("可在工作项中浏览依赖关系。"))
                 .child(button("go-work", "查看工作项   F8", Work).bg(rgb(colors().card)));
         } else {
-            pane = pane
-                .child(title(self.day.format("%Y 年 %-m 月 %-d 日").to_string()).text_size(px(15.)))
-                .child(self.muted(format!("{} 项待安排", self.schedule.pending.len())))
-                .child(button("add-on-day", "新建工作", Add));
-            for &i in self.schedule.pending.iter().take(4) {
-                let work = &self.cache.graph()[i];
-                let id = work.id;
-                pane = pane.child(
-                    control(format!("pick-work-{id}"))
-                        .px_0()
-                        .justify_start()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(work.title.clone()),
-                        )
-                        .child(icon(Icon::Right, colors().muted))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.open_unlocked(id, cx);
-                            app.set_inspector(true);
-                            cx.notify();
-                        })),
-                );
-            }
+            pane = pane.child(caption(match self.location {
+                Location::Day(_) => "选择日程或待安排的工作查看详情",
+                Location::Review(_) => "选择需要重新安排的工作",
+                _ => "选择一项工作查看详情",
+            }));
         }
-        column()
-            .w(px(self.inspector_width()))
-            .flex_none()
+        pane::frame(Role::Inspect, self.layout().right)
             .h_full()
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .child(crate::components::inspector_header(label).child(self.pane_button()))
-            .child(pane)
+            .child(head)
+            .child(pane.min_h_0())
+            .child(
+                foot.child(div().flex_1())
+                    .child(self.app_toggle(Role::Inspect, true)),
+            )
+    }
+
+    fn work_footer(&self, d: &DependencyDetails) -> Div {
+        let (hint, label, action) = if matches!(
+            d.item.status,
+            WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+        ) {
+            ("重新打开工作项   O", "重开", Reopen.boxed_clone())
+        } else if d.item.blocked {
+            (
+                "查看未完成的前置工作   gd",
+                "看前置",
+                Prerequisite.boxed_clone(),
+            )
+        } else {
+            ("核对并标记完成   X", "标为完成", Done.boxed_clone())
+        };
+        pane::footer()
+            .when(
+                !matches!(
+                    d.item.status,
+                    WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+                ),
+                |footer| {
+                    footer.child(
+                        button(
+                            "schedule",
+                            if d.blocks.is_empty() {
+                                "安排时间"
+                            } else {
+                                "再加时段"
+                            },
+                            ScheduleBlock,
+                        )
+                        .px_2()
+                        .tooltip(|w, cx| Tooltip::new("安排时间   S").build(w, cx)),
+                    )
+                },
+            )
+            .child(
+                primary_button("work-status", label)
+                    .px_2()
+                    .aria_label(hint)
+                    .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                    .on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx)),
+            )
     }
 }
 
@@ -550,7 +518,7 @@ impl Render for WorkspaceApp {
         // and its new editable revision arriving are separate events.
         let title = match &self.editor {
             _ if self.close_focus.is_some() => "mcbtodo · 关闭确认",
-            _ if self.search.is_some() => "mcbtodo · 搜索工作项",
+            _ if self.search.is_some() => "mcbtodo · 全局搜索",
             _ if self
                 .reminders
                 .as_ref()
@@ -575,10 +543,10 @@ impl Render for WorkspaceApp {
         self.palette = Palette::for_choice(self.theme);
         if self.viewport != window.viewport_size() {
             self.viewport = window.viewport_size();
-            if self.can_dock() {
+            if self.layout().dock {
                 self.inspectors.overlay = false;
             }
-            if self.viewport.width >= px(RAIL_DOCK) {
+            if self.viewport.width > px(620.) {
                 self.rail_open = false;
             }
             if matches!(self.location, Location::Board(..)) {
@@ -626,6 +594,16 @@ impl Render for WorkspaceApp {
             .on_action(cx.listener(|app, _: &RailLast, _, cx| app.move_rail(false, true, cx)))
             .on_action(cx.listener(|app, _: &RailActivate, w, cx| app.activate_rail(w, cx)))
             .on_action(cx.listener(|app, _: &FindMarkdown, w, cx| app.start_search(w, cx)))
+            .on_action(cx.listener(|app, _: &ToggleRail, _, cx| app.toggle_rail(cx)))
+            .on_action(cx.listener(|app, _: &ToggleList, _, cx| {
+                if app.layout().list.is_some() {
+                    app.inspectors.toggle_list(app.visit());
+                    app.reveal();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|app, _: &PrevPending, _, cx| app.browse_pending(false, cx)))
+            .on_action(cx.listener(|app, _: &NextPending, _, cx| app.browse_pending(true, cx)))
             .capture_action(cx.listener(|app, _: &SearchUp, _, cx| {
                 if app.search_composing(cx) {
                     cx.propagate();
@@ -785,7 +763,7 @@ impl Render for WorkspaceApp {
             }))
             .on_action(cx.listener(|app, _: &ToggleDetails, _, cx| {
                 if !matches!(app.location, Location::Board(..)) {
-                    let open = !app.inspector_visible();
+                    let open = !app.layout().details;
                     app.set_inspector(open);
                     app.reveal();
                     cx.notify();
@@ -801,7 +779,7 @@ impl Render for WorkspaceApp {
                     cx.notify();
                     return;
                 }
-                if app.inspector_visible() && !app.can_dock() {
+                if app.inspectors.overlay {
                     app.set_inspector(false);
                     cx.notify();
                     return;
@@ -938,14 +916,16 @@ impl Render for WorkspaceApp {
                     app.open_unlocked(row.id, cx);
                 }
             }))
-            .child(self.app_bar(cx));
+            .child(self.app_bar());
         let mut sheet = column()
+            .min_w_0()
             .flex_1()
             .h_full()
             .overflow_hidden()
             .child(self.page_title(cx));
         let graph = matches!(self.location, Location::Graph { .. });
-        let show_details = self.inspector_visible();
+        let layout = self.layout();
+        let board = matches!(self.location, Location::Board(..));
         if let Some(notice) = &self.notice {
             sheet = sheet.child(self.feedback(notice, cx));
         }
@@ -960,16 +940,18 @@ impl Render for WorkspaceApp {
             );
         }
         if graph {
-            sheet = sheet.child(self.graph(show_details && self.can_dock(), cx));
+            sheet = sheet.child(self.graph(layout.body, cx));
         } else if let Location::Board(lane, _) = self.location {
             sheet = sheet.child(self.render_board(lane, cx));
+        } else if layout.list == Some(List::Inbox) {
+            sheet = sheet.child(self.read_capture());
         } else {
             let body = if matches!(self.location, Location::Day(_))
                 && self.calendar.view != calendar::View::Day
             {
                 self.calendar_grid(cx)
             } else {
-                self.agenda(cx)
+                self.agenda(layout.body, cx)
             };
             sheet = sheet.child(body);
         }
@@ -983,12 +965,49 @@ impl Render for WorkspaceApp {
             .overflow_hidden()
             .border_1()
             .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .child(sheet);
-        if show_details {
-            let details = self.inspector(cx);
-            paper = if self.can_dock() {
-                paper.child(details)
+            .bg(rgb(colors().panel));
+        if layout.list_width > 0.
+            && let Some(list) = layout.list
+        {
+            let (heading, count, items) = match list {
+                List::Pending => (
+                    "待安排",
+                    self.schedule.pending.len(),
+                    self.pending_list(cx).into_any_element(),
+                ),
+                List::Inbox => (
+                    "待整理",
+                    self.inbox.len(),
+                    self.agenda(layout.list_width, cx),
+                ),
+            };
+            paper = paper.child(
+                pane::frame(Role::List, layout.list_width)
+                    .child(pane::header(heading).child(caption(count.to_string())))
+                    .child(items)
+                    .child(
+                        self.leading_toggle(pane::footer())
+                            .child(self.app_toggle(Role::List, true))
+                            .when(list == List::Pending, |f| {
+                                f.child(caption("拖入日历预览排期").truncate())
+                            }),
+                    ),
+            );
+        }
+        if !board && !graph && !matches!(self.location, Location::Review(_)) {
+            if matches!(self.location, Location::Inbox(_)) && layout.list.is_none() {
+                sheet = sheet.child(self.page_footer(caption("选一条按 F4 查看详情").truncate()));
+            } else if !layout.details
+                || layout.list_width == 0. && (layout.list.is_some() || layout.rail == 0.)
+            {
+                sheet = sheet.child(self.page_footer(div()));
+            }
+        }
+        paper = paper.child(sheet);
+        if layout.details {
+            let right = self.inspector(cx);
+            paper = if layout.dock {
+                paper.child(right)
             } else {
                 paper
                     .child(
@@ -998,22 +1017,18 @@ impl Render for WorkspaceApp {
                             .absolute()
                             .inset_0()
                             .occlude()
-                            .on_click(|_, w, cx| {
-                                w.dispatch_action(ToggleDetails.boxed_clone(), cx)
-                            }),
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.inspectors.overlay = false;
+                                cx.stop_propagation();
+                                cx.notify();
+                            })),
                     )
                     .child(
-                        details
-                            .w(if f32::from(self.viewport.width) <= 620. {
-                                self.content_width()
-                            } else {
-                                px(330.).min(self.content_width())
-                            })
+                        right
                             .absolute()
                             .right_0()
                             .top_0()
                             .occlude()
-                            .bg(rgb(colors().panel))
                             .shadow(flyout_shadow()),
                     )
             };
@@ -1026,13 +1041,7 @@ impl Render for WorkspaceApp {
                 .min_h_0()
                 .pr(px(trailing_gutter(f32::from(self.viewport.width))))
                 .pb(px(GUTTER))
-                .map(|r| {
-                    if self.rail_open {
-                        r.child(div().w(self.rail_width()).flex_none())
-                    } else {
-                        r.child(self.sidebar(cx))
-                    }
-                })
+                .when(layout.rail > 0., |r| r.child(self.sidebar(cx)))
                 .child(paper.child(crate::components::paper_corners())),
         );
         if self.rail_open {

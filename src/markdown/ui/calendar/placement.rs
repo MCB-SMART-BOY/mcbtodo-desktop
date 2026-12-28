@@ -106,7 +106,11 @@ impl Preview {
             let monday = app.day - Days::new(app.day.weekday().num_days_from_monday().into());
             (monday, Some(app.calendar.minute_at(p.y)))
         };
-        let day = first + Days::new(col as u64);
+        let day = if !month && f32::from(v.size.width) < time_grid::WEEK_MIN {
+            app.day
+        } else {
+            first + Days::new(col as u64)
+        };
         let span = self.drag.proposal(app, day, minute)?;
         let a = span.start().with_timezone(&app.timezone);
         let b = span.end().with_timezone(&app.timezone);
@@ -334,78 +338,88 @@ impl WorkspaceApp {
         cx.notify();
     }
 
-    pub(super) fn pending_work(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::markdown::ui) fn browse_pending(&mut self, next: bool, cx: &mut Context<Self>) {
+        if !matches!(self.location, Location::Day(_)) || self.calendar.view == View::Day {
+            return;
+        }
         let pending = &self.schedule.pending;
-        if pending.is_empty() {
-            return None;
-        }
-        let mut chips = row().flex_wrap().gap(px(8.));
-        for &i in pending.iter().take(if self.calendar.all_pending {
-            pending.len()
+        let selected = self
+            .selected_work()
+            .and_then(|id| self.schedule.work.get(&id))
+            .and_then(|n| pending.iter().position(|i| i == n));
+        let index = if next {
+            selected.map_or(0, |i| i + 1)
         } else {
-            24
-        }) {
-            let work = &self.cache.graph()[i];
-            let id = work.id;
-            let slot = Slot::Pending(id);
-            let label = format!(
-                "{} · {}  拖动到日历即可预览排期",
-                work.title,
-                abbreviated(id)
-            );
-            let card = control(format!("pending-{id}"))
-                .max_w(px(235.))
-                .px(px(9.))
-                .flex_none()
-                .border_1()
-                .border_color(rgb(colors().border))
-                .text_size(px(12.))
-                .when(self.location == Location::Day(Some(slot)), |card| {
-                    card.bg(rgb(colors().select))
-                })
-                .child(agenda::progress_mark(Some(work.status), work.blocked))
-                .child(div().min_w_0().truncate().child(work.title.clone()))
-                .when(self.calendar_hover(cx), |card| {
-                    card.tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
-                })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if app.schedule.work.contains_key(&id) {
-                        app.locate(Location::Day(Some(slot)), cx);
-                        app.set_inspector(true);
-                        cx.notify();
-                    }
-                }));
-            chips = chips.child(self.draggable(card, slot, &work.title, None, cx));
+            selected.unwrap_or(pending.len()).saturating_sub(1)
+        };
+        if let Some(&work) = pending.get(index) {
+            let id = self.cache.graph()[work].id;
+            if self.layout().list.is_some() && !self.inspectors.list_visible(self.visit()) {
+                self.inspectors.toggle_list(self.visit());
+            }
+            self.locate(Location::Day(Some(Slot::Pending(id))), cx);
+            self.calendar
+                .pending_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
         }
-        if pending.len() > 24 {
-            chips = chips.child(
-                control("all-pending")
-                    .child(if self.calendar.all_pending {
-                        "收起".to_owned()
-                    } else {
-                        format!("展开其余 {} 项", pending.len() - 24)
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.calendar.all_pending = !app.calendar.all_pending;
-                        cx.notify();
-                    })),
-            );
+    }
+
+    pub(in crate::markdown::ui) fn pending_list(&self, cx: &mut Context<Self>) -> Div {
+        let count = self.schedule.pending.len();
+        let list = column().flex_1().min_h_0().min_w_0().px_2().py_2();
+        if count == 0 {
+            return list.child(pane::group("本期没有待安排工作"));
         }
-        Some(
-            column()
-                .flex_none()
-                .w_full()
-                .px(px(17.))
-                .py(px(14.))
-                .border_t_1()
-                .border_color(rgb(colors().border))
-                .gap(px(9.))
-                .child(
-                    row().child(title("待安排").text_size(px(13.))).child(
-                        caption(format!("本期无时间块 · {}", pending.len())).text_size(px(11.)),
-                    ),
-                )
-                .child(chips),
+        list.child(
+            uniform_list(
+                "unscheduled",
+                count,
+                cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|i| {
+                            let work = app.cache.graph().get(*app.schedule.pending.get(i)?)?;
+                            let id = work.id;
+                            let slot = Slot::Pending(id);
+                            let label =
+                                format!("{} · {}  拖动到日历预览排期", work.title, abbreviated(id));
+                            let card = pane::entry(
+                                format!("pending-{id}"),
+                                Icon::List,
+                                work.title.clone(),
+                                Some(format!(
+                                    "{}  ·  {}",
+                                    if work.blocked {
+                                        "受阻"
+                                    } else {
+                                        app.state_label(work.status, false).0
+                                    },
+                                    abbreviated(id)
+                                )),
+                                app.location == Location::Day(Some(slot)),
+                            )
+                            .when(app.calendar_hover(cx), |card| {
+                                card.tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                            })
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| {
+                                    if app
+                                        .schedule
+                                        .work
+                                        .get(&id)
+                                        .is_some_and(|n| app.schedule.pending.contains(n))
+                                    {
+                                        app.locate(Location::Day(Some(slot)), cx);
+                                    }
+                                },
+                            ));
+                            Some(app.draggable(card, slot, &work.title, None, cx))
+                        })
+                        .collect()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .track_scroll(&self.calendar.pending_scroll),
         )
     }
 }

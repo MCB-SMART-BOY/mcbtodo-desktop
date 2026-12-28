@@ -242,10 +242,10 @@ impl WorkspaceApp {
                             .filter(|r| r.project_id.is_none())
                             .collect();
                         if let Location::Inbox(id) = app.location {
-                            app.location = Location::Inbox(
-                                id.filter(|&id| app.inbox.iter().any(|r| r.id == id))
-                                    .or_else(|| app.inbox.first().map(|r| r.id)),
-                            );
+                            // A vanished search result has no edit target. Only entering
+                            // the queue without a requested ID may choose its first row.
+                            app.location =
+                                Location::Inbox(id.or_else(|| app.inbox.first().map(|r| r.id)));
                             app.reveal();
                         }
                     }
@@ -294,6 +294,8 @@ impl WorkspaceApp {
 
     pub(super) fn file_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.location, Location::Inbox(_))
+            && self.inbox_task.is_none()
+            && self.inbox_error.is_none()
             && let Some(i) = self.index()
         {
             let row = &self.inbox[i];

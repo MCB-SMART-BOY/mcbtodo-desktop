@@ -128,9 +128,7 @@ impl WorkspaceApp {
         panel
     }
 
-    pub(super) fn edit_actions(&self, d: &DependencyDetails, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let mut actions = column().flex_none().gap_2();
+    pub(super) fn work_menu(&self, d: &DependencyDetails) -> impl IntoElement {
         let closed = matches!(
             d.item.status,
             WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
@@ -141,7 +139,7 @@ impl WorkspaceApp {
         };
         let focus = self.focus_handle.clone();
         let has_links = !d.prerequisites.is_empty();
-        let extra = Button::new("more-work-actions")
+        Button::new("more-work-actions")
             .ghost()
             .tab_stop(false)
             .child("更多")
@@ -151,7 +149,7 @@ impl WorkspaceApp {
                     .action_context(focus.clone())
                     .scrollable(true)
                     .max_h(window.viewport_size().height - px(64.))
-                    .when(!closed, |menu| menu.menu("修改标题", Rename.boxed_clone()))
+                    .menu("修改标题", Rename.boxed_clone())
                     .menu("添加后续工作", FollowUp.boxed_clone());
                 if !closed {
                     menu = menu.menu("添加前置工作", Link.boxed_clone());
@@ -160,7 +158,16 @@ impl WorkspaceApp {
                     }
                 }
                 menu.menu("撤回", Undo.boxed_clone())
-            });
+            })
+    }
+
+    pub(super) fn edit_actions(&self, d: &DependencyDetails, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let mut actions = column().flex_none().gap_2();
+        let closed = matches!(
+            d.item.status,
+            WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
+        );
         if let Some(entry) = self.review_row()
             && let Some(span) = entry.previous
         {
@@ -177,32 +184,6 @@ impl WorkspaceApp {
                     ),
             );
         }
-        let main = if closed {
-            button("title", "修改标题", Rename)
-        } else {
-            button(
-                "schedule",
-                if d.blocks.is_empty() {
-                    "安排时间"
-                } else {
-                    "再加时段"
-                },
-                ScheduleBlock,
-            )
-        };
-        actions = actions.child(
-            row()
-                .child(
-                    main.border_1()
-                        .border_color(rgb(colors().border))
-                        .text_size(px(12.))
-                        .child(icon(
-                            if closed { Icon::Edit } else { Icon::Calendar },
-                            colors().subtle,
-                        )),
-                )
-                .child(extra),
-        );
         if !d.blocks.is_empty() {
             let len = d.blocks.len();
             let blocks = uniform_list(
@@ -721,11 +702,7 @@ impl WorkspaceApp {
                     .child(error.clone()),
             );
         }
-        let mut footer = row()
-            .flex_none()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(colors().border));
+        let mut footer = pane::footer().px_0().flex_wrap();
         if editor.busy {
             footer = footer.child(self.muted("正在处理…"));
         } else {

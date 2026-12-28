@@ -1,18 +1,70 @@
 //! One rail for Markdown navigation. Only the page's own commands live in the paper.
 use super::*;
+use gpui_kit::Stateful;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Pixels, Stateful};
 
 pub(super) const REVIEW_TIMER: &str = "专注计时待复核，请先运行 mcb timer status 核对记录。";
 
-pub(super) fn paper_bar() -> Div {
-    row()
-        .flex_none()
-        .h(px(PAGE_BAR))
-        .px(px(16.))
-        .border_b_1()
-        .border_color(rgb(colors().border))
+use pane::Role;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum List {
+    Pending,
+    Inbox,
+}
+
+// One allocation for the actual page, including hit tests and drag targets.
+// Overlays never consume space in the underlying page.
+pub(super) struct Layout {
+    pub rail: f32,
+    pub list: Option<List>,
+    pub list_width: f32,
+    pub dock: bool,
+    pub details: bool,
+    pub right: f32,
+    pub body: f32,
+}
+
+impl Layout {
+    fn fit(width: f32, folded: bool, visit: Visit, panes: &Inspectors) -> Self {
+        let rail = if folded || width <= 620. {
+            0.
+        } else {
+            rail_width(width, false)
+        };
+        let paper = (width - rail - trailing_gutter(width) - 2.).max(0.);
+        let list = match visit.location {
+            Location::Day(_) if visit.view != calendar::View::Day => Some(List::Pending),
+            Location::Inbox(_) => Some(List::Inbox),
+            _ => None,
+        }
+        .filter(|_| paper >= 650.);
+        let list_width = if list.is_some() && panes.list_visible(visit) {
+            pane::list_width(width)
+        } else {
+            0.
+        };
+        let dock = width >= 1360.;
+        let details = panes.visible(visit, dock);
+        let right = if dock {
+            detail_width(width)
+        } else if width <= 620. {
+            paper
+        } else {
+            paper.min(330.)
+        };
+        let body = paper - list_width - if details && dock { right } else { 0. };
+        Self {
+            rail,
+            list,
+            list_width,
+            dock,
+            details,
+            right,
+            body,
+        }
+    }
 }
 
 struct Destination {
@@ -26,17 +78,81 @@ struct Destination {
 }
 
 impl WorkspaceApp {
-    pub(super) fn rail_width(&self) -> Pixels {
-        px(rail_width(f32::from(self.viewport.width), self.rail_folded))
+    pub(super) fn layout(&self) -> Layout {
+        Layout::fit(
+            self.viewport.width.into(),
+            self.rail_folded,
+            self.visit(),
+            &self.inspectors,
+        )
     }
 
-    pub(super) fn content_width(&self) -> Pixels {
-        self.viewport.width
-            - self.rail_width()
-            - px(trailing_gutter(f32::from(self.viewport.width)) + 2.)
+    pub(super) fn toggle_rail(&mut self, cx: &mut Context<Self>) {
+        if self.viewport.width <= px(620.) {
+            self.rail_open = !self.rail_open;
+            if self.rail_open {
+                let entries = self.destinations();
+                self.rail_cursor = entries.iter().position(|d| d.active).unwrap_or_default();
+                self.reveal_rail(&entries);
+            }
+        } else {
+            self.rail_folded = !self.rail_folded;
+        }
+        self.reveal();
+        cx.notify();
     }
 
-    pub(super) fn app_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn app_toggle(&self, role: Role, open: bool) -> Stateful<Div> {
+        let (id, show, hide, action): (_, _, _, Box<dyn Action>) = match role {
+            Role::Global => (
+                "fold-markdown-rail",
+                "打开导航   Ctrl Alt B",
+                "收起导航   Ctrl Alt B",
+                Box::new(ToggleRail),
+            ),
+            Role::List => (
+                "toggle-list",
+                "打开列表   Ctrl Shift B",
+                "收起列表   Ctrl Shift B",
+                Box::new(ToggleList),
+            ),
+            Role::Inspect => (
+                "toggle-markdown-inspector",
+                "打开详情   F4",
+                "收起详情   F4",
+                Box::new(ToggleDetails),
+            ),
+        };
+        pane::toggle(id, role, open, if open { hide } else { show }).on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            w.dispatch_action(action.boxed_clone(), cx);
+        })
+    }
+
+    /// The outer toggle belongs at the leading edge, even when only the
+    /// second column is showing. Do not add a second strip below page actions.
+    pub(super) fn leading_toggle(&self, footer: Div) -> Div {
+        footer.when(self.layout().rail == 0. && !self.rail_open, |f| {
+            f.child(self.app_toggle(Role::Global, false))
+        })
+    }
+
+    pub(super) fn page_footer(&self, content: Div) -> Div {
+        let l = self.layout();
+        pane::footer()
+            .when(l.list_width == 0., |f| {
+                self.leading_toggle(f).when(l.list.is_some(), |f| {
+                    f.child(self.app_toggle(Role::List, false))
+                })
+            })
+            .child(content.flex_1().min_w_0())
+            .when(
+                !l.details && !matches!(self.location, Location::Board(..)),
+                |f| f.child(self.app_toggle(Role::Inspect, false)),
+            )
+    }
+
+    pub(super) fn app_bar(&self) -> Div {
         let c = colors();
         let p = self.palette;
         let (status, tint) = if self.load_error.is_some()
@@ -74,7 +190,7 @@ impl WorkspaceApp {
             .gap(px(if compact { 1. } else { 4. }))
             .min_w_0()
             .flex_1()
-            .child(home.w(home_width));
+            .when(x >= px(85.), |l| l.child(home.w(home_width)));
         for (id, glyph, label, action, enabled) in [
             (
                 "back",
@@ -146,14 +262,14 @@ impl WorkspaceApp {
             .child(
                 search_button(
                     "find-markdown",
-                    "搜索工作项或编号",
+                    "全局搜索",
                     f32::from(size),
                     f32::from(self.viewport.width),
                 )
                 .absolute()
                 .top(px(7.))
                 .left(x)
-                .on_click(cx.listener(|app, _, w, cx| app.start_search(w, cx))),
+                .on_click(|_, w, cx| w.dispatch_action(FindMarkdown.boxed_clone(), cx)),
             )
     }
 
@@ -337,12 +453,13 @@ impl WorkspaceApp {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors();
         let width = if self.rail_open {
-            px(RAIL_WIDTH)
+            RAIL_WIDTH
         } else {
-            self.rail_width()
+            self.layout().rail
         };
-        let folded = width < px(crate::components::RAIL_LABELS);
+        let folded = width < RAIL_LABELS;
         let mut nav = column()
+            .px(px(if folded { 5. } else { 10. }))
             .id("markdown-nav")
             .track_scroll(&self.rail_scroll)
             .overflow_y_scroll()
@@ -360,15 +477,8 @@ impl WorkspaceApp {
                 action,
             } = item;
             if id == "review" {
-                nav = nav.child(
-                    div()
-                        .flex_1()
-                        .min_h(px(if folded { 4. } else { 9. }))
-                        .border_b_1()
-                        .border_color(rgb(c.border)),
-                );
+                nav = nav.child(pane::rule());
             }
-            let ink = if active { c.text } else { c.subtle };
             let hint = if enabled {
                 format!("{label}    {key}")
             } else {
@@ -392,25 +502,22 @@ impl WorkspaceApp {
             } else {
                 hint
             };
-            let b = control(id)
-                .w_full()
-                .flex_none()
+            let b = if folded {
+                control(id)
+                    .px_0()
+                    .w_full()
+                    .when(active, |r| r.bg(rgb(c.select)))
+                    .child(icon(glyph, if active { c.accent } else { c.muted }))
+            } else {
+                pane::entry(id, glyph, label, None, active)
+                    .when(drafts > 0, |r| r.child(caption(drafts.to_string())))
+            };
+            let b = b
+                .when(issue, |r| {
+                    r.child(div().size_2().rounded_full().bg(rgb(c.red)))
+                })
                 .when(self.rail_open && self.rail_cursor == i, |s| {
                     s.border_1().border_color(rgb(c.focus))
-                })
-                .h(px(if folded { 28. } else { 33. }))
-                .px(px(if folded { 0. } else { 10. }))
-                .gap(px(10.))
-                .text_size(px(13.))
-                .text_color(rgb(ink))
-                .when(active, |t| {
-                    t.bg(rgb(c.select)).font_weight(FontWeight::MEDIUM)
-                })
-                .child(icon(glyph, if issue { c.red } else { ink }))
-                .when(!folded, |b| {
-                    b.justify_start().child(label).when(drafts > 0, |b| {
-                        b.child(caption(drafts.to_string()).text_size(px(11.)))
-                    })
                 })
                 .aria_label(hint.clone())
                 .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx));
@@ -418,90 +525,27 @@ impl WorkspaceApp {
                 b.on_click(cx.listener(move |app, _, w, cx| {
                     app.rail_open = false;
                     w.dispatch_action(action.boxed_clone(), cx);
+                    cx.stop_propagation();
                     cx.notify();
                 }))
             } else {
                 b.opacity(0.4).cursor_default()
             });
         }
-        let nav = nav.child(self.focus_timer(folded));
-        let profile = row()
-            .flex_none()
-            .mt(px(if folded { 2. } else { 7. }))
-            .h(px(if folded { 46. } else { 54. }))
-            .gap_1()
-            .border_t_1()
-            .border_color(rgb(c.border))
-            .when(!folded, |r| {
-                r.px(px(7.))
-                    .gap_2()
-                    .child(
-                        row()
-                            .justify_center()
-                            .flex_none()
-                            .size(px(28.))
-                            .rounded_full()
-                            .bg(rgb(c.select))
-                            .child(icon(Icon::Book, c.subtle)),
-                    )
-                    .child(
-                        column()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Markdown"),
-                            )
-                            .child(
-                                caption(format!("本机 · {}", self.workspace_zone))
-                                    .truncate()
-                                    .text_size(px(11.)),
-                            ),
-                    )
-            })
-            .when(folded, |r| r.justify_center())
-            .child(
-                control("fold-markdown-rail")
-                    .px_1p5()
-                    .size(px(28.))
-                    .child(icon(Icon::Sidebar, c.muted))
-                    .tooltip(move |w, cx| {
-                        Tooltip::new(if folded {
-                            "展开侧栏"
-                        } else {
-                            "收起侧栏"
-                        })
-                        .build(w, cx)
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        cx.stop_propagation();
-                        if app.viewport.width < px(RAIL_DOCK) {
-                            app.rail_open = !app.rail_open;
-                            if app.rail_open {
-                                let entries = app.destinations();
-                                app.rail_cursor =
-                                    entries.iter().position(|d| d.active).unwrap_or_default();
-                                app.reveal_rail(&entries);
-                            }
-                        } else {
-                            app.rail_folded = !app.rail_folded;
-                        }
-                        if matches!(app.location, Location::Board(..)) {
-                            app.reveal();
-                        }
-                        cx.notify();
-                    })),
-            );
-        column()
+        pane::frame(Role::Global, width)
             .id("markdown-rail")
-            .w(width)
-            .flex_none()
             .h_full()
-            .px(px(if folded { 5. } else { 10. }))
-            .pt(px(8.))
-            .child(nav)
-            .child(profile)
+            .when(!folded, |r| r.child(pane::header("Markdown")))
+            .when(folded, |r| r.pt_2())
+            .child(nav.child(div().flex_1()).child(self.focus_timer(folded)))
+            .child(
+                pane::footer()
+                    .when(folded, |f| f.px_0().justify_center())
+                    .child(self.app_toggle(Role::Global, true))
+                    .when(!folded, |f| {
+                        f.child(caption(format!("本机 · {}", self.workspace_zone)).truncate())
+                    }),
+            )
     }
 
     pub(super) fn rail_overlay(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -536,7 +580,7 @@ impl WorkspaceApp {
             Location::Inbox(_) => "收件箱".into(),
             Location::Graph { .. } => "关系图".into(),
         };
-        let mut bar = paper_bar()
+        let mut bar = pane::bar()
             .gap_1()
             .child(title(text).text_size(px(15.)).min_w_0());
         if matches!(
@@ -576,20 +620,10 @@ impl WorkspaceApp {
     }
 
     pub(super) fn page_actions(&self) -> Div {
-        let width = self.content_width()
-            - if self.inspector_visible() && self.can_dock() {
-                px(self.inspector_width())
-            } else {
-                px(0.)
-            };
-        let room = width > px(550.);
+        let room = self.layout().body > 550.;
         row()
             .flex_none()
             .gap_1()
-            .when(
-                !self.inspector_visible() && !matches!(self.location, Location::Board(..)),
-                |r| r.child(self.pane_button()),
-            )
             .child(
                 control("capture")
                     .px_2()
@@ -634,6 +668,70 @@ fn step_rail<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn week() -> Visit {
+        Visit {
+            day: NaiveDate::from_ymd_opt(2026, 12, 28).unwrap(),
+            location: Location::Day(None),
+            view: calendar::View::Week,
+        }
+    }
+
+    #[test]
+    fn folding_frees_the_actual_width_and_preserves_other_views() {
+        let mut panes = Inspectors::default();
+        for width in [1360., 1440.] {
+            let wide = Layout::fit(width, false, week(), &panes);
+            assert!(wide.details && wide.dock && wide.body >= time_grid::WEEK_MIN);
+            assert_eq!(
+                wide.rail + wide.list_width + wide.body + wide.right,
+                width - 9.
+            );
+        }
+        let month = Visit {
+            view: calendar::View::Month,
+            ..week()
+        };
+        let inbox = Visit {
+            location: Location::Inbox(None),
+            ..week()
+        };
+        panes.toggle_list(week());
+        panes.set(week(), true, false);
+        let closed = Layout::fit(1440., true, week(), &panes);
+        assert_eq!(
+            (closed.rail, closed.list_width, closed.body),
+            (0., 0., 1431.)
+        );
+        for other in [month, inbox] {
+            let l = Layout::fit(1440., false, other, &panes);
+            assert!(l.details);
+            assert_eq!(
+                (l.rail, l.list_width, l.body, l.right),
+                (224., 254., 675., 278.)
+            );
+        }
+        panes.toggle_list(week());
+        assert!(!Layout::fit(1440., false, week(), &panes).details);
+    }
+
+    #[test]
+    fn narrow_inspector_overlays_the_grid_instead_of_moving_drag_targets() {
+        let mut panes = Inspectors::default();
+        let small = Layout::fit(780., false, week(), &panes);
+        assert!(small.rail > 0. && small.rail < RAIL_LABELS);
+        assert!(small.body < time_grid::WEEK_MIN && !small.details);
+        assert_eq!(Layout::fit(780., true, week(), &panes).rail, 0.);
+        panes.set(week(), false, true);
+        let over = Layout::fit(780., false, week(), &panes);
+        assert!(over.details && !over.dock);
+        assert_eq!(over.body, small.body);
+        panes.toggle_list(week());
+        assert!(Layout::fit(780., false, week(), &panes).body >= time_grid::WEEK_MIN);
+        let phone = Layout::fit(390., false, week(), &panes);
+        assert_eq!((phone.rail, phone.list, phone.body), (0., None, 384.));
+        assert_eq!(phone.right, phone.body);
+    }
 
     #[test]
     fn keyboard_skips_disabled_graph_and_wraps() {

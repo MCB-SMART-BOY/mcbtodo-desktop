@@ -241,7 +241,7 @@ impl WorkspaceApp {
         .h_full()
     }
 
-    pub(super) fn graph(&self, docked: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn graph(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut pane = column()
             .relative()
             .flex_1()
@@ -260,15 +260,22 @@ impl WorkspaceApp {
                     ),
                 )
                 .child(button("graph-back", "返回  Esc", Back))
+                .child(div().flex_1())
+                .child(self.page_footer(div()).w_full())
                 .into_any_element();
         };
         let n = d.prerequisites.len();
         let m = d.dependents.len();
-        let width =
-            f32::from(self.content_width()) - if docked { self.inspector_width() } else { 0. };
         // Reserve the hint row, footer and feedback area before placing a ring.
         if n + m <= RING_LIMIT && width >= RING_MIN_W && self.viewport.height >= px(595.) {
-            pane = pane.child(self.graph_ring(d, cx));
+            pane = pane.child(
+                column()
+                    .flex_1()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .child(self.graph_ring(d, cx)),
+            );
         } else {
             let gap = (width * 0.075).clamp(18., 60.);
             let node = ((width - 2. * gap - 16.) / 3.).clamp(82., NODE_W);
@@ -298,7 +305,7 @@ impl WorkspaceApp {
             "排期范围  {} – {} · {} / {}",
             start, end, d.item.project, d.item.task
         );
-        let mut hint = row().w_full().flex_none().h(px(40.)).px_2().gap_1().child(
+        let mut hint = row().gap_1().child(
             div()
                 .id("graph-scope")
                 .flex_1()
@@ -346,7 +353,8 @@ impl WorkspaceApp {
                     .tooltip(|w, cx| Tooltip::new("查看后续  gr").build(w, cx)),
             );
         }
-        pane.child(hint).into_any_element()
+        pane.child(self.page_footer(hint).w_full())
+            .into_any_element()
     }
 }
 
