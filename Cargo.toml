@@ -40,7 +40,8 @@ unicode-normalization = "0.1.25"
 gpui_renderer_wgpu = "=0.3.0"
 ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
 zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
-zruntime = { version = "0.2", features = ["runtime", "helper"] }
+zruntime = { version = "0.2", features = ["runtime", "helper", "unblock"] }
+wayland-client = "0.31"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]

@@ -57,13 +57,16 @@ pub(crate) struct Events {
 
 impl Tray {
     /// Construct once on the main thread after GPUI opens the first window.
-    pub(crate) fn new() -> (Self, Events) {
+    pub(crate) fn new(compositor: &str) -> (Self, Events) {
         let (tx, rx) = async_channel::unbounded();
         let ready = Arc::new(AtomicBool::new(false));
-        let backend = platform::start(Bridge {
-            ready: ready.clone(),
-            tx,
-        });
+        let backend = platform::start(
+            compositor,
+            Bridge {
+                ready: ready.clone(),
+                tx,
+            },
+        );
         let events = Events {
             rx,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
