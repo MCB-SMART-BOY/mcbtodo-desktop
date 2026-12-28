@@ -170,9 +170,8 @@ impl WorkspaceApp {
     fn lane(&self, lane: usize, active: usize, cx: &mut Context<Self>) -> Div {
         let c = colors();
         let n = self.board.len(lane);
-        let header = row()
+        let header = pane::bar()
             .id(ElementId::named_usize("lane", lane))
-            .h(px(38.))
             .flex_none()
             .gap(px(8.))
             .px(px(17.))
@@ -252,13 +251,7 @@ impl WorkspaceApp {
             .track_scroll(&self.board.columns)
             .children((0..LANES.len()).map(|i| self.lane(i, lane, cx)));
         outer = outer.child(lanes);
-        let mut selection = row()
-            .h(px(42.))
-            .flex_none()
-            .px(px(16.))
-            .gap_1()
-            .border_t_1()
-            .border_color(rgb(c.border));
+        let mut selection = row().gap_1();
         if let Some(item) = self.selected_summary() {
             let closed = matches!(
                 item.status,
@@ -317,6 +310,6 @@ impl WorkspaceApp {
                 .px_1p5()
                 .text_color(rgb(c.accent)),
         );
-        outer.child(selection)
+        outer.child(self.page_footer(selection))
     }
 }

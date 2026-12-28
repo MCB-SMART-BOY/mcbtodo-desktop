@@ -246,9 +246,6 @@ impl WorkspaceApp {
                             // the queue without a requested ID may choose its first row.
                             app.location =
                                 Location::Inbox(id.or_else(|| app.inbox.first().map(|r| r.id)));
-                            if id.is_some() && app.index().is_none() {
-                                app.inbox_error = Some("这条收件已整理或移出，请重新选择。".into());
-                            }
                             app.reveal();
                         }
                     }
@@ -298,6 +295,7 @@ impl WorkspaceApp {
     pub(super) fn file_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.location, Location::Inbox(_))
             && self.inbox_task.is_none()
+            && self.inbox_error.is_none()
             && let Some(i) = self.index()
         {
             let row = &self.inbox[i];

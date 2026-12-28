@@ -36,12 +36,7 @@ impl WorkspaceApp {
                 430.
             },
         ));
-        let mut footer = row()
-            .flex_wrap()
-            .flex_none()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(c.border));
+        let mut footer = pane::footer().px_0().flex_wrap();
         let back = |name| {
             button("reminder-close", name, ReminderClose)
                 .h(px(30.))

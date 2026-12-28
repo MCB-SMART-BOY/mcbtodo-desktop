@@ -135,11 +135,7 @@ impl WorkspaceApp {
             .overflow_y_scroll()
             .track_scroll(&panel.page)
             .gap_3();
-        let mut footer = row()
-            .flex_none()
-            .pt_3()
-            .border_t_1()
-            .border_color(rgb(colors().border));
+        let mut footer = pane::footer().px_0().flex_wrap();
         if !panel.busy {
             footer = footer.child(
                 button(

@@ -15,7 +15,10 @@ pub(super) fn progress_mark(status: Option<WorkUnitStatus>, blocked: bool) -> Di
 impl WorkspaceApp {
     fn list_row(&self, i: usize, room: gpui_kit::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let day = matches!(self.location, Location::Day(_));
+        let Some(target) = self.list_location(i) else {
+            return div().into_any_element();
+        };
+        let day = matches!(target, Location::Day(_));
         let compact = room < px(440.);
         let (id, label, detail, tag, status, blocked, selected) = match self.location {
             Location::Work(current) => {
@@ -95,19 +98,32 @@ impl WorkspaceApp {
             }
             Location::Inbox(current) => {
                 let entry = &self.inbox[i];
-                (
-                    entry.id,
-                    &entry.title,
-                    entry
-                        .captured_at
-                        .with_timezone(&self.timezone)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string(),
-                    ("待整理", p.muted.gpui()),
-                    None,
-                    false,
-                    current == Some(entry.id),
+                let id = entry.id;
+                let at = entry
+                    .captured_at
+                    .with_timezone(&self.timezone)
+                    .format("%m-%d %H:%M");
+                return pane::entry(
+                    format!("capture-{id}"),
+                    Icon::Book,
+                    entry.title.clone(),
+                    Some(format!("{at}   ·   {}", abbreviated(id))),
+                    current == Some(id),
                 )
+                .on_click(
+                    cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                        if !matches!(app.location, Location::Inbox(_))
+                            || !app.inbox.iter().any(|r| r.id == id)
+                        {
+                            return;
+                        }
+                        app.locate(Location::Inbox(Some(id)), cx);
+                        if event.click_count() == 2 {
+                            app.file_item(w, cx);
+                        }
+                    }),
+                )
+                .into_any_element();
             }
             Location::Day(current) => {
                 let item = self.agenda_row(i);
@@ -142,9 +158,7 @@ impl WorkspaceApp {
                     .flex_none(),
             );
         }
-        if (!day && room >= px(520.))
-            || matches!(self.location, Location::Work(_) | Location::Inbox(_))
-        {
+        if (!day && room >= px(520.)) || matches!(self.location, Location::Work(_)) {
             body = body.child(
                 mono(abbreviated(id))
                     .text_size(px(11.))
@@ -179,24 +193,54 @@ impl WorkspaceApp {
         }
         body.child(meta(tag.0.into()).flex_none().text_color(tag.1))
             .on_click(
-                cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
+                    if app.list_location(i) != Some(target) {
+                        return;
+                    }
                     if app.index() != Some(i) {
                         app.select_index(i, cx);
                     }
-                    app.set_inspector(true);
-                    cx.notify();
                     if event.click_count() == 2 && app.selected_work() == Some(id) {
                         app.show_graph(id, cx);
-                    } else if event.click_count() == 2 && matches!(app.location, Location::Inbox(_))
-                    {
-                        app.file_item(window, cx);
                     }
                 }),
             )
             .into_any_element()
     }
 
-    pub(super) fn agenda(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn read_capture(&self) -> Div {
+        let paper = column().min_h_0().flex_1().px_6().py_5().gap_3();
+        if let Some(i) = self.index() {
+            let row = &self.inbox[i];
+            paper.child(caption(format!("收件  ·  {}", row.id))).child(
+                column()
+                    .id(format!("read-{}", row.id))
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(29.))
+                            .child(row.title.clone()),
+                    ),
+            )
+        } else if self.inbox_task.is_some() {
+            paper.child(caption("正在读取…"))
+        } else if let Some(e) = &self.inbox_error {
+            paper.child(caption(e.clone()))
+        } else if matches!(self.location, Location::Inbox(Some(_))) {
+            paper
+                .child(title("这条收件已整理或移出"))
+                .child(caption("请重新选择。"))
+        } else {
+            paper
+                .child(title("收件箱已清空"))
+                .child(caption("按 C 收集一条想法。"))
+        }
+    }
+
+    pub(super) fn agenda(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let work = matches!(self.location, Location::Work(_));
         let inbox = matches!(self.location, Location::Inbox(_));
         let review = matches!(self.location, Location::Review(_));
@@ -225,19 +269,26 @@ impl WorkspaceApp {
                     .child(format!("{label} · {error}")),
             );
         }
+        if inbox
+            && self.layout().list.is_none()
+            && matches!(self.location, Location::Inbox(Some(_)))
+            && self.index().is_none()
+            && self.inbox_task.is_none()
+            && error.is_none()
+        {
+            list = list.child(caption("这条收件已整理或移出，请重新选择。").p_2());
+        }
         if n > 0 {
-            // The list can have less space after a wider window adds a pane.
-            let width = self.content_width();
-            let mut room = width;
-            if self.inspector_visible() && self.can_dock() {
-                room -= px(self.inspector_width());
-            }
+            let room = px(width);
             list = list.child(
                 uniform_list(
                     "entries",
                     n,
                     cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|i| app.list_row(i, room, cx)).collect()
+                        range
+                            .take_while(|i| *i < app.len())
+                            .map(|i| app.list_row(i, room, cx))
+                            .collect()
                     }),
                 )
                 .flex_1()
@@ -307,29 +358,19 @@ impl WorkspaceApp {
             }
             list = list.child(empty);
         }
-        if !review && !inbox {
+        if !review {
             return list.into_any_element();
         }
-        let note = if review && error.is_none() && n > 0 {
+        let note = if error.is_none() && n > 0 {
             let [overdue, yesterday, unscheduled] = self.review_counts;
             format!(
                 "{}    过期 {overdue}    昨日未完成 {yesterday}    未排期 {unscheduled}    ·    可同时符合多项",
                 self.workspace_zone.name()
             )
-        } else if review {
-            self.workspace_zone.name().to_owned()
         } else {
-            format!("{}    转为工作项后可以排期", self.timezone.name())
+            self.workspace_zone.name().to_owned()
         };
-        list.child(
-            row().flex_none().px(px(12.)).h(px(39.)).child(
-                self.muted(note)
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(5.))
-                    .text_size(px(11.)),
-            ),
-        )
-        .into_any_element()
+        list.child(self.page_footer(self.muted(note).text_size(px(11.)).truncate()))
+            .into_any_element()
     }
 }

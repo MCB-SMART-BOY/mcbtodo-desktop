@@ -37,6 +37,10 @@ actions!(
         RailFirst,
         RailLast,
         RailActivate,
+        ToggleRail,
+        ToggleList,
+        PrevPending,
+        NextPending,
         PrevDay,
         NextDay,
         PrevMonth,
@@ -141,6 +145,8 @@ pub fn bind_keys(cx: &mut App) {
         }
     }
     bind! {
+        ToggleRail: ["ctrl-alt-b"], ToggleList: ["ctrl-shift-b"],
+        PrevPending: ["ctrl-up"], NextPending: ["ctrl-down"],
         Board: ["w"], NextLane: ["tab"], PlanOpen: ["p"], PlanNew: ["z"],
         Quit: ["q"], PrevDay: ["left","h"], NextDay: ["right","l"],
         CalendarDay: ["ctrl-1"], CalendarWeek: ["ctrl-2"], CalendarMonth: ["ctrl-3"],
@@ -157,6 +163,7 @@ pub fn bind_keys(cx: &mut App) {
     }
     cx.bind_keys([
         KeyBinding::new("escape", Back, Some(RAIL_CONTEXT)),
+        KeyBinding::new("ctrl-alt-b", ToggleRail, Some(RAIL_CONTEXT)),
         KeyBinding::new("ctrl-k", FindMarkdown, Some(RAIL_CONTEXT)),
         KeyBinding::new("cmd-k", FindMarkdown, Some(RAIL_CONTEXT)),
         KeyBinding::new("ctrl-t", TimerToggle, Some(RAIL_CONTEXT)),
@@ -809,21 +816,21 @@ impl WorkspaceApp {
         }
     }
 
+    fn list_location(&self, i: usize) -> Option<Location> {
+        Some(match self.location {
+            Location::Day(_) => Location::Day(Some(Slot::from(
+                self.cache.calendar().get(*self.rows().get(i)?)?,
+            ))),
+            Location::Work(_) => Location::Work(Some(self.cache.graph().get(i)?.id)),
+            Location::Review(_) => Location::Review(Some(self.review.get(i)?.item.id)),
+            Location::Inbox(_) => Location::Inbox(Some(self.inbox.get(i)?.id)),
+            Location::Board(..) | Location::Graph { .. } => return None,
+        })
+    }
+
     fn select_index(&mut self, i: usize, cx: &mut Context<Self>) {
         match self.location {
             Location::Board(lane, _) => self.select_board(lane, i, cx),
-            Location::Day(_) if i < self.rows().len() => {
-                self.locate(Location::Day(Some(self.agenda_row(i).into())), cx)
-            }
-            Location::Work(_) if i < self.cache.graph().len() => {
-                self.locate(Location::Work(Some(self.cache.graph()[i].id)), cx)
-            }
-            Location::Review(_) if i < self.review.len() => {
-                self.locate(Location::Review(Some(self.review[i].item.id)), cx)
-            }
-            Location::Inbox(_) if i < self.inbox.len() => {
-                self.locate(Location::Inbox(Some(self.inbox[i].id)), cx)
-            }
             Location::Graph { root, .. } => {
                 if let Some(id) = self
                     .graph_details()
@@ -839,7 +846,11 @@ impl WorkspaceApp {
                     );
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(location) = self.list_location(i) {
+                    self.locate(location, cx);
+                }
+            }
         }
     }
 
