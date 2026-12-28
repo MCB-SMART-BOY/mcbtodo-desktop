@@ -356,6 +356,7 @@ impl Workbench {
     ) -> AnyElement {
         let id = r.item.id;
         let target = RowTarget::new(self, id);
+        let selection = target.clone();
         let controls = self.row_controls();
         let focused = Some(id) == self.shown.focus;
         let active = r.item.status.is_active();
@@ -374,7 +375,12 @@ impl Workbench {
                 s.border_1().border_color(rgb(colors().focus))
             })
             .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
-                if app.form.is_some() || app.sending {
+                if app.form.is_some()
+                    || app.sending
+                    || !selection.current(app)
+                    || app.nav.in_inbox()
+                    || !matches!(app.page, Page::Board | Page::Review)
+                {
                     return;
                 }
                 if app.page == Page::Review {
@@ -426,8 +432,6 @@ impl Workbench {
                 app.select(id, cx);
                 if e.click_count() > 1 && app.enabled(Task::Rename) {
                     app.perform(Task::Rename, w, cx)
-                } else {
-                    app.perform(Task::Details, w, cx)
                 }
             }));
         #[cfg(target_os = "android")]
@@ -935,6 +939,10 @@ impl Workbench {
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        #[cfg(feature = "inbox")]
+        if self.has_inbox_panel() {
+            return self.inbox_panel(width, cx);
+        }
         let mut pane = column().flex_1();
         #[cfg(feature = "team")]
         if !self.nav.multi
@@ -962,26 +970,6 @@ impl Workbench {
                         })),
                 ),
             );
-        }
-        #[cfg(feature = "inbox")]
-        if self.has_inbox_panel() {
-            let (inbox, matches) = self.inbox_panel(width, height, cx);
-            pane = pane.child(inbox);
-            if !matches && self.room.visible_env(&self.shown).is_some() {
-                let text = if self.nav.query.is_empty() {
-                    "收件箱已清空"
-                } else {
-                    "没有匹配的收件"
-                };
-                pane = pane.child(
-                    column()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .child(title(text)),
-                );
-            }
-            return pane;
         }
         if indices.is_empty() {
             let mut empty = column()

@@ -9,14 +9,11 @@ use gpui_kit::{
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     },
 };
-use mcbtodo_client::model::workspace::Cursor;
 
 #[derive(Clone)]
 pub(super) struct RowTarget {
     id: Id,
-    scope: Id,
-    cursor: Cursor,
-    day: chrono::NaiveDate,
+    seen: Observation,
     mode: Mode,
 }
 
@@ -24,17 +21,14 @@ impl RowTarget {
     pub(super) fn new(app: &Workbench, id: Id) -> Self {
         Self {
             id,
-            scope: app.shown.scope,
-            cursor: app.shown.view.cursor.clone(),
-            day: app.shown.view.date,
+            seen: Observation::capture(&app.shown),
             mode: app.nav.mode,
         }
     }
-    fn current(&self, app: &Workbench) -> bool {
-        app.shown.scope == self.scope
+    pub(super) fn current(&self, app: &Workbench) -> bool {
+        !app.read_denied
             && self.mode == app.nav.mode
-            && self.day == app.shown.view.date
-            && self.cursor == app.shown.view.cursor
+            && self.seen == Observation::capture(&app.shown)
     }
     pub(super) fn apply(
         &self,

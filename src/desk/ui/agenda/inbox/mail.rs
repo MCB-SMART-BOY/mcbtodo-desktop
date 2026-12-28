@@ -11,6 +11,7 @@ const EXAMPLE_TITLE: &str = "放映场地调整至二号厅 · 示例";
 #[derive(Default)]
 pub(in crate::desk) struct MailState {
     sheet: Option<Sheet>,
+    pub(super) reading: bool,
     pub(super) index: Inventory,
     error: Option<String>,
     pending: Option<Import>,
@@ -98,7 +99,7 @@ impl MailState {
         let sources = Inventory::read(desk, env, &indices);
         (indices, sources)
     }
-    fn has_import(&self) -> bool {
+    pub(super) fn has_import(&self) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|job| job.receipt.is_some())
@@ -179,18 +180,25 @@ impl Workbench {
     pub(in crate::desk::ui) fn update_inbox(&mut self, sources: Inventory) {
         self.mail.index = sources;
         self.attach_import();
-        if self.has_inbox_panel()
-            && let Some(at) = self.mail.next.take()
-        {
-            let ids = self.queue();
-            let at = at.min(ids.len().saturating_sub(1));
-            self.nav.inbox_focus = ids.get(at).copied();
-            self.nav.hide_details = ids.is_empty();
-            if !ids.is_empty() {
-                self.nav
-                    .inbox_list
-                    .scroll_to_item(at, ScrollStrategy::Nearest);
-            }
+        if !self.has_inbox_panel() {
+            return;
+        }
+        if let Some(at) = self.mail.next.take() {
+            self.mail.reading = false;
+            self.focus_inbox_at(at);
+        } else if self.nav.inbox_focus.is_none() && self.nav.inbox_target().is_none() {
+            self.focus_inbox_at(0);
+        }
+    }
+
+    fn focus_inbox_at(&mut self, at: usize) {
+        let ids = self.queue();
+        let at = at.min(ids.len().saturating_sub(1));
+        self.nav.inbox_focus = ids.get(at).copied();
+        if self.nav.inbox_focus.is_some() {
+            self.nav
+                .inbox_list
+                .scroll_to_item(at, ScrollStrategy::Nearest);
         }
     }
 
@@ -230,7 +238,7 @@ impl Workbench {
         self.nav.origin = None;
         self.nav.query.clear();
         self.nav.inbox_focus = Some(id);
-        self.nav.hide_details = false;
+        self.mail.reading = true;
         if let Some(n) = self.room.inbox.iter().position(|&i| {
             self.room
                 .visible_env(&self.shown)
@@ -259,18 +267,25 @@ impl Workbench {
 
     pub(in crate::desk::ui) fn sources_button(
         &self,
-        width: f32,
+        _width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let b = control("sources")
-            .aria_label("数据源管理")
-            .child(icon(Icon::Settings, colors().subtle))
-            .on_click(cx.listener(|a, _, w, cx| a.open_sources(w, cx)));
-        if width >= 322. {
-            b.child(self.nav.origin.map_or("数据源", Origin::label))
-        } else {
-            b
-        }
+        control("sources")
+            .aria_label("按来源筛选与管理数据源")
+            .child(self.nav.origin.map_or("全部收件", Origin::label))
+            .child(icon(Icon::Down, colors().subtle))
+            .on_click(cx.listener(|a, _, w, cx| a.open_sources(w, cx)))
+    }
+
+    pub(super) fn import_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("import-original", "导入原文")
+            .px_1()
+            .flex_1()
+            .on_click(cx.listener(|app, _, w, cx| {
+                if app.inbox_ready() && !app.mail.has_import() {
+                    app.start_letter(Action::Import, w, cx);
+                }
+            }))
     }
 
     fn open_sheet(&mut self, sheet: Sheet, w: &mut Window, cx: &mut Context<Self>) {
@@ -428,15 +443,19 @@ impl Workbench {
     }
 
     fn filter_source(&mut self, origin: Option<Origin>, w: &mut Window, cx: &mut Context<Self>) {
+        let original = self.inbox_selection().map(|item| item.id);
         self.close_mail(w, cx);
         self.open_inbox(None, w, cx);
         if !self.has_inbox_panel() {
             return;
         }
         self.nav.origin = origin;
-        self.nav.inbox_focus = self.queue().first().copied();
-        self.nav.hide_details = self.nav.inbox_focus.is_none();
-        self.nav.compact_details = false;
+        let ids = self.queue();
+        let at = ids.iter().position(|&id| Some(id) == original).unwrap_or(0);
+        self.nav.inbox_focus = ids.get(at).copied();
+        self.nav
+            .inbox_list
+            .scroll_to_item(at, ScrollStrategy::Nearest);
         cx.notify();
     }
 

@@ -4,6 +4,7 @@ mod mail;
 mod review;
 mod store;
 use super::*;
+use crate::components::pane::{self, Role};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     Sizable as _,
@@ -300,16 +301,13 @@ impl Workbench {
         self.nav.query = id.map(|id| id.to_string()).unwrap_or_default();
         // A wide inbox opens like a reader. Select only from this cursor's
         // inventory, and never replace an explicit target with a different ID.
-        let width = w.viewport_size().width.to_f64() as f32;
-        let focus = if id.is_none() && self.chat_width(width) >= 900. {
-            self.inbox_entries().next().map(|(_, item)| item.id)
-        } else {
-            id
-        };
-        self.nav.inbox_focus = focus;
+        self.mail.reading = id.is_some() || self.chat_width(w.viewport_size().width.into()) >= 640.;
+        self.nav.inbox_focus = id.or_else(|| self.inbox_entries().next().map(|(_, item)| item.id));
         self.nav.inbox_list.scroll_to_item(0, ScrollStrategy::Top);
-        self.nav.hide_details = focus.is_none();
-        self.nav.compact_details = id.is_some() && self.needs_detail_sheet(w);
+        self.nav.compact_details = false;
+        if id.is_some() && !self.needs_detail_sheet(w) {
+            self.nav.hide_details = false;
+        }
         self.notice = None;
         self.nav.reset_focus(Arc::make_mut(&mut self.shown));
         cx.notify();
@@ -331,7 +329,7 @@ impl Workbench {
         }
         match key {
             "a" => return self.new_capture(w, cx),
-            "up" | "down" | "j" | "k" | "enter" | "o" => {}
+            "up" | "down" | "j" | "k" | "enter" | "o" | "f4" => {}
             _ => return,
         }
         let ids = self.queue();
@@ -348,25 +346,30 @@ impl Workbench {
         self.nav
             .inbox_list
             .scroll_to_item(n, ScrollStrategy::Nearest);
-        if matches!(key, "enter" | "o") {
-            self.inspect_inbox(ids[n], w, cx);
+        if key == "f4" {
+            self.details(w, cx);
+        } else if matches!(key, "enter" | "o") {
+            let width = self.panes(w.viewport_size().width.into()).paper_width();
+            if width < 640. && !self.mail.reading {
+                self.mail.reading = true;
+            } else {
+                self.nav.hide_details = false;
+                self.nav.compact_details = self.needs_detail_sheet(w);
+            }
         }
         cx.notify();
     }
 
-    fn inspect_inbox(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
-        if self.form.is_some()
-            || self.sending
-            || !self.nav.in_inbox()
-            || !self
-                .inbox_entries()
-                .any(|(_, r)| r.id == id && self.matches_receipt(r))
+    pub(in crate::desk::ui) fn back_inbox(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.compact_details {
+            self.nav.compact_details = false;
+        } else if self.panes(w.viewport_size().width.into()).paper_width() < 640.
+            && self.mail.reading
         {
-            return;
+            self.mail.reading = false;
+        } else {
+            self.nav.hide_details = true;
         }
-        self.nav.inbox_focus = Some(id);
-        self.nav.hide_details = false;
-        self.nav.compact_details = self.needs_detail_sheet(w);
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -407,6 +410,9 @@ impl Workbench {
             return;
         };
         let text = field.read(cx).value().trim().to_owned();
+        if field.read(cx).is_composing() {
+            return;
+        }
         if text.is_empty() {
             self.notice = Some("请先填写收件内容。".into());
             cx.notify();
@@ -451,7 +457,15 @@ impl Workbench {
                 return;
             }
             Triage::File => InboxAction::File { id, schedule: None },
-            Triage::Move(home) => InboxAction::Move { id, home },
+            Triage::Move(home) => {
+                if !self.can_move_inbox()
+                    || !self.shown.scopes.iter().any(|s| s.id == home)
+                    || self.inbox_selection().is_none_or(|item| item.home == home)
+                {
+                    return;
+                }
+                InboxAction::Move { id, home }
+            }
         };
         self.submit(Source::Inbox(now, action), w, cx);
     }
@@ -484,7 +498,7 @@ impl Workbench {
             self.mail.receipt = Some((self.shown.scope, action.clone()));
         }
         self.nav.inbox_focus = None;
-        self.nav.hide_details = true;
+        self.mail.reading = false;
         self.nav.compact_details = false;
         match action {
             InboxAction::Import(_) => {
@@ -562,8 +576,13 @@ impl Workbench {
                         })),
                 )
                 .child(
-                    primary_button("save-capture", "记入收件箱")
-                        .on_click(cx.listener(|app, _, w, cx| app.capture_note(w, cx))),
+                    primary_button("save-capture", "记入收件箱").on_click(cx.listener(
+                        move |app, _, w, cx| {
+                            if app.shown.scope == scope {
+                                app.capture_note(w, cx);
+                            }
+                        },
+                    )),
                 );
         }
         if self.room.visible_env(&self.shown).is_none() {
@@ -591,85 +610,51 @@ impl Workbench {
         let id = item.id;
         let selected = self.nav.inbox_focus.or_else(|| self.nav.inbox_target()) == Some(id);
         let path = scope_caption(&self.shown, item.home);
-        let path = if self.mail.index.has_reply(id) {
-            format!("草稿 · {path}")
-        } else {
-            path
-        };
         let full = format!("{path}\n{}\n#{id}", item.title);
-        let ink = if selected {
-            colors().accent
+        let source = self.inbox_source(item);
+        let subtitle = if item.home == self.shown.scope {
+            format!("{source} · {}", short_code(id))
         } else {
-            colors().muted
+            format!("{} · {path}", short_code(id))
         };
-        // One 94 px message and its 3 px gutter per virtual row. Keep the
-        // identity, original wording and real home visible even for namesakes.
-        let message = column()
-            .id(format!("inbox-row-{id}"))
-            .w_full()
-            .h(px(94.))
-            .flex_none()
-            .px(px(11.))
-            .py(px(13.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .aria_label(full.clone())
-            .child(
-                row()
-                    .h(px(17.))
-                    .gap(px(6.))
-                    .child(icons::icon_at(
-                        if self.mail.index.sources(id).is_empty() {
-                            Icon::Inbox
-                        } else {
-                            self.mail.index.origin(id).icon()
-                        },
-                        ink,
-                        14.,
-                    ))
-                    .child(
-                        caption(self.inbox_source(item))
-                            .text_size(px(11.))
-                            .text_color(rgb(ink)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        mono(short_code(id))
-                            .text_size(px(11.))
-                            .text_color(rgb(colors().muted)),
-                    ),
-            )
-            .child(
-                row().mt(px(7.)).mb(px(4.)).h(px(20.)).gap(px(8.)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(item.title.clone()),
-                ),
-            )
-            .child(
-                caption(path)
-                    .text_color(rgb(colors().subtle))
-                    .text_size(px(12.))
-                    .line_height(px(20.))
-                    .truncate(),
-            )
-            .tooltip(move |w, cx| calendar::hover_note(&full).build(w, cx))
-            .on_click(cx.listener(move |app, _, w, cx| app.inspect_inbox(id, w, cx)));
-        let message = if selected {
-            message.bg(rgb(colors().select))
-        } else {
-            message.hover(|s| s.bg(rgb(colors().hover)))
-        };
-        column()
-            .w(px(width))
-            .h(px(97.))
-            .child(message)
-            .into_any_element()
+        let seen = Observation::capture(&self.shown);
+        pane::entry(
+            format!("inbox-row-{id}"),
+            self.receipt_icon(id),
+            &item.title,
+            Some(subtitle),
+            selected,
+        )
+        .w(px(width))
+        .aria_label(full.clone())
+        .when(self.mail.index.has_reply(id), |line| {
+            line.child(caption("草稿").flex_none())
+        })
+        .tooltip(move |w, cx| calendar::hover_note(&full).build(w, cx))
+        .on_click(cx.listener(move |app, _, w, cx| {
+            if !app.sending
+                && app.form.is_none()
+                && app.has_inbox_panel()
+                && seen == Observation::capture(&app.shown)
+                && app
+                    .inbox_entries()
+                    .any(|(_, r)| r.id == id && app.matches_receipt(r))
+            {
+                app.nav.inbox_focus = Some(id);
+                app.mail.reading = true;
+                w.focus(&app.focus, cx);
+                cx.notify();
+            }
+        }))
+        .into_any_element()
+    }
+
+    fn receipt_icon(&self, id: Id) -> Icon {
+        self.mail
+            .index
+            .sources(id)
+            .first()
+            .map_or(Icon::Inbox, |s| s.origin.icon())
     }
 
     pub(super) fn inbox_selection(&self) -> Option<&WorkItem> {
@@ -681,42 +666,27 @@ impl Workbench {
 
     fn inbox_reader(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let reader = column().flex_1();
+        let mut header = pane::header("收件原文");
         let Some(item) = self.inbox_selection() else {
-            return reader
-                .items_center()
-                .justify_center()
-                .child(caption("选择一条收件查看原文"));
+            return reader.child(header).child(
+                column()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(caption("选择一条收件查看原文")),
+            );
         };
         let id = item.id;
         let home = item.home;
         let path = scope_caption(&self.shown, home);
-        let mut tools = row()
-            .flex_none()
-            .gap_1()
-            .child(
-                row()
-                    .h(px(24.))
-                    .px_2()
-                    .gap(px(5.))
-                    .rounded(px(4.))
-                    .bg(rgb(colors().soft))
-                    .child(icons::icon_at(Icon::Inbox, colors().subtle, 14.))
-                    .child(
-                        caption(self.inbox_source(item))
-                            .text_size(px(11.))
-                            .text_color(rgb(colors().subtle)),
-                    ),
-            )
-            .child(div().flex_1())
-            .child(
+        let entries = self.mail.index.sources(id);
+        let failed = self.mail.index.failed.contains(&id);
+        if !failed {
+            header = header.child(
                 control("copy-inbox-original")
-                    .px_1()
-                    .h(px(28.))
-                    .child(icons::icon_at(Icon::Duplicate, colors().subtle, 16.))
+                    .child(icon(Icon::Duplicate, colors().subtle))
                     .aria_label("复制收件原文")
-                    .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("复制收件原文").build(w, cx)
-                    })
+                    .tooltip(|w, cx| calendar::hover_note("复制收件原文").build(w, cx))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if app.inbox_selected(id)
                             && let Some(text) = app.inbox_reference(id)
@@ -725,17 +695,13 @@ impl Workbench {
                         }
                     })),
             );
-        if self.form.is_none() && self.nav.hide_details {
-            tools = tools.child(
-                control("open-inbox-detail")
-                    .h(px(28.))
-                    .child(icons::icon_at(Icon::Pane, colors().subtle, 16.))
-                    .child("整理")
-                    .on_click(cx.listener(move |app, _, w, cx| app.inspect_inbox(id, w, cx))),
-            );
         }
-        // Render a source only if local evidence actually exists.
-        let evidence = self.mail.index.sources(id).first();
+        let sender = entries.first().map_or(&path, |e| &e.author);
+        let reply = if self.mail.index.has_reply(id) {
+            "继续草稿"
+        } else {
+            "起草回复"
+        };
         let mut original = column()
             .id(format!("inbox-original-{id}"))
             .flex_1()
@@ -743,11 +709,32 @@ impl Workbench {
             .pt(px(26.))
             .px(px(width * 0.05))
             .pb(px(65.))
-            .child(tools)
+            .child(
+                row()
+                    .self_start()
+                    .min_w_0()
+                    .max_w_full()
+                    .flex_none()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded(px(4.))
+                    .bg(rgb(colors().soft))
+                    .child(icon(Icon::Folder, colors().subtle))
+                    .child(caption(path.clone()).min_w_0().truncate())
+                    .child(
+                        mono(short_code(id))
+                            .id("inbox-original-id")
+                            .flex_none()
+                            .text_size(px(11.))
+                            .tooltip(move |w, cx| {
+                                calendar::hover_note(&id.to_string()).build(w, cx)
+                            }),
+                    ),
+            )
             .child(
                 div()
                     .mt(px(16.))
-                    .mb(px(20.))
+                    .mb(px(16.))
                     .flex_none()
                     .whitespace_normal()
                     .text_size(px(22.))
@@ -759,43 +746,45 @@ impl Workbench {
             .child(
                 row()
                     .flex_none()
-                    .pb(px(17.))
-                    .border_b_1()
-                    .border_color(rgb(colors().rule))
+                    .pb(px(8.))
                     .child(
                         row()
-                            .flex_none()
                             .size(px(34.))
+                            .flex_none()
                             .rounded_full()
                             .justify_center()
                             .bg(rgb(colors().soft))
-                            .child(icon(Icon::Folder, colors().subtle)),
+                            .child(icon(self.receipt_icon(id), colors().subtle)),
                     )
                     .child(
                         column()
                             .flex_1()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(13.))
+                                    .line_height(px(20.))
                                     .whitespace_normal()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(evidence.map_or(path, |e| e.author.clone())),
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(sender.clone()),
                             )
-                            .child(
-                                caption(format!("收件原文  ·  {}", short_code(id)))
-                                    .id("inbox-original-id")
-                                    .tooltip(move |w, cx| {
-                                        calendar::hover_note(&id.to_string()).build(w, cx)
-                                    })
-                                    .text_size(px(11.)),
-                            ),
-                    ),
-            );
-        if let Some(source) = evidence {
+                            .child(caption(self.inbox_source(item))),
+                    )
+                    .when(!failed, |r| {
+                        r.child(
+                            outline("reader-reply")
+                                .child(icon(Icon::Edit, colors().subtle))
+                                .child(reply)
+                                .on_click(cx.listener(move |a, _, w, cx| a.edit_reply(id, w, cx))),
+                        )
+                    }),
+            )
+            .child(pane::rule());
+        if let Some(source) = entries.first() {
             original = original.child(
                 div()
                     .flex_none()
-                    .mt_4()
+                    .mt_2()
+                    .mb_4()
                     .text_size(px(14.))
                     .line_height(px(25.))
                     .whitespace_normal()
@@ -803,105 +792,134 @@ impl Workbench {
                     .contain_text_selection(format!("original-body-{id}")),
             );
         }
-        if self.nav.hide_details {
+        if failed {
+            original = original.child(
+                caption("本机依据读取失败，请检查状态目录。").text_color(rgb(colors().amber)),
+            );
+        } else {
             original = original.child(
                 row()
-                    .mt_4()
-                    .flex_wrap()
                     .flex_none()
+                    .mt_2()
                     .child(
-                        button(
-                            "reader-reply",
-                            if self.mail.index.has_reply(id) {
-                                "继续草稿"
-                            } else {
-                                "起草回复"
-                            },
-                        )
-                        .on_click(cx.listener(move |a, _, w, cx| a.edit_reply(id, w, cx))),
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("原始来源 · {}", entries.len())),
                     )
+                    .child(caption("仅本机").flex_1().truncate())
                     .child(
-                        control("reader-origin")
-                            .child(icon(Icon::File, colors().subtle))
-                            .child("原始来源")
-                            .on_click(cx.listener(move |a, _, w, cx| a.view_evidence(id, w, cx))),
+                        control("reader-add-evidence")
+                            .px_1()
+                            .text_color(rgb(colors().accent))
+                            .child(icon(Icon::Plus, colors().accent))
+                            .child("补充依据")
+                            .on_click(cx.listener(move |a, _, w, cx| a.add_evidence(id, w, cx))),
                     ),
             );
-        } else if evidence.is_none() {
-            original = original.child(
-                control("reader-add-evidence")
-                    .mt_4()
-                    .px_1()
-                    .justify_start()
-                    .child(icon(Icon::Plus, colors().muted))
-                    .child("补充原始来源")
-                    .on_click(cx.listener(move |a, _, w, cx| a.add_evidence(id, w, cx))),
-            );
+            for (i, source) in entries.iter().enumerate() {
+                let label = if i == 0 {
+                    "上方原文"
+                } else {
+                    source.text.as_str()
+                };
+                original = original.child(
+                    control(("reader-origin", i))
+                        .justify_start()
+                        .w_full()
+                        .px_0()
+                        .h(px(40.))
+                        .rounded_none()
+                        .border_t_1()
+                        .border_color(rgb(colors().rule))
+                        .child(icon(source.origin.icon(), colors().subtle))
+                        .child(
+                            div()
+                                .max_w(px(width * 0.33))
+                                .truncate()
+                                .child(source.author.clone()),
+                        )
+                        .child(caption(label).flex_1().truncate())
+                        .when(source.reported, |r| {
+                            r.child(
+                                caption("转述 · 未核实")
+                                    .text_color(rgb(colors().amber))
+                                    .flex_none(),
+                            )
+                        })
+                        .child(icon(Icon::Right, colors().muted))
+                        .on_click(cx.listener(move |a, _, w, cx| a.view_evidence(id, w, cx))),
+                );
+            }
         }
         original = original.child(self.work_resource_links(id, cx).mt(px(10.)));
         if let Some(env) = self.room.visible_env(&self.shown) {
-            // Only show memberships present in this inventory and also in
-            // the visible scope directory. Membership alone grants no access.
-            let related = env
+            // A membership does not grant access to its scope.
+            let mut related = env
                 .members
                 .iter()
-                .filter_map(|m| {
-                    if m.item != id || m.scope == home {
-                        return None;
-                    }
-                    self.shown
-                        .scopes
-                        .iter()
-                        .find(|s| s.id == m.scope)
-                        .map(|s| scope_caption(&self.shown, s.id))
+                .filter(|m| {
+                    m.item == id
+                        && m.scope != home
+                        && self.shown.scopes.iter().any(|s| s.id == m.scope)
                 })
-                .collect::<Vec<_>>();
-            if !related.is_empty() {
-                original = original.child(caption("同时收录于").mt_5().mb_2().text_size(px(12.)));
-                for scope in related {
+                .peekable();
+            if related.peek().is_some() {
+                original = original.child(pane::group("同时收录于"));
+                for member in related {
                     original = original.child(
                         row()
                             .flex_none()
                             .py_1()
-                            .child(icons::icon_at(Icon::Folder, colors().muted, 14.))
+                            .child(icon(Icon::Folder, colors().muted))
                             .child(
-                                div()
+                                caption(scope_caption(&self.shown, member.scope))
                                     .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .text_size(px(13.))
-                                    .child(scope),
+                                    .whitespace_normal(),
                             ),
                     );
                 }
             }
         }
-        reader.child(original)
+        reader.child(header).child(original)
     }
 
     pub(in crate::desk::ui) fn inbox_inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let panel = inspect::inspector_panel("整理收件", width, cx);
+        let mut footer = pane::footer().child(self.details_toggle(true, cx));
         let Some(item) = self.inbox_selection() else {
-            return panel.child(caption("请选择一条收件查看原文。").p_5());
+            return panel
+                .child(caption("请选择一条收件查看原文。").p_5().flex_1())
+                .child(footer);
         };
         let id = item.id;
         let mut body = column()
             .id(format!("inbox-detail-{id}"))
             .flex_1()
             .overflow_y_scroll()
-            .p(px(17.))
-            .gap(px(10.))
-            .child(self.inbox_suggestions(item, cx));
-        let mut actions = row().w_full().gap_2();
+            .p(px(16.))
+            .gap(px(6.))
+            .child(
+                row()
+                    .flex_none()
+                    .min_h(px(28.))
+                    .child(icon(self.receipt_icon(id), colors().accent))
+                    .child(
+                        title(format!("{} · {}", self.inbox_source(item), short_code(id)))
+                            .text_size(px(14.)),
+                    ),
+            )
+            .when(self.nav.compact_details, |r| {
+                r.child(
+                    div()
+                        .text_size(px(13.))
+                        .whitespace_normal()
+                        .child(item.title.clone()),
+                )
+            })
+            .child(pane::fact("归属", scope_caption(&self.shown, item.home)));
         if self.inbox_ready() {
-            if self.shown.is_owner()
-                && self.shown.session_id().is_none()
-                && self.shown.scopes.len() > 1
-                && self
-                    .room
-                    .visible_env(&self.shown)
-                    .is_some_and(|e| e.editable)
-            {
+            if self.can_move_inbox() {
                 let app = cx.weak_entity();
                 let seen = Arc::new(Observation::capture(&self.shown));
                 let home = item.home;
@@ -940,168 +958,198 @@ impl Workbench {
                     ),
                 );
             }
-            for (schedule, text) in [(false, "转为工作"), (true, "转并排期")] {
+            for (choice, text) in [(Triage::File, "转为工作"), (Triage::Schedule, "转并排期")]
+            {
+                let schedule = matches!(choice, Triage::Schedule);
                 let seen = Observation::capture(&self.shown);
                 let action = action_button(format!("file-{id}-{schedule}"), text, schedule)
                     .flex_1()
+                    .px_1()
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        let choice = if schedule {
-                            Triage::Schedule
-                        } else {
-                            Triage::File
-                        };
                         app.triage(&seen, id, choice, w, cx);
                     }));
-                actions = actions.child(action);
+                footer = footer.child(action);
             }
-        }
-        let mut footer = column()
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(colors().rule))
-            .p(px(15.))
-            .gap(px(10.));
-        if self.inbox_ready() {
-            footer = footer
-                .child(
-                    caption("沿用原编号。排期可先预览再保存。")
-                        .text_size(px(12.))
-                        .line_height(px(20.)),
-                )
-                .child(actions);
         } else {
-            footer = footer.child(caption("暂时无法整理，请核对当前权限与写入状态。"));
+            footer = footer.child(caption("当前无法整理，请核对权限与写入状态。").flex_1());
         }
-        panel.child(body).child(footer)
+        panel
+            .child(
+                body.child(pane::rule())
+                    .child(self.inbox_suggestions(item, cx)),
+            )
+            .child(footer)
     }
 
-    pub(super) fn inbox_panel(
-        &self,
-        width: f32,
-        height: f32,
+    fn can_move_inbox(&self) -> bool {
+        self.shown.is_owner()
+            && self.shown.session_id().is_none()
+            && self.shown.scopes.len() > 1
+            && self
+                .room
+                .visible_env(&self.shown)
+                .is_some_and(|env| env.editable)
+    }
+
+    pub(in crate::desk::ui) fn toggle_inbox_reader(
+        &mut self,
+        w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Div, bool) {
+    ) {
+        if !self.has_inbox_panel()
+            || self.form.is_some()
+            || self.sending
+            || self.nav.compact_details
+        {
+            return;
+        }
+        if self.inbox_selection().is_none() {
+            self.mail.reading = false;
+            self.nav.inbox_focus = self.queue().first().copied();
+        }
+        self.mail.reading = !self.mail.reading && self.nav.inbox_focus.is_some();
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn inbox_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let indices = self
             .inbox_entries()
             .filter(|(_, item)| self.matches_receipt(item))
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         let count = indices.len();
-        let composing = self.inbox_drafts.contains_key(&self.shown.scope);
-        let mut panel = column();
+        let narrow = width < 640.;
+        let show_list = if narrow {
+            !self.mail.reading || self.inbox_selection().is_none()
+        } else {
+            self.list_visible(width)
+        };
+        let mut panel = column().flex_1();
         if let Some(receipt) = self.inbox_receipt(cx) {
             panel = panel.child(receipt);
         }
-        if composing
+        if self.inbox_drafts.contains_key(&self.shown.scope)
             || self.room.visible_env(&self.shown).is_none()
             || (!self.inbox_ready() && self.form.is_none())
         {
             panel = panel.child(self.inbox_heading(count, cx).px_3().my_2());
         }
-        if count == 0 {
-            if let Some(origin) = self.nav.origin {
-                return (
-                    panel.flex_1().child(
-                        column()
-                            .flex_1()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .child(caption(format!("{} · 暂无匹配收件", origin.label())))
-                            .child(
-                                button("clear-origin", "查看全部收件")
-                                    .on_click(cx.listener(|a, _, w, cx| a.open_inbox(None, w, cx))),
-                            ),
-                    ),
-                    true,
+        let mut body = row().flex_1().min_h_0().items_stretch().gap_0();
+        let mut remaining = width;
+        if show_list {
+            let track = if narrow {
+                width
+            } else {
+                pane::list_width(self.viewport_width())
+            };
+            remaining -= track;
+            let mut list = pane::frame(Role::List, track)
+                .child(pane::header("收件箱"))
+                .child(
+                    row()
+                        .px_2()
+                        .mt_2()
+                        .flex_none()
+                        .child(self.sources_button(track, cx))
+                        .child(div().flex_1())
+                        .child(caption(format!("{count} 项")).pr_2()),
+                );
+            if !self.nav.query.is_empty() && !self.nav.finding {
+                list = list.child(
+                    control("clear-inbox-filter")
+                        .mx_2()
+                        .child(caption(self.nav.query.clone()).flex_1().truncate())
+                        .child(icon(Icon::Close, colors().muted))
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            if !app.sending && app.form.is_none() {
+                                app.clear_search(w, cx);
+                            }
+                        })),
                 );
             }
-            return (panel.flex_none(), false);
+            // Virtual rows are keyed by the original UUID. Ignore a stale range
+            // if the inventory has changed between layout and drawing.
+            if count == 0 {
+                let filtered = self.nav.origin.is_some() || !self.nav.query.is_empty();
+                let empty = column()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(caption(if filtered {
+                        "没有匹配的收件"
+                    } else {
+                        "收件箱已清空"
+                    }))
+                    .when(filtered, |r| {
+                        r.child(
+                            button("clear-origin", "查看全部收件")
+                                .on_click(cx.listener(|a, _, w, cx| a.open_inbox(None, w, cx))),
+                        )
+                    });
+                list = list.child(empty);
+            } else {
+                let seen = Observation::capture(&self.shown);
+                list = list.child(
+                    column().flex_1().px_2().child(
+                        uniform_list(
+                            "inbox-list",
+                            count,
+                            cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
+                                if seen != Observation::capture(&app.shown) || app.read_denied {
+                                    return Vec::new();
+                                }
+                                range
+                                    .filter_map(|index| {
+                                        let item = app
+                                            .room
+                                            .visible_env(&app.shown)?
+                                            .items
+                                            .get(*indices.get(index)?)?;
+                                        Some(app.inbox_row(item, track - 17., cx))
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.nav.inbox_list)
+                        .w_full()
+                        .flex_1()
+                        .min_h_0(),
+                    ),
+                );
+            }
+            let mut footer = pane::footer();
+            if !narrow || count > 0 {
+                footer = footer.child(self.list_toggle(true, cx));
+            }
+            if self.inbox_ready() {
+                if !self.mail.has_import() && self.room.visible_env(&self.shown).is_some() {
+                    footer = footer.child(self.import_button(cx));
+                }
+                footer = footer.child(
+                    primary_button("inbox-add", "＋ 记收件")
+                        .px_1()
+                        .flex_1()
+                        .on_click(cx.listener(|app, _, w, cx| app.new_capture(w, cx))),
+                );
+            }
+            body = body.child(list.child(footer));
         }
-
-        // The available paper already excludes the shell, rail and inspector.
-        // Preserve the 266/232/216 px message column until the reader would
-        // become narrower than a useful text line. Small windows use the
-        // existing full-screen inspector after selecting a message.
-        let list_width = if width >= 750. {
-            266.
-        } else if width >= 620. {
-            232.
-        } else if width >= 530. {
-            216.
-        } else {
-            width
-        };
-        let split = list_width < width;
-        // Uniform list measures children with an intrinsic width. Give it the
-        // exact inner track, excluding both 8 px gutters and the divider.
-        let message_width = (list_width - if split { 17. } else { 16. }).max(1.);
-        let heading = row()
-            .flex_none()
-            .h(px(30.))
-            .px(px(9.))
-            .child(
-                caption(self.nav.origin.map_or("按归属排序", Origin::label))
-                    .text_size(px(11.))
-                    .flex_1(),
-            )
-            .child(caption(format!("{count} 项")).text_size(px(11.)))
-            .when(self.nav.origin.is_some(), |row| {
-                row.child(
-                    control("all-origins")
-                        .size(px(20.))
-                        .px_0()
-                        .aria_label("清除来源筛选")
-                        .child(icon(Icon::Close, colors().muted))
-                        .on_click(cx.listener(|a, _, w, cx| a.open_inbox(None, w, cx))),
-                )
-            });
-        let mut messages = column().p(px(8.)).child(heading).child(
-            uniform_list(
-                "inbox-list",
-                count,
-                cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .filter_map(|index| {
-                            let item = app
-                                .room
-                                .visible_env(&app.shown)?
-                                .items
-                                .get(*indices.get(index)?)?;
-                            Some(app.inbox_row(item, message_width, cx))
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.nav.inbox_list)
-            .w_full()
-            .flex_1()
-            .min_h_0(),
-        );
-        if height > 420. {
-            messages = messages.child(
-                caption("↑ ↓ 选择    Enter 查看    Esc 返回")
-                    .flex_none()
-                    .text_size(px(11.))
-                    .px_2()
-                    .py_1(),
-            );
+        if remaining > 0. {
+            let mut reader = self.inbox_reader(remaining, cx).relative();
+            if !show_list {
+                reader = reader.child(
+                    div()
+                        .absolute()
+                        .bottom(px(12.))
+                        .left(px(12.))
+                        .child(self.list_toggle(false, cx)),
+                );
+            }
+            body = body.child(reader);
         }
-        let mut body = row().flex_1().min_h_0().items_stretch().gap_0();
-        if split {
-            body = body
-                .child(
-                    messages
-                        .flex_none()
-                        .w(px(list_width))
-                        .border_r_1()
-                        .border_color(rgb(colors().rule)),
-                )
-                .child(self.inbox_reader(width, cx));
-        } else {
-            body = body.child(messages.flex_1());
-        }
-        (panel.flex_1().child(body), true)
+        panel.child(body)
     }
 }
 
