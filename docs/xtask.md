@@ -24,6 +24,8 @@ CI 安装 Bubblewrap 后在一次性 GitHub 托管运行器执行 `cargo xtask s
 
 ### 验证本机项目和受限连接
 
+`cargo xtask gui --runtime-dir /绝对路径/核心程序所在目录` 使用本地配套的 `mcbtodo`，桌面仍按根锁核对注册表 SDK。省略该选项时，工具按 `tests/core-release.json` 获取配套正式核心。
+
 常规 `cargo xtask gui` 会用独立 Xvfb、临时项目和模拟协议程序，检查选择项目、附工作、换接收方、单次工具审批和停止。另有可选的真实程序验收，只在装有 Codex 和 OpenCode、没有私人配置且仅可使用回环网络的专用环境运行。把 `MCB_RUNTIME_DIR` 指向配套测试核心所在的绝对目录。
 
 ```sh

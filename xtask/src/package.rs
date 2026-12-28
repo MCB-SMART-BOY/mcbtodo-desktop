@@ -312,12 +312,9 @@ pub fn gui(
     } else {
         build_debug(root)?
     };
-    let info = if archive.is_none() && runtime_dir.is_some() {
-        let (expected, _) = sdk::resolve_local(root, &root.join("../mcbtodo/crates/client"))?;
-        sdk::check_local_binary(&expected, &desktop)?
-    } else {
-        sdk::check(root, &desktop)?
-    };
+    // --runtime-dir selects a core process. The SDK compiled into Desktop
+    // still comes from the same locked registry graph as the packaged app.
+    let info = sdk::check(root, &desktop)?;
     let dir = if let Some(dir) = runtime_dir {
         let dir = dir.canonicalize()?;
         crate::check_core(
