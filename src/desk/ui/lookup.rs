@@ -386,6 +386,19 @@ pub(in crate::desk) struct Lookup {
 }
 
 impl Workbench {
+    pub(in crate::desk::ui) fn lookup_matches(&self, query: &str, cx: &App) -> bool {
+        self.lookup.as_ref().is_some_and(|p| {
+            !self.read_denied
+                && self.offline.is_none()
+                && !p.pending
+                && p.warning.is_none()
+                && p.seen == Observation::capture(&self.shown)
+                && p.query == query
+                && !p.input.read(cx).is_composing()
+                && p.input.read(cx).value().as_ref() == query
+        })
+    }
+
     pub(super) fn open_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled(Task::Find)
             || self.lookup.is_some()
