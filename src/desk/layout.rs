@@ -3,7 +3,7 @@
 use super::*;
 #[cfg(test)]
 use crate::components::{COMPACT_RAIL, DETAIL_WIDTH, RAIL_WIDTH};
-use crate::components::{ICON_RAIL_WIDTH, detail_width, rail_width, trailing_gutter};
+use crate::components::{ICON_RAIL_WIDTH, detail_width, pane, rail_width, trailing_gutter};
 use mcbtodo_client::{model::WorkspacePaths, preferences::Preference};
 
 const SPLIT: f32 = 780.;
@@ -58,6 +58,9 @@ pub(super) struct Panels {
     pub journal_work: Option<Id>,
     pub tree: UniformListScrollHandle,
     pub scopes_folded: bool,
+    pub work_scroll: UniformListScrollHandle,
+    pub include_history: bool,
+    pub list_drawer: bool,
     pub quick_folded: bool,
 }
 
@@ -93,6 +96,9 @@ impl Default for Panels {
             journal_work: None,
             tree: Default::default(),
             scopes_folded: false,
+            work_scroll: UniformListScrollHandle::new(),
+            include_history: false,
+            list_drawer: false,
             quick_folded: false,
         }
     }
@@ -105,14 +111,43 @@ impl Panels {
             0.
         }
     }
-    // Use the same space calculation for automatic docking, F4 and picking
-    // a work item. Resizing alone must never put a sheet over the calendar.
-    fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
-        let available = width - self.rail(width);
-        if matches!(mode, Mode::Week | Mode::Month) {
-            available < WEEK_MIN + detail_width(width) + paper_inset(width)
+    fn list_width(&self, width: f32, key: ListKey) -> f32 {
+        if width - self.rail(width) - paper_inset(width) >= 640.
+            && !self.hidden_lists.contains(&key)
+        {
+            pane::list_width(width)
         } else {
-            available < SPLIT
+            0.
+        }
+    }
+
+    // Measure the reader once, before deciding whether the inspector can
+    // dock. In particular, docking must never collapse an open inbox list.
+    fn room(&self, width: f32, key: ListKey) -> f32 {
+        width - self.rail(width) - self.list_width(width, key) - paper_inset(width)
+    }
+
+    fn sheet_for(&self, width: f32, key: ListKey) -> bool {
+        let list = self.list_width(width, key);
+        let left = self.room(width, key);
+        let min = match key {
+            ListKey::Schedule => WEEK_MIN,
+            ListKey::Inbox => 380.,
+            _ => 470.,
+        };
+        let minimum = if key == ListKey::Inbox {
+            (640. - list).max(min)
+        } else {
+            min
+        };
+        left < minimum + detail_width(width) || width - self.rail(width) < SPLIT
+    }
+
+    fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
+        if matches!(mode, Mode::Week | Mode::Month) {
+            self.sheet_for(width, ListKey::Schedule)
+        } else {
+            width - self.rail(width) < SPLIT
         }
     }
     pub fn set_sidebar(&mut self, visible: bool, compact: bool) -> anyhow::Result<()> {
@@ -149,6 +184,7 @@ impl Panels {
 }
 
 pub(super) struct Panes {
+    pub list: f32,
     pub trailing: f32,
     pub floating: bool,
     pub rail: f32,
@@ -160,12 +196,47 @@ pub(super) struct Panes {
 
 impl Workbench {
     pub(super) fn needs_detail_sheet(&self, w: &Window) -> bool {
-        self.panels
-            .needs_sheet(w.viewport_size().width.into(), self.nav.mode)
+        self.sheet(w.viewport_size().width.into())
+    }
+
+    fn sheet(&self, width: f32) -> bool {
+        if self.nav.in_inbox() {
+            self.panels.sheet_for(width, ListKey::Inbox)
+        } else {
+            self.panels.needs_sheet(width, self.nav.mode)
+        }
+    }
+
+    pub(super) fn review_can_fold(&self, width: f32) -> bool {
+        self.page == Page::Review
+            && !self.shown.confirm
+            && self.shown.plan.is_some()
+            && self.form.is_none()
+            && !self.review_picker
+            && width - self.panels.rail(width) >= REVIEW_SPLIT + paper_inset(width)
+    }
+
+    pub(super) fn shell_list(&self) -> Option<ListKey> {
+        if self.task_center_active() || self.full_settings() {
+            return None;
+        }
+        match self.page {
+            Page::Board if matches!(self.nav.mode, Mode::Week | Mode::Month) => {
+                Some(ListKey::Schedule)
+            }
+            Page::Scopes if self.room.is_journal() && !self.room.is_resource_map() => {
+                Some(ListKey::Journal)
+            }
+            Page::Scopes if self.room.tab() == ui::scopes::Tab::Directory => {
+                Some(ListKey::Directory)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn panes(&self, width: f32) -> Panes {
-        let details = if self.page == Page::Chat {
+        let detached = self.task_center_active() || self.full_settings();
+        let details = if detached || self.page == Page::Chat {
             false
         } else if self
             .form
@@ -180,7 +251,7 @@ impl Workbench {
                     .panels
                     .journal_work
                     .is_some_and(|id| Some(id) == self.shown.focus && self.selected().is_some())
-        } else if self.panels.needs_sheet(width, self.nav.mode) {
+        } else if self.sheet(width) {
             self.nav.compact_details
         } else {
             !self.nav.hide_details
@@ -190,8 +261,10 @@ impl Workbench {
             width,
             self.panels.rail(width),
             self.panels.drawer,
-            self.page == Page::Review,
-            details && !self.first_work(),
+            !detached
+                && self.page == Page::Review
+                && !(self.panels.review_folded && self.review_can_fold(width)),
+            details && !self.first_work() && self.page != Page::Review,
             if self.page == Page::Review {
                 (self.shown.confirm || self.form.as_ref().is_some_and(|f| f.page == Page::Review))
                     .then_some(396.)
@@ -201,10 +274,22 @@ impl Workbench {
                     .or_else(|| inbox.then(|| detail_width(width) + 60.))
             },
         );
-        if self.page == Page::Board && matches!(self.nav.mode, Mode::Week | Mode::Month) {
-            panes.keep_columns();
-        } else if self.page == Page::Board && panes.inspector && panes.center == 0. {
-            panes.overlay(width, inbox);
+        if let Some(key) = self.shell_list() {
+            panes.list = self.panels.list_width(width, key);
+            if key == ListKey::Schedule {
+                panes.keep_columns();
+            } else if panes.inspector {
+                panes.reserve(width, 420., false);
+            }
+        } else if panes.inspector && inbox {
+            let list = self.panels.list_width(width, ListKey::Inbox);
+            panes.reserve(
+                width,
+                (list + 380.).max(if list > 0. { 640. } else { 470. }),
+                true,
+            );
+        } else if panes.inspector && panes.center == 0. {
+            panes.overlay(width, false);
         }
         panes
     }
@@ -213,24 +298,25 @@ impl Workbench {
 impl Panes {
     // The panel's outside gutter is not usable scheduling or editing space.
     pub(super) fn paper_width(&self) -> f32 {
-        (self.center - self.trailing - 2.).max(0.)
+        (self.center - self.list - self.trailing - 2.).max(0.)
     }
 
     // Preserve the calendar's width and hit testing. The temporary sheet
     // never changes the split size saved for a larger window.
     fn keep_columns(&mut self) {
-        if !self.inspector || self.paper_width() >= WEEK_MIN {
+        self.reserve(self.center + self.right + self.rail, WEEK_MIN, false);
+    }
+
+    fn reserve(&mut self, width: f32, min: f32, inbox: bool) {
+        if !self.inspector || (self.paper_width() >= min && !self.floating) {
             return;
         }
-        let available = self.center + self.right;
-        let room = available - WEEK_MIN - self.trailing - 2.;
-        if room >= detail_width(available + self.rail) {
-            // A previously widened inspector can shrink to fit. Preserve the
-            // preference so it is restored when the window grows again.
+        let room = width - self.rail - self.list - min - self.trailing - 2.;
+        if room >= detail_width(width) {
             self.right = room;
-            self.center = available - room;
+            self.center = width - self.rail - room;
         } else {
-            self.overlay(available + self.rail, false);
+            self.overlay(width, inbox);
         }
     }
 
@@ -276,6 +362,7 @@ impl Panes {
             )
         };
         Self {
+            list: 0.,
             trailing: trailing_gutter(width),
             floating: false,
             rail,
@@ -289,6 +376,46 @@ impl Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inner_list_never_makes_a_wider_window_lose_its_reader() {
+        for key in [ListKey::Schedule, ListKey::Inbox] {
+            for hidden in [true, false] {
+                let mut panels = Panels {
+                    sidebar: true,
+                    compact: false,
+                    ..Default::default()
+                };
+                if hidden {
+                    panels.hidden_lists.insert(key);
+                }
+                let mut docked = false;
+                for width in 360..=1700 {
+                    let width = width as f32;
+                    let paper = panels.room(width, key);
+                    let sheet = panels.sheet_for(width, key);
+                    assert!(!docked || !sheet, "lost inspector at {width}");
+                    docked = !sheet;
+                    if docked {
+                        assert!(
+                            paper - detail_width(width)
+                                >= if key == ListKey::Inbox {
+                                    380.
+                                } else {
+                                    WEEK_MIN
+                                }
+                        );
+                    }
+                    if width == 780. && !hidden {
+                        assert_eq!(paper, 489.);
+                    }
+                    if width == 1440. && !hidden {
+                        assert_eq!(paper - detail_width(width), 675.);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn normal_resizing_gives_width_back_to_calendar_and_review() {
@@ -367,10 +494,12 @@ mod tests {
                     let dock = !panels.needs_sheet(width, mode);
                     let mut p = Panes::fit(width, rail, false, false, dock, Some(540.));
                     if mode != Mode::Items {
+                        p.list = panels.list_width(width, ListKey::Schedule);
                         p.keep_columns();
                         assert_eq!(
                             dock,
-                            width - rail >= WEEK_MIN + detail_width(width) + paper_inset(width)
+                            width - rail - p.list
+                                >= WEEK_MIN + detail_width(width) + paper_inset(width)
                         );
                         assert!(!dock || p.paper_width() >= WEEK_MIN);
                     }

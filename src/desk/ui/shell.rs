@@ -257,7 +257,13 @@ impl Workbench {
         )
     }
 
-    pub(super) fn task_center_active(&self) -> bool {
+    pub(in crate::desk) fn full_settings(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| !s.desktop_controls())
+    }
+
+    pub(in crate::desk) fn task_center_active(&self) -> bool {
         #[cfg(feature = "team")]
         {
             self.background.viewing()

@@ -20,7 +20,8 @@ pub(crate) const SUMMARY_HEIGHT: f32 = 56.;
 
 pub(crate) fn list_width(viewport: f32) -> f32 {
     // 232 at 910, 234 at 1066, 240 at 1360 and 254 at 1440.
-    232. + ((viewport - 966.) / 50.).clamp(0., 8.) + ((viewport - 1360.) * 0.175).clamp(0., 14.)
+    232. + ((viewport - 976.) / 45.).clamp(0., 8.).round()
+        + ((viewport - 1360.) * 0.175).clamp(0., 14.).round()
 }
 
 pub(crate) fn frame(role: Role, width: f32) -> Div {

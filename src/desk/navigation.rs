@@ -680,6 +680,11 @@ impl Workbench {
         self.nav.scroll_to(i);
     }
     pub(super) fn details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.review_can_fold(w.viewport_size().width.into()) {
+            self.panels.review_folded = !self.panels.review_folded;
+            cx.notify();
+            return;
+        }
         if self
             .form
             .as_ref()
