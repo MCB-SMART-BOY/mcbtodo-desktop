@@ -11,6 +11,13 @@ pub(crate) enum Role {
     Inspect,
 }
 
+pub(crate) const ROW_HEIGHT: f32 = if cfg!(target_os = "android") {
+    44.
+} else {
+    36.
+};
+pub(crate) const SUMMARY_HEIGHT: f32 = 56.;
+
 pub(crate) fn list_width(viewport: f32) -> f32 {
     // 232 at 910, 234 at 1066, 240 at 1360 and 254 at 1440.
     232. + ((viewport - 966.) / 50.).clamp(0., 8.) + ((viewport - 1360.) * 0.175).clamp(0., 14.)
@@ -87,13 +94,7 @@ pub(crate) fn entry(
     let label = label.into();
     let c = colors();
     let two = subtitle.is_some();
-    let h = if two {
-        56.
-    } else if cfg!(target_os = "android") {
-        44.
-    } else {
-        36.
-    };
+    let h = if two { SUMMARY_HEIGHT } else { ROW_HEIGHT };
     let text = column()
         .flex_1()
         .child(
