@@ -191,8 +191,7 @@ impl Workbench {
             .track_scroll(&self.comparison_scroll)
             .flex_1()
             .px(px(inset))
-            .pt(px(30.))
-            .pb(px(shell::CORNER_INSET))
+            .py(px(30.))
             .child(caption(format!("共享计划 · {state}")).text_size(px(11.)))
             .child(
                 title(if timeline {

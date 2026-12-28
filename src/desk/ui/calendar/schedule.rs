@@ -925,8 +925,7 @@ impl Workbench {
                 .border_color(rgb(colors().border))
                 .gap(px(9.))
                 .px(px(17.))
-                .pt(px(14.))
-                .pb(px(shell::CORNER_INSET))
+                .py(px(14.))
                 .child(heading)
                 .child(tags),
         )

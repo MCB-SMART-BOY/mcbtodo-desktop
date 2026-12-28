@@ -2,8 +2,8 @@
 //! the current page and an optional program inspector.
 use super::*;
 
+use crate::components::DETAIL_WIDTH as INSPECT;
 use pane::LIST_SPLIT as SPLIT;
-const INSPECT: f32 = 278.;
 
 #[derive(Default)]
 pub(super) struct Panels {
@@ -22,14 +22,14 @@ impl Panels {
         }
     }
 
-    fn layout(&self, width: f32, can_inspect: bool) -> Layout {
+    fn layout(&self, width: f32, viewport: f32, can_inspect: bool) -> Layout {
         let solo = width < SPLIT;
         let list = if solo && self.directory {
             width
         } else if solo || self.folded {
             0.
         } else {
-            pane::list_width(width + 233.)
+            pane::list_width(viewport)
         };
         let available = width - list;
         let inspector = if !can_inspect
@@ -65,12 +65,13 @@ impl Workbench {
     }
 
     pub(super) fn toggle_program_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let width = self.panes(self.viewport_width()).paper_width();
+        let viewport = self.viewport_width();
+        let width = self.paper_space(viewport);
         if let Some(state) = &mut self.settings
             && state.can_inspect()
             && !state.panels.directory
         {
-            state.panels.detail = Some(state.panels.layout(width, true).inspector == 0.);
+            state.panels.detail = Some(state.panels.layout(width, viewport, true).inspector == 0.);
             w.focus(&self.focus, cx);
             cx.notify();
         }
@@ -81,7 +82,7 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let solo = self.panes(self.viewport_width()).paper_width() < SPLIT;
+        let solo = self.paper_space(self.viewport_width()) < SPLIT;
         if let Some(s) = &mut self.settings
             && !s.quick
             && s.discard_focus.is_none()
@@ -102,8 +103,9 @@ impl Workbench {
             && !s.quick
             && !s.panels.directory
         {
-            let width = self.panes(self.viewport_width()).paper_width();
-            if s.panels.layout(width, s.can_inspect()).inspector > 0. {
+            let viewport = self.viewport_width();
+            let width = self.paper_space(viewport);
+            if s.panels.layout(width, viewport, s.can_inspect()).inspector > 0. {
                 self.toggle_program_details(w, cx);
                 return;
             }
@@ -176,7 +178,7 @@ impl Workbench {
             return div();
         };
         let inspect = s.can_inspect();
-        let layout = s.panels.layout(width, inspect);
+        let layout = s.panels.layout(width, self.viewport_width(), inspect);
         let mut paper = row()
             .items_stretch()
             .min_h_0()
@@ -355,24 +357,27 @@ mod tests {
             detail: Some(true),
             ..Default::default()
         };
-        let wide = p.layout(1207., true);
+        let wide = p.layout(1207., 1440., true);
         assert_eq!((wide.list, wide.body, wide.inspector), (254., 675., 278.));
-        let mid = p.layout(721., true);
+        // Folding the outer rail returns space to the page, not the directory.
+        let hidden = p.layout(1207., 1216., true);
+        assert_eq!(hidden.list, pane::list_width(1216.));
+        let mid = p.layout(721., 780., true);
         assert_eq!((mid.list, mid.body, mid.inspector), (232., 0., 489.));
-        assert_eq!(p.layout(344., true).inspector, 344.);
+        assert_eq!(p.layout(344., 350., true).inspector, 344.);
         p.detail = None;
-        assert_eq!(p.layout(344., true).body, 344.);
-        assert_eq!(p.layout(1207., true).inspector, INSPECT);
+        assert_eq!(p.layout(344., 350., true).body, 344.);
+        assert_eq!(p.layout(1207., 1440., true).inspector, INSPECT);
         p.detail = Some(false);
-        assert_eq!(p.layout(1207., true).inspector, 0.);
-        assert_eq!(p.layout(344., true).body, 344.);
+        assert_eq!(p.layout(1207., 1440., true).inspector, 0.);
+        assert_eq!(p.layout(344., 350., true).body, 344.);
         p.directory = true;
-        assert_eq!(p.layout(344., true).list, 344.);
+        assert_eq!(p.layout(344., 350., true).list, 344.);
         p.select(Tab::Schedule);
-        assert_eq!(p.layout(344., false).body, 344.);
+        assert_eq!(p.layout(344., 350., false).body, 344.);
         for n in 250..=1800 {
             let w = n as f32;
-            let layout = p.layout(w, true);
+            let layout = p.layout(w, w, true);
             assert!((layout.list + layout.body + layout.inspector - w).abs() < 0.001);
             assert!(layout.body >= 250.);
         }

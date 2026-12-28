@@ -30,7 +30,6 @@ pub(super) enum ListKey {
     Inbox,
     Journal,
     Directory,
-    Graph,
 }
 
 pub(super) struct Panels {
@@ -60,23 +59,27 @@ pub(super) struct Panels {
     pub list_drawer: bool,
 }
 
+fn sidebar_mode(saved: Option<&str>) -> (bool, bool) {
+    match saved.map(str::trim) {
+        Some("icons") => (true, true),
+        Some("hidden") => (false, false),
+        _ => (true, false),
+    }
+}
+
 impl Default for Panels {
     fn default() -> Self {
         let sidebar_setting = WorkspacePaths::discover()
             .ok()
             .and_then(|p| VISIBILITY.read(&p).ok().flatten());
-        let sidebar = sidebar_setting
-            .as_deref()
-            .is_none_or(|s| s.trim() != "hidden");
+        let (sidebar, compact) = sidebar_mode(sidebar_setting.as_deref());
         Self {
             viewport: 0.,
             sidebar,
             hidden_lists: Default::default(),
-            compact: sidebar_setting
-                .as_deref()
-                .is_some_and(|s| s.trim() == "icons"),
-            drawer_focus: None,
+            compact,
             sidebar_setting,
+            drawer_focus: None,
             drawer: false,
             drawer_target: None,
             drawer_scroll: ScrollHandle::new(),
@@ -153,19 +156,11 @@ impl Panels {
         let paths = WorkspacePaths::discover()?;
         if let Err(err) = VISIBILITY.save(&paths, self.sidebar_setting.as_deref(), value) {
             self.sidebar_setting = VISIBILITY.read(&paths)?;
-            self.sidebar = self
-                .sidebar_setting
-                .as_deref()
-                .is_none_or(|s| s.trim() != "hidden");
-            self.compact = self
-                .sidebar_setting
-                .as_deref()
-                .is_some_and(|s| s.trim() == "icons");
+            (self.sidebar, self.compact) = sidebar_mode(self.sidebar_setting.as_deref());
             return Err(err);
         }
         self.sidebar_setting = Some(value.to_owned());
-        self.sidebar = value != "hidden";
-        self.compact = value == "icons";
+        (self.sidebar, self.compact) = sidebar_mode(Some(value));
         Ok(())
     }
 }
@@ -207,11 +202,17 @@ impl Workbench {
             && width - self.panels.rail(width) >= REVIEW_SPLIT + paper_inset(width)
     }
 
-    pub(super) fn shell_list(&self) -> Option<ListKey> {
-        if self.weekly.is_open() || self.task_center_active() || self.full_settings() {
+    pub(super) fn separate_page(&self) -> bool {
+        self.weekly.is_open() || self.task_center_active() || self.full_settings()
+    }
+
+    pub(super) fn list_key(&self) -> Option<ListKey> {
+        if self.separate_page() {
             return None;
         }
         match self.page {
+            #[cfg(feature = "inbox")]
+            Page::Board if self.has_inbox_panel() => Some(ListKey::Inbox),
             Page::Board if matches!(self.nav.mode, Mode::Week | Mode::Month) => {
                 Some(ListKey::Schedule)
             }
@@ -226,7 +227,7 @@ impl Workbench {
     }
 
     pub(super) fn panes(&self, width: f32) -> Panes {
-        let detached = self.weekly.is_open() || self.task_center_active() || self.full_settings();
+        let detached = self.separate_page();
         let details = if detached || self.page == Page::Chat {
             false
         } else if self
@@ -247,7 +248,6 @@ impl Workbench {
         } else {
             !self.nav.hide_details
         };
-        let inbox = self.page == Page::Board && self.nav.in_inbox();
         let mut panes = Panes::fit(
             width,
             self.panels.rail(width),
@@ -263,18 +263,21 @@ impl Workbench {
                 self.nav.detail_width
             },
         );
-        if self.panels.list_drawer && self.panels.drawer && self.shell_list().is_some() {
-            panes.drawer = width - panes.rail - paper_inset(width) < pane::LIST_SPLIT;
-        }
-        if let Some(key) = self.shell_list() {
+        // Inbox draws its own queue and reader together. Other lists
+        // live in the shell and can temporarily open as a drawer.
+        let key = self.list_key();
+        if key == Some(ListKey::Inbox) {
+            panes.reserve(width, self.panels.inbox_min(width), true);
+        } else if let Some(key) = key {
+            if self.panels.list_drawer && self.panels.drawer {
+                panes.drawer = width - panes.rail - paper_inset(width) < pane::LIST_SPLIT;
+            }
             panes.list = self.panels.list_width(width, key);
             if key == ListKey::Schedule {
                 panes.keep_columns();
-            } else if panes.inspector {
+            } else {
                 panes.reserve(width, 420., false);
             }
-        } else if panes.inspector && inbox {
-            panes.reserve(width, self.panels.inbox_min(width), true);
         } else if panes.inspector && panes.center == 0. {
             panes.overlay(width, false);
         }

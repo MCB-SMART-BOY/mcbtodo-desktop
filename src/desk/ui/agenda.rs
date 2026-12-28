@@ -933,16 +933,11 @@ impl Workbench {
 
     pub(super) fn agenda(
         &self,
-        indices: Vec<usize>,
         width: f32,
-        height: f32,
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        #[cfg(feature = "inbox")]
-        if self.has_inbox_panel() {
-            return self.inbox_panel(width, cx);
-        }
+        let indices = self.nav.indices(&self.shown);
         let mut pane = column().flex_1();
         #[cfg(feature = "team")]
         if !self.nav.multi
@@ -1046,8 +1041,6 @@ impl Workbench {
         {
             return pane.child(table);
         }
-        // Keep the scroll viewport clear of both floating corner controls.
-        // Otherwise the selected row's number or menu can be hidden at 480×380.
         let hint = if self.form.is_some() {
             "编辑中    Esc 取消编辑"
         } else if self.page == Page::Review {
@@ -1057,30 +1050,19 @@ impl Workbench {
         } else {
             "J / K 选择    V 多选    F4 详情"
         };
+        let show_keys = !self.nav.hide_item_keys
+            || self.nav.multi
+            || self.form.is_some()
+            || self.page != Page::Board;
         let footer = row()
-            .h(px(if height < 350. {
-                42.
-            } else {
-                shell::CORNER_INSET
-            }))
+            .h(px(32.))
             .flex_none()
-            .pl(px(if width < 560. { 36. } else { 26. }))
-            .pr(px(44.))
+            .px_4()
             .child(
-                caption(
-                    if self.nav.hide_item_keys
-                        && !self.nav.multi
-                        && self.form.is_none()
-                        && self.page == Page::Board
-                    {
-                        ""
-                    } else {
-                        hint
-                    },
-                )
-                .text_size(px(11.))
-                .flex_1()
-                .truncate(),
+                caption(if show_keys { hint } else { "" })
+                    .text_size(px(11.))
+                    .flex_1()
+                    .truncate(),
             )
             .child(caption(count).text_size(px(11.)));
         pane.child(table.child(footer))

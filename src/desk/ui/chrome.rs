@@ -654,24 +654,16 @@ impl Workbench {
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.page == Page::Board && self.nav.in_inbox() {
-            return self.agenda(
-                self.nav.indices(&self.shown),
-                width,
-                height,
-                inspector_visible,
-                cx,
-            );
+        #[cfg(feature = "inbox")]
+        if self.has_inbox_panel() {
+            return self.inbox_panel(width, cx);
         }
         let body = (height - PAGE_BAR - 2.).max(120.);
         if self.page == Page::Review && !self.nav.review_board {
             return self.plan_comparison(width, height, cx);
         }
         let content = match self.nav.mode {
-            Mode::Items => {
-                let indices = self.nav.indices(&self.shown);
-                self.agenda(indices, width, body, inspector_visible, cx)
-            }
+            Mode::Items => self.agenda(width, inspector_visible, cx),
             Mode::Graph => return self.graph(width, height, cx),
             Mode::Week if self.first_work() => self.start_here(cx),
             Mode::Week | Mode::Month => {

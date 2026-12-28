@@ -1712,12 +1712,7 @@ impl Workbench {
             (list == 0. && !picker).then(|| self.session_toggle(false, cx)),
             (!right).then(|| self.context_toggle(false, cx)),
         );
-        let height = height
-            - if dock.is_some() {
-                pane::DOCK_HEIGHT
-            } else {
-                0.
-            };
+        let height = pane::body_height(height, &dock);
         let short = height < 610.;
         let sessions = desk.conversations();
         let mut body = row()

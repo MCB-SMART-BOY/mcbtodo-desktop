@@ -4,8 +4,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use layout::DrawerTarget;
 
-pub(super) const CORNER_INSET: f32 = 48.;
-
 // The same command drives the painted row and keyboard activation. Keep the
 // scroll position in the transient projection, never in the target identity.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,17 +72,6 @@ fn drawer_index(key: &str, index: Option<usize>, len: usize) -> Option<usize> {
 }
 
 impl Workbench {
-    fn list_key(&self) -> layout::ListKey {
-        use layout::ListKey;
-        match self.page {
-            Page::Scopes if self.room.is_journal() => ListKey::Journal,
-            Page::Scopes => ListKey::Directory,
-            Page::Board if self.nav.in_inbox() => ListKey::Inbox,
-            Page::Board if self.nav.mode == Mode::Graph => ListKey::Graph,
-            _ => ListKey::Schedule,
-        }
-    }
-
     pub(super) fn viewport_width(&self) -> f32 {
         self.panels.viewport
     }
@@ -94,11 +81,7 @@ impl Workbench {
             self.dismiss_drawer(w, cx);
             return;
         }
-        if self.full_settings()
-            || self.task_center_active()
-            || self.weekly.is_open()
-            || self.activity_focus.is_some()
-        {
+        if self.separate_page() || self.activity_focus.is_some() {
             return;
         }
         #[cfg(all(target_os = "linux", feature = "inbox"))]
@@ -108,25 +91,16 @@ impl Workbench {
         if self.page == Page::Chat {
             return self.toggle_chat_panel(true, w, cx);
         }
-        if self.shell_list().is_none() && !(self.page == Page::Board && self.nav.in_inbox()) {
+        let Some(key) = self.list_key() else {
             return;
+        };
+        #[cfg(feature = "inbox")]
+        if key == layout::ListKey::Inbox && self.narrow_inbox() {
+            return self.toggle_inbox_reader(w, cx);
         }
-        let width = self.viewport_width();
-        if (if self.nav.in_inbox() && self.page == Page::Board {
-            self.panes(width).paper_width()
-        } else {
-            self.paper_space(width)
-        }) < pane::LIST_SPLIT
-        {
-            #[cfg(feature = "inbox")]
-            if self.nav.in_inbox() && self.page == Page::Board {
-                self.toggle_inbox_reader(w, cx);
-                return;
-            }
-            self.show_drawer(true, w, cx);
-            return;
+        if self.paper_space(self.viewport_width()) < pane::LIST_SPLIT {
+            return self.show_drawer(true, w, cx);
         }
-        let key = self.list_key();
         if !self.panels.hidden_lists.remove(&key) {
             self.panels.hidden_lists.insert(key);
         }
@@ -377,12 +351,11 @@ impl Workbench {
         if self.page == Page::Chat {
             work = work.child(self.dialogue(width, work_h, w, cx));
         } else if panes.center > 0. {
-            let list = self.shell_list().is_some() && panes.list == 0.;
-            #[cfg(feature = "inbox")]
-            let list = list
-                || (self.page == Page::Board
-                    && self.nav.in_inbox()
-                    && !self.inbox_list_visible(panes.paper_width()));
+            let list = match self.list_key() {
+                #[cfg(feature = "inbox")]
+                Some(layout::ListKey::Inbox) => !self.inbox_list_visible(panes.paper_width()),
+                key => key.is_some() && panes.list == 0.,
+            };
             let inspect = match self.page {
                 Page::Review => self.panels.review_folded && self.review_can_fold(width),
                 Page::Board => !panes.inspector && !self.first_work() && !self.panels.fold_form,
@@ -394,12 +367,7 @@ impl Workbench {
                 list.then(|| self.list_toggle(false, cx)),
                 inspect.then(|| self.details_toggle(false, cx)),
             );
-            let body_h = work_h
-                - if dock.is_some() {
-                    pane::DOCK_HEIGHT
-                } else {
-                    0.
-                };
+            let body_h = pane::body_height(work_h, &dock);
             let body = if self.page == Page::Scopes {
                 self.scopes(panes.paper_width(), body_h, cx)
             } else {
@@ -754,12 +722,9 @@ impl Workbench {
 
     fn scope_rail(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let compact = width < RAIL_LABELS;
-        let content = column()
-            .id("rail-scroll")
+        let content = pane::scroll("rail-scroll")
             .track_scroll(&self.panels.drawer_scroll)
-            .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .px(px(if compact { 4. } else { 9. }))
             .py(px(9.))
             .child(self.nav_group("工作", NAVIGATION, compact, cx))

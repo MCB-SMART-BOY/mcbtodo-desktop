@@ -180,11 +180,8 @@ impl Workbench {
         heading.child(status)
     }
 
-    pub(super) fn has_inbox_panel(&self) -> bool {
-        self.page == Page::Board
-            && self.nav.mode == Mode::Items
-            && !self.nav.multi
-            && self.nav.in_inbox()
+    pub(in crate::desk) fn has_inbox_panel(&self) -> bool {
+        self.page == Page::Board && self.nav.in_inbox() && !self.nav.multi
     }
 
     fn inbox_ready(&self) -> bool {
@@ -301,7 +298,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn narrow_inbox(&self) -> bool {
+    pub(in crate::desk::ui) fn narrow_inbox(&self) -> bool {
         self.panes(self.viewport_width()).paper_width() < pane::LIST_SPLIT
     }
 
@@ -1009,7 +1006,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn inbox_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::desk::ui) fn inbox_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let indices = self
             .inbox_entries()
             .filter(|(_, item)| self.matches_receipt(item))

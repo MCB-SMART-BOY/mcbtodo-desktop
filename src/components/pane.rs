@@ -112,11 +112,19 @@ pub(crate) fn header(label: impl Into<String>) -> Div {
     bar().child(title(label).flex_1().min_w_0().text_size(px(15.)))
 }
 
-pub(crate) const DOCK_HEIGHT: f32 = if cfg!(target_os = "android") {
+const DOCK_HEIGHT: f32 = if cfg!(target_os = "android") {
     52.
 } else {
     40.
 };
+
+pub(crate) fn body_height(height: f32, dock: &Option<Div>) -> f32 {
+    if dock.is_some() {
+        height - DOCK_HEIGHT
+    } else {
+        height
+    }
+}
 
 /// Reserve space only when a hidden column needs an independent way back.
 /// The buttons never overlay the content or participate in composer actions.
