@@ -39,6 +39,7 @@ impl Editor {
 #[derive(Default)]
 pub(in crate::desk::ui) struct ProgramSettings {
     selected: Option<Selected>,
+    other_entries: bool,
     saved: Option<Result<Saved, &'static str>>,
     editors: BTreeMap<&'static str, Editor>,
     scan: Option<Id>,
@@ -94,7 +95,11 @@ impl Workbench {
         Owner::current(&self.shown)
     }
 
-    pub(in crate::desk::ui) fn refresh_program_catalog(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::desk::ui) fn refresh_program_catalog(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.offline.is_some() || self.read_denied {
             return;
         }
@@ -108,7 +113,7 @@ impl Workbench {
         for e in s.programs.editors.values_mut() {
             e.lookup = None;
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             let (saved, rows) = cx
                 .background_spawn(async move {
                     let saved = Saved::load(owner);
@@ -123,7 +128,7 @@ impl Workbench {
                     (saved, rows)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, w, cx| {
                 if app.project_owner() != Some(owner) {
                     return;
                 }
@@ -142,6 +147,19 @@ impl Workbench {
                         editor.message = None;
                     }
                 }
+                if s.programs.selected.is_none()
+                    && let Some(name) = chat::composer::MODEL_EDITORS.into_iter().find(|name| {
+                        s.programs
+                            .editors
+                            .get(name)
+                            .is_some_and(|e| e.defaults.automatic().is_some())
+                            || s.programs
+                                .loaded(owner)
+                                .is_some_and(|v| v.get(name).is_some())
+                    })
+                {
+                    app.select_entry(Selected::Project(name), false, w, cx);
+                }
                 cx.notify()
             });
         })
@@ -149,7 +167,13 @@ impl Workbench {
         cx.notify();
     }
 
-    fn inspect_entry(&mut self, selection: Selected, w: &mut Window, cx: &mut Context<Self>) {
+    fn select_entry(
+        &mut self,
+        selection: Selected,
+        reveal: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_denied || self.offline.is_some() {
             return;
         }
@@ -202,7 +226,9 @@ impl Workbench {
             s.programs.scroll = ScrollHandle::new();
         }
         s.programs.selected = Some(selection);
-        self.inspect_program(w, cx);
+        if reveal {
+            self.inspect_program(w, cx)
+        }
     }
 
     fn active_editor(&mut self, name: &'static str) -> Option<&mut Editor> {
@@ -354,7 +380,7 @@ impl Workbench {
             }
             e.pending = None;
             e.found = None;
-            self.refresh_program_catalog(cx);
+            self.refresh_program_catalog(w, cx);
             self.agents.program_status = Some(Ok(if reset {
                 "已恢复自动查找。下次核对项目时生效。"
             } else {
@@ -392,7 +418,8 @@ impl Workbench {
             selected,
         )
         .debug_selector(|| id)
-        .on_click(cx.listener(move |a, _, w, cx| a.inspect_entry(selection.clone(), w, cx)))
+        .child(icon(Icon::Right, colors().muted))
+        .on_click(cx.listener(move |a, _, w, cx| a.select_entry(selection.clone(), true, w, cx)))
     }
 
     pub(in crate::desk::ui) fn program_catalog(&self, heading: Div, cx: &mut Context<Self>) -> Div {
@@ -413,14 +440,14 @@ impl Workbench {
                 control("refresh-programs")
                     .child(icon(Icon::Redo, colors().muted))
                     .child("重新检测")
-                    .on_click(cx.listener(|a, _, _, cx| a.refresh_program_catalog(cx))),
+                    .on_click(cx.listener(|a, _, w, cx| a.refresh_program_catalog(w, cx))),
             )
         });
         let main = column().flex_1().min_h_0().child(heading);
         if !available {
             return main.child(note("请先恢复本机访问。").p_4());
         }
-        list = list.child(pane::group("本机项目"));
+        list = list.child(pane::group("本机程序"));
         if let Some(owner) = self.project_owner() {
             let state = &s.programs;
             for name in chat::composer::MODEL_EDITORS {
@@ -449,16 +476,57 @@ impl Workbench {
                 };
                 list = list.child(self.catalog_row(Selected::Project(name), detail, cx));
             }
-            list = list.child(
-                note("这里只管理下次选项目用的程序。请在会话中选择项目并核对。")
-                    .px_2()
-                    .py_1(),
-            );
+            let desk = &self.shown;
+            let program = desk.agent_project();
+            let model = chat::agent_label(desk.agent_name());
+            list = list
+                .child(note("这里的选择只在下次核对项目时生效。").px_2().py_1())
+                .child(pane::rule())
+                .child(pane::group("此次会话"))
+                .child(
+                    pane::fact(
+                        "当前接收方",
+                        if desk.agent_name() == "local" {
+                            "本机记录".into()
+                        } else {
+                            model.to_string()
+                        },
+                    )
+                    .px_2(),
+                );
+            if let Some(program) = program {
+                list = list.child(path_text(program.program()).px_2());
+            }
         } else {
             list =
                 list.child(note("仅使用本机库主身份进入本地工作区时，可以查看项目程序。").px_2());
         }
-        main.child(self.installed_programs(list.child(pane::rule()), cx))
+        let expanded = s.programs.other_entries;
+        list = list.child(pane::rule()).child(
+            pane::entry(
+                "other-programs",
+                Icon::Command,
+                "其他入口",
+                Some("受限连接、自定义接收方和独立终端".into()),
+                false,
+            )
+            .aria_expanded(expanded)
+            .child(icon(
+                if expanded { Icon::Down } else { Icon::Right },
+                colors().muted,
+            ))
+            .on_click(cx.listener(|app, _, _, cx| {
+                if let Some(s) = &mut app.settings {
+                    s.programs.other_entries = !s.programs.other_entries;
+                    cx.notify();
+                }
+            })),
+        );
+        main.child(if expanded {
+            self.installed_programs(list, cx)
+        } else {
+            list
+        })
     }
 
     // The modal and settings display the very same inventory, in the same order.
@@ -757,7 +825,7 @@ impl Workbench {
                             if let Some(i) = &e.input {
                                 i.update(cx, |s, cx| s.set_value("", w, cx));
                             }
-                            a.refresh_program_catalog(cx);
+                            a.refresh_program_catalog(w, cx);
                         }
                     })),
             );

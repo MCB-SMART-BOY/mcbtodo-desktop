@@ -288,20 +288,20 @@ impl Schedule {
             .graph()
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| {
-                (!matches!(
+            .filter(|(_, item)| {
+                !matches!(
                     item.status,
                     WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
-                ) && !schedule.blocks.contains_key(&item.id))
-                .then(|| {
-                    let row = by_id.get(&item.id).map(|&i| &outline[i]);
-                    Pending {
-                        work: i,
-                        project: row.and_then(|r| by_id.get(&r.project_id?).copied()),
-                        due: row.and_then(|r| r.work_item.as_ref()?.deadline?.local_date(zone)),
-                        namesake: counts[item.title.as_str()] > 1,
-                    }
-                })
+                ) && !schedule.blocks.contains_key(&item.id)
+            })
+            .map(|(i, item)| {
+                let row = by_id.get(&item.id).map(|&i| &outline[i]);
+                Pending {
+                    work: i,
+                    project: row.and_then(|r| by_id.get(&r.project_id?).copied()),
+                    due: row.and_then(|r| r.work_item.as_ref()?.deadline?.local_date(zone)),
+                    namesake: counts[item.title.as_str()] > 1,
+                }
             })
             .collect();
         schedule

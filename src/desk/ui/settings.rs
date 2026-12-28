@@ -352,7 +352,7 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         if tab == Tab::Programs && self.offline.is_none() {
-            self.refresh_program_catalog(cx);
+            self.refresh_program_catalog(w, cx);
         }
         self.load_connections_if_needed(w, cx);
         w.focus(&self.focus, cx);

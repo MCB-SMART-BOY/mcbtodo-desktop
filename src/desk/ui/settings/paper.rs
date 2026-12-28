@@ -9,7 +9,8 @@ const INSPECT: f32 = 278.;
 pub(super) struct Panels {
     pub(super) directory: bool,
     folded: bool,
-    detail: bool,
+    // Automatic preview only shares space. A user selection can take the full pane.
+    detail: Option<bool>,
     list_scroll: ScrollHandle,
 }
 
@@ -17,7 +18,7 @@ impl Panels {
     pub(super) fn select(&mut self, tab: Tab) {
         self.directory = false;
         if tab != Tab::Programs {
-            self.detail = false;
+            self.detail = None;
         }
     }
 
@@ -31,7 +32,10 @@ impl Panels {
             pane::list_width(width + 233.)
         };
         let available = width - list;
-        let inspector = if !can_inspect || !self.detail || (solo && self.directory) {
+        let inspector = if !can_inspect
+            || !self.detail.unwrap_or(available >= INSPECT + 360.)
+            || (solo && self.directory)
+        {
             0.
         } else if available < INSPECT + 360. {
             available
@@ -54,18 +58,19 @@ struct Layout {
 impl Workbench {
     pub(in crate::desk::ui) fn inspect_program(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.settings {
-            state.panels.detail = true;
+            state.panels.detail = Some(true);
             w.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
     pub(super) fn toggle_program_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let width = self.panes(self.viewport_width()).paper_width();
         if let Some(state) = &mut self.settings
             && state.can_inspect()
             && !state.panels.directory
         {
-            state.panels.detail = !state.panels.detail;
+            state.panels.detail = Some(state.panels.layout(width, true).inspector == 0.);
             w.focus(&self.focus, cx);
             cx.notify();
         }
@@ -76,7 +81,7 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let solo = self.panes(f32::from(w.viewport_size().width)).paper_width() < SPLIT;
+        let solo = self.panes(self.viewport_width()).paper_width() < SPLIT;
         if let Some(s) = &mut self.settings
             && !s.quick
             && s.discard_focus.is_none()
@@ -97,11 +102,12 @@ impl Workbench {
             && !s.quick
             && !s.panels.directory
         {
-            if s.can_inspect() && s.panels.detail {
+            let width = self.panes(self.viewport_width()).paper_width();
+            if s.panels.layout(width, s.can_inspect()).inspector > 0. {
                 self.toggle_program_details(w, cx);
                 return;
             }
-            if self.panes(f32::from(w.viewport_size().width)).paper_width() < SPLIT {
+            if width < SPLIT {
                 self.toggle_settings_list(w, cx);
                 return;
             }
@@ -368,7 +374,7 @@ mod tests {
     #[test]
     fn directory_page_and_inspector_do_not_compete_on_a_phone() {
         let mut p = Panels {
-            detail: true,
+            detail: Some(true),
             ..Default::default()
         };
         let wide = p.layout(1207., true);
@@ -376,7 +382,11 @@ mod tests {
         let mid = p.layout(721., true);
         assert_eq!((mid.list, mid.body, mid.inspector), (232., 0., 489.));
         assert_eq!(p.layout(344., true).inspector, 344.);
-        p.detail = false;
+        p.detail = None;
+        assert_eq!(p.layout(344., true).body, 344.);
+        assert_eq!(p.layout(1207., true).inspector, INSPECT);
+        p.detail = Some(false);
+        assert_eq!(p.layout(1207., true).inspector, 0.);
         assert_eq!(p.layout(344., true).body, 344.);
         p.directory = true;
         assert_eq!(p.layout(344., true).list, 344.);

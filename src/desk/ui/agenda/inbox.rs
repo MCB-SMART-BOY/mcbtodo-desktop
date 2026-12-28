@@ -292,7 +292,7 @@ impl Workbench {
         self.nav.inbox_focus = id.or_else(|| self.inbox_entries().next().map(|(_, item)| item.id));
         self.nav.inbox_list.scroll_to_item(0, ScrollStrategy::Top);
         self.nav.compact_details = false;
-        if id.is_some() && !self.needs_detail_sheet(w) {
+        if !self.needs_detail_sheet(w) {
             self.nav.hide_details = false;
         }
         self.mail.reading = id.is_some() || !self.narrow_inbox();

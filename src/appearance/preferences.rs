@@ -40,7 +40,7 @@ impl Preferences {
     }
 
     pub(crate) fn week_label(choice: Option<u8>) -> String {
-        choice.map_or_else(|| "标准 · 56px".into(), |hours| format!("约 {hours} 小时"))
+        choice.map_or_else(|| "标准".into(), |hours| format!("约 {hours} 小时"))
     }
 
     pub(crate) fn with_week_hours(mut self, hours: Option<u8>) -> Self {
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(settings.week_hours(), Some(8));
         assert_eq!(settings.encode(), old);
         assert_eq!(Preferences::default().week_hours(), None);
-        assert_eq!(Preferences::week_label(None), "标准 · 56px");
+        assert_eq!(Preferences::week_label(None), "标准");
         assert_eq!(Preferences::week_label(Some(8)), "约 8 小时");
         assert_eq!(
             Preferences::decode(&format!("{old}week_hours=8\n")),

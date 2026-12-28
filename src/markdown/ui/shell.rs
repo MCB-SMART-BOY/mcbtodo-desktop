@@ -45,7 +45,7 @@ impl Layout {
         } else {
             0.
         };
-        let dock = width >= 1360.;
+        let dock = paper - list_width >= detail_width(width) + time_grid::WEEK_MIN;
         let details = panes.visible(visit, dock);
         let right = if dock {
             detail_width(width)

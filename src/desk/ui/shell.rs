@@ -85,6 +85,7 @@ impl Workbench {
         }
     }
 
+    #[cfg(feature = "inbox")]
     pub(super) fn list_visible(&self, width: f32) -> bool {
         width >= 640. && !self.panels.hidden_lists.contains(&self.list_key())
     }
@@ -169,10 +170,10 @@ impl Workbench {
     pub(super) fn toggle_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.panels.drawer {
             self.dismiss_drawer(w, cx);
-        } else if self.viewport_width() < layout::SIDEBAR {
+        } else if self.viewport_width() <= 620. {
             self.show_drawer(false, w, cx);
         } else {
-            let visible = !self.panels.sidebar || self.panels.compact;
+            let visible = !self.panels.sidebar;
             if let Err(e) = self.panels.set_sidebar(visible, false) {
                 self.error = Some(format!("未能记住侧栏偏好。{e}"));
             }
@@ -794,7 +795,8 @@ impl Workbench {
                 let badge = self.drawer_mark(
                     mine,
                     control("nav-center-mine")
-                        .size(px(32.))
+                        .h(px(32.))
+                        .min_w(px(20.))
                         .px_0()
                         .text_size(px(12.))
                         .aria_label("本人待复核")
@@ -901,7 +903,7 @@ impl Workbench {
                 pane::footer()
                     .px_0()
                     .justify_center()
-                    .child(self.rail_toggle(false, cx)),
+                    .child(self.rail_toggle(true, cx)),
             );
         } else {
             let footer = pane::footer()
