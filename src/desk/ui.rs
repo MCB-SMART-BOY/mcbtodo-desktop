@@ -625,13 +625,14 @@ impl Workbench {
         if self.agents.showing() {
             return self.agent_sheet(body, width, height, cx);
         }
+        if self.panels.drawer && !cx.has_active_drag() {
+            return self.navigation_drawer(body, width, cx);
+        }
         if self.full_settings() {
-            let root = self
+            return self
                 .settings_root(cx)
-                .relative()
                 .child(self.header(width, cx))
                 .child(body);
-            return self.decorate_navigation(root, width, height, false, cx);
         }
         if self.settings.is_some() {
             return self.desktop_controls(body, width, cx);
@@ -703,7 +704,7 @@ impl Workbench {
         }
         #[cfg(feature = "team")]
         if self.background.viewing() {
-            return self.center_view(body, width, height, cx);
+            return self.center_view(body, width, cx);
         }
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.background.reviewing() {
@@ -729,8 +730,6 @@ impl Workbench {
                 "DailyRoomMenu"
             } else if self.palette.is_some() || self.model_picker.is_some() {
                 "DailyPalette"
-            } else if self.panels.drawer {
-                "DailyDrawer"
             } else if self.nav.shift.is_some() {
                 "DailyReschedule"
             } else if self.page == Page::Scopes
@@ -887,16 +886,6 @@ impl Workbench {
                     app.reconnect(w, cx)
                 }
             }))
-            .on_action(cx.listener(|app, _: &DrawerNext, w, cx| {
-                if app.panels.drawer {
-                    app.drawer_key("tab", false, w, cx);
-                }
-            }))
-            .on_action(cx.listener(|app, _: &DrawerPrev, w, cx| {
-                if app.panels.drawer {
-                    app.drawer_key("backtab", false, w, cx);
-                }
-            }))
             .capture_action(cx.listener(|app, _: &Find, w, cx| {
                 if app.scope_picker {
                     cx.stop_propagation();
@@ -936,12 +925,6 @@ impl Workbench {
                     || app.model_picker.is_some()
                     || app.page == Page::Chat && app.chat_drawer(w) == Some(true)
                 {
-                    return;
-                }
-                if app.panels.drawer {
-                    if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
-                        app.drawer_key(event.keystroke.key.as_str(), event.is_held, w, cx);
-                    }
                     return;
                 }
                 // A row menu owns keyboard input until it returns focus to the board.
@@ -1220,9 +1203,7 @@ impl Workbench {
                     cx.propagate();
                     return;
                 }
-                if app.panels.drawer {
-                    app.dismiss_drawer(w, cx);
-                } else if app.form.as_ref().is_some_and(|form| form.page == app.page) {
+                if app.form.as_ref().is_some_and(|form| form.page == app.page) {
                     app.cancel_form(w, cx);
                 } else if app.page == Page::Board && app.nav.in_inbox() && !app.nav.finding {
                     #[cfg(feature = "inbox")]
@@ -1313,7 +1294,7 @@ impl Workbench {
             || self.nav.shift.is_some()
             || create.is_some();
         root = self
-            .decorate(root, width, height, cx)
+            .decorate(root, width, cx)
             .children(crate::components::backdrop::layer(
                 modal && !self.panels.drawer,
             ));

@@ -103,27 +103,20 @@ impl WorkspaceApp {
     }
 
     pub(super) fn app_toggle(&self, role: Role, open: bool) -> Stateful<Div> {
-        let (id, show, hide, action): (_, _, _, Box<dyn Action>) = match role {
+        let (id, name, action): (_, _, Box<dyn Action>) = match role {
             Role::Global => (
                 "fold-markdown-rail",
-                "打开导航   Ctrl Alt B",
-                "收起导航   Ctrl Alt B",
+                "导航   Ctrl Alt B",
                 Box::new(ToggleRail),
             ),
-            Role::List => (
-                "toggle-list",
-                "打开列表   Ctrl Shift B",
-                "收起列表   Ctrl Shift B",
-                Box::new(ToggleList),
-            ),
+            Role::List => ("toggle-list", "列表   Ctrl Shift B", Box::new(ToggleList)),
             Role::Inspect => (
                 "toggle-markdown-inspector",
-                "打开详情   F4",
-                "收起详情   F4",
+                "详情   F4",
                 Box::new(ToggleDetails),
             ),
         };
-        pane::toggle(id, role, open, if open { hide } else { show }).on_click(move |_, w, cx| {
+        pane::toggle(id, role, open, name).on_click(move |_, w, cx| {
             cx.stop_propagation();
             w.dispatch_action(action.boxed_clone(), cx);
         })

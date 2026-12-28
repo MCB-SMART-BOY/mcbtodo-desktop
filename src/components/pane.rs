@@ -158,8 +158,10 @@ pub(crate) fn toggle(
     id: &'static str,
     role: Role,
     open: bool,
-    label: &'static str,
+    subject: &'static str,
 ) -> Stateful<Div> {
+    let action = if open { "收起" } else { "展开" };
+    let label = format!("{action}{subject}");
     let glyph = match (role, open) {
         (Role::Global, true) => Icon::CloseRail,
         (Role::Global, false) => Icon::OpenRail,
@@ -176,7 +178,7 @@ pub(crate) fn toggle(
     };
     control(id)
         .debug_selector(|| id.to_owned())
-        .aria_label(label)
+        .aria_label(label.clone())
         .aria_expanded(open)
         .px_0()
         .size(px(size))
@@ -185,7 +187,7 @@ pub(crate) fn toggle(
             b.bg(rgb(c.panel)).border_1().border_color(rgb(c.border))
         })
         .child(icon(glyph, if open { c.accent } else { c.subtle }))
-        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
 }
 
 #[cfg(test)]

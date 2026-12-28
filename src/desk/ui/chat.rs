@@ -681,17 +681,8 @@ impl Workbench {
     }
 
     fn session_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "chat-sessions",
-            Role::List,
-            open,
-            if open {
-                "收起会话列表"
-            } else {
-                "展开会话列表"
-            },
-        )
-        .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx)))
+        pane::toggle("chat-sessions", Role::List, open, "会话列表")
+            .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(true, w, cx)))
     }
 
     fn session_list(&self, dock: Option<f32>, cx: &mut Context<Self>) -> Div {
@@ -1085,17 +1076,8 @@ impl Workbench {
     }
 
     fn context_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "chat-context-toggle",
-            Role::Inspect,
-            open,
-            if open {
-                "收起会话上下文"
-            } else {
-                "展开会话上下文"
-            },
-        )
-        .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx)))
+        pane::toggle("chat-context-toggle", Role::Inspect, open, "会话上下文")
+            .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx)))
     }
 
     fn chat_review(&self, cx: &mut Context<Self>) -> Option<Div> {

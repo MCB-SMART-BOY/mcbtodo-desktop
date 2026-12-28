@@ -140,31 +140,23 @@ impl Workbench {
 
     pub(super) fn list_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = self.list_key();
-        pane::toggle(
-            "toggle-list",
-            pane::Role::List,
-            open,
-            if open { "收起列表" } else { "展开列表" },
-        )
-        .on_click(cx.listener(move |app, _, w, cx| {
-            cx.stop_propagation();
-            if key == app.list_key() {
-                app.toggle_list(w, cx)
-            }
-        }))
+        pane::toggle("toggle-list", pane::Role::List, open, "列表").on_click(cx.listener(
+            move |app, _, w, cx| {
+                cx.stop_propagation();
+                if key == app.list_key() {
+                    app.toggle_list(w, cx)
+                }
+            },
+        ))
     }
 
     pub(super) fn details_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "toggle-details",
-            pane::Role::Inspect,
-            open,
-            if open { "收起详情" } else { "展开详情" },
-        )
-        .on_click(cx.listener(|app, _, w, cx| {
-            cx.stop_propagation();
-            app.details(w, cx)
-        }))
+        pane::toggle("toggle-details", pane::Role::Inspect, open, "详情").on_click(cx.listener(
+            |app, _, w, cx| {
+                cx.stop_propagation();
+                app.details(w, cx)
+            },
+        ))
     }
 
     pub(super) fn toggle_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -345,28 +337,20 @@ impl Workbench {
         if !panes.drawer && self.panels.drawer {
             self.dismiss_drawer(w, cx);
         }
+        let height = (height - HEADER_HEIGHT).max(120.);
+        let work_h = (height - GUTTER - 2.).max(120.);
         if self.weekly.is_open() || self.full_settings() {
-            let work = if self.weekly.is_open() {
-                self.week_paper(
-                    panes.paper_width(),
-                    height - HEADER_HEIGHT - GUTTER - 2.,
-                    cx,
-                )
+            let page = if self.weekly.is_open() {
+                self.week_paper(panes.paper_width(), work_h, cx)
             } else {
-                self.settings_paper(
-                    panes.paper_width(),
-                    height - HEADER_HEIGHT - GUTTER - 2.,
-                    cx,
-                )
+                self.settings_paper(panes.paper_width(), work_h, cx)
             };
-            return self.work_paper(work, &panes, height - HEADER_HEIGHT, cx);
+            return self.work_paper(page, &panes, cx);
         }
         #[cfg(feature = "team")]
         if self.background.viewing() {
-            let work = self.center_paper(width, height, cx);
-            return self.work_paper(work, &panes, height - HEADER_HEIGHT, cx);
+            return self.work_paper(self.center_paper(width, work_h, cx), &panes, cx);
         }
-        let height = (height - HEADER_HEIGHT).max(120.);
         let mut surface = column().flex_1().overflow_hidden();
         if self.offline.is_some() {
             surface = surface.child(self.connection_banner(cx));
@@ -386,9 +370,6 @@ impl Workbench {
                 "本机核对记录未清理。下次打开会再次查询回执，不会重发请求。",
             )));
         }
-        // The prototype floats the work surface (main + inspector) as a rounded,
-        // bordered paper card on the app background with an independent gutter.
-        let work_h = (height - GUTTER).max(120.);
         let mut work = row()
             .gap_0()
             .items_stretch()
@@ -453,7 +434,7 @@ impl Workbench {
         } else if panes.inspector && !panes.floating {
             work = work.child(self.details_panel(panes.right, panes.center > 0., cx))
         }
-        let content = self.work_paper(work, &panes, height, cx);
+        let content = self.work_paper(work, &panes, cx);
         surface = surface.child(content);
         #[cfg(feature = "team")]
         if let Some(recovery) = self.detached_editor_actions(cx) {
@@ -482,13 +463,7 @@ impl Workbench {
 
     // The task center replaces the contents of this paper. There is no
     // underlying board or viewport-wide hit target to intercept navigation.
-    fn work_paper(
-        &self,
-        work: Div,
-        panes: &layout::Panes,
-        _height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn work_paper(&self, work: Div, panes: &layout::Panes, cx: &mut Context<Self>) -> Div {
         let mut card = div()
             .flex()
             .items_stretch()
@@ -822,20 +797,12 @@ impl Workbench {
     }
 
     fn rail_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "toggle-rail",
-            pane::Role::Global,
-            open,
-            if open {
-                "收起工作台"
-            } else {
-                "展开工作台"
+        pane::toggle("toggle-rail", pane::Role::Global, open, "工作台").on_click(cx.listener(
+            |app, _, w, cx| {
+                cx.stop_propagation();
+                app.toggle_rail(w, cx);
             },
-        )
-        .on_click(cx.listener(|app, _, w, cx| {
-            cx.stop_propagation();
-            app.toggle_rail(w, cx);
-        }))
+        ))
     }
 
     fn scope_rail(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -1293,13 +1260,7 @@ impl Workbench {
         Some(feedback)
     }
 
-    pub(super) fn decorate(
-        &self,
-        mut root: Div,
-        width: f32,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn decorate(&self, mut root: Div, width: f32, cx: &mut Context<Self>) -> Div {
         // A floating inspector occludes the entire calendar, including
         // the scrim. Leave all grid hit targets exposed during a drag.
         // GPUI refreshes on drop and Escape, restoring the same inspector
@@ -1387,37 +1348,60 @@ impl Workbench {
                     .child(feedback),
             );
         }
-        self.decorate_navigation(root, width, height, calendar_drag, cx)
+        root
     }
 
-    pub(super) fn decorate_navigation(
-        &self,
-        mut root: Div,
-        width: f32,
-        _height: f32,
-        calendar_drag: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let panes = self.panes(width);
-        if panes.drawer && !calendar_drag {
-            let panel = if self.panels.list_drawer {
-                self.local_list(pane::list_width(width).min((width - 40.).max(160.)), cx)
-            } else {
-                self.scope_rail(RAIL_WIDTH, cx)
-            };
-            root = root.child(
-                pane::overlay()
-                    .top(px(HEADER_HEIGHT))
-                    .child(panel.shadow(flyout_shadow()))
-                    .child(
-                        pane::scrim("close-tree").on_click(cx.listener(|a, _, w, cx| {
-                            cx.stop_propagation();
-                            a.dismiss_drawer(w, cx)
-                        })),
-                    ),
-            );
-        }
-        root
+    // One focus context for both temporary drawers, irrespective of which
+    // page is underneath. No page action is reachable through the scrim.
+    pub(super) fn navigation_drawer(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {
+        let root = window_content()
+            .relative()
+            .key_context("DailyDrawer")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|app, _: &Back, w, cx| app.dismiss_drawer(w, cx)))
+            .on_action(
+                cx.listener(|app, _: &DrawerNext, w, cx| app.drawer_key("tab", false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|app, _: &DrawerPrev, w, cx| app.drawer_key("backtab", false, w, cx)),
+            )
+            .on_action(cx.listener(|app, _: &Exit, w, cx| {
+                if app.can_close(w, cx) {
+                    w.remove_window()
+                }
+            }))
+            .on_action(
+                cx.listener(|app, _: &OpenPanel, w, cx| app.open_panel(Panel::Actions, w, cx)),
+            )
+            .on_action(cx.listener(|app, _: &PickScope, w, cx| {
+                if app.begin_shell_navigation(w, cx) {
+                    app.open_scopes(w, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
+                    app.drawer_key(&event.keystroke.key, event.is_held, w, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(self.header(width, cx))
+            .child(body);
+        let panel = if self.panels.list_drawer {
+            self.local_list(pane::list_width(width).min((width - 40.).max(160.)), cx)
+        } else {
+            self.scope_rail(RAIL_WIDTH, cx)
+        };
+        root.child(
+            pane::overlay()
+                .top(px(HEADER_HEIGHT))
+                .child(panel.shadow(flyout_shadow()))
+                .child(
+                    pane::scrim("close-tree").on_click(cx.listener(|a, _, w, cx| {
+                        cx.stop_propagation();
+                        a.dismiss_drawer(w, cx)
+                    })),
+                ),
+        )
     }
 
     fn journal_target(&mut self, id: Id, cx: &mut Context<Self>) -> bool {

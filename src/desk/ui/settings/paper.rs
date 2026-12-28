@@ -116,17 +116,8 @@ impl Workbench {
     }
 
     fn directory_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "settings-directory",
-            Role::List,
-            open,
-            if open {
-                "收起设置目录"
-            } else {
-                "展开设置目录"
-            },
-        )
-        .on_click(cx.listener(|a, _, w, cx| a.toggle_settings_list(w, cx)))
+        pane::toggle("settings-directory", Role::List, open, "设置目录")
+            .on_click(cx.listener(|a, _, w, cx| a.toggle_settings_list(w, cx)))
     }
 
     fn settings_directory(&self, state: &Settings, width: f32, cx: &mut Context<Self>) -> Div {
@@ -175,17 +166,8 @@ impl Workbench {
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        pane::toggle(
-            "program-details",
-            Role::Inspect,
-            open,
-            if open {
-                "收起程序详情"
-            } else {
-                "展开程序详情"
-            },
-        )
-        .on_click(cx.listener(|a, _, w, cx| a.toggle_program_details(w, cx)))
+        pane::toggle("program-details", Role::Inspect, open, "程序详情")
+            .on_click(cx.listener(|a, _, w, cx| a.toggle_program_details(w, cx)))
     }
 
     pub(in crate::desk::ui) fn settings_paper(

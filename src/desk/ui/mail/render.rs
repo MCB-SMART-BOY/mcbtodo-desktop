@@ -447,17 +447,8 @@ impl Mail {
     }
 }
 fn list_button(open: bool, cx: &mut Context<Workbench>) -> Stateful<Div> {
-    pane::toggle(
-        "private-list",
-        Role::List,
-        open,
-        if open {
-            "收起本机摘录"
-        } else {
-            "展开本机摘录"
-        },
-    )
-    .on_click(cx.listener(|app, _, w, cx| app.toggle_private_list(w, cx)))
+    pane::toggle("private-list", Role::List, open, "本机摘录")
+        .on_click(cx.listener(|app, _, w, cx| app.toggle_private_list(w, cx)))
 }
 impl Workbench {
     fn toggle_private_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {

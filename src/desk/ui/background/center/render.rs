@@ -402,20 +402,12 @@ impl Workbench {
     }
 
     pub(super) fn center_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        pane::toggle(
-            "center-inspector",
-            pane::Role::Inspect,
-            open,
-            if open {
-                "收起执行详情 F4"
-            } else {
-                "展开执行详情 F4"
-            },
+        pane::toggle("center-inspector", pane::Role::Inspect, open, "执行详情 F4").on_click(
+            cx.listener(move |app, _, w, cx| {
+                cx.stop_propagation();
+                app.fold_center(open, w, cx)
+            }),
         )
-        .on_click(cx.listener(move |app, _, w, cx| {
-            cx.stop_propagation();
-            app.fold_center(open, w, cx)
-        }))
     }
 
     fn queue_body(&self, p: &Center, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
@@ -728,12 +720,10 @@ impl Workbench {
         &self,
         body: Div,
         width: f32,
-        height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let room = self.chat_width(width);
-        let root = self
-            .background_root(cx)
+        self.background_root(cx)
             .capture_action(cx.listener(|app, _: &Find, w, cx| {
                 if !app.center_shortcut(cx) {
                     return;
@@ -749,18 +739,6 @@ impl Workbench {
                 }
             }))
             .on_key_down(cx.listener(move |app, e: &gpui_kit::KeyDownEvent, w, cx| {
-                if app.panels.drawer {
-                    let key = e.keystroke.key.as_str();
-                    if key == "escape" && !e.is_held {
-                        app.dismiss_drawer(w, cx);
-                    } else if key == "tab" && e.keystroke.modifiers.shift {
-                        app.drawer_key("backtab", e.is_held, w, cx);
-                    } else if !e.keystroke.modifiers.modified() {
-                        app.drawer_key(key, e.is_held, w, cx);
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
                 if let Some(p) = app.background.center.as_ref()
                     && p.composing(cx)
                 {
@@ -827,7 +805,6 @@ impl Workbench {
                 cx.stop_propagation();
             }))
             .child(self.header(width, cx))
-            .child(body);
-        self.decorate_navigation(root, width, height, false, cx)
+            .child(body)
     }
 }
