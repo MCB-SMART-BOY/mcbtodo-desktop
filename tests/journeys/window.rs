@@ -762,8 +762,17 @@ fn resume(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.title("工作详情")?;
     daemon.stop()?;
     let _restarted = ws.start()?;
-    win.key("ctrl+z")?;
+    // Reconnect directly. A read for the service probe can finish before
+    // the window has an editable target again. Send the shortcut only once.
+    let before = win.frame()?;
+    win.title("工作详情")?;
+    win.xdo(&["key", "--delay", "30", "ctrl+z"])?;
     win.title("确认撤回")?;
+    win.transition(&before, "ctrl+z")?;
+    ensure!(
+        ws.show(id)?["blocks"] == serde_json::json!([]),
+        "undo before confirmation"
+    );
     win.key("Return")?;
     win.check_item(id, "restored schedule", |v| {
         v["blocks"][0]["when"]["start"] == "2026-12-19T09:30:00+08:00"
@@ -781,18 +790,33 @@ fn resume(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     win.check_item(id, "blocked", |v| {
         v["item"]["blocked"] == true && v["prerequisites"][0]["id"] == prerequisite.trim()
     })?;
+    win.title("工作详情")?;
     win.key("F9")?;
+    win.title("工作详情")?;
     win.key("shift+b")?;
     win.key("Return")?;
+    win.title("确认修改")?;
     win.key("Return")?;
     win.check_item(id, "unblocked", |v| v["item"]["blocked"] == false)?;
+    win.title("工作详情")?;
     win.key("e")?;
     win.paste("已过期的标题")?;
     let file = ws.unit(id)?;
     append(&file, "An external addition.")?;
     let expected = fs::read(&file)?;
     win.key("Return")?;
+    win.title("请检查")?;
     win.key("Escape")?;
+    win.title("工作详情")?;
+    // Follow the stale edit prompt: refresh and reselect this exact item.
+    // Search reads fresh details independently, so the pre-refresh
+    // details title cannot be mistaken for permission to close the window.
+    win.xdo(&["key", "r"])?;
+    win.key("ctrl+k")?;
+    win.title("搜索工作项")?;
+    win.paste(&format!("#{id}"))?;
+    win.key("Return")?;
+    win.title("工作详情")?;
     ensure!(
         fs::read(&file)? == expected,
         "stale GUI edit overwrote external addition"
