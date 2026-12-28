@@ -6,6 +6,8 @@
 
 ## 本地 SDK 联调
 
+普通 `cargo build --locked` 使用 crates.io 的 SDK 0.13.0，本机项目自动查找程序。要复现[手选程序入口](agents.md#找不到终端里能运行的程序)的 Linux 界面，请用下方命令链接含该能力的本地 SDK。手册实拍使用核心仓库的本地提交 `6df80ba`，与已发布 SDK 的版本号相同。请以构建来源和设置页实际提供的操作为准。
+
 请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.13.0、核心 0.12.0、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
 
 ```sh
@@ -100,8 +102,8 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 | `system-packages.sh` | `cargo xtask system-packages STAGE OUT` | 用已准备的桌面文件生成并解包检查 DEB、RPM，两个目录都须存在 |
 | `test-upgrade.sh` | `cargo xtask test-upgrade CORE_DIR DESKTOP_DIR NEXT_BINARY NEXT_CORE_DIR` | 核心套件以这四个参数验证同契约的 DEB、RPM 测试补丁 |
 | `aur.sh` | `cargo xtask aur ASSETS NEW_OUT` | 验证标签源码和两架构归档，生成两份 PKGBUILD 和 .SRCINFO |
-| `aur-test.sh` | [`cargo xtask aur-test BINARY`](../distro/aur/README.md#回归验证) | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
-| `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用当前配套和同契约测试补丁验证独立更新 |
+| `aur-test.sh` | [`cargo xtask aur-test BINARY`](../distro/aur/README.md#回归验证) | 检查模板与包文件。两种桌面都要求完整协议，下一版预编译桌面另要求 `mcbtodo-bin` |
+| `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用同名、同契约的新旧包验证独立更新和卸载保护。预编译桌面的新包须配预编译核心，旧混装迁移见[配套升级](../distro/aur/README.md#配套升级) |
 | CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` 或 `cargo xtask gui --runtime-dir DIR [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
 | CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
 

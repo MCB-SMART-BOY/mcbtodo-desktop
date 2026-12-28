@@ -10,15 +10,20 @@
 
 [下载桌面和核心](docs/install.md#按平台下载) · [手机](#android) · [动手试一次](docs/first-work.md) · [操作与排错](docs/README.md) · [参与开发](CONTRIBUTING.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/01-week.png">
+  <img src="docs/images/film-festival/light/01-week.png" alt="微光影展周历。左侧选日程和工作，右侧查看字幕的截止日期和受影响的试放">
+</picture>
+
+**这是本地开发版。** [打开工作台看图](docs/gui-daily.md#工作台实拍) · [收放三栏](docs/gui-daily.md#把空间留给日程) · [全局搜索和 AI 搜索](docs/gui-daily.md#查找工作和整理收件) · [系统托盘](docs/gui-daily.md#从系统托盘找回窗口)。已发布的 Desktop 0.13.0 仍用原界面，可读[对应手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。
+
 ## 从第一项工作开始
 
 影展排在下午试放，但字幕里还有一句漏译。把「核对字幕」排到上午，并不能保证它按时完成。告诉工作区「全片试放」要等它，试放就会标出正在等的工作。
 
 [用两项工作试一次](docs/first-work.md)。在空目录里用配套的命令行程序建好依赖，回到窗口按 `F8` 选字幕，按 `t` 安排时间，按 `F9` 看关系图。把字幕标为完成，试放变成「可开始」。发现漏译时按一次 `Ctrl+Z` 撤销完成，试放重新等待，字幕的排期仍在。
 
-![核对字幕已完成，箭头指向可开始的全片试放。底部回执列出解锁项和撤销按钮](docs/images/desktop-0.13/film-ready.png)
-
-<sub>Desktop 0.13.0 · Linux 合成工作区「影展」实拍　[完成前](docs/images/desktop-0.13/film-blocked.png) · [另一个较大的影展项目，查看周历、收件箱和设置](docs/gui-daily.md#工作台实拍)</sub>
+[完成前，试放等字幕](docs/images/film-festival/blocked.png) · [完成后，试放可开始](docs/images/film-festival/ready.png)
 
 关系需要自己维护。若只记几条待办，直接在[周历里新建](docs/gui-daily.md#从桌面完成第一项工作)即可。想知道一项延期会影响哪些人、哪些后续工作还能继续时，再为关键步骤建立依赖。[时间、依赖和交付如何影响结果](docs/how-it-works.md)
 
@@ -30,7 +35,9 @@
 
 ## 下载与安装
 
-选择 [Desktop 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) 和 [mcbtodo 核心 0.12.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。无需安装 Rust。
+选择 [Desktop 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) 和 [mcbtodo 核心 0.12.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。
+
+Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
 | 系统 | 最短路径 | 先确认 |
 | --- | --- | --- |
