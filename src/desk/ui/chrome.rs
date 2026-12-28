@@ -229,7 +229,7 @@ impl Workbench {
         }
         let search = search_button(
             "header-search",
-            if tiny { "查找" } else { "全局查找" },
+            if tiny { "搜索" } else { "全局搜索" },
             search_width,
             width,
         )
@@ -501,7 +501,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let date = self.shown.view.date;
-        let compact = width < 766.;
+        let compact = width < 546.;
         let mut bar = pane::bar();
         if self.page == Page::Review && self.nav.review_board {
             bar = bar.child(
@@ -519,6 +519,7 @@ impl Workbench {
             Mode::Items if self.nav.in_inbox() => "收件箱".to_string(),
             Mode::Items => "工作项".to_string(),
             Mode::Graph => "关系图".to_string(),
+            Mode::Week if width < 475. => format!("{} 月", date.month()),
             Mode::Week => crate::components::time_grid::week_label(date),
             Mode::Month => format!("{} 月", date.month()),
         };
@@ -562,11 +563,21 @@ impl Workbench {
                 bar = bar.child(self.work_filter(cx));
             }
         } else if self.nav.mode != Mode::Graph && self.page == Page::Board {
-            bar = bar
-                .child(day_arrow("prev", -1, false, cx))
-                .child(day_arrow("next", 1, false, cx));
+            bar =
+                bar.child(day_arrow("prev", -1, false, cx))
+                    .child(day_arrow("next", 1, false, cx))
+                    .when(width >= 564., |bar| {
+                        bar.child(
+                            control("calendar-today").px_1().child("今天").on_click(
+                                cx.listener(|app, _, w, cx| app.perform(Task::Today, w, cx)),
+                            ),
+                        )
+                    });
         }
         bar = bar.child(graph_controls.unwrap_or_else(|| div().flex_1()));
+        if self.nav.mode == Mode::Week && width >= 652. {
+            bar = bar.child(self.week_zoom(cx));
+        }
         if self.nav.mode != Mode::Graph {
             let mut switch = segments();
             for (mode, label, hint) in [

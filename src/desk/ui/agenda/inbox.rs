@@ -242,18 +242,6 @@ impl Workbench {
         Some(self.room.inbox.len())
     }
 
-    pub(in crate::desk) fn inbox_rows(&self) -> Option<Vec<(Id, String)>> {
-        if self.lost_access() {
-            return None;
-        }
-        self.room.visible_env(&self.shown)?;
-        Some(
-            self.inbox_entries()
-                .map(|(_, item)| (item.id, item.title.clone()))
-                .collect(),
-        )
-    }
-
     pub(in crate::desk::ui) fn show_inbox(
         &mut self,
         id: Id,
@@ -887,11 +875,11 @@ impl Workbench {
 
     pub(in crate::desk::ui) fn inbox_inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let panel = inspect::inspector_panel("整理收件", width, cx);
-        let mut footer = pane::footer().child(self.details_toggle(true, cx));
+        let mut footer = pane::footer();
         let Some(item) = self.inbox_selection() else {
             return panel
                 .child(caption("请选择一条收件查看原文。").p_5().flex_1())
-                .child(footer);
+                .child(footer.justify_end().child(self.details_toggle(true, cx)));
         };
         let id = item.id;
         let mut body = column()
@@ -979,7 +967,7 @@ impl Workbench {
                 body.child(pane::rule())
                     .child(self.inbox_suggestions(item, cx)),
             )
-            .child(footer)
+            .child(footer.child(self.details_toggle(true, cx)))
     }
 
     fn can_move_inbox(&self) -> bool {

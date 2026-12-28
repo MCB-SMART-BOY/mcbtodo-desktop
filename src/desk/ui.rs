@@ -492,6 +492,7 @@ impl Workbench {
         // The native window switcher should reflect the active page and any
         // pending decision, without exposing message content or work titles.
         let page = match self.page {
+            _ if self.weekly.is_open() => "我的一周",
             Page::Chat => "会话",
             Page::Scopes if self.room.analysis() => "关系图",
             Page::Scopes if self.room.is_journal() => "手账",

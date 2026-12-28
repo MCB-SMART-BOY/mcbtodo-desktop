@@ -150,6 +150,7 @@ impl Workbench {
             .child(entries)
             .child(
                 pane::footer()
+                    .children(self.reopen_rail(cx))
                     .child(self.directory_toggle(true, cx))
                     .child(div().flex_1())
                     .child(self.return_to_workspace(cx)),
@@ -286,6 +287,7 @@ impl Workbench {
                 let mut footer = pane::footer();
                 if layout.list == 0. {
                     footer = footer
+                        .children(self.reopen_rail(cx))
                         .child(self.directory_toggle(false, cx))
                         .child(self.return_to_workspace(cx));
                 }

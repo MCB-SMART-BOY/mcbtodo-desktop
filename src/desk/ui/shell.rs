@@ -406,7 +406,8 @@ impl Workbench {
                 Page::Board => !panes.inspector && !self.first_work() && !self.panels.fold_form,
                 _ => false,
             };
-            let dock = if list || inspect {
+            let restore_rail = panes.rail == 0. && panes.list == 0. && self.inline_controls();
+            let dock = if list || inspect || restore_rail {
                 if cfg!(target_os = "android") {
                     52.
                 } else {
@@ -438,6 +439,7 @@ impl Workbench {
                         .flex_none()
                         .h(px(dock))
                         .px(px(7.))
+                        .when(restore_rail, |r| r.child(self.rail_toggle(false, cx)))
                         .when(list, |r| r.child(self.list_toggle(false, cx)))
                         .child(div().flex_1())
                         .when(inspect, |r| r.child(self.details_toggle(false, cx))),
@@ -463,6 +465,18 @@ impl Workbench {
             surface = surface.child(note.mx_12())
         }
         surface
+    }
+
+    fn inline_controls(&self) -> bool {
+        self.full_settings()
+            || (!self.weekly.is_open()
+                && !self.task_center_active()
+                && (self.page == Page::Board || self.shell_list().is_some()))
+    }
+
+    pub(super) fn reopen_rail(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (self.panes(self.viewport_width()).rail == 0. && !self.panels.drawer)
+            .then(|| self.rail_toggle(false, cx))
     }
 
     // The task center replaces the contents of this paper. There is no
@@ -502,6 +516,9 @@ impl Workbench {
         }
         if panes.rail == 0. {
             card = card.ml(px(trailing_gutter(self.viewport_width())));
+            if self.inline_controls() {
+                return content.child(card);
+            }
             return column()
                 .flex_1()
                 .min_h_0()
@@ -889,23 +906,6 @@ impl Workbench {
         } else {
             let footer = pane::footer()
                 .child(identity)
-                .gap(px(3.))
-                .when(!self.panels.drawer, |b| {
-                    b.child(
-                        control("rail-shrink")
-                            .size(px(28.))
-                            .px_0()
-                            .aria_label("只显示图标")
-                            .child(icon(Icon::Sidebar, colors().muted))
-                            .tooltip(|w, cx| Tooltip::new("只显示图标").build(w, cx))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                if let Err(e) = app.panels.compact_sidebar() {
-                                    app.error = Some(format!("未能记住侧栏偏好。{e}"));
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
                 .child(self.rail_toggle(true, cx));
             rail = rail.child(footer);
         }
@@ -1092,7 +1092,11 @@ impl Workbench {
             .px(px(10.))
             .h(px(37.))
             .flex_none()
-            .child(pane::group("工作"))
+            .child(if cfg!(feature = "team") && self.nav.mode == Mode::Week {
+                self.schedule_actor(cx)
+            } else {
+                pane::group("工作")
+            })
             .child(div().flex_1())
             .child(caption(format!("{count} 项")));
         column()
@@ -1149,7 +1153,9 @@ impl Workbench {
                 content.child(self.resource_tree(cx))
             };
         }
-        let mut footer = pane::footer().child(self.list_toggle(true, cx));
+        let mut footer = pane::footer()
+            .children(self.reopen_rail(cx))
+            .child(self.list_toggle(true, cx));
         if schedule {
             let shown = self.panels.include_history;
             footer = footer.child(
@@ -1222,6 +1228,9 @@ impl Workbench {
             return None;
         }
         let note = self.notice.as_ref().filter(|s| !s.is_empty()).or_else(|| {
+            if self.page != Page::Board || !matches!(self.nav.mode, Mode::Week | Mode::Month) {
+                return None;
+            }
             self.segment_alert
                 .as_ref()
                 .filter(|a| !self.read_denied && a.current(&self.shown))
@@ -1300,22 +1309,15 @@ impl Workbench {
         let panes = self.panes(width);
         if panes.floating && !calendar_drag {
             root = root.child(
-                row()
-                    .absolute()
-                    .inset_0()
+                pane::overlay()
                     .top(px(HEADER_HEIGHT))
-                    .items_stretch()
-                    .gap_0()
-                    .occlude()
                     .child(
-                        div()
-                            .id("dismiss-calendar-inspector")
-                            .flex_1()
-                            .bg(gpui_kit::rgba(colors().scrim))
-                            .on_click(cx.listener(|app, _, w, cx| {
+                        pane::scrim("dismiss-calendar-inspector").on_click(cx.listener(
+                            |app, _, w, cx| {
                                 cx.stop_propagation();
                                 app.details(w, cx);
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         self.details_panel(panes.right, false, cx)
@@ -1331,47 +1333,32 @@ impl Workbench {
             // Keep a collapsed editor reachable. Board commands deliberately
             // stay disabled until this draft is saved or explicitly cancelled.
             root = root.child(
-                row()
-                    .absolute()
-                    .bottom(px(10.))
-                    .left(px(48.))
-                    .right(px(48.))
-                    .justify_center()
-                    .child(
-                        row()
-                            .id("resume-editor")
-                            .occlude()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .rounded_lg()
-                            .bg(rgb(colors().panel))
-                            .border_1()
-                            .border_color(rgb(colors().border))
-                            .shadow(crate::components::paper_shadow())
-                            .child(caption("编辑已收起"))
-                            .child(
-                                control("continue-editor")
-                                    .text_color(rgb(colors().accent))
-                                    .child("继续编辑")
-                                    .on_click(cx.listener(|app, _, w, cx| {
-                                        if app.panels.fold_form {
-                                            app.details(w, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                control("cancel-folded")
-                                    .text_color(rgb(colors().red))
-                                    .child("取消编辑")
-                                    .on_click(cx.listener(|app, _, w, cx| {
-                                        if app.panels.fold_form {
-                                            app.cancel_form(w, cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    ),
+                row().absolute().bottom(px(10.)).right(px(10.)).child(
+                    row()
+                        .id("resume-editor")
+                        .occlude()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_lg()
+                        .bg(rgb(colors().panel))
+                        .border_1()
+                        .border_color(rgb(colors().border))
+                        .shadow(crate::components::paper_shadow())
+                        .child(caption("编辑已收起"))
+                        .child(
+                            control("cancel-folded")
+                                .text_color(rgb(colors().red))
+                                .child("取消编辑")
+                                .on_click(cx.listener(|app, _, w, cx| {
+                                    if app.panels.fold_form {
+                                        app.cancel_form(w, cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(self.details_toggle(false, cx)),
+                ),
             );
         } else if !calendar_drag
             && !panes.floating
@@ -1385,7 +1372,13 @@ impl Workbench {
             root = root.child(
                 row()
                     .absolute()
-                    .bottom(px(9.))
+                    .bottom(px(
+                        if panes.rail == 0. || panes.list > 0. || self.nav.in_inbox() {
+                            64.
+                        } else {
+                            9.
+                        },
+                    ))
                     .left(px(51.))
                     .right(px(51. + reserved))
                     .justify_center()

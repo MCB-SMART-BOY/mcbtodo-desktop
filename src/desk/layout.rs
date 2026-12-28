@@ -155,9 +155,6 @@ impl Panels {
             "shown"
         })
     }
-    pub fn compact_sidebar(&mut self) -> anyhow::Result<()> {
-        self.set_sidebar(true, !self.compact)
-    }
     fn save(&mut self, value: &str) -> anyhow::Result<()> {
         let paths = WorkspacePaths::discover()?;
         if let Err(err) = VISIBILITY.save(&paths, self.sidebar_setting.as_deref(), value) {
@@ -269,9 +266,7 @@ impl Workbench {
                 (self.shown.confirm || self.form.as_ref().is_some_and(|f| f.page == Page::Review))
                     .then_some(396.)
             } else {
-                self.nav
-                    .detail_width
-                    .or_else(|| inbox.then(|| detail_width(width) + 60.))
+                self.nav.detail_width
             },
         );
         if self.panels.list_drawer && self.panels.drawer && self.shell_list().is_some() {

@@ -8,7 +8,6 @@ pub(crate) enum Icon {
     File,
     Link,
     Folder,
-    Sidebar,
     CloseRail,
     OpenRail,
     CloseList,
@@ -90,7 +89,6 @@ pub(crate) fn icon_at(kind: Icon, color: u32, sz: f32) -> Div {
         OpenList => path!("M3 6h8M3 12h6M3 18h8 M15 7l5 5-5 5"),
         CloseDetails => path!("M4 4h16v16H4z M15 4v16 M8 9l3 3-3 3"),
         OpenDetails => path!("M4 4h16v16H4z M15 4v16 M11 9l-3 3 3 3"),
-        Sidebar => path!("M3 4h18v16H3z M9 4v16"),
         Duplicate => path!("M8 8h12v13H8z M4 16V3h12"),
         Contrast => path!(
             "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1"
