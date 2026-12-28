@@ -84,6 +84,7 @@ actions!(
         ConfirmPlan,
         HistoryUp,
         Find,
+        ToggleDetails,
         HistoryDown
     ]
 );
@@ -160,7 +161,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("ctrl-,", Back, Some("DailySettings")),
         KeyBinding::new("ctrl-f", Find, Some("DailySettings")),
-        KeyBinding::new("ctrl-k", Find, Some("DailySettings")),
+        KeyBinding::new("f4", ToggleDetails, Some("DailySettings")),
         KeyBinding::new("up", PickPrev, Some("SettingsQuery")),
         KeyBinding::new("down", PickNext, Some("SettingsQuery")),
         KeyBinding::new("escape", Back, Some("DailySettings")),
