@@ -103,6 +103,7 @@ impl Workbench {
         self.chat_share = None;
         self.activity_focus = None;
         self.lookup = None;
+        self.lookup_jump = None;
         self.palette = None;
         self.nav.finding = false;
         self.nav.query.clear();
@@ -979,6 +980,7 @@ impl Workbench {
                 }
                 #[cfg(feature = "team")]
                 app.finish_job_jump(window, cx);
+                app.finish_lookup_jump(window, cx);
                 if let Some(slot) = created_slot {
                     app.offer_created_slot(slot, window, cx);
                 }
