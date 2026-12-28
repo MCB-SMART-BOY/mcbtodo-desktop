@@ -87,11 +87,11 @@ struct Hit {
 }
 
 #[derive(Default)]
-struct Continuations([bool; GROUPS]);
+struct Continuations(Vec<Hit>);
 
 impl Continuations {
     fn any(&self) -> bool {
-        self.0.contains(&true)
+        !self.0.is_empty()
     }
 
     // Only expand at the end of a truncated group. A different source may
@@ -101,7 +101,8 @@ impl Continuations {
             return false;
         };
         let group = hit.target.group().0;
-        self.0[group as usize] && hits.get(i + 1).is_none_or(|h| h.target.group().0 != group)
+        hits.get(i + 1).is_none_or(|h| h.target.group().0 != group)
+            && self.0.iter().any(|h| h.target.group().0 == group)
     }
 }
 
@@ -152,25 +153,24 @@ fn next_hit(hits: &[Hit], old: Option<Target>, request: Request) -> usize {
 
 // One busy source must not bury all matching objects of other types.
 fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
-    hits.sort_by_key(|h| (h.rank, h.target));
-    let mut groups = [0usize; GROUPS];
-    hits.retain(|h| {
-        let count = &mut groups[h.target.group().0 as usize];
-        *count += 1;
-        *count <= limit
-    });
-    // Keep the best match first, then group by source. The per-source cap
-    // must be applied *after* ranking or a later exact match could disappear.
+    // Keep equal groups contiguous and limit only after ranking. A later
+    // exact match must beat the first page of approximate matches.
     let mut best = [u8::MAX; GROUPS];
     for h in &hits {
         let g = h.target.group().0 as usize;
         best[g] = best[g].min(h.rank);
     }
-    hits.sort_by_key(|h| {
+    hits.sort_unstable_by_key(|h| {
         let g = h.target.group().0;
-        (best[g as usize], g)
+        (best[g as usize], g, h.rank, h.target)
     });
-    (hits, Continuations(groups.map(|n| n > limit)))
+    let mut counts = [0; GROUPS];
+    let (shown, waiting) = hits.into_iter().partition(|h| {
+        let n = &mut counts[h.target.group().0 as usize];
+        *n += 1;
+        *n <= limit
+    });
+    (shown, Continuations(waiting))
 }
 
 fn coverage_text(c: &Coverage) -> String {
@@ -200,7 +200,7 @@ fn coverage_text(c: &Coverage) -> String {
 }
 
 mod index;
-use index::{Documents, Sources};
+use index::{Choice, Sources};
 mod routes;
 pub(in crate::desk) use routes::LookupJump;
 use routes::Place;
@@ -223,7 +223,7 @@ pub(in crate::desk) struct Lookup {
     show_coverage: bool,
     coverage: String,
     partial: bool,
-    readable: std::collections::HashSet<Id>,
+    sources: HashMap<Target, Choice>,
     worker: Option<gpui_kit::Task<()>>,
     live: Arc<()>,
     warning: Option<&'static str>,
@@ -235,7 +235,7 @@ impl Lookup {
         self.hits.clear();
         self.chosen.clear();
         self.answer = None;
-        self.readable.clear();
+        self.sources.clear();
         self.partial = false;
         self.selected = 0;
         self.more = Continuations::default();
@@ -244,47 +244,18 @@ impl Lookup {
         self.warning = Some("请刷新工作区后重新查找。");
     }
 
+    fn source(&self, target: Target) -> Option<SearchSource> {
+        match self.sources.get(&target)? {
+            Choice::Ready(source) => Some(*source),
+            _ => None,
+        }
+    }
     fn can_ask(&self) -> bool {
         !self.query.trim().is_empty() && !self.pending && self.warning.is_none()
     }
 }
 
 impl Workbench {
-    fn source_for(&self, target: Target) -> Option<SearchSource> {
-        let desk = &self.shown;
-        let env = self.room.visible_env(desk)?;
-        let item = |id| {
-            env.items
-                .iter()
-                .find(|i| i.id == id && i.home == desk.scope)
-        };
-        Some(match target {
-            Target::Work(id) => SearchSource::Work {
-                id,
-                rev: item(id).filter(|i| !i.inbox)?.rev,
-            },
-            #[cfg(feature = "inbox")]
-            Target::Inbox(id) => SearchSource::Inbox {
-                id,
-                rev: item(id).filter(|i| i.inbox)?.rev,
-            },
-            Target::Resource(id) if self.lookup.as_ref()?.readable.contains(&id) => {
-                SearchSource::Note {
-                    id,
-                    revision: env
-                        .resources
-                        .iter()
-                        .find(|d| {
-                            d.id == id
-                                && d.home == desk.scope
-                                && matches!(d.media.as_str(), "text/markdown" | "text/plain")
-                        })?
-                        .revision,
-                }
-            }
-            _ => return None,
-        })
-    }
     /// Search results and citations share the same validated navigation path.
     pub(super) fn visit_citation(
         &mut self,
@@ -298,7 +269,7 @@ impl Workbench {
         let target = p
             .hits
             .iter()
-            .find(|h| self.source_for(h.target) == Some(source))
+            .find(|h| p.source(h.target) == Some(source))
             .map(|h| h.target);
         self.close_ai_search(cx);
         if let Some(target) = target {
@@ -321,7 +292,7 @@ impl Workbench {
         let Some(index) = p.hits.iter().position(|h| h.target == target) else {
             return;
         };
-        let Some(source) = self.source_for(target) else {
+        let Some(source) = p.source(target) else {
             return;
         };
         let p = self.lookup.as_mut().unwrap();
@@ -419,7 +390,7 @@ impl Workbench {
             part: LookupPart::Results,
             coverage: String::new(),
             partial: false,
-            readable: Default::default(),
+            sources: HashMap::new(),
             worker: None,
             live: Arc::new(()),
             warning: None,
@@ -429,48 +400,46 @@ impl Workbench {
     }
 
     fn query_lookup(&mut self, request: Request, cx: &mut Context<Self>) {
-        if self.lookup.is_none() {
+        if request != Request::Search
+            && !self.lookup.as_ref().is_some_and(|p| {
+                p.more.any() && p.answer.is_none() && self.lookup_matches(&p.query, cx)
+            })
+        {
             return;
         }
         self.close_ai_search(cx);
-        let mut sources = Sources {
-            desk: self.shown.clone(),
-            docs: Documents::default(),
-            #[cfg(feature = "team")]
-            actors: HashMap::new(),
-            #[cfg(feature = "inbox")]
-            inbox: vec![],
-        };
+        let mut sources = Sources::new(self.shown.clone());
         #[cfg(feature = "inbox")]
         let load_mail = self.room.visible_env(&self.shown).is_none();
-        let p = self.lookup.as_mut().unwrap();
+        let Some(p) = self.lookup.as_mut() else {
+            return;
+        };
         let input = p.input.clone();
         let query = input.read(cx).value().to_string();
-        p.coverage = if query.trim().is_empty() {
-            "输入关键词查找所有可见范围".into()
-        } else {
-            "正在核对权限、范围和资料版本…".into()
-        };
         p.live = Arc::new(());
         let live = Arc::downgrade(&p.live);
         p.query.clone_from(&query);
-        let more = request != Request::Search;
-        let old = more
-            .then(|| p.hits.get(p.selected).map(|h| h.target))
-            .flatten();
-        if more {
-            p.limit = p.limit.saturating_add(PAGE)
-        } else {
+        let (old, resume) = if request == Request::Search {
+            p.coverage = if query.trim().is_empty() {
+                "输入关键词查找所有可见范围".into()
+            } else {
+                "正在核对权限、范围和资料版本…".into()
+            };
             p.limit = PAGE;
             p.selected = 0;
             p.scroll.scroll_to_item(0);
-        }
-        p.partial = false;
-        p.readable.clear();
-        if !more {
+            p.partial = false;
+            p.sources.clear();
             p.chosen.clear();
-        }
-        p.hits.clear();
+            p.hits.clear();
+            (None, None)
+        } else {
+            let old = p.hits.get(p.selected).map(|h| h.target);
+            p.limit = p.limit.saturating_add(PAGE);
+            let mut hits = std::mem::take(&mut p.hits);
+            hits.append(&mut p.more.0);
+            (old, Some(hits))
+        };
         p.part = LookupPart::Results;
         p.warning = None;
         p.more = Continuations::default();
@@ -481,29 +450,21 @@ impl Workbench {
         cx.notify();
         p.worker = Some(cx.spawn(async move |this, cx| {
             // Dropping the previous task cancels queued work during typing.
-            if !query.is_empty() {
+            if resume.is_none() && !query.is_empty() {
                 cx.background_executor()
                     .timer(Duration::from_millis(45))
                     .await;
             }
             let result = cx
                 .background_spawn(async move {
+                    // Page an already ranked result only after a fresh cursor
+                    // and authorization check. Do not re-read the entire library.
+                    if let Some(hits) = resume {
+                        sources.desk.environment()?;
+                        return Ok((None, page(hits, limit)));
+                    }
                     let inventory = if query.trim().is_empty() {
-                        // Revalidate even cached suggestions before showing their titles.
-                        let env = sources.desk.environment()?;
-                        let scope = sources.desk.scope;
-                        sources.docs.titles =
-                            mcbtodo_client::desk::environment::visible_documents(&env, scope)
-                                .into_iter()
-                                .filter_map(|id| Some((id, env.labels.get(&id)?.clone())))
-                                .collect();
-                        #[cfg(feature = "inbox")]
-                        {
-                            sources.inbox = agenda::inbox_indices(&env, scope)
-                                .into_iter()
-                                .map(|n| (env.items[n].id, env.items[n].title.clone()))
-                                .collect();
-                        }
+                        sources.suggestions()?;
                         None
                     } else {
                         let (env, status, partial) =
@@ -518,7 +479,7 @@ impl Workbench {
                             env,
                             status,
                             partial,
-                            std::mem::take(&mut sources.docs.readable),
+                            std::mem::take(&mut sources.docs.options),
                             mail,
                         ))
                     };
@@ -550,13 +511,9 @@ impl Workbench {
                 p.pending = false;
                 p.more = more;
                 p.scroll.scroll_to_item(p.selected);
-                if let Some((env, status, partial, readable, _mail)) = inventory {
+                if let Some((env, status, partial, options, _mail)) = inventory {
                     p.partial = partial;
-                    p.readable = readable;
-                    p.chosen.retain(|s| match s {
-                        SearchSource::Note { id, .. } => p.readable.contains(id),
-                        _ => true,
-                    });
+                    p.sources = options;
                     p.coverage = status;
                     if app.room.visible_env(&app.shown).is_none() {
                         app.room.accept_inventory(&app.shown, env);
@@ -588,7 +545,7 @@ impl Workbench {
             p.can_ask()
                 && p.hits
                     .get(p.selected)
-                    .is_some_and(|h| self.source_for(h.target).is_some())
+                    .is_some_and(|h| p.source(h.target).is_some())
         });
         if let Some(p) = &mut self.lookup
             && !p.pending

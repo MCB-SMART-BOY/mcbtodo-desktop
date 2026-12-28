@@ -95,14 +95,7 @@ fn fixture(count: usize) -> Sources {
             review_assigned_by: None,
         });
     }
-    Sources {
-        desk: Arc::new(desk),
-        docs: Documents::default(),
-        #[cfg(feature = "team")]
-        actors: HashMap::new(),
-        #[cfg(feature = "inbox")]
-        inbox: vec![],
-    }
+    Sources::new(Arc::new(desk))
 }
 
 #[test]
@@ -170,12 +163,7 @@ fn measure_loaded_lookup() {
         for q in ["影展", "校对", "不存在"] {
             let mut timings = vec![];
             for i in 0..105 {
-                let src = Sources {
-                    desk: sources.desk.clone(),
-                    docs: Documents::default(),
-                    actors: HashMap::new(),
-                    inbox: vec![],
-                };
+                let src = Sources::new(sources.desk.clone());
                 let start = Instant::now();
                 let (hits, more) = src.scan(std::hint::black_box(q), PAGE);
                 let elapsed = start.elapsed().as_micros();
@@ -269,12 +257,13 @@ fn expand_preserves_the_id_and_down_reaches_the_ninth_work_before_another_group(
             note: String::new(),
         })
         .collect::<Vec<_>>();
-    let (first, more) = page(hits.clone(), PAGE);
+    let (mut first, mut more) = page(hits, PAGE);
     assert!(!more.after(&first, 6));
     assert!(more.after(&first, 7));
     assert!(!more.after(&first, 8));
     let old = Some(first[7].target);
-    let (second, more) = page(hits, PAGE * 2);
+    first.append(&mut more.0);
+    let (second, more) = page(first, PAGE * 2);
     assert!(!more.any());
     assert_eq!(next_hit(&second, old, Request::Expand), 7);
     assert_eq!(
@@ -340,19 +329,27 @@ fn unopened_material_and_unselected_plan_are_searchable_in_a_live_workspace() ->
     assert_eq!(plan.basis.as_ref().unwrap().notes[0].revision, doc.revision);
     desk.propose_slots(&[id], "09:00 10:00")?;
     assert_ne!(desk.plan.as_ref().unwrap().id, first);
-    let mut src = fixture(0);
-    src.desk = Arc::new(desk.clone());
+    let mut src = Sources::new(Arc::new(desk.clone()));
     let (_, status, _) = src.full_text("专项验收", || false)?;
     assert!(status.contains("正文 1/1") && status.contains("计划明细 2/2"));
     let hits = src.scan("专项验收", PAGE).0;
     assert!(hits.iter().any(|h| h.target == Target::Resource(doc.id)));
-    let mut src = fixture(0);
-    src.desk = Arc::new(desk.clone());
+    let mut src = Sources::new(Arc::new(desk.clone()));
     src.full_text("13:27", || false)?;
     let hits = src.scan("13:27", PAGE).0;
     assert!(
         hits.iter()
             .any(|h| h.target == Target::Plan(desk.scope, first))
+    );
+    desk.execute(DeskAction::NewChat("影展专场回顾".into()))?;
+    let target = Target::Chat(desk.scope, desk.conversation_id());
+    assert_eq!(desk.conversations()[0].count, 0);
+    let src = Sources::new(Arc::new(desk.clone()));
+    assert!(
+        src.scan("影展专场回顾", PAGE)
+            .0
+            .iter()
+            .any(|h| h.target == target)
     );
     let original = desk.view.cursor.clone();
     let mut other = desk.independent_view();
@@ -455,14 +452,12 @@ fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow:
     desk.enter_scope(root)?;
     assert!(desk.view.rows.iter().all(|r| r.item.id != work));
     let original = Observation::capture(&desk);
-    let mut src = fixture(0);
-    src.desk = Arc::new(desk.clone());
+    let mut src = Sources::new(Arc::new(desk.clone()));
     src.full_text("跨日字幕", || false)?;
     let hits = src.scan("跨日字幕", PAGE).0;
     assert!(hits.iter().any(|h| h.target == Target::Work(work)));
     assert!(hits.iter().any(|h| h.target == Target::Plan(sibling, plan)));
-    let mut src = fixture(0);
-    src.desk = Arc::new(desk.clone());
+    let mut src = Sources::new(Arc::new(desk.clone()));
     src.full_text("14:44", || false)?;
     assert!(
         src.scan("14:44", PAGE)
@@ -470,9 +465,10 @@ fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow:
             .iter()
             .any(|h| h.target == Target::Plan(sibling, plan))
     );
-    let mut src = fixture(0);
-    src.desk = Arc::new(desk.clone());
+    let mut src = Sources::new(Arc::new(desk.clone()));
     src.full_text("特殊文字", || false)?;
+    assert_eq!(src.docs.options[&Target::Resource(doc)], Choice::OtherScope);
+    assert_eq!(src.docs.options[&Target::Work(work)], Choice::OtherScope);
     assert!(
         src.scan("特殊文字", PAGE)
             .0

@@ -265,9 +265,7 @@ impl Workbench {
                 cx.listener(move |a, _, w, cx| a.visit_hit(Some((generation, target)), w, cx)),
             );
             let mut line = row().w_full().items_center().gap_1().child(entry);
-            if p.can_ask()
-                && let Some(source) = self.source_for(target)
-            {
+            if let Some(source) = p.source(target) {
                 let included = p.chosen.contains(&source);
                 let can_add = included || p.chosen.len() < MAX_SOURCES;
                 let name = if included { "移除" } else { "加入" };
@@ -278,14 +276,16 @@ impl Workbench {
                         } else {
                             34.
                         }))
-                        .min_w(px(46.))
+                        .flex_none()
+                        .min_w(px(60.))
+                        .gap_1()
                         .justify_center()
                         .text_size(px(12.))
-                        .text_color(rgb(if included {
-                            colors().accent
-                        } else {
-                            colors().subtle
-                        }))
+                        .text_color(rgb(colors().accent))
+                        .child(icon(
+                            if included { Icon::Check } else { Icon::Plus },
+                            colors().accent,
+                        ))
                         .aria_label(format!("{name} AI 搜索来源 {}", h.title))
                         .when(included, |s| s.bg(rgb(colors().selected_tint)))
                         .when(!can_add, |s| s.opacity(0.45))
@@ -297,6 +297,13 @@ impl Workbench {
                             cx.listener(move |a, _, _, cx| a.choose_source(generation, target, cx)),
                         ),
                 );
+            } else if let Some(choice) = p.sources.get(&target) {
+                let label = match choice {
+                    Choice::OtherScope => "其他范围",
+                    Choice::NoText => "正文不可用",
+                    Choice::Ready(_) => unreachable!(),
+                };
+                line = line.child(caption(label).flex_none().text_size(px(11.)).px_1());
             }
             list = list.child(block.child(line));
         }
@@ -307,7 +314,21 @@ impl Workbench {
         } else if p.chosen.len() == MAX_SOURCES {
             "已选 6 项，请先移除再添加"
         } else if p.can_ask() {
-            "加入来源后预览 · Tab 切换"
+            match p
+                .hits
+                .get(p.selected)
+                .and_then(|h| p.sources.get(&h.target))
+            {
+                Some(Choice::OtherScope) => "切到所属范围后可加入",
+                Some(Choice::NoText) => "正文不可读，无法加入",
+                Some(Choice::Ready(_)) => match p.part {
+                    LookupPart::Results => "Tab 选来源按钮 · 回车确认",
+                    LookupPart::Include => "回车切换 · 不打开原件",
+                    LookupPart::Ask => "回车预览 · 确认后才提问",
+                    _ => "Tab 切换 · 回车确认",
+                },
+                None => "仅本地查找 · Tab 切换",
+            }
         } else {
             "↑ ↓ 选择　↵ 打开　Tab 切换"
         };
