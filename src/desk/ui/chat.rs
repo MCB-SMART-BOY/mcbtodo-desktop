@@ -265,6 +265,16 @@ impl Workbench {
         }
     }
 
+    fn chat_columns(&self, viewport: f32, paper: f32) -> (f32, f32) {
+        let docked = self.docked_context(viewport, paper);
+        let list = pane::list_span(
+            viewport,
+            paper - docked,
+            list_fits(paper, docked) && !self.chat_panels.list_hidden,
+        );
+        (list, docked)
+    }
+
     pub(in crate::desk) fn toggle_chat_panel(
         &mut self,
         left: bool,
@@ -1692,13 +1702,7 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let width = self.paper_space(viewport);
-        let docked = self.docked_context(viewport, width);
-        let list = pane::list_span(
-            viewport,
-            width - docked,
-            list_fits(width, docked) && !self.chat_panels.list_hidden,
-        );
-
+        let (list, docked) = self.chat_columns(viewport, width);
         let picker = self.chat_panel(true, viewport);
         let right = self.chat_panel(false, viewport);
         let drawer = viewport <= FLOATING_CONTEXT_MAX;

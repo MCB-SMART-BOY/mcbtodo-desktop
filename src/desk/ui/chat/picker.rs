@@ -339,13 +339,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let content = self.paper_space(width);
-        let left =
-            width - content - crate::components::trailing_gutter(width) + self.session_width(width);
-        let right = if width > FLOATING_CONTEXT_MAX && self.chat_panel(false, width) {
-            context_width(width, content)
-        } else {
-            0.
-        };
+        let (list, right) = self.chat_columns(width, content);
+        let left = width - content - crate::components::trailing_gutter(width) + list;
         let center = width - left - right;
         let card_width = (center - 32.).clamp(235., 420.).min(width - 16.);
         let inset = if center < 600. { 36. } else { 42. };
