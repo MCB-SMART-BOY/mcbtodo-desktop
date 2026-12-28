@@ -2,6 +2,7 @@
 mod aur;
 mod common;
 mod core_fixture;
+#[cfg(any(test, target_os = "linux", windows))]
 mod guide;
 mod local_sdk;
 mod msi_test;
@@ -11,6 +12,7 @@ mod package;
 mod portable;
 #[cfg(target_os = "linux")]
 mod release;
+#[cfg(any(target_os = "linux", windows))]
 mod release_install;
 #[cfg(target_os = "linux")]
 mod runner;
@@ -48,6 +50,7 @@ enum Task {
     #[cfg(target_os = "linux")]
     SetupRunner,
     /// Verify one published pair, exercise read/write and check removal.
+    #[cfg(any(target_os = "linux", windows))]
     ReleaseInstall(release_install::Options),
     /// Install and remove a current Arch pair in a private pacman database.
     #[cfg(target_os = "linux")]
@@ -59,7 +62,7 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
-    /// Verify all five core archives against a trusted commit and print the CI fixture JSON.
+    /// Verify all four core archives against a trusted commit and print the CI fixture JSON.
     CoreFixture {
         dist: PathBuf,
         #[arg(long)]
@@ -105,8 +108,8 @@ enum Task {
         #[arg(long)]
         test: bool,
     },
-    #[cfg(any(target_os = "macos", windows))]
-    /// Build and exercise the desktop distribution from the native release binary.
+    #[cfg(windows)]
+    /// Build and exercise the Windows ZIP from the native release binary.
     Portable { out: PathBuf },
     /// Validate a local release candidate using the supplied SDK sources and binary pair.
     #[cfg(target_os = "linux")]
@@ -168,7 +171,7 @@ enum Task {
         next: PathBuf,
         next_core: PathBuf,
     },
-    /// Verify and combine all five native builds. Upload only with --publish.
+    /// Verify and combine all four native builds. Upload only with --publish.
     #[cfg(target_os = "linux")]
     Release {
         builds: PathBuf,
@@ -200,6 +203,7 @@ fn main() -> Result<()> {
         Task::CheckSandbox => runner::check(),
         #[cfg(target_os = "linux")]
         Task::SetupRunner => runner::setup(),
+        #[cfg(any(target_os = "linux", windows))]
         Task::ReleaseInstall(options) => options.run(),
         #[cfg(target_os = "linux")]
         Task::AurInstall { core, desktop } => aur::install_pair(&core, &desktop),
@@ -247,7 +251,7 @@ fn main() -> Result<()> {
             println!("{}", binary.display());
             Ok(())
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(windows)]
         Task::Portable { out } => portable::build(&root, &out),
         #[cfg(target_os = "linux")]
         Task::CheckPair { sdk, binary, core } => {

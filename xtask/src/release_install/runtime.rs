@@ -1,5 +1,4 @@
-//! Verify process identity on the actual installation paths, including the
-//! macOS .app sibling rule. Never enumerate or stop unrelated applications.
+//! Verify the installed Linux service without stopping unrelated processes.
 use super::workspace::isolated;
 use crate::{output, run};
 use anyhow::{Result, ensure};
@@ -54,7 +53,6 @@ impl Drop for Process {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn service(core: &Path) -> Result<()> {
     use std::{
         fs,
@@ -76,73 +74,4 @@ pub(crate) fn service(core: &Path) -> Result<()> {
         image.display()
     );
     owner.stop()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn reopen(core: &Path, desktop: &Path) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let sample = super::History::seed(dir.path(), core)?;
-    let head = || {
-        output(
-            isolated(&sample.home, core)
-                .arg("--vault")
-                .arg(&sample.source)
-                .args(["workspace", "head"]),
-        )
-    };
-    let before = head()?;
-    for _ in 0..2 {
-        let mut app = Process(
-            isolated(&sample.home, desktop)
-                .arg("--vault")
-                .arg(&sample.source)
-                .args(["--timezone", "UTC"])
-                .spawn()?,
-        );
-        let pid = app.0.id().to_string();
-        let mut previous = std::collections::BTreeSet::new();
-        app.wait_until(|| {
-            let children = Command::new("/usr/bin/pgrep")
-                .args(["-P", &pid, "-x", "mcbtodo"])
-                .output()?;
-            if !children.status.success() {
-                previous.clear();
-                return Ok(false);
-            }
-            // One-shot probes can briefly overlap the attached core.
-            let current = String::from_utf8(children.stdout)?
-                .split_whitespace()
-                .map(str::parse::<u32>)
-                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-            for child in current.intersection(&previous) {
-                let active = Command::new("/usr/sbin/lsof")
-                    .args(["-a", "-p", &child.to_string(), "-d", "txt", "-t"])
-                    .arg(core)
-                    .output()?;
-                if active.status.success()
-                    && String::from_utf8(active.stdout)?.trim() == child.to_string()
-                {
-                    return Ok(true);
-                }
-            }
-            previous = current;
-            Ok(false)
-        })?;
-        app.stop()?;
-        // A private pipe closes with its owner. Wait for its write lock to go away.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let after = loop {
-            match head() {
-                Ok(value) => break value,
-                Err(error) if Instant::now() >= deadline => return Err(error),
-                Err(_) => thread::sleep(Duration::from_millis(100)),
-            }
-        };
-        ensure!(
-            before == after,
-            "opening the installed .app changed the workspace"
-        );
-    }
-    println!("Opened and reopened the installed .app with the verified adjacent private core");
-    Ok(())
 }

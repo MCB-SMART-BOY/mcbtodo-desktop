@@ -51,7 +51,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn pin_requires_all_five_archives_and_one_verified_contract() -> Result<()> {
+    fn pin_requires_all_four_archives_and_one_verified_contract() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         let commit = "a".repeat(40);
@@ -77,11 +77,13 @@ mod tests {
             save_digest(dir, &record)?;
         }
         let pin = generate(dir, "1.0.0", &commit, &desktop)?;
-        assert_eq!(pin["sha256"].as_object().unwrap().len(), 5);
+        assert_eq!(pin["sha256"].as_object().unwrap().len(), 4);
         assert!(
             pin["sha256"]
-                .get("mcbtodo-cli-macos-x86_64.tar.gz")
-                .is_none()
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|k| !k.contains("macos"))
         );
         assert!(generate(dir, "1.0.0", &"b".repeat(40), &desktop).is_err());
         desktop.workspace_contract = "another".into();
@@ -92,10 +94,23 @@ mod tests {
         let path = tests.join("core-release.json");
         fs::write(&path, pin.to_string())?;
         crate::CoreFixture::read(dir)?;
-        let mut extra = pin;
-        extra["sha256"]["mcbtodo-cli-macos-x86_64.tar.gz"] = json!("0".repeat(64));
-        fs::write(&path, extra.to_string())?;
-        assert!(crate::CoreFixture::read(dir).is_err());
+        for (os, arch) in crate::TARGETS {
+            let name = crate::core_archive(os, arch);
+            let mut missing = pin.clone();
+            missing["sha256"].as_object_mut().unwrap().remove(&name);
+            fs::write(&path, missing.to_string())?;
+            assert!(crate::CoreFixture::read(dir).is_err());
+            let saved = dir.join("held");
+            fs::rename(dir.join(&name), &saved)?;
+            assert!(generate(dir, "1.0.0", &commit, &desktop).is_err());
+            fs::rename(saved, dir.join(&name))?;
+        }
+        for arch in ["aarch64", "x86_64"] {
+            let mut extra = pin.clone();
+            extra["sha256"][format!("mcbtodo-cli-macos-{arch}.tar.gz")] = json!("0".repeat(64));
+            fs::write(&path, extra.to_string())?;
+            assert!(crate::CoreFixture::read(dir).is_err());
+        }
         let file = "mcbtodo-cli-windows-x86_64.zip";
         fs::write(dir.join(file), "changed after assembly")?;
         save_digest(dir, file)?;

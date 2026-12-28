@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{BuildInfo, build_info, output};
+use crate::{BuildInfo, output};
 
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 const SDK_FEATURES: [&str; 6] = [
@@ -93,6 +93,7 @@ fn host_graph(root: &Path, locked: bool) -> Result<Metadata> {
     serde_json::from_str(&json).context("reading Cargo metadata")
 }
 
+#[cfg(any(target_os = "linux", windows))]
 pub fn expected(root: &Path) -> Result<Expected> {
     validate(host_graph(root, true)?)
 }
@@ -214,6 +215,7 @@ pub fn check_desktop_features(features: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, target_os = "linux", windows))]
 fn validate(graph: Metadata) -> Result<Expected> {
     validate_graph(graph, None)
 }
@@ -347,9 +349,10 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
     })
 }
 
+#[cfg(any(target_os = "linux", windows))]
 pub fn check(root: &Path, binary: &Path) -> Result<BuildInfo> {
     let expected = expected(root)?;
-    let info = build_info(binary)?;
+    let info = crate::build_info(binary)?;
     ensure!(
         info.version == expected.version && info.sdk == expected.sdk,
         "linked Desktop or SDK version does not match Cargo: expected {expected:?}, got {info:?}"

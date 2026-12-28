@@ -113,9 +113,6 @@ jobs:
           - runner: windows-11-arm
             platform: windows-aarch64
             target: aarch64-pc-windows-msvc
-          - runner: xcode-27
-            platform: macos-aarch64
-            target: aarch64-apple-darwin
     env:
       RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
       CARGO_INCREMENTAL: '0'
@@ -135,9 +132,6 @@ jobs:
           path: mcbtodo
       - name: Install native toolchain
         run: rustup toolchain install stable-${{ matrix.target }} --profile minimal
-      - name: Verify macOS 27 on Apple Silicon
-        if: runner.os == 'macOS'
-        run: bash .github/scripts/macos.sh
       - name: Check native release tooling
         run: cargo test --locked --manifest-path xtask/Cargo.toml
       - name: Build and test native desktop
@@ -153,7 +147,7 @@ jobs:
           cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
           cargo test --release --locked --test native_workspace -- --ignored --test-threads=1
       - name: Package and exercise with the matching SQLite core
-        if: runner.os == 'macOS' || startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v')
         run: cargo xtask portable target/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
@@ -178,7 +172,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked --manifest-path xtask/Cargo.toml
-      - name: Verify all five builds and publish one desktop release
+      - name: Verify all four builds and publish one desktop release
         env:
           RUSTUP_TOOLCHAIN: stable
           GH_TOKEN: ${{ github.token }}

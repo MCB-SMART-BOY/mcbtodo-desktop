@@ -22,7 +22,7 @@ desktop="$bin/mcbtodo-desktop"
 
 若 Linux 已有后台服务单元，两个程序版本相同也可能因路径不同而无法自动启动。下文在第一个终端运行练习库的服务，第二个终端接入。[了解原因](install.md#linux-试用与系统服务)
 
-**macOS**　在放有 `mcbtodo` 和 `mcbtodo-desktop.app` 的文件夹中打开终端，运行以下命令。系统若拦截程序，请按[安装说明](install.md#macos)核对来源和系统策略。
+**macOS（仅复验旧版）**　下面涉及 macOS 的步骤限已发布的 Desktop 0.13.0 和核心 0.12.0。在放有 `mcbtodo` 和 `mcbtodo-desktop.app` 的文件夹中打开终端，运行以下命令。系统若拦截程序，请按[安装说明](install.md#macos)核对来源和系统策略。
 
 ```bash
 core="$PWD/mcbtodo"

@@ -56,7 +56,7 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-收齐配套核心的五份发行归档（Linux 和 Windows 各两份，macOS 仅 Apple Silicon）、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.0` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
+收齐配套核心的四份发行归档（Linux 和 Windows 各两份）、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.0` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
 
 ```sh
 build=$(mktemp -d) &&
@@ -66,7 +66,7 @@ build=$(mktemp -d) &&
   diff -u tests/core-release.json "$build/core-release.json"
 ```
 
-同一发行组合应无差异。更换配套版本时同步调整版本号和标签，`diff` 退出 1 表示样本有差异。逐项核准五份摘要和来源后，才在同一终端执行 `cp "$build/core-release.json" tests/core-release.json` 更新样本。若构建或校验失败，请保留仓库原件并重新核对下载。
+同一发行组合应无差异。更换配套版本时同步调整版本号和标签，`diff` 退出 1 表示样本有差异。逐项核准四份摘要和来源后，才在同一终端执行 `cp "$build/core-release.json" tests/core-release.json` 更新样本。若构建或校验失败，请保留仓库原件并重新核对下载。
 
 ### Windows 安装包
 
@@ -105,13 +105,13 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 | `aur-test.sh` | [`cargo xtask aur-test BINARY`](../distro/aur/README.md#回归验证) | 检查模板与包文件。两种桌面都要求完整协议，下一版预编译桌面另要求 `mcbtodo-bin` |
 | `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用同名、同契约的新旧包验证独立更新和卸载保护。预编译桌面的新包须配预编译核心，旧混装迁移见[配套升级](../distro/aur/README.md#配套升级) |
 | CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` 或 `cargo xtask gui --runtime-dir DIR [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
-| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并五套产物 |
+| CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF 和 PE 架构、SDK 和协议，合并四套产物 |
 
 ## 公开安装包验收
 
 0.x 主线允许破坏性变更，只验证当前工作区契约。桌面、SDK 和核心须按当前发行要求配套，IPC 号和完整契约必须一致。历史版本的验收材料随当时的标签保留。核心仓库的套件工作流仍调用四参数 `test-upgrade`，在当前契约内验证独立替换，不要求下载历史核心。
 
-两仓发行附件齐备后，手动运行[公开安装验收](../.github/workflows/release-install.yml)，输入一对版本号。工作流只读，分别解析两个标签，在 Linux 和 Windows 的 x64、ARM64 以及 macOS 27 的 Apple Silicon 上核对来源、摘要、平台、实际安装字节、SDK 和运行契约。在本机复验时，从两个可信标签取得完整提交号并运行下列命令。
+两仓发行附件齐备后，手动运行[公开安装验收](../.github/workflows/release-install.yml)，输入一对版本号。工作流只读，分别解析两个标签，在 Linux 和 Windows 的 x64、ARM64 上核对来源、摘要、平台、实际安装字节、SDK 和运行契约。在本机复验时，从两个可信标签取得完整提交号并运行下列命令。
 
 ```sh
 cargo xtask release-install archive \
@@ -121,7 +121,7 @@ cargo xtask release-install archive \
 
 每条路径都用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
 
-- `archive` 校验公开归档。Linux 检查服务套接字和进程映像。macOS 验签并报告 Gatekeeper 结果，在图形会话中重开应用并核对私有核心路径。Windows 验证 Authenticode 状态，未签名会明确记录。
+- `archive` 校验公开归档。Linux 检查服务套接字和进程映像。Windows 验证 Authenticode 状态，未签名会明确记录。
 - Linux 使用 `packages` 在 Bubblewrap 内验证 DEB、RPM 的依赖拒绝、安装与卸载。需要 dpkg、RPM 构建工具、desktop-file-utils 和可用的用户命名空间。外部库与字体使用测试包提供。Arch 的本机验收见[配方说明](../distro/aur/README.md)。
 - Windows 的 `msi` 限一次性原生 GitHub 托管运行器。检查私有核心来源、注册表、快捷方式、修复、选装和卸载。x64 运行器必须用 WinGet 验证两份公开清单，ARM64 有工具时也校验两份。各机只安装本机架构的 MSI。
 
@@ -135,11 +135,9 @@ Linux 的 [GPUI 渲染器](../vendor/gpui_renderer_wgpu/README.md) 使用仓内�
 
 在 Linux x86_64 或 aarch64 使用原生 GNU 工具链。除[编译依赖](../README.md#独立构建与启动)外，准备 Git、desktop-file-utils、dpkg-dev、binutils、rpm、rpm2cpio 和 cpio。打包前要求工作区干净，HEAD 与桌面版本对应的 `v<版本>` 标签一致。打包使用独立的编译目录，归档仅含桌面程序、启动项、图标、运行要求、文档及许可证。
 
-Windows 使用 x86_64 和 ARM64 原生机器。Mac 只使用 Apple Silicon，系统为 macOS 27，安装 Xcode 27，在同一终端先运行 `export MACOSX_DEPLOYMENT_TARGET=27.0`。GitHub Actions 使用[正式镜像 `xcode-27`](https://github.com/actions/runner-images/issues/15397)，核对实际系统、处理器、Xcode、SDK 和 Rust stable 的本机目标。
+Windows 使用 x86_64 和 ARM64 原生机器。在每台机器上先运行 `cargo build --release --locked --bin mcbtodo-desktop`，再运行 `cargo xtask portable target/dist`。工具按固定摘要下载配套核心，在临时目录验证解包、SQLite 建库、跨窗口排期和重启。
 
-在上述机器上先运行 `cargo build --release --locked --bin mcbtodo-desktop`，再运行 `cargo xtask portable target/dist`。工具按固定摘要下载配套核心，在临时目录验证解包、SQLite 建库、跨窗口排期和重启。新 Mac 包还须核对 Mach-O 的最低系统版本 27.0、SDK 27、`Info.plist` 的最低系统版本与临时签名，并用相邻的核心重开应用。配套核心与已发布的旧版程序仍按各自的来源和校验表验证。主线 Mac 检查也走这条打包路径，只有发行标签才上传。
-
-组装前把各自的输出放入 `BUILDS/desktop-windows-x86_64`、`BUILDS/desktop-windows-aarch64` 和 `BUILDS/desktop-macos-aarch64`。加上两套 Linux 输出，`BUILDS` 下须恰好有这五个目录。
+将两份 Windows 输出分别放入 `BUILDS/desktop-windows-x86_64` 和 `BUILDS/desktop-windows-aarch64`。加上下面两套 Linux 输出，`BUILDS` 下须恰好有四个目录。复核历史版本时按原标签的来源证明和校验表取件，不把历史附件放进新发行目录。
 
 1. 在两台 Linux 原生构建机上分别运行 `cargo xtask package NEW_OUT`，将输出分别放在 `BUILDS/desktop-x86_64`、`BUILDS/desktop-aarch64`。
 2. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。默认只在本地合并验证。只有原仓库推送对应标签的 CI 显式传入 `--publish` 才调用 GitHub CLI 发布。

@@ -43,7 +43,8 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-de
 | --- | --- | --- |
 | Linux | [两份 tar.gz 解到同一目录](docs/install.md#linux-免安装)，也可用 [DEB、RPM 或 AUR](docs/install.md#linux-系统包) | 图形会话、Vulkan 和中文字体。[试用与系统服务共存](docs/install.md#linux-试用与系统服务) |
 | Windows | [MSI 保留 Private core](docs/install.md#windows)，或把两个 ZIP 中的程序放在一起 | 本机 NTFS 工作区。安装包和程序未附发布者签名 |
-| macOS · Apple Silicon | [核心与 .app 并排放置](docs/install.md#macos) | 本分支的新构建最低要求 macOS 27.0。应用只有临时签名，未经 Apple 公证 |
+
+官方桌面发行覆盖 Linux 和 Windows，各提供 x86_64 与 ARM64。旧版 Mac 用户可查阅 [0.13.0 的归档说明](docs/install.md#macos)。
 
 ### 如何升级
 
@@ -51,7 +52,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-de
 
 ## 工作区与平台差异
 
-三个桌面系统都能使用本地 SQLite 工作区。Linux 可通过服务与命令行共用同一库，还能[接入邮件资料](docs/vault-sources.md)、使用本地 Codex / OpenCode 或单独打开 [Markdown 工作台](docs/markdown.md)。macOS 和 Windows 的本地核心由桌面进程独占。同一进程可开多窗，换独立程序操作这个库前先关掉原窗口。
+Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与命令行共用同一库，还能[接入邮件资料](docs/vault-sources.md)、使用本地 Codex / OpenCode 或单独打开 [Markdown 工作台](docs/markdown.md)。Windows 的本地核心由桌面进程独占。同一进程可开多窗，换独立程序操作这个库前先关掉原窗口。
 
 [已有工作区](docs/gui-daily.md#打开已有工作区) · [远程登录](docs/gui-daily.md#连接远程工作区) · [按范围协作](docs/gui-daily.md#协作工作台) · [快捷键与手册](docs/README.md)
 

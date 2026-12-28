@@ -2,7 +2,7 @@
 //! run a system transaction.
 mod archive;
 mod inputs;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod runtime;
 mod workspace;
 
@@ -12,8 +12,6 @@ pub(crate) use inputs::Pair;
 use inputs::Releases;
 use std::env::consts::{ARCH, OS};
 
-#[cfg(target_os = "macos")]
-pub(crate) use runtime::reopen;
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::service;
 pub(crate) use workspace::History;
@@ -46,12 +44,15 @@ pub struct Options {
 }
 
 #[test]
-fn installation_targets_exclude_intel_macs() {
-    for os in ["linux", "windows", "macos"] {
-        assert!(crate::check_target(os, "aarch64").is_ok());
-        assert_eq!(crate::check_target(os, "x86_64").is_ok(), os != "macos");
+fn installation_targets_match_the_official_builds() {
+    for arch in ["x86_64", "aarch64"] {
+        for os in ["linux", "windows"] {
+            assert!(crate::check_target(os, arch).is_ok());
+        }
+        assert!(crate::check_target("macos", arch).is_err());
     }
-    assert!(crate::check_target("macos", "arm64").is_err());
+    assert!(crate::check_target("linux", "arm64").is_err());
+    assert!(crate::check_target("windows", "x86").is_err());
 }
 
 impl Options {
@@ -92,8 +93,8 @@ impl Pair {
             );
             #[cfg(target_os = "linux")]
             crate::verify_elf(file, ARCH)?;
-            #[cfg(not(target_os = "linux"))]
-            crate::portable::check_machine(file, OS, ARCH)?;
+            #[cfg(windows)]
+            crate::portable::check_windows(file, ARCH)?;
         }
         let app = crate::build_info(desktop)?;
         ensure!(

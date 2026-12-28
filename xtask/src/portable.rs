@@ -1,70 +1,58 @@
-//! Native Desktop packages. Linux also checks their headers before publishing.
-pub(crate) mod macos;
-use anyhow::{Context, Result, bail, ensure};
+//! Windows ZIP. Linux rechecks its contents before publishing.
+use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 pub use native::build;
 
-pub(crate) const MAC_ICON: &str = "mcbtodo-desktop.app/Contents/Resources/mcbtodo-desktop.icns";
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const EXE: &str = "mcbtodo-desktop.exe";
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const WINDOWS_FILES: [&str; 5] = [
+    "README.md",
+    "LICENSE",
+    "third-party-notices.md",
+    "requires.json",
+    EXE,
+];
 
-// Rosetta and Windows on Arm can start an x86_64 binary. Check the actual CPU
-// and executable type independently, both on the builder and when aggregating.
-pub fn check_machine(exe: &Path, os: &str, arch: &str) -> Result<()> {
-    crate::check_target(os, arch)?;
+// Windows on Arm can start an x86_64 binary. Check the PE itself.
+pub fn check_windows(exe: &Path, arch: &str) -> Result<()> {
+    crate::check_target("windows", arch)?;
     let mut file = File::open(exe)?;
     let len = file.metadata()?.len();
     let mut h = [0u8; 64];
     file.read_exact(&mut h)
         .context("incomplete executable header")?;
-    match os {
-        "windows" => {
-            ensure!(&h[..2] == b"MZ", "expected a PE executable");
-            let pe = u64::from(u32::from_le_bytes(h[60..].try_into()?));
-            ensure!(pe >= 64, "invalid PE header offset");
-            file.seek(SeekFrom::Start(pe))?;
-            file.read_exact(&mut h)?;
-            let cpu = u16::from_le_bytes(h[4..6].try_into()?);
-            let sections = u64::from(u16::from_le_bytes(h[6..8].try_into()?));
-            let optional = u64::from(u16::from_le_bytes(h[20..22].try_into()?));
-            let flags = u16::from_le_bytes(h[22..24].try_into()?);
-            ensure!(
-                &h[..4] == b"PE\0\0"
-                    && matches!((arch, cpu), ("x86_64", 0x8664) | ("aarch64", 0xaa64))
-                    && flags & 0x2002 == 2
-                    && h[24..26] == 0x20b_u16.to_le_bytes()
-                    && optional >= 112
-                    && sections > 0
-                    && pe + 24 + optional + sections * 40 <= len,
-                "expected a Windows {arch} PE32+ executable"
-            );
-        }
-        "macos" => {
-            let cpu = u32::from_le_bytes(h[4..8].try_into()?);
-            let commands = u64::from(u32::from_le_bytes(h[16..20].try_into()?));
-            let size = u64::from(u32::from_le_bytes(h[20..24].try_into()?));
-            ensure!(
-                h[..4] == 0xfeedfacf_u32.to_le_bytes()
-                    && cpu == 0x0100_000c
-                    && h[12..16] == 2_u32.to_le_bytes()
-                    && commands > 0
-                    && size >= commands * 8
-                    && size + 32 <= len,
-                "expected a macOS {arch} Mach-O executable"
-            );
-        }
-        _ => bail!("unsupported portable platform {os}"),
-    }
+    ensure!(&h[..2] == b"MZ", "expected a PE executable");
+    let pe = u64::from(u32::from_le_bytes(h[60..].try_into()?));
+    ensure!(pe >= 64, "invalid PE header offset");
+    file.seek(SeekFrom::Start(pe))?;
+    file.read_exact(&mut h)?;
+    let cpu = u16::from_le_bytes(h[4..6].try_into()?);
+    let sections = u64::from(u16::from_le_bytes(h[6..8].try_into()?));
+    let optional = u64::from(u16::from_le_bytes(h[20..22].try_into()?));
+    let flags = u16::from_le_bytes(h[22..24].try_into()?);
+    ensure!(
+        &h[..4] == b"PE\0\0"
+            && matches!((arch, cpu), ("x86_64", 0x8664) | ("aarch64", 0xaa64))
+            && flags & 0x2002 == 2
+            && h[24..26] == 0x20b_u16.to_le_bytes()
+            && optional >= 112
+            && sections > 0
+            && pe + 24 + optional + sections * 40 <= len,
+        "expected a Windows {arch} PE32+ executable"
+    );
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 mod native {
-    use super::{MAC_ICON, check_machine, macos};
+    use super::{EXE, WINDOWS_FILES, check_windows};
     use crate::{BuildInfo, build_info, output, run, sha256};
     use anyhow::{Context, Result, ensure};
     use std::{
@@ -78,36 +66,12 @@ mod native {
     };
 
     const NAME: &str = "mcbtodo-desktop";
-    const APP: &str = "mcbtodo-desktop.app";
-    const SIGNATURE: &str = "mcbtodo-desktop.app/Contents/_CodeSignature/CodeResources";
-    const EXE: &str = if cfg!(windows) {
-        "mcbtodo-desktop.exe"
-    } else {
-        "mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop"
-    };
-
-    fn sign_app(bundle: &Path, version: &str) -> Result<()> {
-        fs::write(bundle.join(macos::PLIST), macos::plist(version))?;
-        run(Command::new("/usr/bin/plutil")
-            .arg("-lint")
-            .arg(bundle.join(macos::PLIST)))?;
-        run(Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-", "--timestamp=none"])
-            .arg(bundle.join(APP)))
-    }
-
     fn tar() -> Result<Command> {
         // Git for Windows may put GNU tar first in PATH. Only the system
         // libarchive tar is guaranteed to create ZIP files on these runners.
-        let program = if cfg!(windows) {
-            PathBuf::from(env::var_os("SystemRoot").context("missing SystemRoot")?)
-                .join("System32/tar.exe")
-        } else {
-            PathBuf::from("/usr/bin/tar")
-        };
-        let mut tar = Command::new(program);
-        tar.env("COPYFILE_DISABLE", "1");
-        Ok(tar)
+        let program = PathBuf::from(env::var_os("SystemRoot").context("missing SystemRoot")?)
+            .join("System32/tar.exe");
+        Ok(Command::new(program))
     }
 
     fn save_digest(dir: &Path, name: &str) -> Result<String> {
@@ -127,7 +91,7 @@ mod native {
         run(tar()?.current_dir(stage).args(["-xf", &name]))?;
         let runtime = stage.join(stem);
         let cli = runtime.join(format!("mcbtodo{EXE_SUFFIX}"));
-        check_machine(&cli, OS, ARCH)?;
+        check_windows(&cli, ARCH)?;
         crate::check_core(
             &cli,
             info.workspace_ipc,
@@ -139,21 +103,7 @@ mod native {
 
     fn verify(dir: &Path, info: &BuildInfo, runtime: &Path) -> Result<()> {
         let exe = dir.join(EXE);
-        check_machine(&exe, OS, ARCH)?;
-        if cfg!(target_os = "macos") {
-            macos::check_deployment(&exe)?;
-            ensure!(
-                fs::read_to_string(dir.join(macos::PLIST))? == macos::plist(&info.version),
-                "unexpected Desktop Info.plist"
-            );
-            eprintln!(
-                "Verified extracted {APP} LSMinimumSystemVersion={}",
-                macos::MINIMUM
-            );
-            run(Command::new("/usr/bin/codesign")
-                .args(["--verify", "--strict", "--verbose=2"])
-                .arg(dir.join(APP)))?;
-        }
+        check_windows(&exe, ARCH)?;
         ensure!(
             build_info(&exe)? == *info,
             "extracted build information changed"
@@ -217,10 +167,7 @@ mod native {
             .map_or_else(|| root.join("target"), |dir| root.join(dir))
             .join("release")
             .join(format!("{NAME}{EXE_SUFFIX}"));
-        check_machine(&binary, OS, ARCH)?;
-        if cfg!(target_os = "macos") {
-            macos::check_deployment(&binary)?;
-        }
+        check_windows(&binary, ARCH)?;
         let info = crate::sdk::check(root, &binary)?;
         let tag = format!("v{}", info.version);
         if let Ok(reference) = env::var("GITHUB_REF")
@@ -243,12 +190,7 @@ mod native {
         let extracted = stage.join("extracted");
         fs::create_dir(&dist)?;
         fs::create_dir(&extracted)?;
-        fs::create_dir_all(
-            bundle
-                .join(EXE)
-                .parent()
-                .context("invalid executable path")?,
-        )?;
+        fs::create_dir(&bundle)?;
         fs::copy(binary, bundle.join(EXE))?;
         fs::copy(root.join("LICENSE"), bundle.join("LICENSE"))?;
         fs::copy(
@@ -264,25 +206,7 @@ mod native {
             bundle.join("requires.json"),
             format!("{}\n", serde_json::to_string_pretty(&info.requirements())?),
         )?;
-        let mut files = vec![
-            "README.md",
-            "LICENSE",
-            "third-party-notices.md",
-            "requires.json",
-            EXE,
-        ];
-        if cfg!(target_os = "macos") {
-            fs::create_dir(bundle.join(APP).join("Contents/Resources"))?;
-            fs::copy(
-                root.join("distro/mcbtodo-desktop.icns"),
-                bundle.join(MAC_ICON),
-            )?;
-            sign_app(&bundle, &info.version)?;
-            files.extend([macos::PLIST, MAC_ICON, SIGNATURE]);
-        }
-
-        // Archive only named regular files, including the final macOS signature.
-        let members: Vec<_> = files.iter().map(|file| format!("{stem}/{file}")).collect();
+        let members = WINDOWS_FILES.map(|file| format!("{stem}/{file}"));
         let relative = format!("dist/{archive}");
         run(tar()?
             .current_dir(stage)
@@ -307,13 +231,6 @@ mod native {
         let unpacked = extracted.join(&stem);
         let runtime = test_cli(&fixture, stage, &info)?;
         verify(&unpacked, &info, &runtime)?;
-        #[cfg(target_os = "macos")]
-        {
-            // Test the exact .app layout, without MCB_RUNTIME_DIR or a system CLI.
-            let adjacent = unpacked.join("mcbtodo");
-            fs::copy(runtime.join("mcbtodo"), &adjacent)?;
-            crate::release_install::reopen(&adjacent, &unpacked.join(EXE))?;
-        }
         let hash = save_digest(&dist, &archive)?;
         let record = format!("provenance-desktop-{platform}.json");
         let provenance = serde_json::json!({
@@ -350,15 +267,15 @@ mod tests {
         coff[22] = 2;
         coff[24..26].copy_from_slice(&0x20b_u16.to_le_bytes());
         std::fs::write(&file, bytes)?;
-        check_machine(&file, "windows", "x86_64")?;
-        assert!(check_machine(&file, "windows", "aarch64").is_err());
+        check_windows(&file, "x86_64")?;
+        assert!(check_windows(&file, "aarch64").is_err());
         std::fs::write(&file, &bytes[..bytes.len() - 1])?;
-        assert!(check_machine(&file, "windows", "x86_64").is_err());
+        assert!(check_windows(&file, "x86_64").is_err());
         Ok(())
     }
 
     #[test]
-    fn mach_o_rejects_translated_cpu_and_incomplete_commands() -> Result<()> {
+    fn pe_rejects_mach_o_for_both_architectures() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("desktop");
         let mut bytes = [0u8; 64];
@@ -368,16 +285,9 @@ mod tests {
         bytes[16] = 1;
         bytes[20] = 32;
         std::fs::write(&file, bytes)?;
-        check_machine(&file, "macos", "aarch64")?;
-        assert!(check_machine(&file, "macos", "x86_64").is_err());
-        bytes[4..8].copy_from_slice(&0x0100_0007_u32.to_le_bytes());
-        std::fs::write(&file, bytes)?;
-        assert!(check_machine(&file, "macos", "x86_64").is_err());
-        assert!(check_machine(&file, "macos", "aarch64").is_err());
-        bytes[4..8].copy_from_slice(&0x0100_000c_u32.to_le_bytes());
-        bytes[20] = 40;
-        std::fs::write(&file, bytes)?;
-        assert!(check_machine(&file, "macos", "aarch64").is_err());
+        for arch in ["x86_64", "aarch64"] {
+            assert!(check_windows(&file, arch).is_err());
+        }
         Ok(())
     }
 }

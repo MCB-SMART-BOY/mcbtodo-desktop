@@ -25,12 +25,11 @@ pub const FILES: [&str; 7] = [
 ];
 
 // Shared by packing, publication and the release-install downloader.
-pub const TARGETS: [(&str, &str); 5] = [
+pub const TARGETS: [(&str, &str); 4] = [
     ("linux", "x86_64"),
     ("linux", "aarch64"),
     ("windows", "x86_64"),
     ("windows", "aarch64"),
-    ("macos", "aarch64"),
 ];
 
 pub fn check_target(os: &str, arch: &str) -> Result<()> {
@@ -140,11 +139,13 @@ pub fn check_versions(desktop: &str, sdk: &str) -> Result<()> {
 // enters the Desktop manifest, package dependencies or the linked SDK.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(test, target_os = "linux", windows))]
 pub struct CoreFixture {
     pub version: String,
     sha256: std::collections::BTreeMap<String, String>,
 }
 
+#[cfg(any(test, target_os = "linux", windows))]
 impl CoreFixture {
     pub fn read(root: &Path) -> Result<Self> {
         let fixture: Self =
@@ -160,6 +161,7 @@ impl CoreFixture {
         Ok(fixture)
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     pub fn fetch(&self, dir: &Path, name: &str, local: Option<&Path>) -> Result<PathBuf> {
         let path = dir.join(name);
         let digest = self
@@ -190,6 +192,7 @@ impl CoreFixture {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(test, target_os = "linux", windows))]
 struct CoreBuild {
     program: String,
     version: String,
@@ -197,6 +200,7 @@ struct CoreBuild {
     workspace_contract: String,
 }
 
+#[cfg(any(test, target_os = "linux", windows))]
 impl CoreBuild {
     fn check(&self, ipc: u16, contract: &str, fixture: Option<&str>) -> Result<()> {
         ensure!(self.program == "mcbtodo", "wrong core program");
@@ -222,6 +226,7 @@ impl CoreBuild {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 pub fn check_core(binary: &Path, ipc: u16, contract: &str, fixture: Option<&str>) -> Result<()> {
     let info: CoreBuild = serde_json::from_str(&probe(binary, "--build-info")?)?;
     info.check(ipc, contract, fixture)

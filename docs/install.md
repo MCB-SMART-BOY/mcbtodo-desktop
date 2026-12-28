@@ -12,12 +12,11 @@ IPC 是两个程序通信时的协议号，契约说明它们对工作区数据�
 
 ## 按平台下载
 
-Mac 只选 Apple Silicon 对应的 ARM64。Windows 的 Intel 和 AMD 电脑选 x64，Windows on Arm 选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
+官方桌面发行只覆盖 Linux 和 Windows，各有 x64 和 ARM64。Windows 的 Intel 和 AMD 电脑选 x64，Windows on Arm 选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
 
 | 安装包 | x64 | ARM64 |
 | --- | --- | --- |
 | Windows | [安装 MSI][msi-x64] | [安装 MSI][msi-arm] |
-| macOS · Apple Silicon | — | [桌面][macos-arm] · [核心][macos-arm-core] |
 | Linux DEB | [桌面][debian-x64] · [核心][debian-x64-core] | [桌面][debian-arm] · [核心][debian-arm-core] |
 | Linux RPM | [桌面][fedora-x64] · [核心][fedora-x64-core] | [桌面][fedora-arm] · [核心][fedora-arm-core] |
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
@@ -35,11 +34,11 @@ Windows 的 ZIP 和安装程序分批提供。先在[桌面发行页][desktop]�
 
 ## macOS
 
-本分支从下一版起只发布 Apple Silicon 版，最低系统为 macOS 27.0。在苹果菜单的「关于本机」中核对芯片和系统版本。上表仍是已发布的 [Desktop 0.13.0][desktop] 和[核心 0.12.0][core]，旧版附件和系统要求以各自发行页为准。
+以下仅供复验旧版。macOS 已退出官方构建、发布和安装验收。Apple Silicon 的 [Desktop 0.13.0 归档][macos-arm]与[核心 0.12.0 归档][macos-arm-core]仍在原发行页。其他历史附件及系统要求请查各自的[桌面][desktop]和[核心][core]发行记录。
 
 解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁。应用采用临时签名，未经 Apple 公证。Gatekeeper 可能拒绝运行。请遵循设备的系统信任策略。
 
-在下载目录运行 `shasum -a 256 -c 文件名.sha256`，逐一核对桌面与核心，文件名用上表实际下载名替换。检查通过再打开应用。也可照[两项工作练习](first-work.md#找到程序)核对版本。其他进程要写同一库时，请先关闭使用该库的全部桌面窗口。
+在下载目录运行 `shasum -a 256 -c 文件名.sha256`，逐一核对桌面与核心，文件名用实际下载名替换。检查通过再打开应用。也可照[两项工作练习](first-work.md#找到程序)核对版本。其他进程要写同一库时，请先关闭使用该库的全部桌面窗口。
 
 ## Linux 免安装
 

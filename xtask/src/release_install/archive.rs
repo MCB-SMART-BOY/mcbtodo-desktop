@@ -44,30 +44,14 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
             root.join("usr/bin/mcbtodo-desktop"),
         )
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     let (core, desktop) = {
         use std::env::consts::{ARCH, EXE_SUFFIX, OS};
         let cli = format!("mcbtodo-cli-{OS}-{ARCH}");
         let app = format!("mcbtodo-desktop-{OS}-{ARCH}");
         let name = format!("mcbtodo{EXE_SUFFIX}");
         extract(&pair.core, root, &[format!("{cli}/{name}")])?;
-        let mut files = vec![
-            "README.md",
-            "LICENSE",
-            "third-party-notices.md",
-            "requires.json",
-        ];
-        if cfg!(windows) {
-            files.push("mcbtodo-desktop.exe");
-        } else {
-            files.extend([
-                "mcbtodo-desktop.app/Contents/Info.plist",
-                crate::portable::MAC_ICON,
-                "mcbtodo-desktop.app/Contents/_CodeSignature/CodeResources",
-                "mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop",
-            ]);
-        }
-        let files: Vec<_> = files
+        let files: Vec<_> = crate::portable::WINDOWS_FILES
             .into_iter()
             .map(|file| format!("{app}/{file}"))
             .collect();
@@ -75,16 +59,12 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
         let installed = root.join(&app);
         let core = installed.join(&name);
         fs::rename(root.join(cli).join(&name), &core)?;
-        let desktop = if cfg!(windows) {
-            installed.join("mcbtodo-desktop.exe")
-        } else {
-            installed.join("mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop")
-        };
+        let desktop = installed.join(crate::portable::EXE);
         (core, desktop)
     };
     #[cfg(target_os = "linux")]
     let requirements = root.join(crate::system::REQUIRES);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     let requirements = core
         .parent()
         .context("missing app directory")?
@@ -97,40 +77,6 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
     pair.installed(&core, &desktop)?;
     #[cfg(target_os = "linux")]
     super::service(&core)?;
-    #[cfg(target_os = "macos")]
-    {
-        let app = core
-            .parent()
-            .context("missing app directory")?
-            .join("mcbtodo-desktop.app");
-        // Earlier published Desktop apps predate the macOS 27 requirement.
-        if semver::Version::parse(&pair.info.version)? > semver::Version::new(0, 13, 0) {
-            use crate::portable::macos;
-            macos::check_deployment(&desktop)?;
-            let minimum = crate::output(
-                Command::new("/usr/bin/plutil")
-                    .args(["-extract", "LSMinimumSystemVersion", "raw"])
-                    .arg(app.join("Contents/Info.plist")),
-            )?;
-            ensure!(
-                minimum == macos::MINIMUM,
-                "unexpected minimum macOS version"
-            );
-        }
-        run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict"])
-            .arg(&app))?;
-        run(Command::new("/usr/bin/codesign")
-            .args(["--display", "--verbose=4"])
-            .arg(&app))?;
-        // Gatekeeper may reject an ad-hoc distribution. Never change its policy.
-        let assessment = Command::new("/usr/sbin/spctl")
-            .args(["--assess", "--type", "execute", "--verbose=4"])
-            .arg(&app)
-            .status()?;
-        println!("Gatekeeper assessment {assessment} (no notarization inferred)");
-        super::runtime::reopen(&core, &desktop)?;
-    }
     #[cfg(windows)]
     for file in [&core, &desktop] {
         super::signature(file)?;

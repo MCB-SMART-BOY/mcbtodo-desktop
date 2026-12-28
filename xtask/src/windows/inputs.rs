@@ -1,5 +1,5 @@
 //! The Desktop CI artifact is optional. Core always comes from its published tag.
-use crate::{BuildInfo, output, portable::check_machine, probe, run, sha256, verified};
+use crate::{BuildInfo, output, portable::check_windows, probe, run, sha256, verified};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde_json::Value;
@@ -223,7 +223,7 @@ impl Product {
             meta["binary_sha256"][binary_key] == sha256(&binary)?,
             "binary digest differs from provenance for {exe}"
         );
-        check_machine(&binary, "windows", arch)?;
+        check_windows(&binary, arch)?;
         let info: Value = serde_json::from_str(&probe(&binary, "--build-info")?)?;
         let requirements = if self == Self::Desktop {
             Some(serde_json::from_reader(File::open(
