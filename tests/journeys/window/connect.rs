@@ -257,27 +257,11 @@ fn a_local_project_starts_in_the_reviewed_directory_only_after_send() -> Result<
         let _resident = ws.start()?;
         let head = ws.cli(&["workspace", "head"])?;
         let home = ws.paths.home_dir();
-        let project = home.join("影展 演练");
-        fs::create_dir(&project)?;
-        fs::write(project.join("AGENTS.md"), "synthetic-project")?;
-        fs::create_dir(home.join(".codex"))?;
-        fs::write(home.join(".codex/marker"), "native")?;
-        let bin = home.join("bin");
-        fs::create_dir(&bin)?;
-        let probe = bin.join("project-probe");
-        fs::write(&probe, "#!/bin/sh\nexit 0\n")?;
-        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))?;
-        build_fixture(include_str!("../fixtures/project.rs"), &bin.join("codex"))?;
+        let project = project_peer(home)?;
         let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
         win.title("会话")?;
         win.paste("check-project")?;
-        win.key("ctrl+shift+o")?;
-        win.title("选择项目")?;
-        win.paste(project.to_str().context("valid path")?)?;
-        win.key("Return")?;
-        win.title("核对项目")?;
-        win.key("ctrl+Return")?;
-        win.title("会话")?;
+        choose_project(&win, &project)?;
         let start = home.join("thread.json");
         ensure!(
             !home.join("started").exists(),
@@ -346,5 +330,225 @@ fn a_local_project_starts_in_the_reviewed_directory_only_after_send() -> Result<
         })?;
         ensure!(ws.cli(&["workspace", "head"])? == head);
         win.quit_with("ctrl+q")
+    })
+}
+
+fn project_peer(home: &Path) -> Result<PathBuf> {
+    let project = home.join("影展 演练");
+    fs::create_dir(&project)?;
+    fs::write(project.join("AGENTS.md"), "synthetic-project")?;
+    fs::create_dir(home.join(".codex"))?;
+    fs::write(home.join(".codex/marker"), "native")?;
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    let probe = bin.join("project-probe");
+    fs::write(&probe, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))?;
+    build_fixture(include_str!("../fixtures/project.rs"), &bin.join("codex"))?;
+    Ok(project)
+}
+
+fn choose_project(win: &Window, project: &Path) -> Result<()> {
+    win.key("ctrl+shift+o")?;
+    win.title("选择项目")?;
+    win.paste(project.to_str().context("valid path")?)?;
+    win.key("Return")?;
+    win.title("核对项目")?;
+    win.key("ctrl+Return")?;
+    win.title("会话")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn a_project_only_receives_the_reviewed_work_and_stops_on_escape() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "影展分工"])?;
+        let _resident = ws.start()?;
+        ws.cli(&["add", "核对字幕时间轴", "--ids"])?;
+        let before = ws.cli(&["workspace", "head"])?;
+        let home = ws.paths.home_dir();
+        let project = project_peer(home)?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        choose_project(&win, &project)?;
+        win.paste("/ask --focus stopped-turn")?;
+        win.key("Return")?;
+        let marker = home.join("running");
+        poll(
+            "application dispatched focused work",
+            || Ok(marker.exists()),
+        )?;
+        win.title("会话 · 处理中")?;
+        let turn: Value = serde_json::from_slice(&fs::read(home.join("turn.json"))?)?;
+        let input = turn["params"]["input"].to_string();
+        ensure!(input.contains("stopped-turn") && input.contains("核对字幕时间轴"));
+        let pid = fs::read_to_string(home.join("started"))?.parse::<u32>()?;
+        let process = PathBuf::from(format!("/proc/{pid}"));
+        ensure!(process.exists(), "fixture exited before stop");
+        win.key("Escape")?;
+        poll("project process stopped", || Ok(!process.exists()))?;
+        win.title("会话 · 需处理")?;
+        ensure!(fs::read_to_string(home.join("launches"))? == "one\n");
+        ensure!(ws.cli(&["workspace", "head"])? == before);
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn a_project_reselection_needs_another_material_review() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "影展材料"])?;
+        let _resident = ws.start()?;
+        ws.cli(&["add", "核对片序", "--ids"])?;
+        let home = ws.paths.home_dir();
+        let project = project_peer(home)?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.viewport("1360", "860")?;
+        choose_project(&win, &project)?;
+        win.paste("with-material @")?;
+        win.click("642", "250")?;
+        win.key("Escape")?;
+        // Re-approve the prefilled directory without editing the name.
+        win.key("ctrl+shift+o")?;
+        win.title("选择项目")?;
+        win.key("Return")?;
+        win.title("核对项目")?;
+        win.key("ctrl+Return")?;
+        win.title("会话")?;
+        win.key("Return")?;
+        win.title("会话 · 需处理")?;
+        ensure!(
+            !home.join("started").exists(),
+            "material followed a re-selected project"
+        );
+        win.paste("with-material @")?;
+        win.click("810", "750")?;
+        win.key("Return")?;
+        poll("explicitly re-approved material", || {
+            Ok(home.join("turn.json").exists())
+        })?;
+        let turn: Value = serde_json::from_slice(&fs::read(home.join("turn.json"))?)?;
+        let input = turn["params"]["input"].to_string();
+        ensure!(input.contains("with-material") && input.contains("【工作 · 核对片序】"));
+        win.title("会话")?;
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn project_rejects_a_changed_material_even_when_the_title_is_restored() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "影展材料"])?;
+        let _resident = ws.start()?;
+        let id = ws.cli(&["add", "核对片序", "--ids"])?;
+        let id = id.trim();
+        let home = ws.paths.home_dir();
+        let project = project_peer(home)?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.viewport("1360", "860")?;
+        choose_project(&win, &project)?;
+        win.paste("stale-material @")?;
+        win.click("642", "250")?;
+        for name in ["复核全部初选候选影片和未完成片序记录", "核对片序"] {
+            let before = win.frame()?;
+            ws.cli(&["edit", id, name])?;
+            win.transition(&before, "focused work title changed in another client")?;
+        }
+        win.key("Escape")?;
+        // The title and selected excerpt match again, but the revision differs.
+        win.title("会话")?;
+        win.key("Return")?;
+        win.title("会话 · 需处理")?;
+        ensure!(
+            !home.join("started").exists(),
+            "dispatched a different revision"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn project_approval_reaches_only_the_current_request() -> Result<()> {
+    for expected in ["decline", "accept"] {
+        scenario(|ws, binary| {
+            ws.cli(&["workspace", "init", "审批演练"])?;
+            let _resident = ws.start()?;
+            let home = ws.paths.home_dir();
+            let project = project_peer(home)?;
+            let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+            win.title("会话")?;
+            win.viewport("1360", "860")?;
+            choose_project(&win, &project)?;
+            win.paste("approve-turn")?;
+            win.key("Return")?;
+            win.title("会话 · 处理中")?;
+            // Locate the painted primary decision button, not a fixed row.
+            // The height of the command card depends on font and path length.
+            let mut y = 0;
+            poll("visible single-use approval", || {
+                let frame = win.frame()?;
+                let rows = frame.as_chunks::<240>().0;
+                for center in (106..146).rev() {
+                    if rows[center - 2..=center + 2].iter().all(|row| {
+                        row[161..177].iter().filter(|&&b| b < 210).count() >= 12 && row[179] > 180
+                    }) {
+                        y = center * 860 / 156;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })?;
+            let receipt = home.join("decision");
+            ensure!(!receipt.exists());
+            win.click(
+                if expected == "decline" { "870" } else { "960" },
+                &y.to_string(),
+            )?;
+            poll("approval reached program", || Ok(receipt.exists()))?;
+            let message: Value = serde_json::from_slice(&fs::read(receipt)?)?;
+            ensure!(message["id"] == 7 && message["result"]["decision"] == expected);
+            win.title(if expected == "decline" {
+                "会话 · 需处理"
+            } else {
+                "会话"
+            })?;
+            win.quit_with("ctrl+q")
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
+fn changed_project_cannot_receive_a_previous_attachment() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "两个项目"])?;
+        let _resident = ws.start()?;
+        ws.cli(&["add", "核对片序", "--ids"])?;
+        let home = ws.paths.home_dir();
+        let project = project_peer(home)?;
+        let other = home.join("未授权的第二份项目");
+        fs::create_dir(&other)?;
+        let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
+        win.title("会话")?;
+        win.viewport("1360", "860")?;
+        choose_project(&win, &project)?;
+        win.paste("with-material @")?;
+        win.click("642", "250")?;
+        win.key("Escape")?;
+        choose_project(&win, &other)?;
+        win.key("Return")?;
+        win.title("会话 · 需处理")?;
+        ensure!(
+            !home.join("started").exists(),
+            "a different project received the original material"
+        );
+        Ok(())
     })
 }

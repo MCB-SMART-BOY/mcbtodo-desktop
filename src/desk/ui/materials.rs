@@ -5,18 +5,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Work,
+    Work(u64),
     Note(Id),
     #[cfg(feature = "inbox")]
-    Mail,
+    Mail(u64),
 }
 impl Kind {
     fn label(self) -> (&'static str, Icon) {
         match self {
-            Self::Work => ("工作", Icon::List),
+            Self::Work(_) => ("工作", Icon::List),
             Self::Note(_) => ("资料", Icon::Book),
             #[cfg(feature = "inbox")]
-            Self::Mail => ("收件", Icon::Inbox),
+            Self::Mail(_) => ("收件", Icon::Inbox),
         }
     }
 }
@@ -44,6 +44,8 @@ pub(in crate::desk) struct Materials {
 
 #[derive(PartialEq, Eq)]
 struct Recipient {
+    root: Id,
+    epoch: Id,
     actor: Id,
     session: Option<Id>,
     scope: Id,
@@ -57,6 +59,8 @@ struct Recipient {
 impl Recipient {
     fn current(d: &Desk) -> Self {
         Self {
+            root: d.view.cursor.root,
+            epoch: d.view.cursor.epoch,
             actor: d.user_id(),
             session: d.session_id(),
             scope: d.scope,
@@ -131,7 +135,7 @@ impl Workbench {
             .filter(|r| !r.item.inbox)
             .map(|r| Target {
                 id: r.item.id,
-                kind: Kind::Work,
+                kind: Kind::Work(r.item.rev),
                 title: r.item.title.clone(),
             })
             .collect();
@@ -150,21 +154,16 @@ impl Workbench {
             );
         }
         #[cfg(feature = "inbox")]
-        result.extend(
-            self.inbox_rows()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, title)| Target {
-                    id,
-                    kind: Kind::Mail,
-                    title,
-                }),
-        );
+        result.extend(self.inbox_entries().map(|(_, item)| Target {
+            id: item.id,
+            kind: Kind::Mail(item.rev),
+            title: item.title.clone(),
+        }));
         result
     }
     fn material_text(&self, t: &Target) -> Option<String> {
         match t.kind {
-            Kind::Work => self
+            Kind::Work(_) => self
                 .shown
                 .view
                 .rows
@@ -182,7 +181,7 @@ impl Workbench {
                 }),
             Kind::Note(rev) => self.source_text(t.id, rev).map(str::to_owned),
             #[cfg(feature = "inbox")]
-            Kind::Mail => self.inbox_reference(t.id),
+            Kind::Mail(_) => self.inbox_reference(t.id),
         }
     }
     pub(in crate::desk) fn message_with_materials(
@@ -716,7 +715,7 @@ mod tests {
     #[test]
     fn explicit_references_never_expand_into_commands() {
         let t = Target {
-            kind: Kind::Work,
+            kind: Kind::Work(1),
             id: Id::new_v4(),
             title: "核对".into(),
         };

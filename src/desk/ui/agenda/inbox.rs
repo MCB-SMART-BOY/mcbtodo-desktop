@@ -196,7 +196,7 @@ impl Workbench {
             && !self.read_denied
     }
 
-    fn inbox_entries(&self) -> impl Iterator<Item = (usize, &WorkItem)> {
+    pub(in crate::desk::ui) fn inbox_entries(&self) -> impl Iterator<Item = (usize, &WorkItem)> {
         self.room
             .visible_env(&self.shown)
             .filter(|_| !self.lost_access())

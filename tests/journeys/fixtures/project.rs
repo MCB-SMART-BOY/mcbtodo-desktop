@@ -1,9 +1,18 @@
 //! Independent app-server peer for a disposable desktop home.
-use std::{env, fs, io, path::PathBuf, process::Command};
+use std::{env, fs, io, io::Write, path::PathBuf, process::Command};
 
 fn main() {
     let home = PathBuf::from(env::var_os("HOME").unwrap());
     fs::write(home.join("started"), std::process::id().to_string()).unwrap();
+    writeln!(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(home.join("launches"))
+            .unwrap(),
+        "one"
+    )
+    .unwrap();
     let cwd = env::current_dir().unwrap();
     assert_eq!(cwd, home.join("影展 演练"));
     assert_eq!(
@@ -32,8 +41,31 @@ fn main() {
         r#"{{"id":2,"result":{{"thread":{{"id":"review","ephemeral":false}},"model":"project-model","cwd":"{dir}","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{{"type":"workspaceWrite"}}}}}}"#
     );
     let turn = input.next().unwrap();
-    fs::write(home.join("turn.json"), turn).unwrap();
+    fs::write(home.join("turn.json"), &turn).unwrap();
     println!(r#"{{"id":3,"result":{{"turn":{{"id":"one","status":"inProgress"}}}}}}"#);
+    if turn.contains("approve-turn") {
+        println!(
+            r#"{{"method":"item/started","params":{{"threadId":"review","turnId":"one","item":{{"type":"commandExecution","id":"preview","command":"project-probe","cwd":"{dir}"}}}}}}"#
+        );
+        println!(
+            r#"{{"method":"item/commandExecution/requestApproval","id":7,"params":{{"threadId":"review","turnId":"one","itemId":"preview","kind":"command","command":"project-probe","cwd":"{dir}"}}}}"#
+        );
+        let decision = input.next().unwrap();
+        fs::write(home.join("decision"), &decision).unwrap();
+        let status = if decision.contains("accept") {
+            "completed"
+        } else {
+            "declined"
+        };
+        println!(
+            r#"{{"method":"item/completed","params":{{"threadId":"review","turnId":"one","item":{{"type":"commandExecution","id":"preview","status":"{status}","command":"project-probe"}}}}}}"#
+        );
+    }
+    if turn.contains("stopped-turn") {
+        fs::write(home.join("running"), "ready").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        panic!("the project was never cancelled");
+    }
     println!(
         r#"{{"method":"item/completed","params":{{"threadId":"review","turnId":"one","item":{{"type":"agentMessage","id":"reply","text":"Project verified"}}}}}}"#
     );
