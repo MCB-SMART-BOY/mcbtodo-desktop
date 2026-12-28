@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use etagere::{AtlasAllocator, size2};
+use etagere::{AllocId, AtlasAllocator, size2};
 use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
     AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId,
@@ -364,7 +364,9 @@ impl AtlasBackend for WgpuAtlasTextures {
 
         if let Some(mut texture) = texture_slot.take() {
             self.pending_uploads.remove(&(id, tile.tile_id.0));
-            texture.allocator.deallocate(tile.tile_id.into());
+            texture
+                .allocator
+                .deallocate(AllocId::deserialize(tile.tile_id.0));
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 self.dropped_textures = true;
@@ -626,7 +628,8 @@ impl WgpuAtlasTexture {
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
         let tile = AtlasTile {
             texture_id: self.id,
-            tile_id: allocation.id.into(),
+            // GPUI implements From for etagere 0.2 only. Keep the full opaque ID.
+            tile_id: TileId(allocation.id.serialize()),
             padding: 0,
             bounds: Bounds {
                 origin: etagere_point_to_device(allocation.rectangle.min),
