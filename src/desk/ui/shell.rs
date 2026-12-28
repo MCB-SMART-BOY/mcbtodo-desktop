@@ -79,6 +79,42 @@ fn drawer_index(key: &str, index: Option<usize>, len: usize) -> Option<usize> {
 }
 
 impl Workbench {
+    fn list_key(&self) -> layout::ListKey {
+        use layout::ListKey;
+        match self.page {
+            Page::Scopes if self.room.is_journal() => ListKey::Journal,
+            Page::Scopes => ListKey::Directory,
+            Page::Board if self.nav.in_inbox() => ListKey::Inbox,
+            Page::Board if self.nav.mode == Mode::Graph => ListKey::Graph,
+            _ => ListKey::Schedule,
+        }
+    }
+
+    pub(super) fn list_visible(&self, width: f32) -> bool {
+        width >= 640. && !self.panels.hidden_lists.contains(&self.list_key())
+    }
+
+    pub(super) fn list_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key = self.list_key();
+        pane::toggle(
+            "toggle-local-list",
+            pane::Role::List,
+            open,
+            if open { "收起列表" } else { "展开列表" },
+        )
+        .on_click(cx.listener(move |app, _, _, cx| {
+            cx.stop_propagation();
+            if key == app.list_key() {
+                if open {
+                    app.panels.hidden_lists.insert(key);
+                } else {
+                    app.panels.hidden_lists.remove(&key);
+                }
+                cx.notify()
+            }
+        }))
+    }
+
     pub(super) fn lost_access(&self) -> bool {
         self.read_denied
     }

@@ -27,8 +27,18 @@ pub(super) enum DrawerTarget {
     Pinned(Id),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ListKey {
+    Schedule,
+    Inbox,
+    Journal,
+    Directory,
+    Graph,
+}
+
 pub(super) struct Panels {
     pub sidebar: bool,
+    pub hidden_lists: std::collections::HashSet<ListKey>,
     pub compact: bool,
     pub drawer_focus: Option<FocusHandle>,
     sidebar_setting: Option<String>,
@@ -59,6 +69,7 @@ impl Default for Panels {
             .is_none_or(|s| s.trim() != "hidden");
         Self {
             sidebar,
+            hidden_lists: Default::default(),
             compact: sidebar_setting
                 .as_deref()
                 .is_some_and(|s| s.trim() == "icons"),
