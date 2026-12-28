@@ -2,6 +2,8 @@
 
 桌面程序显示工作和接收输入。核心负责写入、权限和回执。已有库先看[升级和回退](recovery.md#如何升级)。手机只装[Android 版](../android/README.md)。
 
+以下下载指向已发布的 0.13.0。要对照旧界面，请看[发布版操作手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/gui-daily.md)。本分支的三栏布局、全局搜索和[系统托盘](gui-daily.md#从系统托盘找回窗口)尚未随该版本分发。
+
 ## 先核对配套
 
 [桌面 0.13.0][desktop] 配套[核心 0.12.0][core]。在 Windows MSI 中保留默认勾选的 **Private core** 即可装入配套核心。选择其他安装方式时，请同时下载对应架构的桌面和核心。运行两个程序的 `--build-info`，确认 `workspace_ipc` 都是 13，`workspace_contract` 都是 `segments-v2.plan-set-v2.vault-v1.errors-v1`。
@@ -82,7 +84,9 @@ sudo apt install ./mcbtodo_0.12.0-1_amd64.deb ./mcbtodo-desktop_0.13.0-1_amd64.d
 sudo dnf install ./mcbtodo-0.12.0-1.x86_64.rpm ./mcbtodo-desktop-0.13.0-1.x86_64.rpm
 ```
 
-Arch Linux 可选 [AUR 源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)或[预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)。涉及 IPC 变更请阅读[同一事务升级两包](../distro/aur/README.md)。只卸载桌面时，Debian 系用 `sudo apt remove mcbtodo-desktop`，Fedora 用 `sudo dnf remove mcbtodo-desktop`，提交前检查将被移除的项目。
+Arch Linux 的下一版 [AUR 预编译桌面](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)要求 `mcbtodo-bin` 和匹配的完整协议。保留源码核心时请用[源码桌面](https://aur.archlinux.org/packages/mcbtodo-desktop)，它仍接受任一提供完整协议的核心。已发 0.13.0-1 只要求协议。旧混装如需切到两份预编译包，先停写备份，再按[配套升级](../distro/aur/README.md#配套升级)同一事务确认替换。
+
+只卸载桌面时，Debian 系用 `sudo apt remove mcbtodo-desktop`，Fedora 用 `sudo dnf remove mcbtodo-desktop`，提交前检查将被移除的项目。
 
 从应用菜单启动或用 `mcbtodo-desktop --choose`。首次使用请选择空目录，已有工作区请选原位置。要单独试用，在 Bash 里设置 `bin=/usr/bin` 后前往[影展练习](first-work.md)。
 

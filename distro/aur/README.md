@@ -1,26 +1,28 @@
 # Arch Linux 桌面包
 
-在 x86_64 或 aarch64 上，从 AUR 选一个核心包和一个桌面包。只想试用时，可直接[下载两个归档](../../docs/install.md#linux-免安装)，不用 makepkg。其他发行版见 [Linux 系统包](../../docs/install.md#linux-系统包)。
+在 x86_64 或 aarch64 上，先按下表选一列，再核对 AUR 的实际依赖。只想试用时，可直接[下载两个归档](../../docs/install.md#linux-免安装)，不用 makepkg。其他发行版见 [Linux 系统包](../../docs/install.md#linux-系统包)。
 
 | 组件 | 直接用发行程序 | 本机编译 |
 | --- | --- | --- |
 | 核心 0.12.0 | [mcbtodo-bin](https://aur.archlinux.org/packages/mcbtodo-bin) | [mcbtodo](https://aur.archlinux.org/packages/mcbtodo) |
 | 桌面 0.13.0 | [mcbtodo-desktop-bin](https://aur.archlinux.org/packages/mcbtodo-desktop-bin) | [mcbtodo-desktop](https://aur.archlinux.org/packages/mcbtodo-desktop) |
 
-每行只选一项。核心和桌面可以分别选源码或预编译。桌面源码包按发行锁从 crates.io 取 SDK，需要 Rust stable。两种桌面包都提供应用菜单、图标和离线说明，需要可用的 Vulkan 驱动。
+**下一版配方**里，`mcbtodo-desktop-bin` 要同时依赖 `mcbtodo-bin` 和匹配的工作区协议。要保留源码核心 `mcbtodo`，请选择源码桌面 `mcbtodo-desktop`。源码桌面仍按完整协议选核心，两种核心都能提供。已发 0.13.0-1 两款桌面只要求协议，旧混装升级请先看[配套升级](#配套升级)。
+
+桌面源码包按发行锁从 crates.io 取 SDK，需要 Rust stable。两种桌面包都提供应用菜单、图标和离线说明，需要可用的 Vulkan 驱动。
 
 ## 先看配方是否配套
 
-GitHub 发布和 AUR 更新分开进行。在一个空目录里用普通账户取得两份配方。以下选预编译版。要本机编译，去掉相应仓库名里的 `-bin`，保留最后的 `core` 和 `desktop` 目录名。
+GitHub 发布和 AUR 更新分开进行。在一个空目录里用普通账户取得两份配方。以下选预编译版。要全套本机编译，去掉两个仓库名里的 `-bin`，保留最后的 `core` 和 `desktop` 目录名。
 
 ```sh
 git clone https://aur.archlinux.org/mcbtodo-bin.git core
 git clone https://aur.archlinux.org/mcbtodo-desktop-bin.git desktop
 grep -E 'pkgver =|provides = mcbtodo-workspace-' core/.SRCINFO
-grep -E 'pkgver =|depends = mcbtodo-workspace-' desktop/.SRCINFO
+grep -E 'pkgver =|pkgrel =|depends = mcbtodo' desktop/.SRCINFO
 ```
 
-核对核心的 `pkgver = 0.12.0` 和桌面的 `pkgver = 0.13.0`。核心的 `provides` 和桌面的 `depends` 应包含同一个完整名称。
+若桌面列出 `depends = mcbtodo-bin`，安装前用 `pacman -Q mcbtodo-bin` 核实包名，仅安装了 `mcbtodo` 不够。核心的 `provides` 和桌面的 `depends` 还应包含同一个完整名称。以核心 0.12.0 和桌面 0.13.0 为例，需同时看到
 
 ```text
 mcbtodo-workspace-ipc-13-segments-v2.plan-set-v2.vault-v1.errors-v1
@@ -37,7 +39,7 @@ mcbtodo-workspace-ipc-13-segments-v2.plan-set-v2.vault-v1.errors-v1
   (cd desktop && makepkg --syncdeps --install)
 ```
 
-如果已有符合上面要求的核心，只执行第二个括号里的命令。安装后检查实际程序。
+已装核心的包名和协议都满足桌面依赖，才可只执行第二个括号里的命令。安装后检查实际程序。
 
 ```sh
 bin=/usr/bin
@@ -48,6 +50,8 @@ bin=/usr/bin
 两端的 `workspace_ipc` 都应为 13，`workspace_contract` 都应为 `segments-v2.plan-set-v2.vault-v1.errors-v1`。核心包含用户服务单元。第一次试用请按[两个终端共用试用库](../README-linux.md#两个终端共用试用库)操作，两个窗口都选 `bin=/usr/bin`。离线时打开 `/usr/share/doc/mcbtodo-desktop/README.md`。已有工作区的用户可从应用菜单启动。
 
 ## 配套升级
+
+旧机器如已混装 `mcbtodo` 和 `mcbtodo-desktop-bin`，先停写、退出桌面、停止旧服务，备份配置和工作区并保留原安装包。保留源码核心时换用源码桌面。继续用预编译桌面时，准备同一架构的 `mcbtodo-bin` 和 `mcbtodo-desktop-bin` 两份成品包，在同一次安装事务中核准替换源码核心。看到包名、移除清单或协议不符就取消，保留原配套。不要先卸核心、跳过依赖检查或强制降级。
 
 已有桌面时，pacman 可能拒绝单换核心，也可能拒绝单换桌面。先按[升级和回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/release-0.12.md#升级和回退)停服并保存原程序、配置和数据。在独立构建环境准备好两份本机包，再按[核心与桌面一起升级](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/aur/README.md#升级到-ipc-13)将两个成品包交给同一次 `pacman -U`。更新软件包不会自动转换工作区。
 
@@ -85,11 +89,11 @@ build=$(mktemp -d) &&
   cargo xtask aur-test "$build/debug/mcbtodo-desktop"
 ```
 
-`aur-test` 检查两种配方的依赖、下载名、文件归属，验证错误的运行要求会被拒绝。
+`aur-test` 核对两种配方的下载名、文件归属和完整协议，另检查预编译模板明确依赖 `mcbtodo-bin`，源码模板不限定核心包名。
 
 第二组请在 Arch Linux 上用普通账户运行，无需 sudo。工具使用 fakeroot、pacman、本机运行库、临时根目录和独立包数据库。先把 `CORE`、`DESKTOP` 分别设为当前核心和桌面的**成品包绝对路径**。
 
-若要测升级，`NEXT_DESKTOP`、`NEXT_CORE` 分别指向更高版本、同一工作区契约的桌面和核心成品包。每个组件的新旧包名必须相同，且按 `vercmp` 比较版本严格递增。源码包和预编译包各验一轮，不能在一次升级中从源码包换成 `-bin`。
+新预编译桌面配源码核心应当拒绝。缺包名依赖的旧预编译桌面只作旧配套起点。若要测升级，`NEXT_DESKTOP`、`NEXT_CORE` 分别指向更高版本、同一工作区契约的桌面和核心成品包。每个组件的新旧包名必须相同，且按 `vercmp` 比较版本严格递增。源码包和预编译包各验一轮，不能在一次升级中从源码包换成 `-bin`。
 
 升级测试还会比较两版 `/usr/bin/mcbtodo` 的 SHA-256。只提高核心配方的 `pkgrel`、沿用原程序会被拒绝。没有新版核心程序时，仅运行下面的 `aur-install`。
 

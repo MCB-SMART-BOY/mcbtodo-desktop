@@ -1,11 +1,13 @@
 # mcbtodo Desktop 手册
 
-这份手册适用于 Desktop 0.13.0。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
+本页跟随开发版。已安装 Desktop 0.13.0 的读者可查看[原界面手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
 
 ## 按眼前的工作找
 
 | 需要做什么 | 打开哪一页 |
 | --- | --- |
+| 给周历腾地方、找到隐藏的窗口 | [三栏底部按钮](gui-daily.md#把空间留给日程) · [系统托盘](gui-daily.md#从系统托盘找回窗口) |
+| 只记得一个关键词 | [全局查找](gui-daily.md#查找工作和整理收件) · [选中资料问 AI](gui-daily.md#让-ai-核对选中的资料) |
 | 看哪些事情卡住了 | [工作项和关系图](gui-daily.md#在关系图上对照集合) · [解锁和撤销](first-work.md#从等待到解锁) |
 | 从笔记或来信开始 | [提取手账中的工作](gui-daily.md#从手账开始) · [整理收件](gui-daily.md#整理收件与回复) · [接入 mcbmail](vault-sources.md) |
 | 给一项工作留几段时间 | [多段排期](gui-daily.md#同一工作分几次做) · [周历与月历](gui-daily.md#在周历和月历看某一天) |
@@ -22,8 +24,9 @@
 | --- | --- |
 | 周历、月历、工作项、关系图 | F6、F7、F8、F9 |
 | 选中工作后安排、完成、撤销最近一次修改 | t、x、Ctrl+Z |
-| 查找、打开会话、审阅计划 | Ctrl+K、Ctrl+L、Ctrl+P |
-| 切换工作范围、打开设置、重连 | Ctrl+Shift+S、Ctrl+,、F5 |
+| 收放工作台、当前列表、右侧详情 | Ctrl+Alt+B、Ctrl+Shift+B、F4 |
+| 全局查找、打开会话、审阅计划 | Ctrl+K、Ctrl+L、Ctrl+P |
+| 切换工作范围、打开设置、查看快捷键、重连 | Ctrl+Shift+S、`Ctrl+,`、F1、F5 |
 
 给 `mcbtodo-desktop` 加启动参数时，先决定要打开哪个库。用 `--choose` 选择目录或恢复备份，用 `--vault 路径` 打开指定的本地工作区，用 `--remote` 选择远程工作区。用 `--week` 看周历，或用 `--review` 看待处理工作。`--date YYYY-MM-DD` 固定观察日，`--timezone Asia/Shanghai` 设定时区。用 `--build-info` 单独检查版本。参数组合见[命令行入口](../src/main.rs)。
 
