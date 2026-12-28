@@ -12,6 +12,7 @@ mod upgrade;
 pub use upgrade::{install_pair, upgrade};
 
 const PREBUILT: &str = "mcbtodo-desktop-bin";
+const BINARY_CORE: &str = "mcbtodo-bin";
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
 fn recipe(template: &str, info: &BuildInfo) -> Result<String> {
@@ -27,17 +28,37 @@ fn recipe(template: &str, info: &BuildInfo) -> Result<String> {
         ))
 }
 
+// Resolve the concrete provider first. Both core packages advertise the
+// same IPC capability, but only the prebuilt one can satisfy both entries.
+fn validate_core_deps<'a>(
+    package: &str,
+    info: &BuildInfo,
+    deps: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let ipc = info.core_dependency();
+    let expected = (package == PREBUILT)
+        .then_some(BINARY_CORE)
+        .into_iter()
+        .chain([ipc.as_str()]);
+    ensure!(
+        deps.filter(|dep| dep.starts_with("mcbtodo"))
+            .eq(expected.clone()),
+        "{package}: expected only {} as core dependencies",
+        expected.collect::<Vec<_>>().join(" and ")
+    );
+    Ok(())
+}
+
 fn validate_srcinfo(
     srcinfo: &str,
     package: &str,
     info: &BuildInfo,
     pins: &[(&str, &str, String)],
 ) -> Result<()> {
-    let core = format!("depends = {}", info.core_dependency());
     let package_name = format!("pkgname = {package}");
     let version = format!("pkgver = {}", info.version);
     let lines = srcinfo.lines().map(str::trim);
-    for expected in [&package_name, &version, &core] {
+    for expected in [&package_name, &version] {
         ensure!(
             lines.clone().any(|line| line == expected),
             "{package}: missing {expected}"
@@ -53,14 +74,18 @@ fn validate_srcinfo(
             "{package}: missing or incorrect {field}"
         );
     }
-    ensure!(
-        lines
-            .filter(|line| line.starts_with("depends = mcbtodo"))
-            .count()
-            == 1,
-        "{package}: ambiguous core requirement"
-    );
-    Ok(())
+    let fields = lines.filter_map(|line| line.split_once(" = "));
+    for (key, value) in fields.clone() {
+        ensure!(
+            !key.contains("depends") || key == "depends" || !value.starts_with("mcbtodo"),
+            "{package}: unexpected {key} = {value}"
+        );
+    }
+    validate_core_deps(
+        package,
+        info,
+        fields.filter_map(|(key, value)| (key == "depends").then_some(value)),
+    )
 }
 
 pub fn render(dist: &Path, out: &Path) -> Result<()> {
@@ -139,7 +164,7 @@ fn bash(path: &Path, expression: &str) -> Command {
     cmd
 }
 
-fn metadata(path: &Path, package: &str, info: &BuildInfo) -> Result<String> {
+fn metadata(path: &Path, package: &str, info: &BuildInfo) -> Result<Vec<String>> {
     let field = |name: &str| {
         output(
             bash(
@@ -156,13 +181,7 @@ fn metadata(path: &Path, package: &str, info: &BuildInfo) -> Result<String> {
     );
     ensure!(field("arch")? == ARCHES.join("\n"), "wrong architectures");
     let deps = field("depends")?;
-    let core = info.core_dependency();
-    ensure!(
-        deps.lines()
-            .filter(|dep| dep.starts_with("mcbtodo"))
-            .eq([core.as_str()]),
-        "expected only {core}"
-    );
+    validate_core_deps(package, info, deps.lines())?;
     for font in ["noto-fonts", "noto-fonts-cjk"] {
         ensure!(deps.lines().any(|dep| dep == font), "missing {font}");
     }
@@ -187,7 +206,11 @@ fn metadata(path: &Path, package: &str, info: &BuildInfo) -> Result<String> {
             );
         }
     }
-    Ok(deps)
+    Ok(deps
+        .lines()
+        .filter(|dep| !dep.starts_with("mcbtodo"))
+        .map(str::to_owned)
+        .collect())
 }
 
 fn invoke(recipe: &Path, function: &str, src: &Path, pkg: &Path) -> Command {
@@ -230,7 +253,7 @@ pub fn test(binary: &Path) -> Result<()> {
         fs::write(&path, recipe(&template, &info)?)?;
         let deps = metadata(&path, name, &info)?;
         if let Some(source) = &dependencies {
-            ensure!(&deps == source, "Arch dependency lists differ");
+            ensure!(&deps == source, "Arch system dependency lists differ");
         }
         dependencies = Some(deps);
         for function in ["check", "package"] {
@@ -272,9 +295,23 @@ mod tests {
             ("@X86_64_SHA256@", "sha256sums_x86_64", "x86".into()),
             ("@AARCH64_SHA256@", "sha256sums_aarch64", "arm".into()),
         ];
-        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.10.1\n\tdepends = mcbtodo-workspace-ipc-5-fixture\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
+        let valid = "pkgname = mcbtodo-desktop-bin\npkgver = 0.10.1\n\tdepends = mcbtodo-bin\n\tdepends = mcbtodo-workspace-ipc-5-fixture\n\tsha256sums_x86_64 = x86\n\tsha256sums_aarch64 = arm";
         let check = |data: &str| validate_srcinfo(data, PREBUILT, &info, &hashes);
         check(valid).unwrap();
+        let source = "pkgname = mcbtodo-desktop\npkgver = 0.10.1\n\tdepends = mcbtodo-workspace-ipc-5-fixture\n\tsha256sums = src";
+        let pins = [("@SOURCE_SHA256@", "sha256sums", "src".into())];
+        let check_source = |data: &str| validate_srcinfo(data, NAME, &info, &pins);
+        check_source(source).unwrap();
+        assert!(check_source(&format!("{source}\ndepends = mcbtodo-bin")).is_err());
+        assert!(check_source(&source.replace("-fixture", "")).is_err());
+        assert!(check(&valid.replace("\tdepends = mcbtodo-bin\n", "")).is_err());
+        assert!(check(&valid.replace("= mcbtodo-bin", "= mcbtodo")).is_err());
+        assert!(check(&format!("{valid}\ndepends = mcbtodo-bin")).is_err());
+        assert!(check(&format!("{valid}\ndepends_aarch64 = mcbtodo")).is_err());
+        assert!(check(&format!("{valid}\nmakedepends = mcbtodo")).is_err());
+        assert!(
+            check(&valid.replace("\tdepends = mcbtodo-workspace-ipc-5-fixture\n", "")).is_err()
+        );
         assert!(check(&valid.replace("-fixture", "")).is_err());
         assert!(check(&valid.replace("-fixture", "-other")).is_err());
         assert!(check(&valid.replace("mcbtodo-workspace-ipc-5-fixture", "mcbtodo=0.9.1")).is_err());
