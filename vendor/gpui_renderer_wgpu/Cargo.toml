@@ -99,11 +99,7 @@ version = "1"
 version = "0.6"
 
 [dependencies.smallvec]
-version = "1.6"
-features = [
-    "union",
-    "const_new",
-]
+version = "2"
 
 [dependencies.swash]
 version = "0.2.6"

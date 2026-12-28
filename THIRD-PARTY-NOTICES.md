@@ -8,10 +8,10 @@ own code and documentation remain under Apache-2.0 as stated in the root
 ## Desktop workspace
 
 The [GUI manifest](Cargo.toml) uses
-[gpui-kit 1.1.0](https://crates.io/crates/gpui-kit/1.1.0) (Apache-2.0) and its bundled assets.
+[gpui-kit 1.2.0](https://crates.io/crates/gpui-kit/1.2.0) (Apache-2.0) and its bundled assets.
 The [GUI lockfile](Cargo.lock) is independent of the headless workspace. The Linux desktop build embeds
 Lucide icons via
-[gpui-kit-assets 1.1.0](https://crates.io/crates/gpui-kit-assets/1.1.0)
+[gpui-kit-assets 1.2.0](https://crates.io/crates/gpui-kit-assets/1.2.0)
 (Lucide 1.43.0). The complete upstream ISC and Feather MIT notices are
 reproduced below. The unmodified
 [option-ext 0.2.0](https://crates.io/crates/option-ext/0.2.0) source is
@@ -34,8 +34,8 @@ and the original Noto Color Emoji 2.042 font distributed under the
 ## Local model discovery
 
 The client uses the Apache-2.0 option for
-[ureq 3.6.0](https://crates.io/crates/ureq/3.6.0),
-[ureq-proto 0.7.2](https://crates.io/crates/ureq-proto/0.7.2),
+[ureq 3.6.1](https://crates.io/crates/ureq/3.6.1),
+[ureq-proto 0.7.3](https://crates.io/crates/ureq-proto/0.7.3),
 [utf8-zero 0.8.1](https://crates.io/crates/utf8-zero/0.8.1),
 [percent-encoding 2.3.2](https://crates.io/crates/percent-encoding/2.3.2),
 [http 1.6.0](https://crates.io/crates/http/1.6.0) and

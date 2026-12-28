@@ -145,7 +145,7 @@ struct IosTextSystemState {
     fonts: Vec<FontKitFont>,
     font_selections: HashMap<Font, FontId>,
     font_ids_by_postscript_name: HashMap<String, FontId>,
-    font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+    font_ids_by_font_key: HashMap<FontKey, SmallVec<FontId, 4>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
 }
 
@@ -200,7 +200,7 @@ impl PlatformTextSystem for IosTextSystem {
                 font_features: font.features.clone(),
                 font_fallbacks: font.fallbacks.clone(),
             };
-            let candidates: SmallVec<[FontId; 4]> =
+            let candidates: SmallVec<FontId, 4> =
                 if let Some(font_ids) = lock.font_ids_by_font_key.get(&font_key) {
                     font_ids.clone()
                 } else {
@@ -211,7 +211,7 @@ impl PlatformTextSystem for IosTextSystem {
                     font_ids
                 };
 
-            let candidate_properties: SmallVec<[font_kit::properties::Properties; 4]> = candidates
+            let candidate_properties: SmallVec<font_kit::properties::Properties, 4> = candidates
                 .iter()
                 .map(|font_id| font_properties(&lock.fonts[font_id.0]))
                 .collect();
@@ -303,7 +303,7 @@ impl IosTextSystemState {
         name: &str,
         features: &FontFeatures,
         fallbacks: Option<&FontFallbacks>,
-    ) -> Result<SmallVec<[FontId; 4]>> {
+    ) -> Result<SmallVec<FontId, 4>> {
         let mut font_ids = SmallVec::new();
         // Map virtual font names (e.g. ".SystemUIFont", ".ZedMono", ".ZedSans")
         // to their concrete equivalents, just like the macOS text system does.

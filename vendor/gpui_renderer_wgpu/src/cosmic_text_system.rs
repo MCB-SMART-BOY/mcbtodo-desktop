@@ -56,7 +56,7 @@ struct CosmicTextSystemState {
     loaded_font_ids_by_key: FxHashMap<LoadedFontKey, FontId>,
     /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
     /// for every font face in a family.
-    font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
+    font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<FontId, 4>>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
 }
@@ -341,7 +341,7 @@ impl CosmicTextSystemState {
         name: &str,
         features: &FontFeatures,
         fallbacks: Option<&FontFallbacks>,
-    ) -> Result<SmallVec<[FontId; 4]>> {
+    ) -> Result<SmallVec<FontId, 4>> {
         let loaded_font_key = FontKey::new(
             SharedString::from(name.to_owned()),
             features.clone(),
@@ -390,7 +390,7 @@ impl CosmicTextSystemState {
             .faces()
             .filter(|face| face.families.iter().any(|family| *name == family.0))
             .map(|face| (face.id, face.post_script_name.clone()))
-            .collect::<SmallVec<[_; 4]>>();
+            .collect::<SmallVec<_, 4>>();
 
         let cosmic_features = cosmic_font_features(features)?;
 
@@ -695,14 +695,14 @@ impl CosmicTextSystemState {
             };
 
             let primary_attrs = properties.attributes(run.font_id, &properties.primary_family_name);
-            let fallback_attrs: SmallVec<[Attrs<'_>; 4]> = properties
+            let fallback_attrs: SmallVec<Attrs<'_>, 4> = properties
                 .fallback_chain
                 .iter()
                 .map(|(font_id, family_name)| properties.attributes(*font_id, family_name))
                 .collect();
 
             let spans = if properties.fallback_chain.is_empty() {
-                let mut spans = SmallVec::<[RunSpan; 4]>::new();
+                let mut spans = SmallVec::<RunSpan, 4>::new();
                 spans.push(RunSpan {
                     start: offs,
                     end: run_end,
@@ -923,7 +923,7 @@ fn contains_paragraph_separator(text: &str) -> bool {
     !text.is_ascii() && text.chars().any(is_paragraph_separator)
 }
 
-fn clip_font_runs(font_runs: &[FontRun], range: Range<usize>) -> SmallVec<[FontRun; 4]> {
+fn clip_font_runs(font_runs: &[FontRun], range: Range<usize>) -> SmallVec<FontRun, 4> {
     let mut clipped = SmallVec::new();
     let mut offs = 0;
     for run in font_runs {
@@ -964,7 +964,7 @@ fn find_best_match(
                 .context("font face not found in database")?;
             Ok(face_info_into_properties(face_info))
         })
-        .collect::<Result<SmallVec<[_; 4]>>>()?;
+        .collect::<Result<SmallVec<_, 4>>>()?;
 
     let ix =
         font_kit::matching::find_best_match(&candidate_properties, &font_into_properties(font))
@@ -1040,7 +1040,7 @@ fn compute_run_spans(
     primary: FontId,
     fallback_chain: &[(FontId, SharedString)],
     covers: &impl Fn(FontId, char) -> bool,
-) -> SmallVec<[RunSpan; 4]> {
+) -> SmallVec<RunSpan, 4> {
     let mut spans = SmallVec::new();
     let run_end = run_offset + run_len;
     if run_end <= run_offset {
@@ -1295,7 +1295,7 @@ mod tests {
         FontId(i)
     }
 
-    fn chain(ids: &[usize]) -> SmallVec<[(FontId, SharedString); 4]> {
+    fn chain(ids: &[usize]) -> SmallVec<(FontId, SharedString), 4> {
         ids.iter()
             .map(|&i| (fid(i), SharedString::from(format!("fb{i}"))))
             .collect()
@@ -1823,7 +1823,7 @@ mod tests {
     #[test]
     fn empty_chain_always_returns_primary() {
         let primary = fid(0);
-        let fb: SmallVec<[(FontId, SharedString); 4]> = SmallVec::new();
+        let fb: SmallVec<(FontId, SharedString), 4> = SmallVec::new();
         let covers = |_: FontId, _: char| false;
         assert_eq!(pick_covering_slot('a', None, primary, &fb, &covers), None);
     }
@@ -1840,7 +1840,7 @@ mod tests {
     #[test]
     fn run_spans_with_no_chain_emit_one_primary_span() {
         let primary = fid(0);
-        let fb: SmallVec<[(FontId, SharedString); 4]> = SmallVec::new();
+        let fb: SmallVec<(FontId, SharedString), 4> = SmallVec::new();
         let covers = |_: FontId, _: char| false;
         let text = "hello";
         let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);

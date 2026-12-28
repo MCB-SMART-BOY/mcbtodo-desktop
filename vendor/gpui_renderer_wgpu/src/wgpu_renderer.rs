@@ -1726,7 +1726,7 @@ impl WgpuRendererCore {
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
-        let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
+        let mut texture_ids = SmallVec::<AtlasTextureId, 8>::new();
         for batch in scene.batches() {
             let texture_id = match batch {
                 PrimitiveBatch::MonochromeSprites { texture_id, .. }

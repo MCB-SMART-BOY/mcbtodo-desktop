@@ -24,7 +24,7 @@ mcbtodo-client = { version = "=0.13.0", path = "../../../mcbtodo/crates/client",
 anyhow = "1"
 futures = "0.3"
 chrono-tz = "0.10"
-gpui-kit = "1.0"
+gpui-kit = "1.2"
 gpui-mobile = { path = "../gpui-mobile", default-features = false, features = ["clipboard"] }
 ndk = { version = "0.9", features = ["nativewindow"] }
 android-activity = { version = "0.6.1", features = ["native-activity"] }
