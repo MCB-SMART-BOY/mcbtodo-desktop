@@ -11,22 +11,21 @@
 [下载与安装](#下载与安装) · [从旧版升级](#如何升级) · [在项目中使用 Agent](docs/agents.md) · [操作手册](docs/gui-daily.md) · [手机](#android) · [开发](#独立构建与启动)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/01-week.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/film-festival/light/01-week.png">
-  <img alt="「微光 · 校园影展」周历按工作范围分色，展示从周一选片到周日剪辑花絮的 18 项工作" src="docs/images/film-festival/light/01-week.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-0.13/week-dark.png">
+  <img src="docs/images/desktop-0.13/week.png" alt="周历选中周一的「核对主海报」，右侧工作详情显示排期、状态和执行者">
 </picture>
 
-<sub>微光 · 校园影展的一周　[浅色原图](docs/images/film-festival/light/01-week.png) · [深色原图](docs/images/film-festival/dark/01-week.png)</sub>
+<sub>Desktop 0.13.0 · Linux · 「影展协作」合成示例　[浅色](docs/images/desktop-0.13/week.png) · [深色](docs/images/desktop-0.13/week-dark.png) · [收件箱与设置](docs/gui-daily.md#工作台实拍)</sub>
 
 ## 从第一项工作开始
 
 首次启动时选择一个空目录，点「创建本地工作区」。已有数据时选择[打开已有工作区](docs/gui-daily.md#打开已有工作区)，也可以运行 `mcbtodo-desktop --choose` 重新选择。
 
-以「微光 · 校园影展」为例，先给周三的字幕检查留出两小时。
+在图中的影展日程里，周二已经安排了字幕校对。可以再给周三留两小时检查片序。
 
 1. 按 `F6` 打开周历，点「新建工作」或按 `a`，输入「核对字幕与片序」并创建。
 2. 把它从「待安排」拖到周三上午，松开鼠标即可保存。选中它按 `t`，将时段调为 09:30–11:30 并保存。
-3. 做完后点工作旁的圆圈。周历会保留完成记录，左栏会更新剩余时长。误点可用 `Ctrl+Z` 撤销。
+3. 做完后点工作标题，在右侧详情里点「标为完成」。周历会保留这项安排。误点可用 `Ctrl+Z` 撤销。
 
 按 `F7` 查看月历，按 `F8` 筛选工作项，按 `Ctrl+K` 查找。要筛选当前工作列表，按 `/`。要一次核对多项排期变更，用 `Ctrl+P` [审阅共享计划](docs/gui-daily.md#一起审阅一份计划)。
 

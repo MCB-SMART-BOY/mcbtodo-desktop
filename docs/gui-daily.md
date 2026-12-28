@@ -368,7 +368,7 @@ Linux 的 SQLite 工作台中，点顶栏「私人摘录」或按 `Ctrl+Shift+I`
 
 ## 打开桌面设置
 
-从左下角设置图标或顶栏「…」打开设置，也可以按 `Ctrl+,`。在弹窗里直接选外观和侧栏，也可进入「模型与连接」「操作说明与快捷键」或「全部设置」。按 `Ctrl+F` 搜索设置，输入「换行」「本地模型」「草稿」「撤权」、服务名称或模型名。用 ↑ ↓ 和 Enter 打开结果。搜索只读本机的名称和设置项，不查询聊天内容或远程服务。按 Esc 先退出搜索，再按一次返回原处，未发送的问题会保留。
+点左下角账号旁的设置图标，或按 `Ctrl+,` 打开[桌面设置](#工作台实拍)。在弹窗里直接选外观和侧栏，也可进入「模型与连接」「操作说明与快捷键」或「全部设置」。按 `Ctrl+F` 搜索设置，输入「换行」「本地模型」「草稿」「撤权」、服务名称或模型名。用 ↑ ↓ 和 Enter 打开结果。搜索只读本机的名称和设置项，不查询聊天内容或远程服务。按 Esc 先退出搜索，再按一次返回原处，未发送的问题会保留。
 
 ### 选择连接
 
@@ -579,6 +579,8 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
 
 ## 和 Agent 一起审阅计划
 
+下面两张图来自 **0.2.3 桌面预览版**的[合成示例](https://github.com/MCB-SMART-BOY/mcbtodo/blob/a839eff68a6ab2be8ecad1d21e32675549d347a5/gui/check-plan.sh)。当前 SQLite 工作台从左栏「审阅」或 `Ctrl+P` 进入[计划审阅](#一起审阅一份计划)。这里的 W、P 用于独立 Markdown 窗口。
+
 下图里，“整理评审结论”昨天没做完，今天又没有排期，因而出现在待处理栏。它的前置条件已满足，也出现在可执行栏。两栏高亮的是同一项工作。右侧时间轴仍显示已保存的安排。
 
 ![桌面工作台三栏及底部待审阅的 MCP 草稿](images/workbench.png)
@@ -588,8 +590,6 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
 按 P 打开草稿。下图只选了前两行，第三行“发送评审报告”的截止日期会保持原样。检查选中计数和前后值，再进入核对步骤。
 
 ![审阅计划窗口中三项改动选用两项，跳过修改第三项截止日](images/review-plan.png)
-
-两张图均取自 0.2.3 桌面预览的[隔离演练](https://github.com/MCB-SMART-BOY/mcbtodo/blob/a839eff68a6ab2be8ecad1d21e32675549d347a5/gui/check-plan.sh)，内容为脚本创建的示例数据。
 
 | 要做什么 | 操作 |
 | --- | --- |
@@ -661,27 +661,32 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 
 ## 工作台实拍
 
-用「微光 · 校园影展」演示如何把准备工作排进周历，协调字幕、导视牌与现场人员。部分画面来自早期版本，当前的收件、日程、手账和关系图从左栏打开。
+图中是 **Desktop 0.13.0 的 Linux 版**。三页使用同一个合成的 SQLite 工作区「影展协作」，窗口大小为 1440 × 940，时区为 UTC。
+
+**日程。** 在左栏点「日程」，再按 `F6` 看这一周。选中周一的「核对主海报」，右侧会列出排期和执行者。工作范围旁的数字统计工作项，未整理的收件单独计数。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/film-festival/dark/01-week.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/film-festival/light/01-week.png">
-  <img alt="「微光 · 校园影展」周历按工作范围分色，展示从周一选片到周日剪辑花絮的 18 项工作" src="images/film-festival/light/01-week.png">
+  <source media="(prefers-color-scheme: dark)" srcset="images/desktop-0.13/week-dark.png">
+  <img src="images/desktop-0.13/week.png" alt="周历选中周一的「核对主海报」，右侧工作详情显示排期、状态和执行者">
 </picture>
 
-<sub>微光 · 校园影展的一周　[浅色原图](images/film-festival/light/01-week.png) · [深色原图](images/film-festival/dark/01-week.png)</sub>
+**收件箱。** 点左栏「收件箱」，选中「片尾字幕中还有两处译名待核」。中间显示原文，右边提示可能相关的「校对片尾字幕」。先点开相关工作核对内容，避免重复创建。确实需要单独跟进时，按[整理收件](#查找工作和整理收件)的步骤转为工作或同时排期。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/desktop-0.13/inbox-dark.png">
+  <img src="images/desktop-0.13/inbox.png" alt="收件箱左侧有四条本地收集的记录，中间显示选中条目，右侧可核对已有工作或转为新工作">
+</picture>
+
+**设置。** 按 `Ctrl+,` 打开桌面设置，点「全部设置」。在「外观」里选择浅色、深色或跟随系统。要更改发送和工具权限，选「能力与权限」。用左上角「返回工作台」回到原页。[选择项目或受限连接](#选择连接)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/desktop-0.13/settings-dark.png">
+  <img src="images/desktop-0.13/settings.png" alt="全部设置中的外观页，左侧是设置分类，右侧可选外观和侧栏样式">
+</picture>
 
 ### 关系图
 
-字幕还没核对完，可以先布置签到台吗？选中一项工作，按 `F9` 沿箭头查看前置和后续。图中「全片试放」要等字幕核对完成，「布置签到台」则取决于入口导视牌。四项前置工作都完成后，放映会才能开始。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/film-festival/dark/04-graph.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/film-festival/light/04-graph.png">
-  <img alt="蓝色箭头从四项前置工作汇入放映会，再指向两项后续工作。节点标明已完成、可开始或受阻" src="images/film-festival/light/04-graph.png">
-</picture>
-
-<sub>工作关系图　[浅色原图](images/film-festival/light/04-graph.png) · [深色原图](images/film-festival/dark/04-graph.png)</sub>
+字幕还没核对完，可以先布置签到台吗？选中一项工作，按 `F9` 沿箭头查看前置和后续。在[早期影展示例](#早期影展示例)中，「全片试放」要等字幕核对完成，「布置签到台」则取决于入口导视牌。四项前置工作都完成后，放映会才能开始。
 
 在 Linux 上，桌面和命令行可以共用同一个 SQLite 工作区。如果已建好「全片试放」和「核对字幕与片序」，且两个标题各自唯一，可以这样设置前置关系。
 
@@ -693,23 +698,7 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 在当前范围打开「手账」，按 `i` 写一篇记录，按 `Ctrl+Enter` 保存。同一天可以写多篇。点某篇记录的「提取工作」，核对标题后确认，新工作会关联整篇原文。每次确认都会新建一项工作，目前不能一次撤销创建和关联这两个操作。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/film-festival/dark/02-day.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/film-festival/light/02-day.png">
-  <img alt="日手账展示海报设计和入场路线的两篇记录、当天计划、回顾及三项工作" src="images/film-festival/light/02-day.png">
-</picture>
-
-<sub>日手账　[浅色原图](images/film-festival/light/02-day.png) · [深色原图](images/film-festival/dark/02-day.png)</sub>
-
 按 `4`、`5`、`6`、`7` 切换日、周、月、年。周、月、年各有一篇本期记录。按 `p` 写计划、`r` 写回顾，在「回看手账」里打开某一天的记录。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/film-festival/dark/03-journal.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/film-festival/light/03-journal.png">
-  <img alt="周手账展示影展计划、海报修改回顾和按日期排列的每日记录入口" src="images/film-festival/light/03-journal.png">
-</picture>
-
-<sub>周手账　[浅色原图](images/film-festival/light/03-journal.png) · [深色原图](images/film-festival/dark/03-journal.png)</sub>
 
 手账以 Markdown 资源保存在当前范围。写下计划不会自动排期，也不会自动把正文分享给 Agent。[手账与工作关联](#把想法带到下周)
 
@@ -719,12 +708,16 @@ mcbtodo depend "全片试放" "核对字幕与片序"
 
 按 `Ctrl+Shift+S` 切换范围，按 `Ctrl+S` 打开[目录与集合](#管理收录与集合)。子范围的工作不会自动出现在父范围，收录也不会扩大权限。
 
-点周历左上角的「展开」，按执行者查看每天的安排。图中的四个人名是演示标签。指派姓名不会邀请用户或授予权限。在「执行与复核」中通过复核后，仍需标记工作完成，后续工作才会解锁。
+点周历日期下方时间轴左侧的时区或「展开」，按执行者查看每天的安排。指派姓名不会邀请用户或授予权限。在「执行与复核」中通过复核后，仍需标记工作完成，后续工作才会解锁。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/film-festival/dark/05-team.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/film-festival/light/05-team.png">
-  <img alt="周历展开执行者明细，按天列出四位影展成员的工作量和完成进度" src="images/film-festival/light/05-team.png">
-</picture>
+### 早期影展示例
 
-<sub>执行者明细　[浅色原图](images/film-festival/light/05-team.png) · [深色原图](images/film-festival/dark/05-team.png)</sub>
+下列「微光 · 校园影展」图片收录于 [83c982f](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/commit/83c982fd1e1b1ac8f4178d9f857f32ae89bf2937)，当时源码标注版本 0.10.1。它们保留了多人排期和手账的示例数据。查找当前按钮和菜单，请看上面的 [0.13.0 实拍](#工作台实拍)。
+
+| 示例 | 浅色 | 深色 |
+| --- | --- | --- |
+| 周历 | [查看浅色图](images/film-festival/light/01-week.png) | [查看深色图](images/film-festival/dark/01-week.png) |
+| 日手账 | [查看浅色图](images/film-festival/light/02-day.png) | [查看深色图](images/film-festival/dark/02-day.png) |
+| 周手账 | [查看浅色图](images/film-festival/light/03-journal.png) | [查看深色图](images/film-festival/dark/03-journal.png) |
+| 工作关系图 | [查看浅色图](images/film-festival/light/04-graph.png) | [查看深色图](images/film-festival/dark/04-graph.png) |
+| 执行者明细 | [查看浅色图](images/film-festival/light/05-team.png) | [查看深色图](images/film-festival/dark/05-team.png) |
