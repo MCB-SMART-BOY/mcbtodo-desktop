@@ -8,7 +8,7 @@
 | 核对谁能看到什么 | [私人摘录](#浏览来源和保留私人摘录) · [团队授权](#团队授权与交接) · [会话材料](#本次只附上选中的技能) |
 | 决定是否执行修改 | [操作确认](#哪些操作需要确认) · [审阅计划](#一起审阅一份计划) · [查看写入回执](#查看活动与核对回执) |
 
-以下操作以 SQLite 工作台为例。[独立 Markdown 工作台](#单独打开-markdown-工作台)使用另一组快捷键。更换版本前请先看[升级路径](../README.md#如何升级)。从核心 0.11.0 换到 0.12.0 时，停止旧服务和客户端并配套更新即可，SQLite 工作区无需转换。
+以下操作以 SQLite 工作台为例。[独立 Markdown 工作台](#单独打开-markdown-工作台)使用另一组快捷键。更换版本前请先看[升级和回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/release-0.12.md#升级和回退)。从核心 0.11.0 换到 0.12.0 时，停止旧服务和客户端并配套更新即可，SQLite 工作区无需转换。
 
 ## 从工作台找到当前范围的内容
 
@@ -501,7 +501,7 @@ args = ["--tui"]
 |---|---|
 | 空目录 | 点「创建本地工作区」后才创建「我的工作」 |
 | 已有 SQLite 工作区 | 核对身份，连接成功后记住选择。后续桌面、CLI 和服务使用同一目录 |
-| 可升级的旧格式 | [核对原库及 WAL](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/migration.md#升级旧-sqlite-工作区)，核对原路径、冷备份和目标路径，点「备份并转换」。保留原库和原程序 |
+| 可升级的旧格式 | [核对原库及 WAL](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/migration.md#升级旧-sqlite-工作区)，核对原路径、冷备份和目标路径，点「备份并转换」。保留原库和原程序 |
 | 受支持的备份 | 核对恢复位置，点「验证并恢复」。已有目录会保留，新目录会追加编号。需要其他路径时用 `mcbtodo restore 备份目录 新目录` |
 | 原库已移走或建库中断 | 保留现场，恢复原路径后重新检查，或明确选择其他目录。不会新建空库顶替 |
 
@@ -517,7 +517,7 @@ Linux、macOS 和 Windows 都可在启动向导中转换或恢复副本。Window
 
 工作台断线后保留最后一次显示的内容和输入。按 `F5` 重新连接。若提交时丢失应答，请核对工作和计划后再决定，重连不会自动重发。
 
-如果已创建工作区却又回到连接页，先[核对当前服务与安装来源](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/deploy/systemd/README.md#从-cargo-切换到-aur)。用户目录中以前通过 Cargo 安装的服务可能优先于随包服务。请保留原库。
+如果已创建工作区却又回到连接页，先[核对当前服务与安装来源](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/deploy/systemd/README.md#从-cargo-切换到-aur)。用户目录中以前通过 Cargo 安装的服务可能优先于随包服务。请保留原库。
 
 用 `mcbtodo-desktop --chat` 进入独立会话。左栏展示最近会话。点会话页标题旁的列表按钮，可查找标题、置顶或新建会话。`Ctrl+Shift+S` 切换范围，`Ctrl+P` 打开审阅。跨日、部分采纳和撤回见[工作台手册](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/workspace-desk.md)。设置 `MCB_SESSION` 可按独立 User 进入，输入 `/whoami` 核对范围。见 [Scope Shell](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/scope-shell.md)。
 
@@ -525,7 +525,7 @@ Linux、macOS 和 Windows 都可在启动向导中转换或恢复副本。Window
 
 ## 在隔离目录试用
 
-先[构建桌面](../README.md#独立构建与启动)，并把 `MCB_RUNTIME_DIR` 设为已安装核心所在的绝对目录。以下示例使用新建的临时用户目录。
+先[构建桌面](../README.md#独立构建与启动)，并把 `MCB_RUNTIME_DIR` 设为已安装核心所在的绝对目录。Linux 上若已有 mcbtodo 的 systemd 单元，程序路径或临时 HOME 可能与单元不符。优先选配套的已安装程序，按[两个终端共用试用库](../distro/README-linux.md#两个终端共用试用库)操作。试用本地构建时，第二个终端把桌面程序换成编译所得文件的绝对路径。以下示例适用于没有该单元的环境。
 
 ```sh
 MCB_RUNTIME_DIR=/opt/mcbtodo/bin
@@ -535,11 +535,15 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
     MCB_RUNTIME_DIR="$MCB_RUNTIME_DIR" "${CARGO_TARGET_DIR:-$PWD/target}/debug/mcbtodo-desktop" --setup
 ```
 
-再次试用时沿用同一个 `demo`。工作台会按需启动指定的服务。需要多个客户端长期共用时，见[服务生命周期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/deploy/systemd/README.md)。
+再次试用时沿用同一个 `demo`。工作台会按需启动指定的服务。需要多个客户端长期共用时，见[服务生命周期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/deploy/systemd/README.md)。
 
 ## 单独打开 Markdown 工作台
 
-下文操作针对 Markdown 工作区。使用独立账户或 HOME，按[默认工作区说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/daily-loop.md#准备默认工作区)初始化并启动同一版服务后，运行 `mcbtodo-desktop --markdown`。追加 `--review` 直接看昨日未完成工作，`--date 2026-12-18` 固定观察日，`--agenda --timezone Asia/Shanghai` 以指定时区查看六周日历。
+下文操作针对 Markdown 工作区。**沿用核心的[临时库练习](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/daily-loop.md#准备默认工作区)时**，让第一个终端继续运行 `notes_cli serve`。在图形会话的第二个 Bash 终端按原说明恢复打印的 `notes_home` 和两个函数。先用 `notes_cli next` 核对工作，然后运行 `notes_env mcbtodo-desktop --markdown`。目录不明或程序要求重新初始化时先退出，别另建库。
+
+`notes_env` 只在子进程中切换 HOME。在普通终端直接运行 `mcbtodo-desktop --markdown` 会使用当前账号的默认 Markdown 库，可能写入日常工作。只有在有意打开该库、已核对当前环境与服务后才这样做。两种窗口的标题都含「Markdown 独立模式」，请在写入前核对工作内容。
+
+追加 `--review` 直接看昨日未完成工作，`--date 2026-12-18` 固定观察日，`--agenda --timezone Asia/Shanghai` 以指定时区查看六周日历。
 
 先看窗口标题里的「Markdown 独立模式」。这个窗口操作本机 Markdown 工作区，使用独立的计划、专注计时、提醒和撤回记录。SQLite 工作台的账号、搜索和执行记录不会带到这里。下文的快捷键仅适用于 Markdown 工作台。
 

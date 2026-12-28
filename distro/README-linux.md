@@ -33,7 +33,9 @@ bin=/usr/bin
 
 ## 在新目录试一次
 
-下面的命令把试用数据和窗口设置与日常工作分开。记下打印的目录，在向导中核对新位置，选择「创建本地工作区」。这次只练习本地操作。
+**已有系统安装时优先用配套的 `/usr/bin` 程序。** 程序版本一致仍可能无法自动启动。若有 `/usr/lib/systemd/user/mcbtodo-daemon.service`、其他同名单元，或不确定，请直接用下面的「两个终端共用试用库」。解压程序的路径或试用的 HOME 可能与服务配置不同。
+
+没有该服务单元时，在图形终端运行这段命令。记下打印的目录，在向导中核对新位置，选择「创建本地工作区」。然后跳到「练习」。
 
 ```sh
 demo=$(mktemp -d "$HOME/mcbtodo-trial.XXXXXXXX") &&
@@ -43,12 +45,59 @@ env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
   XDG_CACHE_HOME="$demo/.cache" MCB_RUNTIME_DIR="$bin" "$bin/mcbtodo-desktop" --setup
 ```
 
+### 两个终端共用试用库
+
+这条路径只在新建的临时目录中练习，系统可能清理临时目录。两个 Bash 终端都按上文选好同一对程序，已安装时设 `bin=/usr/bin`，解压版在含有 `usr` 的目录设 `bin="$PWD/usr/bin"`。
+
+**第一个终端**创建练习库并运行前台服务。记下打印的目录和 `root`。保留这个窗口，若服务异常退出就停下检查。
+
+```bash
+(
+  set -eu
+  demo=$(mktemp -d /tmp/mcbtodo-trial.XXXXXXXX)
+  printf '试用目录 %s\n' "$demo"
+  cd "$demo"
+  export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_DATA_HOME="$demo/data"
+  export XDG_STATE_HOME="$demo/state" XDG_CACHE_HOME="$demo/cache" MCB_RUNTIME_DIR="$bin"
+  unset MCB_SESSION MCB_VAULT
+  "$bin/mcbtodo" --vault "$demo/film" workspace init 试用
+  exec "$bin/mcbtodo" --vault "$demo/film" serve
+)
+```
+
+**第二个终端**先单独运行这一行，再粘贴刚才打印的绝对目录并按回车。
+
+```bash
+read -r demo
+```
+
+接着运行下面整段。目录不对、找不到或服务已退出时请停止，不要重新建库。核对 `root` 与第一个窗口相同，标题应含「试用」，再开始练习。
+
+```bash
+(
+  set -eu
+  [[ $demo =~ ^/tmp/mcbtodo-trial[.][[:alnum:]]{8}$ && -O $demo && ! -L $demo ]]
+  [[ -d $demo/film/.mcb && -O $demo/film && ! -L $demo/film ]]
+  cd "$demo"
+  export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_DATA_HOME="$demo/data"
+  export XDG_STATE_HOME="$demo/state" XDG_CACHE_HOME="$demo/cache" MCB_RUNTIME_DIR="$bin"
+  unset MCB_SESSION MCB_VAULT
+  "$bin/mcbtodo" --vault "$demo/film" workspace head
+  exec "$bin/mcbtodo-desktop" --vault "$demo/film"
+)
+```
+
+退出试用窗口后，回到第一个终端，按 Ctrl+C 结束这次前台服务。
+
+### 练习
+
 按 F6 打开周历，按 `a`，填入「核对字幕」，点「创建工作」。把它从「待安排」拖到空白时段，松手保存。点标题核对排期，点「标为完成」。误点时在同一窗口按 Ctrl+Z，核对要撤销的动作。退出前记下实际工作区位置。试用目录会保留。
 
 ## 打开原库或处理意外
 
 已安装的程序用 `mcbtodo-desktop --choose` 选择目录。解压版在包含 `usr` 的目录运行 `MCB_RUNTIME_DIR="$PWD/usr/bin" ./usr/bin/mcbtodo-desktop --choose`。原工作区不见时先核对目录、账号和挂载，不要用空库替代。
 
+- 遇到「后台服务配置与当前安装不一致」时，保留试用目录，退出向导。不要反复创建、停用原服务或改写单元。检查 `"$bin/mcbtodo" doctor` 的 `systemd_unit`，核对程序来源与启动路径。要诊断指定库，在相同环境下用 `"$bin/mcbtodo" --vault 工作区目录 doctor`。只想练习时可另用上面的两个终端。
 - 显示「已保存，视图待更新」时等待刷新。断线可按 F5。显示「正在核对」时保留原请求编号，用原身份回到原范围查回执。计划结果未明时重新打开原计划核对，避免重复提交。
 - 核心 0.11.0 的 SQLite 库无需转换。先核对未决写入，备份工作区和设备上的会话记录，退出客户端，停止旧服务和同步，一起升级桌面与核心再打开原库。
 - 只有向导提示旧格式时才考虑转换。保留原库和原程序，检查备份与新目录，再选「备份并转换」。冷备份未加密。核对根标识、世代、管理员、历史和授权后再切换。只要新库已有后续写入，就应先停写并保全两份库和回执，逐项核对。不要用旧副本覆盖新库。
