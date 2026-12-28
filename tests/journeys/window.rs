@@ -1503,11 +1503,13 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
             Ok(())
         };
         capture("week.png")?;
+        win.click("267", "232")?; // Open and close the home scope selector without navigating.
+        win.click("267", "232")?;
         win.click("1290", "210")?;
         capture("week-a.png")?;
         win.click("371", "253")?;
-        win.click("1290", "337")?;
-        win.click("439", "312")?;
+        win.click("1290", "362")?;
+        win.click("439", "348")?;
         capture("week-b.png")?;
         win.click("309", "823")?;
         capture("groups.png")?;
