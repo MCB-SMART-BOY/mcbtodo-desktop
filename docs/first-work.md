@@ -1,0 +1,151 @@
+# 排一场试放，找出它在等谁
+
+片尾多了一句台词。「核对字幕」还有疏漏，「全片试放」就得等。先把这条关系交给工作区，再试一次完工和撤回。练完能在同一张图里看到试放从**等待前置**变成**可开始**，最后重新等待。
+
+这次使用 **Desktop 0.13.0 和核心 0.12.0 的本地 SQLite 工作区**。无需源码、账号、Agent 或在线服务。只在新目录练习。已有影展库的读者可以直接[接续 CLI](#接续-cli)。手机请用[Android 两项工作练习](../android/README.md#用两项工作试一次)。
+
+## 找到程序
+
+[先按系统选包](install.md)。图形工作台能查看和追踪依赖。单独新建两个同名工作、在画布上拖动或给它们排先后时间，都不会建立前置关系。这里用配套终端程序的 `add --after` 建关系，再回到窗口安排和核对。
+
+**Linux**　请在有图形会话的 Bash 里选下面一种方式，保持同一终端。
+
+- 已装 DEB、RPM 或 Arch 包时运行 `bin=/usr/bin`。
+- 解压版在同时含有两套 `usr/bin` 文件的解压目录里运行 `bin="$PWD/usr/bin"`。刚下载可先照[免安装步骤](install.md#linux-免安装)校验并解压。
+
+```bash
+core="$bin/mcbtodo"
+desktop="$bin/mcbtodo-desktop"
+"$core" --build-info
+"$desktop" --build-info
+```
+
+**macOS**　在放有 `mcbtodo` 和 `mcbtodo-desktop.app` 的文件夹中打开终端，运行以下命令。系统若拦截程序，请按[安装说明](install.md#macos)核对来源和系统策略。
+
+```bash
+core="$PWD/mcbtodo"
+desktop="$PWD/mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop"
+"$core" --build-info
+"$desktop" --build-info
+```
+
+**Windows**　直接跳到 [PowerShell 步骤](#windows-在新目录建库)。
+
+检查程序各自的 `version`。两份输出中的协议和契约必须[逐项匹配](install.md#先核对配套)，否则先换回配套程序。
+
+## Linux 和 macOS 在新目录建库
+
+选好上面的 `core` 和 `desktop` 后，把这段命令一次贴入当前终端。它会在 /tmp 下打印一个临时目录。这里选短路径，便于本地服务建立连接。临时目录可能随系统清理而消失，请勿在此存放真实资料。括号里的设置只对本次练习生效。保留这个窗口，退出桌面后还能看到路径。
+
+```bash
+(
+  set -eu
+  demo=$(mktemp -d /tmp/mcbtodo-film.XXXXXXXX)
+  printf '影展目录 %s\n' "$demo"
+  cd "$demo"
+  export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_STATE_HOME="$demo/state"
+  export XDG_DATA_HOME="$demo/data" XDG_CACHE_HOME="$demo/cache"
+  export MCB_RUNTIME_DIR="$(dirname "$core")"
+  unset MCB_SESSION MCB_VAULT
+  "$core" --vault "$demo/film" workspace init 影展
+  "$core" --vault "$demo/film" add 核对字幕
+  "$core" --vault "$demo/film" add 全片试放 --after 核对字幕
+  "$core" --vault "$demo/film" why 全片试放
+  "$desktop" --vault "$demo/film"
+)
+```
+
+接着[在窗口中核对](#从等待到解锁)。如果前面某一步失败，先检查最后一行输出，再看[如何恢复](#没有看到两项工作)。
+
+## Windows 在新目录建库
+
+请在普通 PowerShell 窗口中开始。以下示例使用默认安装了 **Private core** 的 MSI。若使用 ZIP，请先进入放有两个程序的文件夹，把第一行改成 `$bin = $PWD.Path`。确认临时目录在本机 NTFS 卷上。这次练习使用新的工作区，程序仍会使用当前 Windows 账号的桌面设置。
+
+```powershell
+$bin = "$env:ProgramFiles\mcbtodo Desktop"
+$core = Join-Path $bin 'mcbtodo.exe'
+$desktop = Join-Path $bin 'mcbtodo-desktop.exe'
+& $core --build-info
+& $desktop --build-info | Out-String
+```
+
+核对[版本和契约](install.md#先核对配套)后，在这个窗口继续。若设置过 MCB_SESSION，请换到没有成员票据的终端。
+
+```powershell
+if ($env:MCB_SESSION) { throw '请使用本机工作区所有者环境' }
+$demo = Join-Path $env:TEMP ("mcbtodo-film-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $demo -ErrorAction Stop
+& $core --vault $demo workspace init 影展
+if ($LASTEXITCODE) { throw '建库失败' }
+& $core --vault $demo add 核对字幕
+if ($LASTEXITCODE) { throw '请先核对字幕工作' }
+& $core --vault $demo add 全片试放 --after 核对字幕
+if ($LASTEXITCODE) { throw '请先核对试放工作' }
+& $core --vault $demo why 全片试放
+if ($LASTEXITCODE) { throw '未能读取试放状态' }
+& $desktop --vault $demo
+```
+
+## 从等待到解锁
+
+终端里应出现 `全片试放  [blocked]`，`blocked by` 后面的编号对应「核对字幕」。编号每次新建都会变。窗口标题或左栏范围应为「影展」。
+
+1. 按 **F8** 进入「工作项」。找到「核对字幕」和「全片试放」。试放旁显示「等前置」。点**字幕的标题**查看详情。左侧圆圈用于完成工作，这里先别点。
+2. 按 **t**，在「安排时间」里核对日期、时区和时段。可试当天 09:00–10:00，按回车保存。**F6** 能在周历中看到它。回到 **F8**，确认试放仍在等前置。排期表示预留时间，完成才会解除这一项阻塞。
+3. 再选「核对字幕」，按 **F9**，在「工作依赖」看箭头从字幕指向试放。字幕卡是「可开始」，试放卡是「等待前置」。
+4. 假设你已核对字幕。确认所选标题是「核对字幕」，点详情里的「标为完成」或按 **x**。回执应显示解锁了「全片试放」。试放卡变成「可开始」，它仍未完成。
+5. 发现漏译，立刻在同一窗口、同一范围按 **Ctrl+Z**，或点回执的「撤销」。只做一次。试放重新「等待前置」，刚才给字幕留的时间还在。即使卡片位置变化，也请按标题和箭头核对。
+
+![两项工作的关系图，字幕排在九点，试放等待字幕](images/desktop-0.13/film-blocked.png)
+
+![字幕完成，试放可开始，底部回执提供撤销](images/desktop-0.13/film-ready.png)
+
+图为 Linux 版 0.13.0 在临时工作区「影展」的实际窗口。示例数据来自同一对工作，日期、时区和编号以自己的窗口为准。[较大项目的周历、收件和设置](gui-daily.md#工作台实拍)使用另一组示例。
+
+## 接续 CLI
+
+如果已经做完核心的影展练习，请保留演练目录，不要重复创建。Linux 上让第一个终端的 `film serve` 继续运行。在第二个有图形会话的终端中沿用[核心教程的两个函数和同一目录](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/first-project.md#换到终端或桌面)，确保两个程序都能从 PATH 找到。保留图形会话的 `XDG_RUNTIME_DIR`。
+
+```bash
+film workspace head
+film show 核对字幕 --ids
+film show 全片试放 --ids
+film_env mcbtodo-desktop
+```
+
+完成核心教程的撤回、还没有做其他修改时，序号为 4。**F8** 里核对相同两项工作，点标题或按 F4 看详情，用编号末四位比对，再从[安排时间](#从等待到解锁)继续。若在终端工作台另做过完成和撤回，序号会增加。退出图形窗口后回到服务所在终端按 Ctrl+C。macOS 和 Windows 使用私有核心，请先关闭原工作区的其他客户端再打开桌面。
+
+## 没有看到两项工作
+
+遇到首次启动向导、提示创建新库或看不到原工作时，先退出。新建空库不会找回原记录。请按自己刚才走的路线检查。
+
+- **接续 CLI**　回到[核心演练目录](#接续-cli)和原来的 `film_env`。没有显式传入 `--vault` 时，刚建的演练库位于 `$demo/.mcbtodo/vault`。在第二个终端用上面的 `film workspace head` 和两次 `film show` 对比根标识、世代和工作编号。核准后才用 `film_env mcbtodo-desktop` 重开。
+- **本篇从头建库**　Linux 和 macOS 用打印出的「影展目录」下的 `film`。在原终端重新设好 `core` 和 `desktop`。在下一段运行第一行，粘贴打印出的目录并按回车，再执行余下各行。若目录已清理，请停止并用新目录重新练习。Windows 用本篇建库的 `$demo` 本身，在原窗口运行 `& $core --vault $demo workspace head`，核对通过后用 `& $desktop --vault $demo` 重开。
+
+```bash
+read -r demo
+```
+
+```bash
+(
+  set -eu
+  test -d "$demo/film"
+  cd "$demo"
+  export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_STATE_HOME="$demo/state"
+  export XDG_DATA_HOME="$demo/data" XDG_CACHE_HOME="$demo/cache"
+  export MCB_RUNTIME_DIR="$(dirname "$core")"
+  unset MCB_SESSION MCB_VAULT
+  "$core" --vault "$demo/film" workspace head
+  "$core" --vault "$demo/film" why 全片试放
+)
+```
+
+核对根编号、世代和工作编号。确认无误后，在同一个终端重跑上面括号内整段，把最后一条 `why` 命令换成 `"$desktop" --vault "$demo/film"`。不要重复执行建库步骤。
+
+### 窗口里的结果不对
+
+- **试放已经可开始**　按 F9 查看是否存在箭头，是否已完成字幕。只有两个独立工作时，检查建库命令中的 `--after`。可另用新的临时目录从头练习，保留旧目录供比对。
+- **撤销不可用**　先退出文字输入框。窗口重启、范围切换或其他人的后续修改都可能改变可撤销的内容。先查[操作历史](gui-daily.md#看过的位置和做过的修改)，再决定是否重开字幕。不要重复点完成。
+- **保存后断线**　保留请求编号，回到原身份和范围[查回执](recovery.md)。撤回会留下新的历史记录，也不会在磁盘上改回字幕文件。
+
+下一步可以[给字幕分两次留时间](gui-daily.md#同一工作分几次做)，或[把检查交给 Agent](agents.md)，再由你核对结果。

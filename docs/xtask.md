@@ -1,5 +1,7 @@
 # 桌面测试与发行
 
+[从源码构建](../CONTRIBUTING.md) · [两仓联调](#本地-sdk-联调) · [真实窗口](#linux-窗口复测) · [安装验收](#公开安装包验收) · [原生发行](#原生发行)
+
 应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。工具可独立编译。构建桌面应用使用已发布 SDK。只有本地 SDK 联调与 Android 构建需要同级核心源码。发行验收使用 [CI 固定样本](../tests/core-release.json)，开发联调请用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
 ## 本地 SDK 联调
@@ -64,6 +66,22 @@ cargo xtask core-fixture "$CORE_DIST" --version 0.12.0 --commit "$CORE_COMMIT" -
 在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.13.0 --core-tag v0.12.0`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
 
 [安装器工作流](../.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
+
+## Linux 窗口复测
+
+请先在[源码根目录](../CONTRIBUTING.md#运行检查)通过常规单测。需要独立 Xvfb、可用的 Vulkan 驱动、中文字体、xdotool、xclip、X11 键盘与显示工具。检查项目和受限连接前请核对[宿主条件](#检查-linux-测试沙箱)。
+
+从配套核心的发行归档解压 `usr/bin/mcbtodo`，把 `MCB_RUNTIME_DIR` 指向其所在目录。也可用 `cargo xtask gui` 下载并校验当前配套核心。同版恢复演练覆盖取消与重试、回执查询、普通授权失效、重新授权和再次打开。默认使用 Cargo 在本仓库构建的桌面程序。验收发行件时可指定解包后的程序。下例从桌面仓库运行，假设两个 tar 包都已解压到同级的 runtime 目录。
+
+```sh
+export MCB_RUNTIME_DIR="$(cd ../runtime/usr/bin && pwd)"
+export MCB_TEST_DESKTOP_BINARY="$MCB_RUNTIME_DIR/mcbtodo-desktop"
+cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip native_models --skip measure_frames --skip linked_source_via_service
+```
+
+[远程窗口演练](../tests/journeys/window/remote.rs) 还需要 OpenSSL 3 和可用的回环网络。用 `cargo test --locked --test gui -- --ignored remote_desktop --nocapture` 可单独复测。测试新建两组证书、临时工作区和私有会话，覆盖证书与范围不匹配、无本机库启动、并行窗口、断线、文件被替换、服务重启、远端完成工作及授权归因、撤权遮盖，并检查接收者本机库的序号始终不变。默认团队构建还需 Bubblewrap 和可用的用户命名空间。测试用隔离的 `/usr/bin/cat` 回显本次合成输入，检查凭证缺失时不会登记执行，确认派发后独立后台进程只向已核对的远程工作区提交一份结果。
+
+[窗口驱动](../tests/journeys/window.rs)启动独立 X 服务、临时 HOME 和 Daemon，操作真实窗口。[双窗口演练](../tests/journeys/window/windows.rs)验证 CLI 草案、两窗同时追赶、单窗确认和关闭后继续工作。[桌面演练](../tests/journeys/window/desktop.rs)回读每次保存的工作，覆盖范围切换与后退、四视图选区、审阅中定位、跨日、选择顺序、取消改期、重叠复核、整批提交与撤回、服务退出和恢复。[安装演练](../tests/journeys/window/install.rs)覆盖同目录、分目录、仅有服务、缺核心、受限身份、协议不匹配以及完成后另一窗口和 CLI 的可见性。[拖放演练](../tests/journeys/window/drag.rs)复查预览、取消和重叠。[连接演练](../tests/journeys/window/connect.rs)需安装 OpenCode 和 Codex，使用临时配置和本机回放的模型响应，验证从空日程连接到首条回复。[查找与收件](../tests/journeys/window/inbox.rs)验证同名收件按原编号整理。[任务中心和计时](../tests/journeys/window/center.rs)验证重复执行编号、确认时机、共享结果与下一条草稿。[手账演练](../tests/journeys/window/journal.rs)核对修订和提取的工作。窗口演练不覆盖原生 Wayland、真实输入法和连续多日使用。旧版逐项鼠标和截图记录见[原演练](https://github.com/MCB-SMART-BOY/mcbtodo/tree/a839eff68a6ab2be8ecad1d21e32675549d347a5/gui)。
 
 ## 脚本审计与命令对照
 

@@ -1,0 +1,96 @@
+# 下载、核验和启动
+
+桌面程序显示工作和接收输入。核心负责写入、权限和回执。已有库先看[升级和回退](recovery.md#如何升级)。手机只装[Android 版](../android/README.md)。
+
+## 先核对配套
+
+[桌面 0.13.0][desktop] 配套[核心 0.12.0][core]。在 Windows MSI 中保留默认勾选的 **Private core** 即可装入配套核心。选择其他安装方式时，请同时下载对应架构的桌面和核心。运行两个程序的 `--build-info`，确认 `workspace_ipc` 都是 13，`workspace_contract` 都是 `segments-v2.plan-set-v2.vault-v1.errors-v1`。
+
+IPC 是两个程序通信时的协议号，契约说明它们对工作区数据和操作的约定。两项都要一致。桌面已内置 SDK 0.13.0，无需另装。遇到「找不到核心程序」或版本不符，先查程序路径、版本和执行权限，**不要新建、转换或删除工作区**。
+
+## 按平台下载
+
+Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
+
+| 安装包 | x64 | ARM64 |
+| --- | --- | --- |
+| Windows | [安装 MSI][msi-x64] | [安装 MSI][msi-arm] |
+| macOS | [桌面][macos-x64] · [核心][macos-x64-core] | [桌面][macos-arm] · [核心][macos-arm-core] |
+| Linux DEB | [桌面][debian-x64] · [核心][debian-x64-core] | [桌面][debian-arm] · [核心][debian-arm-core] |
+| Linux RPM | [桌面][fedora-x64] · [核心][fedora-x64-core] | [桌面][fedora-arm] · [核心][fedora-arm-core] |
+| Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
+| Win ZIP | [桌面][windows-x64] · [核心][windows-x64-core] | [桌面][windows-arm] · [核心][windows-arm-core] |
+
+安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。MSI 使用独立的 [Windows 安装包校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/SHA256SUMS-windows-msi)。文件名和摘要必须都匹配。校验值只能帮助检查文件完整性，请先确认下载页所属仓库。离线使用前带齐程序和校验值。
+
+## Windows
+
+安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](../distro/windows/README.md)
+
+在 PowerShell 里以 x64 MSI 为例，运行 `Get-FileHash .\mcbtodo-desktop-windows-x86_64.msi -Algorithm SHA256`，将输出与校验清单逐字对照。ZIP 也可用同一命令换成实际文件名。默认安装后运行[两项工作练习](first-work.md#windows-在新目录建库)。若要单独更新核心，先读[取消 Private core 的条件](../distro/windows/README.md)。
+
+## macOS
+
+解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁。应用采用临时签名，未经 Apple 公证。Gatekeeper 可能拒绝运行。请遵循设备的系统信任策略。
+
+在下载目录运行 `shasum -a 256 -c 文件名.sha256`，逐一核对桌面与核心，文件名用上表实际下载名替换。检查通过再打开应用。也可照[两项工作练习](first-work.md#找到程序)核对版本。其他进程要写同一库时，请先关闭使用该库的全部桌面窗口。
+
+## Linux 免安装
+
+需要图形会话、Vulkan 驱动和中文字体。将本机架构的两份 tar.gz 和同名 .sha256 文件放入**新目录**，在该目录打开 Bash。先校验两份原件，再解压。失败时停下核对文件名和对应版本。
+
+```bash
+(
+  set -e
+  for name in mcbtodo mcbtodo-desktop; do
+    sha256sum -c "$name-linux-$(uname -m).tar.gz.sha256"
+  done
+  tar -xzf "mcbtodo-linux-$(uname -m).tar.gz"
+  tar -xzf "mcbtodo-desktop-linux-$(uname -m).tar.gz"
+  ./usr/bin/mcbtodo --build-info
+  ./usr/bin/mcbtodo-desktop --build-info
+)
+```
+
+看到两次 `OK` 和[配套输出](#先核对配套)后，留在当前目录。用 `bin="$PWD/usr/bin"` 开始[影展练习](first-work.md#找到程序)，或用 `MCB_RUNTIME_DIR="$PWD/usr/bin" ./usr/bin/mcbtodo-desktop --choose` 选择自己的库。包内的 [Linux 离线说明](../distro/README-linux.md)位于 `usr/share/doc/mcbtodo-desktop/README.md`。
+
+## Linux 系统包
+
+Debian 和 Ubuntu 用 DEB，Fedora 用 RPM。这些命令会修改系统，请只运行当前发行版的一组。示例为 x64，ARM64 须把 `amd64` 换成 `arm64`、`x86_64` 换成 `aarch64`。在下载目录用 `sha256sum -c 文件名.sha256` 逐一校验。
+
+```sh
+# Debian / Ubuntu
+sudo apt install ./mcbtodo_0.12.0-1_amd64.deb ./mcbtodo-desktop_0.13.0-1_amd64.deb
+
+# Fedora
+sudo dnf install ./mcbtodo-0.12.0-1.x86_64.rpm ./mcbtodo-desktop-0.13.0-1.x86_64.rpm
+```
+
+Arch Linux 可选 [AUR 源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)或[预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)。涉及 IPC 变更请阅读[同一事务升级两包](../distro/aur/README.md)。只卸载桌面时，Debian 系用 `sudo apt remove mcbtodo-desktop`，Fedora 用 `sudo dnf remove mcbtodo-desktop`，提交前检查将被移除的项目。
+
+从应用菜单启动或用 `mcbtodo-desktop --choose`。首次使用请选择空目录，已有工作区请选原位置。要单独试用，在 Bash 里设置 `bin=/usr/bin` 后前往[影展练习](first-work.md)。
+
+[desktop]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0
+[core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0
+[msi-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-x86_64.msi
+[msi-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-aarch64.msi
+[macos-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-macos-x86_64.tar.gz
+[macos-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-macos-x86_64.tar.gz
+[macos-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-macos-aarch64.tar.gz
+[macos-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-macos-aarch64.tar.gz
+[debian-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop_0.13.0-1_amd64.deb
+[debian-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo_0.12.0-1_amd64.deb
+[debian-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop_0.13.0-1_arm64.deb
+[debian-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo_0.12.0-1_arm64.deb
+[fedora-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-0.13.0-1.x86_64.rpm
+[fedora-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-0.12.0-1.x86_64.rpm
+[fedora-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-0.13.0-1.aarch64.rpm
+[fedora-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-0.12.0-1.aarch64.rpm
+[linux-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-linux-x86_64.tar.gz
+[linux-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-linux-x86_64.tar.gz
+[linux-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-linux-aarch64.tar.gz
+[linux-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-linux-aarch64.tar.gz
+[windows-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-x86_64.zip
+[windows-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-windows-x86_64.zip
+[windows-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-aarch64.zip
+[windows-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-windows-aarch64.zip
