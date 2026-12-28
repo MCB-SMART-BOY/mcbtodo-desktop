@@ -332,7 +332,7 @@ impl Workbench {
     }
 
     #[cfg(target_os = "android")]
-    fn can_backup_workspace(&self, cx: &App) -> bool {
+    pub(super) fn can_backup_workspace(&self, cx: &App) -> bool {
         self.shown.remote_address().is_none() && self.can_manage_workspace(cx)
     }
 
