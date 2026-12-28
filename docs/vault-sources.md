@@ -2,6 +2,10 @@
 
 工作台通过同一套 SDK 接口列出资料、读取正文、核对固定版本和请求 Agent 取材。当前工作区沿用已登录的会话。添加其他库时，只需填写显示名称和该库签发的服务票据路径。服务负责维护业务身份、资料及授权。
 
+## 从安装版开始
+
+在 Linux 上使用 Desktop 0.13.0 和核心 0.12.0。使用 [mcbmail](https://github.com/MCB-SMART-BOY/mcbmail) 时，先由服务管理者为你签发资料库票据，再[添加连接](#配置连接)。桌面只需要票据的本机路径。请勿把票据正文发到会话或存进项目。
+
 ## 配套构建
 
 Linux 默认启用 SDK 的 `vault-service` 功能。联调本地源码时，先在配套核心检出目录构建 `cargo build --locked -p mcbtodo`，再在 Desktop 检出目录运行以下命令。
@@ -13,7 +17,7 @@ cargo xtask sources /path/to/mcbtodo --test
 target/sources/debug/mcbtodo-desktop --build-info
 ```
 
-两端的 `workspace_ipc` 应为 12，`workspace_contract` 应为 `segments-v2.plan-set-v1.vault-v1`。构建工具在临时副本中解析本机 SDK，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。正式构建使用注册表 SDK。联调时请使用独立的 HOME 和工作区，按[核心资料来源指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/vault-sources.md)启动服务并签发测试票据。
+两端的 `workspace_ipc` 应为 13，`workspace_contract` 应为 `segments-v2.plan-set-v2.vault-v1.errors-v1`。构建工具在临时副本中解析本机 SDK，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。正式构建使用注册表 SDK。联调时请使用独立的 HOME 和工作区，按[核心资料来源指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/vault-sources.md)启动服务并签发测试票据。
 
 ## 配置连接
 
@@ -55,7 +59,11 @@ ticket = "/absolute/private/library.ticket"
 
 ### 向 Agent 提问
 
-先在会话里选择本机已配置的 Agent。工作台根据服务授权开放正文、关联及提问。确认前请核对模型、接收端、问题与正文。发送时 SDK 再次检查正文和授权，单次问答禁用工具和工作修改。回复只在当前资料页显示，接收端可能保留输入。已发出的内容无法撤回。
+这是一次性正文问答。它不续用项目对话、不写入会话记录。若正在使用本机项目，请回会话点项目路径 →「改用受限连接…」，核对模型并点「使用 Codex」或「使用 OpenCode」。确认会话显示「受限模式」后，再回到资料来源按 Q。工作台不会自动切换。正文与问题编码后合计最多 64 KiB。
+
+工作台会话中也可以用 `@` [主动附上获准分享的工作、本库资料或收件](agents.md#决定这一轮交给它什么)。这条路径允许原生工具与历史，不会自动带入外部来源的原文。
+
+工作台根据服务授权开放正文、关联及提问。确认前请核对模型、接收端、问题与正文。发送时 SDK 再次检查正文和授权，单次问答禁用工具和工作修改。回复只在当前资料页显示，接收端可能保留输入。已发出的内容无法撤回。
 
 切换范围、用户、工作区或离开资料页时，工作台丢弃当前阅读和问答状态。页面保持打开期间约每 10 秒重新检查来源与授权，读取、确认关联及发送时还会重新检查。此机制有轮询和网络延迟。连接失败时可重新加载，发送结果不明时请先核对，避免重复发送。
 

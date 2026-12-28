@@ -2,9 +2,9 @@
 
 `mcbtodo-desktop` 从桌面发行源码及锁定的 crates.io SDK 构建，`mcbtodo-desktop-bin` 使用预编译归档。两个包提供相同的桌面程序、菜单入口、图标、运行要求、文档和许可文件，二选一。图形库与界面字体随桌面依赖安装。
 
-两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-12-segments-v2.plan-set-v1.vault-v1`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
+两个核心提供者 `mcbtodo`、`mcbtodo-bin` 均可满足桌面要求的 `mcbtodo-workspace-ipc-13-segments-v2.plan-set-v2.vault-v1.errors-v1`。该能力取自桌面链接的 SDK。[核心包](https://github.com/MCB-SMART-BOY/mcbtodo/tree/main/distro/aur)只要继续提供这项能力即可单独升级。更换工作区协议时请同时更换桌面。
 
-从旧版工作区协议升级时，先按[旧库升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.11.md)停服并保存原程序、配置和数据。单换一个包会导致依赖冲突。请在独立构建环境构建新版核心，安装到该环境后再构建新版桌面。在目标系统上把两个已构建的包一起交给同一次 `pacman -U`。不要跳过依赖检查。安装后再按向导转换副本。
+从旧版工作区协议升级时，先按[旧库升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/release-0.12.md#升级和回退)停服并保存原程序、配置和数据。单换一个包会导致依赖冲突。请在独立构建环境构建新版核心，安装到该环境后再构建新版桌面。在目标系统上把两个已构建的包一起交给同一次 `pacman -U`。不要跳过依赖检查。核心 0.11.0 的 SQLite 库可直接重开。只在启动向导明确提示旧格式时才转换副本。
 
 ## 发行与构建
 

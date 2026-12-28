@@ -1,10 +1,10 @@
 # 桌面测试与发行
 
-应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。工具可独立编译。当前开发版应用需检出同级源码。发行验收使用 [CI 固定样本](../tests/core-release.json)，开发联调请用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
+应用与工具都沿用根目录的 [Rust stable 配置](../rust-toolchain.toml) 和 Cargo 命令别名。请使用最新 stable，升级工具链可运行 `rustup update stable`。从桌面仓库根目录运行 `cargo xtask --help`。入口定义在 [.cargo/config.toml](../.cargo/config.toml)。[xtask](../xtask/Cargo.toml) 是独立的 Cargo 工作区，单独锁定工具依赖，不加入桌面应用的依赖图。这样即使下一版 SDK 尚未上架，也能先构建工具，核对本地 SDK 和归档。两个工作区均使用 Rust 2024、Cargo resolver 3 和独立的依赖锁。工具可独立编译。构建桌面应用使用已发布 SDK。只有本地 SDK 联调与 Android 构建需要同级核心源码。发行验收使用 [CI 固定样本](../tests/core-release.json)，开发联调请用 `cargo xtask gui --runtime-dir DIR` 直接测试其他实现相同工作区契约的可信核心。样本的版本和摘要只校验下载来源。
 
 ## 本地 SDK 联调
 
-请把 libmeros、meros、mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.13.0、核心 0.12.0、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
+请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.13.0、核心 0.12.0、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
 
 ```sh
 cargo xtask local-sdk ../mcbtodo/crates/client --test
@@ -12,15 +12,25 @@ cargo xtask check-pair ../mcbtodo/crates/client \
   target/local-sdk/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo
 ```
 
-`local-sdk` 在当前工作树使用 `--locked`，参数指定的目录必须与清单实际解析的 SDK 一致。它核对解析后的 SDK 及同库依赖来源、特性、第三方声明和实际编译的 Cargo 包标识，再检查桌面程序报告的版本与契约。开发模式下 `meros-dag` 必须来自同级 Meros 仓库。升级时请一并复核第三方声明和 Android 两个入口各自的锁文件。可用 `--release` 优化构建，`--test` 运行常规测试。设置 `CARGO_TARGET_DIR` 时，请使用命令最后输出的路径。
+`local-sdk` 复制必要的桌面源码与锁，在临时副本中替换 SDK，解析后按 `--locked` 构建。原仓清单和锁保持不变。它核对解析后的 SDK 及同库依赖来源、特性、第三方声明和实际编译的 Cargo 包标识，再检查桌面程序报告的版本与契约。`meros-dag` 在原始和临时锁中须使用相同的 crates.io 版本与校验和。升级时请一并复核第三方声明和 Android 两个入口各自的锁文件。可用 `--release` 优化构建，`--test` 运行常规测试。设置 `CARGO_TARGET_DIR` 时，请使用命令最后输出的路径。
 
 `check-pair` 用相同的锁定解析流程核对已构建的桌面和核心。两端的 `workspace_ipc`、`workspace_contract` 都必须一致。桌面的要求来自链接的 SDK。这个命令不验证二进制的出处，请只检查可信的本机构建。正式发行仍需运行 `cargo xtask check-sdk`，它只接受来自 crates.io 的稳定版 SDK，并且使用 `--locked`。
 
 ### 检查 Linux 测试沙箱
 
-运行 `cargo xtask check-sandbox` 可单独检查桌面 Agent 隔离。它用 SDK 的文件挂载、网络和权限设置在 Bubblewrap 中执行空操作，报告耗时与失败原因。`cargo xtask gui`（含归档模式）以及实际运行窗口的 `sources --test` 会先做同样的检查。缺少隔离能力会直接失败。请勿关闭宿主机的用户命名空间限制。
+运行 `cargo xtask check-sandbox` 可单独检查受限连接的运行环境。本机项目保持你自己的工作目录和程序权限。它用 SDK 的文件挂载、网络和权限设置在 Bubblewrap 中执行空操作，报告耗时与失败原因。`cargo xtask gui`（含归档模式）以及实际运行窗口的 `sources --test` 会先做同样的检查。缺少隔离能力会直接失败。请勿关闭宿主机的用户命名空间限制。
 
 CI 安装 Bubblewrap 后在一次性 GitHub 托管运行器执行 `cargo xtask setup-runner`。只有探针失败且 AppArmor 启用了用户命名空间限制，才按核心仓库的做法为 `/usr/bin/bwrap` 加载专用配置并复验。本地检查不会改动系统设置。
+
+### 验证本机项目和受限连接
+
+常规 `cargo xtask gui` 会用独立 Xvfb、临时项目和模拟协议程序，检查选择项目、附工作、换接收方、单次工具审批和停止。另有可选的真实程序验收，只在装有 Codex 和 OpenCode、没有私人配置且仅可使用回环网络的专用环境运行。把 `MCB_RUNTIME_DIR` 指向配套测试核心所在的绝对目录。
+
+```sh
+cargo test --locked --test gui -- --ignored --exact native_models --nocapture --test-threads=1
+```
+
+这条命令使用临时 HOME、模拟登录和回环服务。检查受限连接和新建会话，再换成本机项目。回环服务只在请求中包含合成项目的专用标记时返回匹配答案。验收环境的外层隔离由测试方提供。
 
 ### 在窗口中测试 Vault
 
@@ -36,20 +46,20 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 从仓库根目录用 `cargo xtask android --help` 查看 Android 工程命令。例如 `cargo xtask android build --check` 检查工具和源码。该入口在 `android/` 工作区运行对应的 `cargo xtask`，命令中的相对路径以该目录为基准。
 
-在 Linux 开发环境运行 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发检查比对 SDK 与 meros-dag 的真实路径和完整 Cargo 包标识。发行前先发布上游、把依赖切回注册表并同步锁，再运行不带 `--sdk` 的检查，比对注册表来源与校验和。此命令只检查共享工作台的依赖关系，不能证明 Android 正式包已切换至注册表。正式发行需另行运行 `cargo xtask android registry-release --check <新的暂存目录>`，对照正式构建时的暂存锁。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
+在 Linux 开发环境运行 `cargo xtask check-shared-desktop --sdk ../mcbtodo/crates/client`，核对 `android/shell` 和 `android/gpui-test` 在 ARM64、x86_64 两个目标上的 Cargo 依赖。两个项目都必须直接依赖本次检出的 Desktop，保留默认的团队、收件箱、资料来源功能，并解析到相同 SDK 版本和特性。开发检查核对根目录的注册表 SDK、本地 SDK 的完整 Cargo 包标识、两入口的特性和 DAG 校验和。不带 `--sdk` 时要求两入口已全部使用同一份注册表 SDK，常规开发检出的 Android 工程仍连着源码，会被拒绝。此命令只检查共享工作台的依赖关系，不能证明 Android 正式包已切换至注册表。正式发行需另行运行 `cargo xtask android registry-release --check <新的暂存目录>`，对照正式构建时的暂存锁。安装和运行测试见 [Android 构建指南](../android/BUILD.md)。
 
 ### 更新 CI 核心样本
 
 收齐配套核心的六份发行归档、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，从已核对的核心发行标签取得完整提交号。先用注册表 SDK 构建桌面，再运行以下命令。工具只读取本机归档并输出 JSON。请在成功后核对差异。主线只保留一份当前配套核心的样本。
 
 ```sh
-cargo xtask core-fixture "$CORE_DIST" --version 0.11.0 --commit "$CORE_COMMIT" --binary target/debug/mcbtodo-desktop > target/core-release.json &&
+cargo xtask core-fixture "$CORE_DIST" --version 0.12.0 --commit "$CORE_COMMIT" --binary target/debug/mcbtodo-desktop > target/core-release.json &&
   cp target/core-release.json tests/core-release.json
 ```
 
 ### Windows 安装包
 
-在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.12.0 --core-tag v0.11.0`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
+在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.13.0 --core-tag v0.12.0`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
 
 [安装器工作流](../.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
 
@@ -78,8 +88,8 @@ cargo xtask core-fixture "$CORE_DIST" --version 0.11.0 --commit "$CORE_COMMIT" -
 
 ```sh
 cargo xtask release-install archive \
-  --core-version 0.11.0 --core-commit "$CORE_COMMIT" \
-  --desktop-version 0.12.0 --desktop-commit "$DESKTOP_COMMIT"
+  --core-version 0.12.0 --core-commit "$CORE_COMMIT" \
+  --desktop-version 0.13.0 --desktop-commit "$DESKTOP_COMMIT"
 ```
 
 每条路径都用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
