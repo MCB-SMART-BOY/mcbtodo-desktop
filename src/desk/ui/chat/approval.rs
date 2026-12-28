@@ -5,8 +5,18 @@ use super::*;
 use composer::stop_button;
 use mcbtodo_client::desk::AgentApproval;
 
-fn approval_copy(tool: &str) -> (&'static str, &'static str) {
+const RUN_APPROVAL: &str = "Codex · MCP 单项执行";
+
+fn approval_copy(tool: &str, project: bool) -> (&'static str, &'static str) {
     match tool {
+        RUN_APPROVAL => (
+            "仅允许这次",
+            "允许后会立即请求写入执行记录。请核对成员与工作，结果不明时查询原回执。",
+        ),
+        _ if project => (
+            "仅允许这次",
+            "本机操作可能立即修改文件或联网。停止不会撤销已生效的操作。",
+        ),
         "mcbtodo · 变更确认" => ("确认写入", "确认后会立即提交到当前 Vault。"),
         "mcbtodo · 原生 CLI" => ("仅允许这次", "结果会发往模型。写入 Vault 需另行确认。"),
         "shell" | "Codex · 运行命令" => (
@@ -22,11 +32,18 @@ fn approval_copy(tool: &str) -> (&'static str, &'static str) {
 
 #[test]
 fn last_vault_approval_discloses_the_immediate_effect() {
-    let (label, warning) = approval_copy("mcbtodo · 变更确认");
+    let (label, warning) = approval_copy("mcbtodo · 变更确认", false);
     assert_eq!(label, "确认写入");
     assert!(warning.contains("立即提交"));
-    assert!(approval_copy("mcbtodo · 原生 CLI").1.contains("另行确认"));
-    assert!(approval_copy("shell").1.contains("联网"));
+    assert!(
+        approval_copy("mcbtodo · 原生 CLI", false)
+            .1
+            .contains("另行确认")
+    );
+    assert!(approval_copy("shell", false).1.contains("联网"));
+    let (label, warning) = approval_copy("Codex · MCP 单项执行", true);
+    assert_eq!(label, "仅允许这次");
+    assert!(warning.contains("立即") && warning.contains("执行") && warning.contains("回执"));
 }
 
 fn cli_label(detail: &str) -> &'static str {
@@ -216,15 +233,8 @@ impl Workbench {
         let Some(turn) = self.live.as_ref().filter(|l| !l.stopping).map(|l| l.id) else {
             return caption("工具请求已结束，无法再批准。");
         };
-        let (accept, reminder) = if self.shown.agent_project().is_some() {
-            (
-                "仅允许这次",
-                "本机操作可能立即修改文件或联网。停止不会撤销已生效的操作。",
-            )
-        } else {
-            approval_copy(&request.name)
-        };
-        let write = request.name == "mcbtodo · 变更确认";
+        let (accept, reminder) = approval_copy(&request.name, self.shown.agent_project().is_some());
+        let write = matches!(request.name.as_str(), "mcbtodo · 变更确认" | RUN_APPROVAL);
         let change = presentation::change(&request);
         let conflicts = change.as_ref().map_or(0, |c| {
             c.fields
