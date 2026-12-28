@@ -38,7 +38,9 @@ unicode-normalization = "0.1.25"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_renderer_wgpu = "=0.3.0"
-ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
+zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
+zruntime = { version = "0.2", features = ["runtime", "helper"] }
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]

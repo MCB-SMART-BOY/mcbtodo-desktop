@@ -1,4 +1,4 @@
-use super::{Bridge, Event, MENU, TITLE, pixels};
+use super::{Bridge, MENU, TITLE, pixels};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tray_icon::{
     TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -11,6 +11,8 @@ pub(super) struct Icon {
     bridge: Bridge,
     tray: RefCell<Option<TrayIcon>>,
     previous: Option<MenuEventHandler>,
+    #[cfg(target_os = "windows")]
+    failed_since: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 pub(super) fn start(bridge: Bridge) -> Backend {
@@ -37,7 +39,7 @@ pub(super) fn start(bridge: Bridge) -> Backend {
             } = event
                 && let Some(tx) = tx.upgrade()
             {
-                let _ = tx.try_send(Event::Show);
+                let _ = tx.try_send(super::Event::Show);
             }
         }));
     }
@@ -48,6 +50,8 @@ pub(super) fn start(bridge: Bridge) -> Backend {
         bridge,
         tray: RefCell::new(None),
         previous,
+        #[cfg(target_os = "windows")]
+        failed_since: Default::default(),
     });
     icon.check();
     icon
@@ -59,8 +63,25 @@ impl Icon {
         if tray.is_none() {
             *tray = create();
         }
-        self.bridge
-            .availability(tray.as_ref().is_some_and(registered));
+        let ready = tray.as_ref().is_some_and(registered);
+        self.bridge.availability(ready);
+        // Normally the hidden tool window handles TaskbarCreated. Recover
+        // even if Explorer lost the broadcast or rejected the new NIM_ADD.
+        #[cfg(target_os = "windows")]
+        if ready {
+            self.failed_since.set(None);
+        } else {
+            let since = self
+                .failed_since
+                .get()
+                .unwrap_or_else(std::time::Instant::now);
+            if since.elapsed().as_secs() >= 10 {
+                tray.take();
+                self.failed_since.set(None);
+            } else {
+                self.failed_since.set(Some(since));
+            }
+        }
     }
 }
 
