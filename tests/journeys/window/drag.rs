@@ -347,7 +347,28 @@ fn graph_double_click_preserves_the_target_and_opens_its_schedule() -> Result<()
         win.key("ctrl+k")?;
         win.paste(first.trim())?;
         win.key("Return")?;
+        // Enter the canvas with the pointer over the paper so the hover
+        // toolbar is drawn before the first click.
+        win.point("620", "675")?;
         win.key("F9")?;
+        // Compare the cards, excluding the toolbar and any tooltips.
+        let cards = || -> Result<Vec<u8>> {
+            Ok(win.frame()?.as_chunks::<240>().0[22..122]
+                .iter()
+                .flat_map(|row| row[62..158].iter().copied())
+                .collect())
+        };
+        let original = cards()?;
+        win.click("924", "805")?;
+        ensure!(
+            cards()? != original,
+            "zoom in did not enlarge the dependency cards"
+        );
+        win.click("839", "805")?;
+        ensure!(
+            cards()? == original,
+            "zoom out did not restore the dependency cards"
+        );
         let open_node = |y| -> Result<()> {
             let old = win.frame()?;
             win.xdo(&[

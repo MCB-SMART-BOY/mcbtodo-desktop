@@ -497,8 +497,11 @@ impl Workbench {
                         .bottom(px(12.))
                         .right(px(50.))
                         .invisible()
+                        // The toolbar occludes the canvas, including its group
+                        // hover. Keep the buttons visible over their own hitbox.
                         .occlude()
                         .group_hover("dependency-canvas", |v| v.visible())
+                        .hover(|v| v.visible())
                         .rounded(px(8.))
                         .border_1()
                         .border_color(rgb(colors().rule))
