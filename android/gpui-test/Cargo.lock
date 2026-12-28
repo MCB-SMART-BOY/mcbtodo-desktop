@@ -4547,6 +4547,8 @@ dependencies = [
  "serde_json",
  "tray-icon",
  "unicode-normalization",
+ "zbus 6.8.0",
+ "zruntime",
 ]
 
 [[package]]
