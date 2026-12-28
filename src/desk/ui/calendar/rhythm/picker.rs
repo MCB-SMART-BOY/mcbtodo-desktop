@@ -204,32 +204,39 @@ impl Render for Picker {
     }
 }
 
-impl Rhythm {
-    pub(super) fn picker(
-        &self,
-        app: &Workbench,
-        selected: bool,
-        cx: &mut Context<Workbench>,
-    ) -> Popover {
+impl Workbench {
+    pub(super) fn actor_picker(&self, compact: bool, cx: &mut Context<Self>) -> Popover {
         let owner = cx.weak_entity();
-        let seen = Observation::capture(&app.shown);
-        let actors: Vec<_> = self.tracks.iter().map(|t| t.actor.clone()).collect();
-        // Keep the purpose visible even in the narrowest time gutter.
-        let label = if selected { "切换" } else { "人员" };
-        let trigger = Button::new("week-executors")
-            .xsmall()
-            .ghost()
-            .tab_stop(false)
-            .child(
-                caption(label)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.))
-                    .text_color(rgb(colors().accent)),
+        let desk = &self.shown;
+        let seen = Observation::capture(desk);
+        let selected = self.week_actor();
+        let trigger = if compact {
+            Button::new("week-executors").xsmall().child(
+                caption(if selected.is_some() {
+                    "切换"
+                } else {
+                    "人员"
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.))
+                .text_color(rgb(colors().accent)),
             )
-            .tooltip("搜索或切换执行者");
-        let desk = &app.shown;
+        } else {
+            let label = selected.map_or_else(|| "全部执行者".to_string(), |actor| actor.name(self));
+            Button::new("schedule-actor").w_full().child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .child(icon(Icon::Plan, colors().muted))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(icon(Icon::Down, colors().muted)),
+            )
+        }
+        .ghost()
+        .tab_stop(false)
+        .tooltip("搜索或切换执行者");
         let key = format!(
-            "week-picker-{}-{}-{}-{}-{}",
+            "week-picker-{compact}-{}-{}-{}-{}-{}",
             desk.scope,
             desk.user_id(),
             desk.view.cursor.epoch,
@@ -238,8 +245,23 @@ impl Rhythm {
         );
         Popover::new(key).trigger(trigger).content(move |_, w, cx| {
             let popup = cx.weak_entity();
-            w.use_keyed_state("performer-query", cx, |w, cx| {
-                Picker::new(owner.clone(), popup, seen.clone(), actors.clone(), w, cx)
+            // Both openers share one weekly projection. Resolve it only when
+            // opening a menu, never rebuild the calendar on sidebar renders.
+            w.use_keyed_state(("performer-query", compact as usize), cx, |w, cx| {
+                let actors = owner.upgrade().map_or_else(Vec::new, |owner| {
+                    let app = owner.read(cx);
+                    let desk = &app.shown;
+                    if seen != Observation::capture(desk) || app.lost_access() {
+                        return vec![];
+                    }
+                    let days = days_from(desk, monday(desk.view.date));
+                    Rhythm::new(desk, &days, app.week_actor().as_ref())
+                        .tracks
+                        .into_iter()
+                        .map(|track| track.actor)
+                        .collect()
+                });
+                Picker::new(owner.clone(), popup, seen.clone(), actors, w, cx)
             })
         })
     }

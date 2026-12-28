@@ -99,12 +99,17 @@ fn hit(
     unit: f32,
     zone: Tz,
 ) -> Option<Slot> {
-    if mode != Mode::Week || !bounds.contains(&pointer) {
+    if mode != Mode::Week
+        || !bounds.contains(&pointer)
+        || pointer.x >= bounds.right()
+        || pointer.y >= bounds.bottom()
+    {
         return None;
     }
     let available = bounds.size.width.to_f64() as f32;
     let gutter = WEEK_AXIS;
-    let width = (available - gutter) / COLUMNS as f32;
+    let visible = timeline_days(available, date);
+    let width = (available - gutter) / visible.len() as f32;
     if width <= 0. || unit <= 0. {
         return None;
     }
@@ -112,10 +117,11 @@ fn hit(
     let local = pointer - origin;
     let day = (local.x.to_f64() as f32 / width).floor();
     let half = (local.y.to_f64() as f32 / (unit / 2.)).floor();
-    if !(0. ..COLUMNS as f32).contains(&day) || half < 0. {
+    if !(0. ..visible.len() as f32).contains(&day) || half < 0. {
         return None;
     }
-    let date = monday(date) + TimeDelta::days(day as i64);
+    let date =
+        monday(date).checked_add_days(chrono::Days::new((visible.start + day as usize) as u64))?;
     let day_axis = DayAxis::new(date, zone)?;
     let elapsed = half as u32 * 30;
     if elapsed >= day_axis.minutes {
@@ -250,7 +256,7 @@ impl Render for Preview {
                     if hint == PlacementHint::TimingRisk {
                         tint = colors().amber;
                     }
-                    let viewport = app.panels.week_strip.bounds();
+                    let viewport = bounds;
                     let left = slot.origin.x.max(viewport.left() + px(WEEK_AXIS));
                     let right = (slot.origin.x + px(slot.width)).min(viewport.right());
                     view = view.child(
@@ -611,11 +617,6 @@ impl Workbench {
 
     fn slot_at(&self, pointer: Point<Pixels>) -> Option<Slot> {
         let scroll = &self.week_scroll;
-        // The pinned ruler occludes scrolled content. Never place through it.
-        let viewport = self.panels.week_strip.bounds();
-        if pointer.x < viewport.left() + px(WEEK_AXIS) || pointer.x >= viewport.right() {
-            return None;
-        }
         hit(
             self.nav.mode,
             self.shown.view.date,
@@ -629,14 +630,13 @@ impl Workbench {
 
     pub(super) fn timeline(
         &self,
-        days: &[Day; COLUMNS],
+        days: &[Day],
         width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let unit = self.hour_height();
         let axis = WEEK_AXIS;
         let col_width = (width - axis) / days.len() as f32;
-        let strip = &self.panels.week_strip;
         let length = days
             .iter()
             .filter_map(|d| d.axis.map(|a| a.minutes))
@@ -644,7 +644,7 @@ impl Workbench {
             .unwrap_or(1440);
         let ruler = column()
             .absolute()
-            .left(-strip.offset().x)
+            .left_0()
             .top_0()
             .h_full()
             .occlude()
@@ -666,8 +666,6 @@ impl Workbench {
         let measured = scroll.clone();
         let hours_on_screen = crate::appearance::preferences().week_hours();
         let previous_height = f32::from(measured.bounds().size.height);
-        let strip = strip.clone();
-        let old_x = strip.offset().x;
         // The scroll handle is populated during GPUI prepaint. Re-render
         // once after layout if the actual viewport differs from the previous
         // measurement, including on first open without any user input.
@@ -675,10 +673,9 @@ impl Workbench {
             |_, _, _| (),
             move |_, _, window, _| {
                 let height = f32::from(measured.bounds().size.height);
-                if strip.offset().x != old_x
-                    || height > 0.
-                        && hours_on_screen.is_some()
-                        && (week_unit(height, hours_on_screen) != unit || height != previous_height)
+                if height > 0.
+                    && hours_on_screen.is_some()
+                    && (week_unit(height, hours_on_screen) != unit || height != previous_height)
                 {
                     window.request_animation_frame();
                 }
@@ -1062,14 +1059,22 @@ mod tests {
     }
 
     #[test]
-    fn narrow_week_click_and_drop_follow_all_seven_dates_across_new_year() {
+    fn week_hit_resolves_the_selected_day_or_all_seven_across_new_year() {
         let date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
         let first = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
-        for width in [390., 629., 630., 926.] {
+        for width in [
+            390.,
+            490.,
+            WEEK_BREAKPOINT - 1.,
+            WEEK_BREAKPOINT,
+            629.,
+            630.,
+            926.,
+        ] {
             let bounds = Bounds::new(point(px(17.), px(42.)), size(px(width), px(520.)));
-            let column = (width - WEEK_AXIS) / 7.;
+            let column = (width - WEEK_AXIS) / if width < WEEK_BREAKPOINT { 1. } else { 7. };
             for i in 0..7 {
-                let x = 17. + WEEK_AXIS + (i as f32 + 0.5) * column;
+                let x = 17. + WEEK_AXIS + (i as f32 + 0.5) * (width - WEEK_AXIS) / 7.;
                 let slot = hit(
                     Mode::Week,
                     date,
@@ -1080,7 +1085,14 @@ mod tests {
                     chrono_tz::UTC,
                 )
                 .unwrap();
-                assert_eq!(slot.date, first + TimeDelta::days(i));
+                assert_eq!(
+                    slot.date,
+                    if width < WEEK_BREAKPOINT {
+                        date
+                    } else {
+                        first + TimeDelta::days(i)
+                    }
+                );
                 assert_eq!(slot.minute, 22 * 60 + 30);
                 assert_eq!(slot.width, column);
             }
@@ -1098,12 +1110,13 @@ mod tests {
             let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
             for choice in [None, Some(6), Some(7), Some(8), Some(10), Some(12)] {
                 let unit = week_unit(height, choice);
-                let col = (width - WEEK_AXIS) / 7.;
+                let visible = timeline_days(width, date);
+                let col = (width - WEEK_AXIS) / visible.len() as f32;
                 for half in [0, 17, 47] {
                     let top = half as f32 * unit / 2.;
                     let scroll = (top - height / 2.).clamp(0., unit * 24. - height);
-                    for day in 0..7 {
-                        let left = x + WEEK_AXIS + day as f32 * col;
+                    for (i, day) in visible.clone().enumerate() {
+                        let left = x + WEEK_AXIS + i as f32 * col;
                         let pointer = point(px(left + col / 2.), px(y + top - scroll + unit / 4.));
                         let slot = hit(
                             Mode::Week,
@@ -1115,7 +1128,7 @@ mod tests {
                             chrono_tz::UTC,
                         )
                         .unwrap();
-                        assert_eq!(slot.date, date + TimeDelta::days(day));
+                        assert_eq!(slot.date, date + TimeDelta::days(day as i64));
                         assert_eq!(slot.minute, half * 30);
                         assert!((f32::from(slot.origin.y) - (y + top - scroll)).abs() < 0.001);
                         assert!((f32::from(slot.origin.x) - left).abs() < 0.001);

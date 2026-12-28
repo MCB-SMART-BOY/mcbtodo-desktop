@@ -83,16 +83,11 @@ pub(super) fn inspector_panel(
     pane::frame(pane::Role::Inspect, width).child(pane::header(label))
 }
 
-pub(super) fn inspector_toggle(cx: &mut Context<Workbench>) -> Stateful<Div> {
-    pane::toggle("fold-inspector", pane::Role::Inspect, true, "收起右栏 F4")
-        .on_click(cx.listener(|app, _, w, cx| app.details(w, cx)))
-}
-
-pub(super) fn inspector_footer(cx: &mut Context<Workbench>) -> Div {
-    pane::footer().child(inspector_toggle(cx))
-}
-
 impl Workbench {
+    pub(super) fn inspector_footer(&self, cx: &mut Context<Self>) -> Div {
+        pane::footer().child(self.details_toggle(true, cx))
+    }
+
     pub(super) fn edit_segment(
         &mut self,
         previous: Option<TimeBlock>,
@@ -136,7 +131,7 @@ impl Workbench {
     }
 
     fn work_footer(&self, r: &Row, cx: &mut Context<Self>) -> Div {
-        let mut footer = inspector_footer(cx);
+        let mut footer = self.inspector_footer(cx);
         if self.shown.confirm || self.nav.multi || r.item.inbox {
             return footer;
         }
@@ -155,6 +150,10 @@ impl Workbench {
             (Task::Done, "complete-work", "标为完成", done_hint),
         ] {
             if !self.enabled(task) {
+                // Blocked work is distinct from a missing write grant.
+                if task == Task::Done && waiting(r) > 0 && self.enabled(Task::Rename) {
+                    footer = footer.child(caption("待前置完成").flex_1().text_center());
+                }
                 continue;
             }
             let id = r.item.id;
@@ -509,7 +508,7 @@ impl Workbench {
                         .pb(px(16.))
                         .child(self.selection_overview(&self.nav.marked, None, false, cx)),
                 )
-                .child(inspector_footer(cx));
+                .child(self.inspector_footer(cx));
         }
         let panel = match self.form.as_ref() {
             Some(form) if form.kind == FormKind::Slots => {
@@ -671,7 +670,7 @@ impl Workbench {
                             })),
                     );
             }
-            return panel.child(hint).child(inspector_footer(cx));
+            return panel.child(hint).child(self.inspector_footer(cx));
         }
         let Some(r) = self.selected() else {
             let date = self.shown.view.date;
@@ -734,7 +733,7 @@ impl Workbench {
                     }),
                 ));
             }
-            return panel.child(empty).child(inspector_footer(cx));
+            return panel.child(empty).child(self.inspector_footer(cx));
         };
         let item = &r.item;
         let writable = self.enabled(Task::Rename);
@@ -794,7 +793,7 @@ impl Workbench {
         let mut properties = column().flex_none().child(property(
             Icon::Activity,
             "工作状态",
-            work_status(item.status),
+            status(r).0,
             status(r).1,
         ));
         if waiting(r) > 0 {

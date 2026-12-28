@@ -378,6 +378,13 @@ impl Workbench {
         None
     }
 
+    pub(in crate::desk::ui) fn schedule_actor(&self, cx: &mut Context<Self>) -> Div {
+        if !cfg!(feature = "team") || self.nav.mode != Mode::Week {
+            return div();
+        }
+        column().flex_none().child(self.actor_picker(false, cx))
+    }
+
     pub(in crate::desk::ui) fn week_matches(&self, r: &Row) -> bool {
         self.week_actor()
             .is_none_or(|actor| actor == Actor::for_row(&self.shown, r))
@@ -616,7 +623,7 @@ impl Rhythm {
         let extra = self.len().saturating_sub(visible_tracks(height));
         let personal = self.aggregate() && !selected;
         if !personal {
-            legend = legend.child(self.picker(app, selected, cx));
+            legend = legend.child(app.actor_picker(true, cx));
         }
         let zone = app.shown.zone;
         let label = if selected {
@@ -867,7 +874,7 @@ impl Band {
         );
         let mut heading = column()
             .absolute()
-            .left(-app.panels.week_strip.offset().x)
+            .left_0()
             .top_0()
             .occlude()
             .bg(rgb(if picked {

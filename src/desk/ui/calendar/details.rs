@@ -425,7 +425,7 @@ impl Workbench {
                 cx,
             )
             .child(content)
-            .child(inspect::inspector_footer(cx)),
+            .child(self.inspector_footer(cx)),
         )
     }
 

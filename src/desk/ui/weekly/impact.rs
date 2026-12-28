@@ -66,7 +66,7 @@ pub(in crate::desk) fn consequences(rows: &[Row], item: &Row, returning: bool) -
             mcbtodo_client::model::WorkItemStatus::Todo
                 | mcbtodo_client::model::WorkItemStatus::InProgress
         ) {
-            work_status(r.item.status)
+            inspect::work_status(r.item.status)
         } else if returning && r.ready {
             "当前可执行"
         } else if !returning
