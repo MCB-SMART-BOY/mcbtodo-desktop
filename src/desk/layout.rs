@@ -37,6 +37,7 @@ pub(super) enum ListKey {
 }
 
 pub(super) struct Panels {
+    pub viewport: f32,
     pub sidebar: bool,
     pub hidden_lists: std::collections::HashSet<ListKey>,
     pub compact: bool,
@@ -53,6 +54,7 @@ pub(super) struct Panels {
     pub week_anchor: std::cell::Cell<Option<(chrono::NaiveDate, u32)>>,
     pub month_anchor: std::cell::Cell<Option<(chrono::NaiveDate, u32)>>,
     pub fold_form: bool,
+    pub review_folded: bool,
     pub journal_work: Option<Id>,
     pub tree: UniformListScrollHandle,
     pub scopes_folded: bool,
@@ -68,6 +70,7 @@ impl Default for Panels {
             .as_deref()
             .is_none_or(|s| s.trim() != "hidden");
         Self {
+            viewport: 0.,
             sidebar,
             hidden_lists: Default::default(),
             compact: sidebar_setting
@@ -86,6 +89,7 @@ impl Default for Panels {
             week_anchor: Default::default(),
             month_anchor: Default::default(),
             fold_form: false,
+            review_folded: false,
             journal_work: None,
             tree: Default::default(),
             scopes_folded: false,

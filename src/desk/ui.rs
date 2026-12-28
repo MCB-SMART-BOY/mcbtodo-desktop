@@ -369,6 +369,90 @@ impl Workbench {
         cx: &mut Context<Self>,
         viewport: gpui_kit::Size<gpui_kit::Pixels>,
     ) -> Div {
+        self.panels.viewport = viewport.width.into();
+        let content = self.render_page(window, cx, viewport);
+        // Only the active work surface receives global shortcuts. In particular
+        // neither a credential dialog nor a pending approval can be bypassed.
+        if !self.workspace_available() {
+            return content;
+        }
+        if let Some(lookup) = &self.lookup {
+            return self.lookup_view(
+                lookup,
+                content,
+                viewport.width.into(),
+                viewport.height.into(),
+                cx,
+            );
+        }
+        window_content()
+            .key_context("Workspace")
+            .capture_action(cx.listener(|app, _: &GlobalLookup, w, cx| {
+                cx.stop_propagation();
+                app.global_lookup(w, cx);
+            }))
+            .on_action(cx.listener(|app, _: &SwitchRail, w, cx| {
+                cx.stop_propagation();
+                app.toggle_rail(w, cx);
+            }))
+            .on_action(cx.listener(|app, _: &ToggleList, w, cx| {
+                cx.stop_propagation();
+                app.toggle_list(w, cx);
+            }))
+            .child(content)
+    }
+
+    fn workspace_available(&self) -> bool {
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if self.identities.starting() || self.account.is_some() || self.background.reviewing() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if self.agents.showing() {
+            return false;
+        }
+        #[cfg(feature = "team")]
+        if self.team_panel.reading.is_some() {
+            return false;
+        }
+        #[cfg(feature = "inbox")]
+        if self.mail.open() {
+            return false;
+        }
+        self.close_focus.is_none()
+            && !self.lost_access()
+            && !self.workspace_open
+            && !self.materials.open
+            && !self.room_modal_open()
+            && !self.scope_picker
+            && !self.review_picker
+            && self.model_picker.is_none()
+            && self.palette.is_none()
+            && self.nav.shift.is_none()
+            && self
+                .live
+                .as_ref()
+                .is_none_or(|live| live.approval.is_none())
+            && self.settings.as_ref().is_none_or(|s| !s.desktop_controls())
+    }
+
+    pub(super) fn global_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_available()
+            && !self.room.composing(cx)
+            && !self.input.read(cx).is_composing()
+            && !self.field.read(cx).is_composing()
+            && !self.search.read(cx).is_composing()
+        {
+            self.open_lookup(w, cx)
+        }
+    }
+
+    fn render_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    ) -> Div {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if self.identities.starting() {
             return self.startup_account(window, cx);
@@ -596,9 +680,6 @@ impl Workbench {
         if self.weekly.is_open() {
             return self.week_layer(body, width, cx);
         }
-        if let Some(lookup) = &self.lookup {
-            return self.lookup_view(lookup, body, width, height, cx);
-        }
         if self.workspace_open || self.materials.open {
             return self.context_sheet(body, width, height, cx);
         }
@@ -785,18 +866,6 @@ impl Workbench {
                 if app.scope_picker {
                     cx.stop_propagation();
                     app.scope_filter.update(cx, |s, cx| s.focus(w, cx));
-                    return;
-                }
-                if app.room.composing(cx) {
-                    cx.propagate();
-                    return;
-                }
-                cx.stop_propagation();
-                if app.room.editing() {
-                    app.error = Some("请先保存正文或保留草稿，再查找当前范围。".into());
-                    cx.notify();
-                } else {
-                    app.open_lookup(w, cx);
                 }
             }))
             .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
