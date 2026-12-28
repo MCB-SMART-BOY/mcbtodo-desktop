@@ -19,7 +19,9 @@
 
 ## 从第一项工作开始
 
-首次启动时选择一个空目录，点「创建本地工作区」。已有数据时选择[打开已有工作区](docs/gui-daily.md#打开已有工作区)，也可以运行 `mcbtodo-desktop --choose` 重新选择。
+Linux 读者想先试用时，请先看[在新目录试一次](distro/README-linux.md#在新目录试一次)。已有服务单元或不确定时，请用[两个终端](distro/README-linux.md#两个终端共用试用库)打开练习库。
+
+要建立自己的工作区，首次启动时选择一个空目录，点「创建本地工作区」。已有数据时选择[打开已有工作区](docs/gui-daily.md#打开已有工作区)，也可以运行 `mcbtodo-desktop --choose` 重新选择。
 
 在图中的影展日程里，周二已经安排了字幕校对。可以再给周三留两小时检查片序。
 
@@ -56,7 +58,7 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。
 
 - **Windows**　安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](distro/windows/README.md)
 - **macOS**　解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁。应用采用临时签名，未经 Apple 公证。Gatekeeper 可能拒绝运行。请遵循设备的系统信任策略。
-- **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，把两个归档解压到同一目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从旧版 IPC 升级时请[同时升级核心和桌面](distro/aur/README.md)。
+- **Linux**　Debian 和 Ubuntu 选 DEB，Fedora 选 RPM。使用 tar.gz 时，按[免安装说明](distro/README-linux.md#找到两个程序)校验并解压到同一新目录。运行需要图形会话、Vulkan 驱动和中文字体。Arch Linux 可选 AUR [预编译包](https://aur.archlinux.org/packages/mcbtodo-desktop-bin)或[源码包](https://aur.archlinux.org/packages/mcbtodo-desktop)。从旧版 IPC 升级时请[同时升级核心和桌面](distro/aur/README.md)。
 
 <details>
 <summary>Linux 安装命令与免安装试用</summary>
@@ -71,17 +73,9 @@ sudo apt install ./mcbtodo_0.12.0-1_amd64.deb ./mcbtodo-desktop_0.13.0-1_amd64.d
 sudo dnf install ./mcbtodo-0.12.0-1.x86_64.rpm ./mcbtodo-desktop-0.13.0-1.x86_64.rpm
 ```
 
-只想试用时，把两个 Linux 归档和对应的 `.sha256` 文件放进同一个空目录，进入该目录后运行以下命令。
+**免安装试用**　把桌面和核心的两个 tar.gz 及各自的 `.sha256` 文件放进同一个空目录，按[Linux 离线说明](distro/README-linux.md#找到两个程序)校验、解压并核对配套。解压后也可直接读 `usr/share/doc/mcbtodo-desktop/README.md`，无需构建。系统已有 mcbtodo 服务单元或不确定时，按[两个终端共用试用库](distro/README-linux.md#两个终端共用试用库)操作。让第一个终端保持运行，服务若已退出就先停下。不要为了试用删除或修改已有服务。
 
-```sh
-for package in mcbtodo mcbtodo-desktop; do
-  archive="$package-linux-$(uname -m).tar.gz"
-  sha256sum -c "$archive.sha256" && tar -xzf "$archive" || exit 1
-done
-./usr/bin/mcbtodo-desktop --setup
-```
-
-试用已有工作区前，请先确认所用版本兼容。也可以[在隔离目录试用](docs/gui-daily.md#在隔离目录试用)。只卸载桌面时用 `sudo apt remove mcbtodo-desktop` 或 `sudo dnf remove mcbtodo-desktop`，确认卸载清单中保留核心。
+打开已有工作区前，请先确认所用版本兼容。只卸载桌面时用 `sudo apt remove mcbtodo-desktop` 或 `sudo dnf remove mcbtodo-desktop`，确认卸载清单中保留核心。
 
 </details>
 
@@ -130,7 +124,7 @@ cargo build --locked --bin mcbtodo-desktop
 target/debug/mcbtodo-desktop --build-info
 ```
 
-Linux 上运行 `cargo xtask check-sdk` 核实注册表依赖。可将 `MCB_RUNTIME_DIR` 设为存放配套 `mcbtodo` 的绝对目录。使用 `target/debug/mcbtodo-desktop --choose` 选择工作区。[临时目录试用](docs/gui-daily.md#在隔离目录试用)可分开保存设置和数据。已有工作区可用 `--week` 打开周历，用 `--review` 进入待处理工作，`--date` 和 `--timezone` 指定日期和时区。
+Linux 上运行 `cargo xtask check-sdk` 核实注册表依赖。请先按[隔离目录试用](docs/gui-daily.md#在隔离目录试用)核对核心路径和启动方式。确认配套后，可用 `target/debug/mcbtodo-desktop --choose` 选择已有工作区。已有工作区可用 `--week` 打开周历，用 `--review` 进入待处理工作，`--date` 和 `--timezone` 指定日期和时区。
 
 ## 集成测试与发行
 

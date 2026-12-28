@@ -133,7 +133,7 @@ Linux 的 SQLite 工作台中，点顶栏「私人摘录」或按 `Ctrl+Shift+I`
 
 ## 从桌面完成第一项工作
 
-1. 首次打开时核对保存位置和本次显示时区。点「创建本地工作区」会创建名为「我的工作」的工作区。已有数据时先[选择原目录](#打开已有工作区)。
+1. Linux 试用请先[在隔离目录试用](#在隔离目录试用)，已有服务单元或不确定时用两个终端。建立自己的工作区时，先核对保存位置和本次显示时区。点「创建本地工作区」会创建名为「我的工作」的工作区。已有数据时先[选择原目录](#打开已有工作区)。
 2. 在「日程」按 `F6` 进入周历。空工作区点「新建第一项工作」，已有工作时点「新建工作」，也可按 `a`。写下“整理会议记录”，点「创建工作」。
 3. 从周历下方的「待安排」把工作拖到目标时段。**普通排期松开就保存。** 想先核对时间，选中可排期的工作，按住 `Shift` 点击空白时段，或按 `t`。检查日期和起止时间后点「保存」。
 4. 点工作标题看详情，核对工作状态、排期和截止日。点圆圈或详情里的「标为完成」。如果解锁了后续工作，底部回执会列出相应标题。已排期的工作会保留在周历上。误点可按 `Ctrl+Z` 撤销。重启后在「工作项」的「已完成」筛选中找回工作。
@@ -525,17 +525,11 @@ Linux、macOS 和 Windows 都可在启动向导中转换或恢复副本。Window
 
 ## 在隔离目录试用
 
-先[构建桌面](../README.md#独立构建与启动)，并把 `MCB_RUNTIME_DIR` 设为已安装核心所在的绝对目录。Linux 上若已有 mcbtodo 的 systemd 单元，程序路径或临时 HOME 可能与单元不符。优先选配套的已安装程序，按[两个终端共用试用库](../distro/README-linux.md#两个终端共用试用库)操作。试用本地构建时，第二个终端把桌面程序换成编译所得文件的绝对路径。以下示例适用于没有该单元的环境。
+**已安装或解压 Linux 程序**，无需构建。先按[Linux 离线说明](../distro/README-linux.md#找到两个程序)核对两个程序。系统已有 mcbtodo 服务单元或不确定时，按[两个终端共用试用库](../distro/README-linux.md#两个终端共用试用库)操作。第一个终端运行前台服务，第二个终端读取刚才打印的目录。请从第一个终端确认服务仍在运行，`workspace head` 只核对库身份。没有单元时，也可以用[新目录试用向导](../distro/README-linux.md#在新目录试一次)。
 
-```sh
-MCB_RUNTIME_DIR=/opt/mcbtodo/bin
-demo=$(mktemp -d "$HOME/mcbtodo-trial.XXXXXXXX") || exit 1
-printf '试用目录 %s\n' "$demo"
-env -u MCB_SESSION -u MCB_VAULT HOME="$demo" XDG_CONFIG_HOME="$demo/.config" \
-    MCB_RUNTIME_DIR="$MCB_RUNTIME_DIR" "${CARGO_TARGET_DIR:-$PWD/target}/debug/mcbtodo-desktop" --setup
-```
+**自己从源码构建**时，先[构建桌面](../README.md#独立构建与启动)。使用同一份[两终端说明](../distro/README-linux.md#两个终端共用试用库)，两个终端的 `bin` 都指向配套核心所在的绝对目录。在第二个终端中，仅将最后一行的 `"$bin/mcbtodo-desktop"` 换成刚构建的桌面程序的绝对路径，保留 `--vault "$demo/film"`。别把临时的核心位置写进日常终端配置。
 
-再次试用时沿用同一个 `demo`。工作台会按需启动指定的服务。需要多个客户端长期共用时，见[服务生命周期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/deploy/systemd/README.md)。
+需要多个客户端长期共用时，见[服务生命周期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/deploy/systemd/README.md)。
 
 ## 单独打开 Markdown 工作台
 
