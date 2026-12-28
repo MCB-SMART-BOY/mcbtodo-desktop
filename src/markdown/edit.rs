@@ -242,10 +242,13 @@ impl WorkspaceApp {
                             .filter(|r| r.project_id.is_none())
                             .collect();
                         if let Location::Inbox(id) = app.location {
-                            app.location = Location::Inbox(
-                                id.filter(|&id| app.inbox.iter().any(|r| r.id == id))
-                                    .or_else(|| app.inbox.first().map(|r| r.id)),
-                            );
+                            // A vanished search result has no edit target. Only entering
+                            // the queue without a requested ID may choose its first row.
+                            app.location =
+                                Location::Inbox(id.or_else(|| app.inbox.first().map(|r| r.id)));
+                            if id.is_some() && app.index().is_none() {
+                                app.inbox_error = Some("这条收件已整理或移出，请重新选择。".into());
+                            }
                             app.reveal();
                         }
                     }
@@ -294,6 +297,7 @@ impl WorkspaceApp {
 
     pub(super) fn file_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.location, Location::Inbox(_))
+            && self.inbox_task.is_none()
             && let Some(i) = self.index()
         {
             let row = &self.inbox[i];

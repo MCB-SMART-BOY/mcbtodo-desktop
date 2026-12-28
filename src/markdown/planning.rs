@@ -249,11 +249,19 @@ impl WorkspaceApp {
     // Do not follow a background refresh into a different plan. Only an
     // explicit reload replaces an open preview and its proof.
     pub(super) fn open_plan(&mut self, cx: &mut Context<Self>) {
-        if self.editor.is_some() || self.board.panel.is_some() {
+        self.show_plan(None, cx);
+    }
+
+    pub(super) fn open_plan_by_id(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.show_plan(Some(id), cx);
+    }
+
+    fn show_plan(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        if self.editor.is_some() || self.board.panel.is_some() || self.reminders.is_some() {
             return;
         }
         self.board.panel = Some(Panel::default());
-        self.load_plan(None, cx);
+        self.load_plan(id, cx);
     }
 
     pub(super) fn browse_plan(&mut self, direction: isize, cx: &mut Context<Self>) {
