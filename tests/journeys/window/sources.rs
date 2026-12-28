@@ -27,7 +27,7 @@ fn sources(win: &Window) -> Result<()> {
     select(win, "4", "资料来源")
 }
 
-fn agent(ws: &Workspace) -> Result<UdpSocket> {
+pub(super) fn agent(ws: &Workspace) -> Result<UdpSocket> {
     let report = UdpSocket::bind(("127.0.0.1", 0))?;
     report.set_nonblocking(true)?;
     let profile = ws.paths.config_path().with_file_name("shell-agents.toml");
@@ -45,7 +45,7 @@ fn agent(ws: &Workspace) -> Result<UdpSocket> {
     Ok(report)
 }
 
-fn launch<'a>(ws: &'a Workspace, binary: &Path) -> Result<Window<'a>> {
+pub(super) fn launch<'a>(ws: &'a Workspace, binary: &Path) -> Result<Window<'a>> {
     let win = Window::open(ws, binary, &["--chat", "--timezone", "UTC"])?;
     win.paste("/agent examiner")?;
     select(&win, "Return", "会话")?;
