@@ -1,5 +1,8 @@
 //! Process-wide menu commands stay on the GPUI event loop. The backend sees
 //! neither a window title nor any client, workspace, or conversation state.
+#[cfg(target_os = "linux")]
+mod hyprland;
+
 use crate::tray::{Event, Tray};
 use gpui_kit::{App, Global, Window, WindowId};
 use std::{
@@ -32,35 +35,62 @@ pub(super) fn closed(id: WindowId, cx: &mut App) {
 }
 
 pub(super) fn start(cx: &mut App) {
+    let compositor = cx.compositor_name();
     let desktop = cx.default_global::<Desktop>();
     if desktop.tray.is_some() {
         return;
     }
-    let (tray, events) = Tray::new();
+    let (tray, events) = Tray::new(compositor);
     desktop.tray = Some(tray);
+    #[cfg(target_os = "linux")]
+    let parking = hyprland::Parking::current(compositor);
+    #[cfg(target_os = "linux")]
+    let minimize = parking.is_none();
+    #[cfg(not(target_os = "linux"))]
+    let minimize = true;
     cx.spawn(async move |cx| {
-        while let Ok(event) = events.recv().await {
-            cx.update(|cx| handle(event, cx));
+        loop {
+            let request = events.recv().await;
+            let event = request.as_ref().copied().unwrap_or(Event::Available(false));
+            if cx.update(|cx| should_handle(event, cx)) {
+                #[cfg(target_os = "linux")]
+                if let Some(parking) = &parking {
+                    use gpui_kit::AppContext as _;
+                    let parking = parking.clone();
+                    // Serialize moves with host loss and quit, never block GPUI.
+                    cx.background_spawn(async move { parking.apply(event) })
+                        .await;
+                }
+                cx.update(|cx| handle(event, minimize, cx));
+            }
+            if request.is_err() {
+                break;
+            }
         }
-        cx.update(|cx| handle(Event::Available(false), cx));
     })
     .detach();
 }
 
-fn handle(event: Event, cx: &mut App) {
-    let desktop = cx.global_mut::<Desktop>();
+fn should_handle(event: Event, cx: &App) -> bool {
+    let desktop = cx.global::<Desktop>();
     match event {
-        Event::Available(true) => return,
-        Event::Available(false) if desktop.hidden.is_empty() => return,
-        // A queued click can outlive its host. Never strand an editor.
-        Event::Hide if !desktop.tray.as_ref().is_some_and(Tray::available) => return,
-        _ => {}
+        Event::Available(true) => false,
+        Event::Available(false) => !desktop.hidden.is_empty(),
+        Event::Hide => desktop.tray.as_ref().is_some_and(Tray::available),
+        Event::Show | Event::Quit => true,
     }
+}
+
+fn handle(event: Event, minimize: bool, cx: &mut App) {
+    let desktop = cx.global_mut::<Desktop>();
     let restore = std::mem::take(&mut desktop.hidden);
     let mut windows = cx.windows();
     if event == Event::Hide {
         let desktop = cx.global_mut::<Desktop>();
         desktop.hidden.extend(windows.iter().map(|w| w.window_id()));
+        if !minimize {
+            return;
+        }
         #[cfg(target_os = "macos")]
         {
             cx.hide();

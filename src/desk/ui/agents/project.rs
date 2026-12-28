@@ -24,8 +24,10 @@ impl Picker {
 
 impl AgentKit {
     pub(in crate::desk::ui) fn project_title(&self) -> Option<&'static str> {
-        let PanelState::Project(p) = self.panel.as_ref()? else {
-            return None;
+        let p = match self.panel.as_ref()? {
+            PanelState::Project(p) => p,
+            #[cfg(feature = "team")]
+            PanelState::Skills(_) => return None,
         };
         Some(if p.issue.is_some() {
             "请检查项目"
