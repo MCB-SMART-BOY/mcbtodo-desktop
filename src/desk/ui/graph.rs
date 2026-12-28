@@ -715,48 +715,30 @@ impl Workbench {
                         let id = r.item.id;
                         let selected = Some(id) == app.shown.focus;
                         let (label, ink) = inspect::status(r);
-                        let mut line = row()
-                            .id(format!("graph-row-{id}"))
-                            .w_full()
-                            .cursor_pointer()
-                            .h(px(44.))
-                            .px_4()
-                            .gap_2()
-                            .border_b_1()
-                            .border_color(rgb(colors().rule))
-                            .bg(rgb(if selected {
-                                colors().select
-                            } else {
-                                colors().panel
-                            }))
-                            .hover(|s| s.bg(rgb(colors().hover)))
-                            .child(caption(kind).w(px(40.)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(r.item.title.clone()),
-                            )
-                            .child(caption(label).text_color(rgb(ink)));
+                        let details = format!(
+                            "{kind}  ·  前置 {}  后续 {}",
+                            r.requires.len(),
+                            r.dependents.len()
+                        );
+                        let mut line = pane::entry(
+                            format!("graph-row-{id}"),
+                            Icon::Graph,
+                            &r.item.title,
+                            Some(details.clone()),
+                            selected,
+                        )
+                        .aria_label(format!("{} · {details} · {label}", r.item.title))
+                        .px_4()
+                        .child(caption(label).flex_none().text_color(rgb(ink)));
                         if width > 550. {
-                            line = line
-                                .child(
-                                    caption(format!(
-                                        "前置 {}   后续 {}",
-                                        r.requires.len(),
-                                        r.dependents.len()
-                                    ))
-                                    .w(px(110.)),
-                                )
-                                .child(
-                                    mono(agenda::short_code(id))
-                                        .id(format!("graph-code-{id}"))
-                                        .text_color(rgb(colors().muted))
-                                        .tooltip(move |w, cx| {
-                                            calendar::hover_note(&id.to_string()).build(w, cx)
-                                        }),
-                                );
+                            line = line.child(
+                                mono(agenda::short_code(id))
+                                    .id(format!("graph-code-{id}"))
+                                    .text_color(rgb(colors().muted))
+                                    .tooltip(move |w, cx| {
+                                        calendar::hover_note(&id.to_string()).build(w, cx)
+                                    }),
+                            );
                         }
                         Some(
                             line.on_click(cx.listener(move |a, _, w, cx| {
@@ -776,12 +758,15 @@ impl Workbench {
         .track_scroll(&self.nav.graph_list)
         .w_full()
         .flex_1();
-        column().w_full().flex_1().min_h_0().child(list).child(
-            caption("↑ ↓ 选择    Enter 设为中心    I 切换视图")
-                .px_4()
-                .pt_2()
-                .pb_2(),
-        )
+        let mut body = column().w_full().flex_1().child(list);
+        if !cfg!(target_os = "android") && width > 420. {
+            body = body.child(
+                caption("↑ ↓ 选择    Enter 设为中心    I 切换视图")
+                    .px(px(50.))
+                    .py_2(),
+            );
+        }
+        body
     }
 }
 

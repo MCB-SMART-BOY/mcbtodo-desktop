@@ -394,15 +394,27 @@ impl Workbench {
                 .child(blank);
         };
         let anchor = self.graph_base().unwrap_or(focus);
-        let view = self.graph_drawing(anchor, focus.item.id, width, height - PAGE_BAR - 2.);
+        // Keep the destination switch and the primary work actions reachable
+        // when the inspector or the local list takes a column.
+        let split = width < 860.;
+        let bars = if split { 2. } else { 1. };
+        let view = self.graph_drawing(anchor, focus.item.id, width, height - bars * PAGE_BAR - 2.);
         let layout = &view.layout;
         let frame = view.frame;
+        let modes = self.analysis_modes(Analysis::Work, width, cx);
         let controls = self.graph_controls(&view, anchor, width, cx);
-        let panel =
-            column()
-                .flex_1()
-                .overflow_hidden()
-                .child(self.toolbar(width, Some(controls), cx));
+        let panel = column().flex_1().overflow_hidden();
+        let panel = if split {
+            panel
+                .child(self.toolbar(width, Some(modes), cx))
+                .child(pane::bar().px_2().child(controls))
+        } else {
+            panel.child(self.toolbar(
+                width,
+                Some(row().flex_1().min_w_0().child(modes).child(controls)),
+                cx,
+            ))
+        };
         if view.lens.list(width) {
             let entries = self.graph_entries(&view, anchor.item.id);
             let panel = panel.child(self.graph_list(anchor.item.id, entries, width, cx));
@@ -500,12 +512,14 @@ impl Workbench {
         if view.lens.overlay {
             let (tags, actions) = self.collection_legend(view, &view.keys, cx);
             panel.child(
-                column()
-                    .flex_none()
-                    .h(px(if actions.is_some() { 80. } else { 40. }))
+                pane::footer()
+                    .flex_col()
+                    .items_stretch()
+                    .gap_0()
+                    .px(px(48.))
+                    .py_0()
+                    .min_h(px(if actions.is_some() { 80. } else { 40. }))
                     .justify_center()
-                    .border_t_1()
-                    .border_color(rgb(colors().rule))
                     .child(tags)
                     .children(actions),
             )
@@ -579,8 +593,6 @@ impl Workbench {
             .min_w_0()
             .overflow_x_scroll()
             .gap(px(if compact { 3. } else { 7. }))
-            .child(div().flex_1())
-            .child(self.analysis_modes(Analysis::Work, width, cx))
             .child(
                 chrome::segments()
                     .child(
@@ -632,9 +644,6 @@ impl Workbench {
                         a.canvas_change(Lens::recenter, cx);
                     })),
             );
-        }
-        if !compact || displayed < direct {
-            bar = bar.child(caption(counts).text_size(px(11.)).flex_none());
         }
         let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
         let trial = visible().find(|r| lens.trial_for(r, self.shown.view.date));
@@ -708,6 +717,9 @@ impl Workbench {
                         app.schedule_trial(w, cx);
                     })),
             );
+        }
+        if !compact || displayed < direct {
+            bar = bar.child(caption(counts).text_size(px(11.)).flex_none());
         }
         slot.child(bar)
     }
@@ -931,7 +943,6 @@ impl Workbench {
         let visible = || layout.nodes.iter().map(|n| &self.shown.view.rows[n.index]);
         let mut tags = row()
             .id("canvas-legend")
-            .mx(px(48.))
             .h(px(39.))
             .px_3()
             .flex_none()
@@ -940,6 +951,7 @@ impl Workbench {
             let rank = painted.iter().position(|&k| k == key);
             let tone = rank.map_or(colors().muted, |j| view.ink(j));
             let mut tag = control(("canvas-group", i))
+                .aria_selected(lens.pair.contains(&key))
                 .max_w(px(304.))
                 .text_size(px(13.))
                 .text_color(rgb(tone));
@@ -982,7 +994,6 @@ impl Workbench {
         }
         let mut bottom = row()
             .id("canvas-results")
-            .mx(px(48.))
             .min_w_0()
             .h(px(39.))
             .flex_none()

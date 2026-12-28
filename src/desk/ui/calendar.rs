@@ -6,7 +6,7 @@ mod schedule;
 use super::*;
 use crate::components::time_grid::{
     self, MonthLayout, STANDARD_HOUR, card_font, card_gutter, card_spacing, card_text, date_badge,
-    event_bounds, hhmm, week_columns, week_reveal,
+    event_bounds, hhmm,
 };
 use chrome::{control, minutes};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
@@ -23,8 +23,18 @@ use time_grid::transition_minutes;
 
 const COLUMNS: usize = 7;
 use crate::desk::layout::WEEK_AXIS;
-#[cfg(test)]
-use crate::desk::layout::WEEK_MIN;
+const WEEK_BREAKPOINT: f32 = 620.;
+
+// The date picker always has seven dates. Only the time grid collapses;
+// render, lane prioritization, drag preview and drop share its column span.
+fn timeline_days(width: f32, date: NaiveDate) -> std::ops::Range<usize> {
+    if width >= WEEK_BREAKPOINT {
+        0..COLUMNS
+    } else {
+        let i = date.weekday().num_days_from_monday() as usize;
+        i..i + 1
+    }
+}
 
 // Use the actual scrolling viewport, in GPUI logical pixels. A minimal
 // scale keeps the 30-minute targets usable in unusually short windows.
@@ -81,7 +91,6 @@ impl Workbench {
     // Align to its local time even when we enter the week from a different view.
     pub(super) fn reveal_week_time(&mut self, start: DateTime<Tz>, height: f32) {
         self.fit_week(height);
-        self.panels.week_anchor.set(None);
         let hour = DayAxis::new(start.date_naive(), start.timezone())
             .map_or(0., |axis| axis.minute(start.to_utc()) as f32 / 60.);
         let y = (hour - 1.).max(0.) * self.hour_height();
@@ -91,7 +100,6 @@ impl Workbench {
         let Some((start, end)) = project_minutes(block, date, zone) else {
             return;
         };
-        self.panels.week_anchor.set(None);
         let scroll = &self.week_scroll;
         let offset = scroll.offset();
         if let Some(top) = saved_slot_scroll(
@@ -635,9 +643,38 @@ impl Workbench {
             ));
         }
         let selected = date == self.shown.view.date;
+        let compact = cell < 68.;
+        let mut label = row()
+            .justify_center()
+            .gap(px(5.))
+            .text_color(rgb(colors().text));
+        if compact {
+            label = label.flex_col().gap_0();
+        }
+        label = label
+            .child(
+                caption(day_text)
+                    .text_size(px(11.))
+                    .line_height(px(17.))
+                    .text_color(rgb(if stats.parallel > 0 {
+                        colors().amber
+                    } else {
+                        colors().muted
+                    })),
+            )
+            .child(date_badge(date, today, selected));
+        if !compact && let Some(axis) = shifted {
+            label =
+                label.child(caption(format!("{} h", axis.minutes as f32 / 60.)).text_size(px(10.)));
+        }
+        let single = timeline_days(width, date).len() == 1;
+        if single && !selected {
+            tip.push_str("\n切换至这一天。拖到日期可跨日改期。");
+        }
         column()
             .id(format!("week-head-{date}"))
             .aria_label(tip.clone())
+            .aria_selected(selected)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -646,51 +683,28 @@ impl Workbench {
             .items_center()
             .bg(rgb(colors().panel))
             .cursor_pointer()
-            .hover(move |s| {
-                if selected {
-                    s
+            .hover(|s| s.bg(rgb(colors().hover)))
+            .on_click(cx.listener(move |app, _, w, cx| {
+                if single && date != app.shown.view.date {
+                    // Changing the displayed day must not open a sheet over it.
+                    if !app.sending && app.form.is_none() && !app.shown.confirm {
+                        app.remember();
+                        app.nav.calendar_details = CalendarDetails::Date;
+                        app.set_date(date, w, cx);
+                    }
                 } else {
-                    s.bg(rgb(colors().hover))
+                    app.show_date(date, w, cx);
                 }
-            })
-            .on_click(cx.listener(move |app, _, w, cx| app.show_date(date, w, cx)))
+            }))
+            .on_drop(cx.listener(move |app, item: &DragBlock, w, cx| {
+                app.drop_slot(item, date, None, w, cx);
+            }))
             .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
-            .child(
-                row()
-                    .gap(px(if cell < 68. { 0. } else { 6. }))
-                    .text_color(rgb(colors().text))
-                    .child(
-                        caption(day_text)
-                            .text_size(px(11.))
-                            .line_height(px(17.))
-                            .text_color(rgb(if stats.parallel > 0 {
-                                colors().amber
-                            } else {
-                                colors().muted
-                            })),
-                    )
-                    .child(date_badge(date, today, selected))
-                    .children(shifted.map(|axis| {
-                        caption(format!("{} h", axis.minutes as f32 / 60.))
-                            .text_size(px(11.))
-                            .text_color(rgb(colors().muted))
-                    })),
-            )
+            .child(label)
     }
 
-    fn week_grid(&self, viewport: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let width = WEEK_AXIS + week_columns(viewport).1 * COLUMNS as f32;
-        let strip_scroll = &self.panels.week_strip;
-        let selected = self.shown.view.date;
-        let anchor = Some((selected, viewport.round() as u32));
-        if self.panels.week_anchor.replace(anchor) != anchor {
-            let shift = week_reveal(
-                selected.weekday().num_days_from_monday() as usize,
-                viewport,
-                -f32::from(strip_scroll.offset().x),
-            );
-            strip_scroll.set_offset(point(px(-shift), px(0.)));
-        }
+    fn week_grid(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        let visible = timeline_days(width, self.shown.view.date);
         let desk = &self.shown;
         let first = monday(desk.view.date);
         let mut days = days_from(desk, first);
@@ -704,14 +718,14 @@ impl Workbench {
         let today = Utc::now().with_timezone(&desk.zone).date_naive();
         let narrow = width < 720.;
         let axis = WEEK_AXIS;
-        for day in &mut days {
-            day.prioritize(desk.focus, (width - axis) / COLUMNS as f32);
+        for day in &mut days[visible.clone()] {
+            day.prioritize(desk.focus, (width - axis) / visible.len() as f32);
         }
         // Prototype `.hour`: 10px, right aligned, 7px breathing room.
         let axis_label = |s: &'static str| {
             caption(s)
                 .absolute()
-                .left(-strip_scroll.offset().x)
+                .left_0()
                 .top_0()
                 .h_full()
                 .bg(rgb(colors().panel))
@@ -741,7 +755,7 @@ impl Workbench {
             .child(
                 column()
                     .absolute()
-                    .left(-strip_scroll.offset().x)
+                    .left_0()
                     .top_0()
                     .occlude()
                     .bg(rgb(colors().panel))
@@ -762,14 +776,18 @@ impl Workbench {
                             .text_color(rgb(colors().amber))
                     })),
             );
-        let mut grid = column().size_full().child(header).children(rhythm.band(
-            first,
-            width,
-            height,
-            selection.as_ref(),
-            self.nav.week_expanded,
-            cx,
-        ));
+        let mut grid = column()
+            .flex_1()
+            .overflow_hidden()
+            .child(header)
+            .children(rhythm.band(
+                first,
+                width,
+                height,
+                selection.as_ref(),
+                self.nav.week_expanded,
+                cx,
+            ));
         let projects = active_projects(desk);
         let cap = if height < 555. {
             1
@@ -787,6 +805,33 @@ impl Workbench {
                     .child(div().w(px(axis)).flex_none())
                     .child(bars.flex_1().border_l_1().border_color(rgb(colors().rule)))
                     .child(axis_label("项目")),
+            );
+        }
+        let days = &days[visible];
+        if let [day] = days {
+            grid = grid.child(
+                row()
+                    .flex_none()
+                    .h(px(32.))
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(rgb(colors().rule))
+                    .child(caption(format!(
+                        "{} · {} 个时段",
+                        day.date.format("%-m月%-d日"),
+                        day.events.len()
+                    )))
+                    .child(div().flex_1())
+                    .child(
+                        control("inspect-current-day")
+                            .aria_label("查看当日安排")
+                            .child("当日安排")
+                            .child(icon(Icon::Right, colors().muted))
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                app.show_date(app.shown.view.date, w, cx)
+                            })),
+                    ),
             );
         }
         let project_due = |date| {
@@ -850,17 +895,7 @@ impl Workbench {
                     .child(axis_label("截止")),
             );
         }
-        grid = grid.child(self.timeline(&days, width, cx));
-        // Scroll the date headers and time cells as one surface.
-        let body = column().relative().size_full().overflow_hidden();
-        let shell = column()
-            .id("week-strip")
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll()
-            .track_scroll(strip_scroll)
-            .child(grid.w(px(width)).flex_none());
-        time_grid::with_horizontal_scrollbar(body.child(shell), strip_scroll, width, viewport)
+        grid.child(self.timeline(days, width, cx))
     }
 
     fn open_appointment(
@@ -937,8 +972,9 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let row = event.row;
-        let focus =
-            self.nav.calendar_details == CalendarDetails::Work && Some(row.item.id) == desk.focus;
+        let focus = self.nav.calendar_details == CalendarDetails::Work
+            && Some(row.item.id) == desk.focus
+            && self.selected_segment(row).is_none_or(|b| b == event.source);
         let complete = !row.item.status.is_active();
         let stripe = if complete {
             colors().edge
@@ -1078,15 +1114,27 @@ impl Workbench {
                 title = title.line_through();
             }
             let used = line * lines as f32 + if timed { 14. } else { 0. };
-            let inset = ((height - used - 2.) / 2.).clamp(0., 6.);
+            // Budget the third line *before* centering. The selected outline
+            // occupies three logical pixels and glyphs need a bottom inset.
+            let spare = height - used - 5.;
+            let transition_line = event.elapsed_on_transition.is_some() && available < 110.;
+            let third_line = timed && spare >= 14. && transition_line;
+            #[cfg(feature = "team")]
+            let actor_line = executor
+                .as_ref()
+                .filter(|_| timed && !third_line && available >= 35. && spare >= 14.);
+            #[cfg(feature = "team")]
+            let third_line = third_line || actor_line.is_some();
+            let inset = ((spare - if third_line { 14. } else { 0. }) / 2.).clamp(0., 6.);
             card = card.px(px(padding)).pt(px(inset)).child(title);
+            let clock = if timed && !offset && available >= 63. {
+                agenda::time_label(desk, event.interval)
+            } else {
+                clock
+            };
             let extra_duration = event
                 .elapsed_on_transition
-                .filter(|_| timed && available < 110. && height - used - inset >= 15.);
-            #[cfg(feature = "team")]
-            let actor_line = executor.as_ref().filter(|_| {
-                extra_duration.is_none() && available >= 35. && height - used - inset >= 15.
-            });
+                .filter(|_| transition_line && third_line);
             #[cfg(feature = "team")]
             let clock = if actor_line.is_none()
                 && !offset
@@ -1099,24 +1147,18 @@ impl Workbench {
                 clock
             };
             if timed {
-                #[cfg(feature = "team")]
-                let executor_room = actor_line.is_some();
-                #[cfg(not(feature = "team"))]
-                let executor_room = false;
                 let gap = (height - inset - used - 2.).clamp(0., 5.);
                 card = card.child(
-                    caption(if available >= 78. && extra_duration.is_none() {
-                        clock
-                    } else {
-                        start_label
-                    })
+                    caption(
+                        if (available >= 78. || !offset) && extra_duration.is_none() {
+                            clock
+                        } else {
+                            start_label
+                        },
+                    )
                     .truncate()
                     .flex_none()
-                    .mt(px(if extra_duration.is_some() || executor_room {
-                        0.
-                    } else {
-                        gap
-                    }))
+                    .mt(px(if third_line { 0. } else { gap }))
                     .line_height(px(14.))
                     .text_size(px(10.))
                     .text_color(rgb(colors().muted)),
@@ -1776,31 +1818,19 @@ mod tests {
     }
 
     #[test]
-    fn reveal_day_keeps_the_entire_date_beside_the_pinned_axis() {
-        for viewport in [
-            460.,
-            471.,
-            480.,
-            600.,
-            WEEK_MIN - 1.,
-            WEEK_MIN,
-            768.,
-            839.,
-            903.,
-            904.,
-            1220.,
-        ] {
-            let mut x = 0.;
-            for day in (0..7).chain((0..7).rev()) {
-                x = week_reveal(day, viewport, x);
-                let (visible, stride) = week_columns(viewport);
-                let left = WEEK_AXIS + day as f32 * stride - x;
-                assert!(left >= WEEK_AXIS - 0.001 && left + stride <= viewport + 0.001);
-                assert!((x / stride - (x / stride).round()).abs() < 0.001);
-                assert!((WEEK_AXIS + visible as f32 * stride - viewport).abs() < 0.001);
+    fn compact_timeline_keeps_the_reference_day_and_wide_layout_shows_seven() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        for day in 0..COLUMNS {
+            let date = first + TimeDelta::days(day as i64);
+            for width in [300., 390., 490., WEEK_BREAKPOINT - 1.] {
+                assert_eq!(timeline_days(width, date), day..day + 1);
+            }
+            for width in [WEEK_BREAKPOINT, 640., 676., 980.] {
+                assert_eq!(timeline_days(width, date), 0..COLUMNS);
             }
         }
     }
+
     #[test]
     fn repeated_hour_keeps_elapsed_minutes_and_a_visible_block() {
         let block = TimeBlock {

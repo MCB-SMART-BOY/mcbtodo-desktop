@@ -8,28 +8,20 @@ mod execution;
 #[cfg(feature = "team")]
 pub(in crate::desk) use execution::TeamPanel;
 
-fn property(name: &'static str, value: impl Into<String>, color: u32) -> Div {
-    // Keep time, status and linked-work values on the same baseline.
+fn property(glyph: Icon, name: &'static str, value: impl Into<String>, color: u32) -> Div {
     row()
-        .min_h(px(32.))
-        .w_full()
+        .min_w_0()
         .flex_none()
+        .gap(px(6.))
+        .child(icon(glyph, colors().muted).flex_none())
         .child(
-            caption(name)
-                .w(px(65.))
-                .text_size(px(12.))
-                .text_color(rgb(colors().muted)),
-        )
-        .child(
-            div()
-                .flex_1()
+            pane::fact(name, value)
                 .min_w_0()
-                .line_height(px(19.))
-                .text_size(px(12.))
-                .text_color(rgb(color))
-                .child(value.into()),
+                .flex_1()
+                .text_color(rgb(color)),
         )
 }
+
 pub(super) fn work_status(status: mcbtodo_client::model::WorkItemStatus) -> &'static str {
     use mcbtodo_client::model::WorkItemStatus::*;
     match status {
@@ -86,24 +78,18 @@ fn dependency_order(ids: &[Id], rows: &std::collections::HashMap<Id, &Row>) -> O
 pub(super) fn inspector_panel(
     label: impl Into<String>,
     width: f32,
-    cx: &mut Context<Workbench>,
+    _cx: &mut Context<Workbench>,
 ) -> Div {
-    column()
-        .flex_none()
-        .w(px(width))
-        .bg(rgb(colors().panel))
-        .child(
-            crate::components::inspector_header(label).child(
-                control("fold-inspector")
-                    .px_1()
-                    .aria_label("收起右栏 F4")
-                    .child(icon(Icon::Pane, colors().muted))
-                    .tooltip(|w, cx| calendar::hover_note("收起右栏    F4").build(w, cx))
-                    .on_click(cx.listener(|app, _, w, cx| app.details(w, cx))),
-            ),
-        )
+    pane::frame(pane::Role::Inspect, width).child(pane::header(label))
 }
+
 impl Workbench {
+    pub(super) fn inspector_footer(&self, cx: &mut Context<Self>) -> Div {
+        pane::footer()
+            .justify_end()
+            .child(self.details_toggle(true, cx))
+    }
+
     pub(super) fn edit_segment(
         &mut self,
         previous: Option<TimeBlock>,
@@ -146,55 +132,66 @@ impl Workbench {
         );
     }
 
-    fn status_field(&self, r: &Row, cx: &mut Context<Self>) -> Div {
-        let mut field = row()
-            .min_h(px(32.))
-            .flex_none()
-            .child(caption("工作状态").w(px(58.)).flex_none())
-            .child(agenda::state(r))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .child(work_status(r.item.status)),
-            );
-        if !self.enabled(Task::Done) || self.shown.confirm {
-            return field;
+    fn work_footer(&self, r: &Row, cx: &mut Context<Self>) -> Div {
+        if self.shown.confirm || self.nav.multi || r.item.inbox {
+            return self.inspector_footer(cx);
         }
-        let id = r.item.id;
-        let seen = Observation::capture(&self.shown);
-        let hint = if r.item.execution.runs.is_empty() {
+        let mut footer = pane::footer().justify_end();
+        let done_hint = if r.item.execution.runs.is_empty() {
             "标记工作完成    X"
         } else {
             "仅完成工作，不会通过执行复核"
         };
-        field = field.child(
-            control("complete-work")
-                .px_1()
-                .text_size(px(12.))
-                .text_color(rgb(colors().accent))
-                .child("标为完成")
-                .tooltip(move |w, cx| calendar::hover_note(hint).build(w, cx))
-                .on_click(
-                    cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
-                        if event.click_count() > 1 {
-                            return;
-                        }
-                        if app.shown.focus == Some(id)
-                            && seen == Observation::capture(&app.shown)
-                            && app.enabled(Task::Done)
-                            && !app.shown.confirm
-                        {
-                            app.perform(Task::Done, w, cx);
-                        } else {
-                            app.notice = Some("工作已变化，请重新选择。".into());
-                            cx.notify();
-                        }
-                    }),
-                ),
-        );
-        field
+        for (task, key, label, hint) in [
+            (
+                Task::Schedule,
+                "schedule-work",
+                "编辑排期",
+                "调整选中时段或安排时间",
+            ),
+            (Task::Done, "complete-work", "标为完成", done_hint),
+        ] {
+            if !self.enabled(task) {
+                // Blocked work is distinct from a missing write grant.
+                if task == Task::Done && waiting(r) > 0 && self.enabled(Task::Rename) {
+                    footer = footer.child(caption("待前置完成").flex_1().text_center());
+                }
+                continue;
+            }
+            let id = r.item.id;
+            let seen = Observation::capture(&self.shown);
+            let segment = self.selected_segment(r);
+            footer = footer.child(
+                action_button(key, label, task == Task::Done)
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .tooltip(move |w, cx| calendar::hover_note(hint).build(w, cx))
+                    .on_click(
+                        cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                            if event.click_count() > 1 {
+                                return;
+                            }
+                            if app.shown.focus == Some(id)
+                                && seen == Observation::capture(&app.shown)
+                                && !app.shown.confirm
+                                && !app.nav.multi
+                                && app.enabled(task)
+                                && (task != Task::Schedule
+                                    || app
+                                        .selected()
+                                        .is_some_and(|r| app.selected_segment(r) == segment))
+                            {
+                                app.perform(task, w, cx);
+                            } else {
+                                app.notice = Some("工作已变化，请重新选择。".into());
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            );
+        }
+        footer.child(self.details_toggle(true, cx).ml_1())
     }
 
     pub(super) fn inspect_visible_work(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
@@ -326,29 +323,17 @@ impl Workbench {
         let id = r.item.id;
         let hint = format!("{} · {}\n#{id}", r.item.title, status(r).0);
         row().flex_none().child(
-            row()
-                .id(format!("{kind}{id}"))
-                .aria_label(hint.clone())
-                .w_full()
-                .min_w_0()
-                .min_h(px(32.))
-                .gap(px(7.))
-                .px(px(3.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(colors().hover)))
-                .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
-                .child(agenda::state(r))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(rgb(colors().subtle))
-                        .text_size(px(12.))
-                        .child(r.item.title.clone()),
-                )
-                .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx))),
+            pane::entry(
+                format!("{kind}{id}"),
+                Icon::Calendar,
+                &r.item.title,
+                None,
+                false,
+            )
+            .aria_label(hint.clone())
+            .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
+            .child(icon(Icon::Right, colors().muted))
+            .on_click(cx.listener(move |app, _, w, cx| app.follow(id, w, cx))),
         )
     }
     pub(super) fn selection_overview(
@@ -514,16 +499,18 @@ impl Workbench {
             && self.nav.multi
             && self.form.is_none()
         {
-            return inspector_panel(format!("已选 {} 项", self.nav.marked.len()), width, cx).child(
-                column()
-                    .id("marked-preview")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px(px(17.))
-                    .pt(px(14.))
-                    .pb(px(16.))
-                    .child(self.selection_overview(&self.nav.marked, None, false, cx)),
-            );
+            return inspector_panel(format!("已选 {} 项", self.nav.marked.len()), width, cx)
+                .child(
+                    column()
+                        .id("marked-preview")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .px(px(17.))
+                        .pt(px(14.))
+                        .pb(px(16.))
+                        .child(self.selection_overview(&self.nav.marked, None, false, cx)),
+                )
+                .child(self.inspector_footer(cx));
         }
         let panel = match self.form.as_ref() {
             Some(form) if form.kind == FormKind::Slots => {
@@ -685,7 +672,7 @@ impl Workbench {
                             })),
                     );
             }
-            return panel.child(hint);
+            return panel.child(hint).child(self.inspector_footer(cx));
         }
         let Some(r) = self.selected() else {
             let date = self.shown.view.date;
@@ -748,7 +735,7 @@ impl Workbench {
                     }),
                 ));
             }
-            return panel.child(empty);
+            return panel.child(empty).child(self.inspector_footer(cx));
         };
         let item = &r.item;
         let writable = self.enabled(Task::Rename);
@@ -757,8 +744,8 @@ impl Workbench {
         let heading = div()
             .min_w_0()
             .flex_1()
-            .text_size(px(18.))
-            .line_height(px(26.))
+            .text_size(px(15.))
+            .line_height(px(22.))
             .font_weight(FontWeight::SEMIBOLD);
         #[cfg(target_os = "android")]
         let heading = heading
@@ -768,7 +755,7 @@ impl Workbench {
         let mut name = row()
             .flex_none()
             .items_start()
-            .pt_2()
+            .child(icon(Icon::Calendar, colors().accent).mt_1().flex_none())
             .child(heading.child(item.title.clone()));
         if writable {
             name = name.child(
@@ -789,21 +776,28 @@ impl Workbench {
             .px(px(17.))
             .pt(px(13.))
             .pb(px(16.))
+            .child(name)
             .child(
-                caption(agenda::short_code(followed))
-                    .id("inspect-id")
-                    .text_size(px(11.))
-                    .min_h(px(21.))
-                    .tooltip(move |w, cx| calendar::hover_note(&followed.to_string()).build(w, cx)),
+                caption(format!(
+                    "{}  ·  版本 {}",
+                    agenda::short_code(followed),
+                    item.rev
+                ))
+                .id("inspect-id")
+                .text_size(px(11.))
+                .min_h(px(21.))
+                .tooltip(move |w, cx| calendar::hover_note(&followed.to_string()).build(w, cx)),
             )
-            .child(name);
+            .child(pane::rule());
         if !self.shown.can_write_work() {
             content = content.child(caption("只读 · 当前范围没有工作写入权限").mt_2());
         }
-        let mut properties = column()
-            .flex_none()
-            .mt(px(10.))
-            .child(self.status_field(r, cx));
+        let mut properties = column().flex_none().child(property(
+            Icon::Activity,
+            "工作状态",
+            status(r).0,
+            status(r).1,
+        ));
         if waiting(r) > 0 {
             properties = properties.child(
                 caption(format!("还需完成 {} 项前置工作", waiting(r)))
@@ -827,6 +821,7 @@ impl Workbench {
         if let Some(run) = item.execution.runs.last().filter(|_| !item.inbox) {
             let pending = run.status == mcbtodo_client::desk::RunStatus::PendingReview;
             properties = properties.child(property(
+                Icon::History,
                 "执行记录",
                 format!(
                     "第 {} 次 · {}",
@@ -861,7 +856,15 @@ impl Workbench {
                     let path = self.shown.scope_path(home);
                     move |w, cx| calendar::hover_note(&path).build(w, cx)
                 })
-                .child(property("归属", scope_name(&self.shown, home), colors().text).flex_1())
+                .child(
+                    property(
+                        Icon::Folder,
+                        "归属",
+                        scope_name(&self.shown, home),
+                        colors().text,
+                    )
+                    .flex_1(),
+                )
                 .child(icon(Icon::Right, colors().muted))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     if app.page == Page::Board && app.shown.scope != home {
@@ -902,6 +905,11 @@ impl Workbench {
                 colors().muted
             };
             let mut field = column().flex_none().child(property(
+                if task == Task::Due {
+                    Icon::Bell
+                } else {
+                    Icon::Calendar
+                },
                 name,
                 value.unwrap_or_else(|| empty.into()),
                 color,
@@ -909,7 +917,16 @@ impl Workbench {
             if task == Task::Schedule
                 && let Some(block) = item.block
             {
-                field = field.child(property("", time_label(&self.shown, block), colors().text));
+                field = field.child(property(
+                    Icon::Clock,
+                    "时段",
+                    format!(
+                        "{} · {}",
+                        time_label(&self.shown, block),
+                        chrome::minutes((block.end - block.start).num_minutes())
+                    ),
+                    colors().text,
+                ));
             }
             if self.enabled(task) {
                 let seen = Observation::capture(&self.shown);
@@ -970,10 +987,15 @@ impl Workbench {
                     )
                 },
             );
-            let mut executor = row()
-                .id("expand-work-actions")
-                .rounded_md()
-                .child(property("执行者", name.unwrap_or_else(|| "未分配".into()), color).flex_1());
+            let mut executor = row().id("expand-work-actions").rounded_md().child(
+                property(
+                    Icon::Plan,
+                    "执行者",
+                    name.unwrap_or_else(|| "未分配".into()),
+                    color,
+                )
+                .flex_1(),
+            );
             if !self.team_panel.editing() && self.team_panel.selected_run(&self.shown).is_none() {
                 executor = executor
                     .cursor_pointer()
@@ -1022,7 +1044,7 @@ impl Workbench {
             for (i, block) in item.extra_blocks.iter().copied().enumerate() {
                 let date = block.start.with_timezone(&self.shown.zone);
                 let label = format!("{}   {}", date.format("%F"), time_label(&self.shown, block));
-                let field = property("时段", label, colors().text);
+                let field = property(Icon::Clock, "时段", label, colors().text);
                 if writable && self.shown.can_write_work() {
                     let seen = Observation::capture(&self.shown);
                     properties = properties.child(
@@ -1095,13 +1117,7 @@ impl Workbench {
             );
         }
         if show_links {
-            content = content.child(
-                links
-                    .mt_4()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(rgb(colors().border)),
-            );
+            content = content.child(pane::rule()).child(links);
         }
         let lookup: std::collections::HashMap<_, _> = if has_edges {
             self.shown
@@ -1128,16 +1144,8 @@ impl Workbench {
             }
             let mut group = column()
                 .flex_none()
-                .mt_3()
-                .pt_3()
-                .border_t_1()
-                .border_color(rgb(colors().rule))
-                .child(
-                    caption(format!("{heading}   {}", edges.len()))
-                        .text_color(rgb(colors().text))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .mb_1(),
-                );
+                .child(pane::rule())
+                .child(pane::group(format!("{heading}   {}", edges.len())).px_0());
             let expanded = self.nav.expanded_links[side] == Some(followed);
             let mut ordered = edges.clone();
             if side == 0 {
@@ -1177,13 +1185,8 @@ impl Workbench {
             content = content.child(group);
         }
         content = content
-            .child(
-                attribution
-                    .mt_3()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(colors().rule)),
-            )
+            .child(pane::rule())
+            .child(attribution)
             .child(self.work_resource_links(item.id, cx));
         if let Some(project) = self
             .shown
@@ -1214,7 +1217,7 @@ impl Workbench {
             }
             content = content.child(dates);
         }
-        panel.child(content)
+        panel.child(content).child(self.work_footer(r, cx))
     }
 }
 
