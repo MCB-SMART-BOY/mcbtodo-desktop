@@ -8,10 +8,10 @@ own code and documentation remain under Apache-2.0 as stated in the root
 ## Desktop workspace
 
 The [GUI manifest](Cargo.toml) uses
-[gpui-kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0) (Apache-2.0) and its bundled assets.
+[gpui-kit 1.1.0](https://crates.io/crates/gpui-kit/1.1.0) (Apache-2.0) and its bundled assets.
 The [GUI lockfile](Cargo.lock) is independent of the headless workspace. The Linux desktop build embeds
 Lucide icons via
-[gpui-kit-assets 1.0.0](https://crates.io/crates/gpui-kit-assets/1.0.0)
+[gpui-kit-assets 1.1.0](https://crates.io/crates/gpui-kit-assets/1.1.0)
 (Lucide 1.43.0). The complete upstream ISC and Feather MIT notices are
 reproduced below. The unmodified
 [option-ext 0.2.0](https://crates.io/crates/option-ext/0.2.0) source is
