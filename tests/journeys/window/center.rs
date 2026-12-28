@@ -360,11 +360,12 @@ fn review_pair(inline: bool) -> Result<()> {
             work(first)? == untouched,
             "same-title peer sharing the run ID was modified"
         );
-        win.title("工作台")?;
         if inline {
+            win.title("任务中心")?;
             // Escape must restore the workbench without discarding a draft.
             win.key("Escape")?;
         }
+        win.title("工作台")?;
         win.quit_with("ctrl+q")
     })
 }
@@ -928,8 +929,9 @@ fn long_question_updates_the_task_center_before_the_reply_arrives() -> Result<()
                     > 80)
             },
         )?;
-        win.title("会话 · 处理中")?;
+        win.title("任务中心 · 处理中")?;
         win.key("Escape")?;
+        win.title("会话 · 处理中")?;
         fs::write(dir.join("release"), b"")?;
         win.title("会话")?;
         let chat = connect::chat(ws)?;
