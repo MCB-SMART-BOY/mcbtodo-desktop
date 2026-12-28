@@ -2,6 +2,8 @@
 use super::chat::{composer::agent_label, rule, section};
 use super::*;
 use crate::appearance::layers::Hours;
+use crate::components::pane::{self, Role};
+mod paper;
 use crate::{
     Appearance,
     appearance::{layers::Level, preferences_error},
@@ -12,37 +14,62 @@ mod chat_options;
 mod connections;
 mod recovery;
 mod search;
+pub(super) use search::setting_targets;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Appearance,
     Schedule,
     Chat,
+    Programs,
     Models,
     Privacy,
+    Members,
     Recovery,
     Keys,
+    #[cfg(target_os = "android")]
+    Phone,
 }
 
 impl Tab {
-    const ALL: [Self; 7] = [
-        Self::Appearance,
-        Self::Schedule,
-        Self::Chat,
-        Self::Models,
-        Self::Privacy,
-        Self::Recovery,
-        Self::Keys,
+    const GROUPS: &'static [(&'static str, &'static [Self])] = &[
+        (
+            "日常使用",
+            &[Self::Appearance, Self::Schedule, Self::Chat, Self::Keys],
+        ),
+        (
+            "Agent",
+            &[
+                #[cfg(target_os = "linux")]
+                Self::Programs,
+                #[cfg(target_os = "linux")]
+                Self::Models,
+                Self::Privacy,
+            ],
+        ),
+        (
+            "工作区",
+            &[
+                Self::Members,
+                Self::Recovery,
+                #[cfg(target_os = "android")]
+                Self::Phone,
+            ],
+        ),
     ];
     fn item(self) -> (&'static str, Icon) {
         match self {
-            Self::Appearance => ("外观", Icon::Contrast),
+            Self::Appearance => ("外观与布局", Icon::Contrast),
             Self::Schedule => ("日程", Icon::Calendar),
-            Self::Chat => ("会话", Icon::Chat),
-            Self::Models => ("模型与连接", Icon::Model),
-            Self::Privacy => ("能力与权限", Icon::Lock),
-            Self::Recovery => ("数据与恢复", Icon::History),
+            Self::Chat => ("会话偏好", Icon::Chat),
+            Self::Programs => ("Agent 程序", Icon::Command),
+            Self::Models => ("受限连接", Icon::Model),
+            Self::Privacy => ("发送与工具", Icon::Lock),
+            Self::Members => ("成员与权限", Icon::Scope),
+            Self::Recovery => ("记录与回执", Icon::History),
             Self::Keys => ("快捷键", Icon::Command),
+            #[cfg(target_os = "android")]
+            Self::Phone => ("通知与备份", Icon::Bell),
         }
     }
 }
@@ -50,12 +77,16 @@ impl Tab {
 pub(in crate::desk) struct Settings {
     tab: Tab,
     hours: Option<[Entity<InputState>; 2]>,
+    saved_hours: Hours,
+    panels: paper::Panels,
+    #[cfg(target_os = "linux")]
+    pub(super) programs: agents::ProgramSettings,
     highlighted_option: Option<usize>,
     quick: bool,
     discard_focus: Option<gpui_kit::FocusHandle>,
     drafts_expanded: bool,
     access: access::AccessPage,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     level: Option<Level>,
     query: Option<search::Query>,
     connections: Option<connections::ModelSettings>,
@@ -69,10 +100,22 @@ impl Settings {
             && self.discard_focus.is_none()
     }
 
+    fn hours_changed(&self, cx: &App) -> bool {
+        self.hours.as_ref().is_some_and(|fields| {
+            fields.iter().any(|field| field.read(cx).is_composing())
+                || parse_hours(&fields[0].read(cx).value(), &fields[1].read(cx).value())
+                    != Some(self.saved_hours)
+        })
+    }
+
     fn new(tab: Tab) -> Self {
         Self {
             tab,
             hours: None,
+            saved_hours: Hours::default(),
+            panels: Default::default(),
+            #[cfg(target_os = "linux")]
+            programs: Default::default(),
             highlighted_option: None,
             quick: false,
             discard_focus: None,
@@ -89,6 +132,7 @@ impl Settings {
 impl Workbench {
     fn edit_hours(&mut self, h: Hours, w: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &mut self.settings else { return };
+        s.saved_hours = self.preference_layers.hours();
         let fields = s.hours.get_or_insert_with(|| {
             std::array::from_fn(|_| {
                 let field = cx.new(|cx| InputState::new(w, cx).placeholder("HH:MM"));
@@ -256,11 +300,21 @@ impl Workbench {
         }
     }
 
+    pub(super) fn open_all_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.open_preferences(w, cx);
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.quick = false;
+            cx.notify();
+        }
+    }
+
     #[cfg(all(feature = "team", target_os = "linux"))]
     pub(super) fn open_member_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_preferences(w, cx);
         if self.settings.is_some() {
-            self.select_settings(Tab::Privacy, w, cx);
+            self.select_settings(Tab::Members, w, cx);
             self.show_grants(w, cx);
         }
     }
@@ -279,11 +333,16 @@ impl Workbench {
         let settings = self.settings.get_or_insert_with(|| Settings::new(tab));
         settings.quick = false;
         settings.tab = tab;
+        settings.panels.select(tab);
         settings.highlighted_option = None;
         settings.scroll = ScrollHandle::new();
         settings.query = None;
         if tab == Tab::Schedule && settings.hours.is_none() {
             self.edit_hours(self.preference_layers.hours(), w, cx);
+        }
+        #[cfg(target_os = "linux")]
+        if tab == Tab::Programs && self.offline.is_none() {
+            self.refresh_program_catalog(cx);
         }
         self.load_connections_if_needed(w, cx);
         w.focus(&self.focus, cx);
@@ -303,6 +362,17 @@ impl Workbench {
         {
             self.open_agent_settings(w, cx);
         }
+    }
+
+    pub(in crate::desk) fn leave_settings_for_navigation(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings.is_some() {
+            self.close_settings(w, cx);
+        }
+        self.settings.is_none()
     }
 
     fn close_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -339,7 +409,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn settings_root(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_root(&self, cx: &mut Context<Self>) -> Div {
         window_content()
             .key_context("DailySettings")
             .track_focus(&self.focus)
@@ -354,12 +424,16 @@ impl Workbench {
             }))
             .capture_action(cx.listener(|app, _: &PickPrev, _, cx| app.search_step(-1, cx)))
             .capture_action(cx.listener(|app, _: &PickNext, _, cx| app.search_step(1, cx)))
+            .on_action(cx.listener(|app, _: &ToggleList, w, cx| app.toggle_settings_list(w, cx)))
+            .on_action(cx.listener(|app, _: &ToggleDetails, w, cx| {
+                app.toggle_program_details(w, cx);
+            }))
             .capture_action(cx.listener(|app, _: &Back, w, cx| {
                 cx.stop_propagation();
                 if app.settings.as_ref().is_some_and(|s| s.query.is_some()) {
                     app.end_search(w, cx)
                 } else {
-                    app.close_settings(w, cx)
+                    app.settings_back(w, cx)
                 }
             }))
             .on_action(cx.listener(|app, _: &Exit, w, cx| {
@@ -457,7 +531,10 @@ impl Workbench {
             .border_t_1()
             .border_color(rgb(colors().border));
         for (tab, label, glyph) in [
-            (Tab::Models, "模型与连接", Icon::Model),
+            #[cfg(target_os = "linux")]
+            (Tab::Programs, "Agent 程序", Icon::Command),
+            #[cfg(target_os = "linux")]
+            (Tab::Models, "受限连接", Icon::Model),
             (Tab::Keys, "操作说明与快捷键", Icon::Command),
             (Tab::Appearance, "全部设置", Icon::Settings),
         ] {
@@ -481,15 +558,11 @@ impl Workbench {
             .child(dialog_overlay(panel.child(more)))
     }
 
-    pub(super) fn settings_view(
-        &self,
-        settings: &Settings,
-        width: f32,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        if settings.discard_focus.is_some() {
-            return window_content()
+    pub(super) fn settings_discard(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let settings = self.settings.as_ref()?;
+        settings.discard_focus.as_ref()?;
+        Some(
+            window_content()
                 .key_context("DailyClose")
                 .track_focus(&self.focus)
                 .capture_action(cx.listener(|app, _: &Back, w, cx| {
@@ -510,10 +583,10 @@ impl Workbench {
                     dialog(width.min(490.))
                         .p_4()
                         .gap_3()
-                        .child(title("离开设置并放弃连接草稿？"))
+                        .child(title("放弃未保存的设置并返回？"))
                         .child(
                             caption(format!(
-                                "有 {} 份连接设置尚未保存。离开后需要重新填写。",
+                                "有 {} 份输入尚未保存。放弃后需要重新填写。",
                                 settings.dirty_connections(cx)
                             ))
                             .whitespace_normal(),
@@ -538,161 +611,7 @@ impl Workbench {
                                     ),
                                 ),
                         ),
-                );
-        }
-        let narrow = width < 730.;
-        let short = height < 630. || (settings.tab == Tab::Models && height < 780.);
-        let destination = match self.page {
-            Page::Chat => "返回会话",
-            Page::Board => "返回工作台",
-            Page::Review => "返回审阅",
-            Page::Scopes if self.room.is_journal() => "返回手账",
-            Page::Scopes => "返回工作环境",
-        };
-        let bar = row()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .px(px(if width < 720. { 10. } else { 17. }))
-            .bg(rgb(colors().bg))
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(brand(width >= 950.))
-            .child(div().mx_2().w(px(1.)).h(px(17.)).bg(rgb(colors().border)))
-            .child(
-                control("settings-back")
-                    .child(icon(Icon::Left, colors().subtle))
-                    .child(destination)
-                    .on_click(cx.listener(|app, _, w, cx| app.close_settings(w, cx))),
-            )
-            .child(div().flex_1())
-            .child(self.settings_search(settings, width, cx))
-            .when(width >= 800., |b| b.child(caption("Esc 返回").ml_3()));
-        let mut nav = column()
-            .id("settings-tabs")
-            .flex_none()
-            .w(px(if narrow { 64. } else { 215. }))
-            .h_full()
-            .px_3()
-            .py_4()
-            .overflow_y_scroll()
-            .gap_1()
-            .bg(rgb(colors().bg))
-            .border_r_1()
-            .border_color(rgb(colors().border))
-            .when(!narrow, |n| n.child(title("设置").px_2().mb_3()));
-        for tab in Tab::ALL {
-            let selected = tab == settings.tab && settings.query.is_none();
-            let (label, kind) = tab.item();
-            nav = nav.child(
-                control(label)
-                    .h(px(38.))
-                    .gap_2()
-                    .when(!narrow, |c| c.justify_start().px_3())
-                    .when(selected, |c| {
-                        c.bg(rgb(colors().select))
-                            .text_color(rgb(colors().text))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .child(
-                        row()
-                            .justify_center()
-                            .flex_none()
-                            .size(px(25.))
-                            .rounded(px(7.))
-                            .child(icon(
-                                kind,
-                                if selected {
-                                    colors().text
-                                } else {
-                                    colors().subtle
-                                },
-                            )),
-                    )
-                    .when(!narrow, |c| c.child(label))
-                    .aria_label(label)
-                    .when(narrow, |c| {
-                        c.tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
-                        })
-                    })
-                    .on_click(cx.listener(move |app, _, w, cx| app.select_settings(tab, w, cx))),
-            );
-        }
-        let tab = settings.tab;
-        let mut main = column()
-            .size_full()
-            .max_w(px(744.))
-            .pt(px(if short { 6. } else { 22. }))
-            .pb_3();
-        if self.offline.is_some() {
-            main = main.child(self.connection_banner(cx));
-        }
-        if let Some(error) = preferences_error() {
-            main = main.child(
-                row()
-                    .px_4()
-                    .gap_2()
-                    .flex_none()
-                    .child(caption(error).flex_1().text_color(rgb(colors().red)))
-                    .child(button("refresh-device", "重新载入").on_click(cx.listener(
-                        |app, _, w, cx| {
-                            Appearance::reload(w, cx);
-                            app.preference_layers.reload();
-                            cx.notify();
-                        },
-                    ))),
-            );
-        }
-        if let Some(query) = &settings.query {
-            main = main.child(self.search_results(query, cx));
-        } else if tab == Tab::Models
-            && let Some(form) = &settings.connections
-        {
-            main = main.child(self.model_settings(form, short, cx));
-        } else {
-            let (label, _) = tab.item();
-            let heading = row()
-                .h(px(if short { 46. } else { 57. }))
-                .px_4()
-                .flex_none()
-                .child(title(label).text_size(px(20.)));
-            let content = match tab {
-                Tab::Appearance => vec![self.appearance_choices(cx)],
-                Tab::Schedule => vec![self.schedule_settings(cx)],
-                Tab::Chat => vec![self.chat_settings(narrow, settings.level, cx)],
-                Tab::Privacy => self.privacy(narrow, cx),
-                Tab::Recovery => vec![self.recovery_page(cx)],
-                Tab::Keys => vec![shortcuts(narrow, self.chat_options.ctrl_enter)],
-                Tab::Models => vec![column().child(caption("工作区重新连接后会自动检测模型。"))],
-            };
-            main = main.child(heading).child(
-                column()
-                    .id(("settings-page", tab as usize))
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .py_3()
-                    .gap_2()
-                    .track_scroll(&settings.scroll)
-                    .children(content.into_iter().map(|section| {
-                        section
-                            .flex_none()
-                            .p(px(if narrow { 12. } else { 18. }))
-                            .border_t_1()
-                            .border_color(rgb(colors().rule))
-                    })),
-            );
-        }
-        self.settings_root(cx).child(bar).child(
-            row().gap_0().flex_1().min_h_0().child(nav).child(
-                column()
-                    .bg(rgb(colors().panel))
-                    .h_full()
-                    .items_center()
-                    .flex_1()
-                    .px(px(if narrow { 0. } else { 18. }))
-                    .child(main),
-            ),
+                ),
         )
     }
 }
@@ -700,7 +619,12 @@ impl Workbench {
 fn shortcuts(narrow: bool, ctrl_enter: bool) -> Div {
     let send = if ctrl_enter { "Ctrl Enter" } else { "Enter" };
     let mut page = column().gap_1().child(
-        caption("Ctrl F 搜索设置与快捷键。输入文字时，工作台的单键命令暂停。").whitespace_normal(),
+        caption(if cfg!(target_os = "android") {
+            "供外接键盘参考，部分按键可能由系统处理。"
+        } else {
+            "Ctrl F 搜索设置与快捷键。输入文字时，工作台的单键命令暂停。"
+        })
+        .whitespace_normal(),
     );
     let input = [("设置内搜索", "Ctrl F"), ("会话发送消息", send)];
     for &(group, keys) in [("输入与搜索", &input[..])].iter().chain(palette::GUIDE) {

@@ -193,7 +193,7 @@ impl Workbench {
             return;
         }
         if access.enabled(mcbtodo_client::desk::AgentCapability::Tools) != Some(true) {
-            p.issue = Some("本机项目需要工具权限。请核对「能力与权限」，也可以改用受限连接。");
+            p.issue = Some("本机项目需要工具权限。请核对「发送与工具」，也可以改用受限连接。");
             cx.notify();
             return;
         }
@@ -209,7 +209,7 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let original = path.clone();
             let result = cx
-                .background_spawn(async move { desk.review_agent_project(agent, &path) })
+                .background_spawn(async move { location::review(&desk, agent, &path) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Some(PanelState::Project(p)) = &mut app.agents.panel else {
@@ -229,10 +229,8 @@ impl Workbench {
                         {
                             p.reviewed = Some(project)
                         }
-                        _ => {
-                            p.issue =
-                                Some("无法使用此项目。请检查目录权限，以及桌面应用的 PATH 中能否找到所选程序。")
-                        }
+                        Err(reason) => p.issue = Some(reason),
+                        Ok(_) => p.issue = Some("程序或项目路径无法完整显示。请重新选择。"),
                     }
                 }
                 cx.notify();

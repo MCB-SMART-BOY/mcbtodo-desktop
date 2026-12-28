@@ -118,7 +118,7 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn privacy(&self, narrow: bool, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn privacy(&self, members: bool, narrow: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let page = &self.settings.as_ref().expect("settings").access;
         let desk = &self.shown;
         let access = desk.agent_access();
@@ -163,54 +163,59 @@ impl Workbench {
             return vec![content.child(caption("无法发送消息、附上工作、起草计划或批准工具。"))];
         }
         let mut groups = vec![content];
-        if online {
+        if members && online {
             groups.push(self.grant_controls(&page.grants, cx));
         }
-        content = column().gap_2().child(section("本机 Agent 限制")).child(
-            caption("保存在本机，适用于你在本范围内的所有会话。更换程序或模型不会增加权限。")
-                .line_height(px(21.)),
-        );
-        if let Some(error) = &page.error {
-            content = content.child(caption(error.clone()).text_color(rgb(colors().amber)));
-        }
-        if access.enabled(AgentCapability::Send).is_none() {
-            content = content.child(
-                caption("无法读取权限设置，已停止外发。请检查本机状态目录。")
-                    .text_color(rgb(colors().amber)),
+        if !members {
+            content = column().gap_2().child(section("本机 Agent 限制")).child(
+                caption("保存在本机，适用于你在本范围内的所有会话。更换程序或模型不会增加权限。")
+                    .line_height(px(21.)),
             );
-        }
-        for cap in AgentCapability::ALL {
-            let (label, hint) = capability(desk, cap);
-            let mut line = row().py_1().gap_4().child(
-                column()
-                    .flex_1()
-                    .gap_1()
-                    .child(label)
-                    .child(caption(hint).line_height(px(21.))),
-            );
-            let authorized = match cap {
-                AgentCapability::Draft => desk.can_draft(),
-                AgentCapability::Tools => desk.has_right(ScopeRight::Tool),
-                _ => true,
-            };
-            if !authorized {
-                line = line.child(caption("未授权").flex_none());
-            } else if let Some(value) = access.enabled(cap) {
-                let switch = Switch::new(label)
-                    .accessibility_label(label)
-                    .disabled(!online || page.pending.is_some())
-                    .checked(value)
-                    .on_change(cx.listener(move |app, next: &bool, w, cx| {
-                        app.update_capability(cap, *next, w, cx)
-                    }));
-                line = line
-                    .child(caption(if value { "已开启" } else { "已关闭" }).flex_none())
-                    .child(switch);
+            if let Some(error) = &page.error {
+                content = content.child(caption(error.clone()).text_color(rgb(colors().amber)));
             }
-            content = content.child(line);
+            if access.enabled(AgentCapability::Send).is_none() {
+                content = content.child(
+                    caption("无法读取权限设置，已停止外发。请检查本机状态目录。")
+                        .text_color(rgb(colors().amber)),
+                );
+            }
+            for cap in AgentCapability::ALL {
+                let (label, hint) = capability(desk, cap);
+                let mut line = row().py_1().gap_4().child(
+                    column()
+                        .flex_1()
+                        .gap_1()
+                        .child(label)
+                        .child(caption(hint).line_height(px(21.))),
+                );
+                let authorized = match cap {
+                    AgentCapability::Draft => desk.can_draft(),
+                    AgentCapability::Tools => desk.has_right(ScopeRight::Tool),
+                    _ => true,
+                };
+                if !authorized {
+                    line = line.child(caption("未授权").flex_none());
+                } else if let Some(value) = access.enabled(cap) {
+                    let switch = Switch::new(label)
+                        .accessibility_label(label)
+                        .disabled(!online || page.pending.is_some())
+                        .checked(value)
+                        .on_change(cx.listener(move |app, next: &bool, w, cx| {
+                            app.update_capability(cap, *next, w, cx)
+                        }));
+                    line = line
+                        .child(caption(if value { "已开启" } else { "已关闭" }).flex_none())
+                        .child(switch);
+                }
+                content = content.child(line);
+            }
+            groups.push(content);
+            groups.push(column().gap_2().child(rule()).child(section("本机数据"))
+            .child(caption("每个会话保留最近 100 条消息。关闭外发不会撤回已发送的内容，也不会删除服务端的对话记录。").line_height(px(21.))));
+            return groups;
         }
-        groups.push(content);
-        content = column().gap_2().child(rule()).child(
+        content = column().gap_2().child(
             control("inspect-rights")
                 .justify_start()
                 .px_0()
@@ -249,8 +254,6 @@ impl Workbench {
             }
         }
         groups.push(content);
-        groups.push(column().gap_2().child(rule()).child(section("本机数据"))
-            .child(caption("每个会话保留最近 100 条消息。关闭外发不会撤回已发送的内容，也不会删除服务端的对话记录。").line_height(px(21.))));
         groups
     }
 }
