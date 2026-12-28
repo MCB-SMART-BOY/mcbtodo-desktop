@@ -85,7 +85,9 @@ pub(super) fn inspector_panel(
 
 impl Workbench {
     pub(super) fn inspector_footer(&self, cx: &mut Context<Self>) -> Div {
-        pane::footer().child(self.details_toggle(true, cx))
+        pane::footer()
+            .justify_end()
+            .child(self.details_toggle(true, cx))
     }
 
     pub(super) fn edit_segment(
@@ -131,10 +133,10 @@ impl Workbench {
     }
 
     fn work_footer(&self, r: &Row, cx: &mut Context<Self>) -> Div {
-        let mut footer = self.inspector_footer(cx);
         if self.shown.confirm || self.nav.multi || r.item.inbox {
-            return footer;
+            return self.inspector_footer(cx);
         }
+        let mut footer = pane::footer().justify_end();
         let done_hint = if r.item.execution.runs.is_empty() {
             "标记工作完成    X"
         } else {
@@ -189,7 +191,7 @@ impl Workbench {
                     ),
             );
         }
-        footer
+        footer.child(self.details_toggle(true, cx).ml_1())
     }
 
     pub(super) fn inspect_visible_work(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
