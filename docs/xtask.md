@@ -97,7 +97,7 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 | `aur.sh` | `cargo xtask aur ASSETS NEW_OUT` | 验证标签源码和两架构归档，生成两份 PKGBUILD 和 .SRCINFO |
 | `aur-test.sh` | `cargo xtask aur-test target/debug/mcbtodo-desktop` | 比较源码与预编译配方的依赖和文件，拒绝错误的运行要求 |
 | `aur-upgrade.sh` | `cargo xtask aur-upgrade CORE DESKTOP NEXT_DESKTOP NEXT_CORE` | 用当前配套和同契约测试补丁验证独立更新 |
-| CI 图形测试 | `cargo xtask gui [--core-archive PATH | --runtime-dir DIR] [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
+| CI 图形测试 | `cargo xtask gui [--core-archive PATH] [--archive PATH]` 或 `cargo xtask gui --runtime-dir DIR [--archive PATH]` | 校验测试核心来源和工作区契约，在独立显示器运行窗口回归，包括同版本备份恢复、取消、重试、切换和重新授权 |
 | CI 合并与发布 | `cargo xtask release BUILDS NEW_OUT` | 核对标签、来源记录、文件集合、摘要、ELF、Mach-O 和 PE 架构、SDK 和协议，合并六套产物 |
 
 ## 公开安装包验收
