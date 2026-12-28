@@ -1,6 +1,7 @@
 //! Resolve both Android hosts against the published SDK in a disposable pair.
 //! Only the staged copies may acquire new registry entries in their lockfiles.
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs,
@@ -94,7 +95,15 @@ fn normalize_dependencies(table: &mut dyn TableLike, sdk: &str) -> Result<()> {
         };
         let crate_name = &name["mcbtodo-".len()..];
         if name == "mcbtodo-client" && path == SDK_PATH {
-            dep.insert("version", value(format!("={sdk}")));
+            let pin = format!("={sdk}");
+            if let Some(version) = dep.get("version") {
+                ensure!(
+                    version.as_str() == Some(&pin),
+                    "Android SDK must match the Desktop pin {pin}"
+                );
+            } else {
+                dep.insert("version", value(pin));
+            }
         } else {
             ensure!(
                 path == format!("../../crates/{crate_name}")
@@ -386,6 +395,44 @@ fn metadata(dir: &Path, target: &str, locked: bool) -> Result<Graph> {
         .with_context(|| format!("reading Cargo metadata for {} on {target}", dir.display()))
 }
 
+// Package IDs from cargo metadata carry the source and version but no digest.
+// Compare the shared public crates in the staged locks with the Desktop lock
+// and with one another (the private host needs additional core packages).
+fn check_checksums(dir: &Path, seen: &mut BTreeMap<String, String>) -> Result<()> {
+    let lock = fs::read_to_string(dir.join("Cargo.lock"))?.parse::<DocumentMut>()?;
+    let packages = lock
+        .get("package")
+        .and_then(Item::as_array_of_tables)
+        .context("missing packages in Cargo.lock")?;
+    for package in packages {
+        let name = package
+            .get("name")
+            .and_then(Item::as_str)
+            .context("missing package name")?;
+        if name != "meros-dag" && !PUBLIC.contains(&name) {
+            continue;
+        }
+        let digest = package
+            .get("checksum")
+            .and_then(Item::as_str)
+            .with_context(|| format!("missing checksum for {name}"))?;
+        ensure!(
+            package.get("source").and_then(Item::as_str) == Some(REGISTRY)
+                && digest.len() == 64
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "expected a checksummed crates.io package for {name}"
+        );
+        ensure!(
+            seen.entry(name.to_owned())
+                .or_insert_with(|| digest.to_owned())
+                == digest,
+            "{name} checksum mismatch in {}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 fn resolve(work: &Path) -> Result<()> {
     let desktop = work.join("mcbtodo-desktop");
     let core = work.join("mcbtodo/apps");
@@ -399,6 +446,8 @@ fn resolve(work: &Path) -> Result<()> {
         .context("missing Android owner version")?;
     let host = output(Command::new("rustc").args(["--print", "host-tuple"]))?;
     let linux = metadata(&desktop, host.trim(), true)?;
+    let mut checksums = BTreeMap::new();
+    check_checksums(&desktop, &mut checksums)?;
     let projects = [
         ("shell", desktop.join("android/shell")),
         ("gpui-test", desktop.join("android/gpui-test")),
@@ -414,6 +463,7 @@ fn resolve(work: &Path) -> Result<()> {
     }
     for (name, dir) in projects {
         metadata(&dir, TARGETS[0], false)?;
+        check_checksums(&dir, &mut checksums)?;
         for target in TARGETS {
             metadata(&dir, target, true)?.verify(&linux, name, sdk, version)?;
             println!("Verified {name} {target} against the published package graph");
@@ -508,6 +558,23 @@ renderer = { path = "vendor" }
     }
 
     #[test]
+    fn refuses_to_rewrite_an_explicit_android_sdk_pin() -> Result<()> {
+        for version in ["=0.12.0", "^0.13.0", "0.13.0"] {
+            let mut doc: DocumentMut = format!(
+                r#"
+[dependencies]
+mcbtodo-client = {{ path = "{SDK_PATH}", version = "{version}" }}
+"#
+            )
+            .parse()?;
+            let before = doc.to_string();
+            assert!(normalize(&mut doc, "0.13.0").is_err());
+            assert_eq!(doc.to_string(), before);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn registry_release_rejects_a_versioned_development_path_before_staging() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("android");
@@ -558,6 +625,40 @@ mcbtodo-client = { version = "1.0", path = "../other" }
             fs::rename(&lock, root.join("other"))?;
             std::os::unix::fs::symlink("other", &lock)?;
             assert!(check_lock(root).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn matches_public_checksums_across_locks_including_host_only_dependencies() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let lock = temp.path().join("Cargo.lock");
+        let mut seen = BTreeMap::new();
+        for name in ["mcbtodo-client", "meros-dag", "mcbtodo-vault"] {
+            let entry = |source: &str, digest: &str| {
+                format!(
+                    r#"
+[[package]]
+name = "{name}"
+source = "{source}"
+checksum = "{digest}"
+[[package]]
+name = "mcbtodo-android-owner"
+"#
+                )
+            };
+            let valid = "ab".repeat(32);
+            fs::write(&lock, entry(REGISTRY, &valid))?;
+            check_checksums(temp.path(), &mut seen)?;
+            check_checksums(temp.path(), &mut seen)?;
+            for wrong in [
+                entry("path+file:///test", &valid),
+                entry(REGISTRY, "bad"),
+                entry(REGISTRY, &"cd".repeat(32)),
+            ] {
+                fs::write(&lock, wrong)?;
+                assert!(check_checksums(temp.path(), &mut seen).is_err());
+            }
         }
         Ok(())
     }
