@@ -8,13 +8,21 @@ use mcbtodo_client::model::{
 };
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Choice {
+    Ready(SearchSource),
+    OtherScope,
+    NoText,
+}
+
 #[derive(Default)]
 pub(super) struct Documents {
     pub(super) titles: Vec<(Id, String)>,
     pub(super) excerpts: HashMap<Target, String>,
     pub(super) extra: Vec<Hit>,
     homes: HashMap<Id, String>,
-    pub(super) readable: HashSet<Id>,
+    readable: HashSet<Id>,
+    pub(super) options: HashMap<Target, Choice>,
 }
 
 fn label(text: &str) -> Option<String> {
@@ -88,7 +96,10 @@ impl Matches<'_> {
         let fragment = fragment.or_else(|| self.q.excerpt(note));
         if let Some(rank) = rank.or_else(|| fragment.as_ref().map(|_| 6)) {
             let note = match fragment {
-                Some(part) if !note.contains(&part) => format!("{part} · {note}"),
+                Some(part) if !note.contains(&part) => match target {
+                    Target::Resource(_) => format!("{note} · {part}"),
+                    _ => format!("{part} · {note}"),
+                },
                 _ => note.to_owned(),
             };
             self.hits.push(Hit {
@@ -123,7 +134,12 @@ impl Matches<'_> {
         );
     }
     fn conversations(&mut self, desk: &Desk) {
-        for c in desk.conversations().into_iter().filter(|c| c.count > 0) {
+        // A named conversation can be saved before its first message.
+        for c in desk
+            .conversations()
+            .into_iter()
+            .filter(|c| c.updated != 0 || c.count > 0)
+        {
             self.add(
                 Target::Chat(desk.scope, c.id),
                 &c.title,
@@ -217,6 +233,34 @@ impl Sources {
         }
     }
 
+    pub(super) fn new(desk: Arc<Desk>) -> Self {
+        Self {
+            desk,
+            docs: Documents::default(),
+            #[cfg(feature = "team")]
+            actors: HashMap::new(),
+            #[cfg(feature = "inbox")]
+            inbox: vec![],
+        }
+    }
+
+    pub(super) fn suggestions(&mut self) -> anyhow::Result<()> {
+        let env = self.desk.environment()?;
+        let scope = self.desk.scope;
+        self.docs.titles = mcbtodo_client::desk::environment::visible_documents(&env, scope)
+            .into_iter()
+            .filter_map(|id| Some((id, env.labels.get(&id)?.clone())))
+            .collect();
+        #[cfg(feature = "inbox")]
+        {
+            self.inbox = agenda::inbox_indices(&env, scope)
+                .into_iter()
+                .map(|n| (env.items[n].id, env.items[n].title.clone()))
+                .collect();
+        }
+        Ok(())
+    }
+
     pub(super) fn full_text(
         &mut self,
         query: &str,
@@ -277,11 +321,21 @@ impl Sources {
                 body.as_deref(),
             );
         }
-        docs.homes = env
-            .resources
-            .iter()
-            .map(|d| (d.id, agenda::scope_name(desk, d.home)))
-            .collect();
+        for doc in &env.resources {
+            docs.homes
+                .insert(doc.id, agenda::scope_name(desk, doc.home));
+            let option = if doc.home != desk.scope {
+                Choice::OtherScope
+            } else if !docs.readable.contains(&doc.id) {
+                Choice::NoText
+            } else {
+                Choice::Ready(SearchSource::Note {
+                    id: doc.id,
+                    revision: doc.revision,
+                })
+            };
+            docs.options.insert(Target::Resource(doc.id), option);
+        }
         // Build from the full inventory. The view can be a collected subset
         // and has no inbox. Preserve its readiness only for rows it includes.
         let here: HashSet<_> = desk
@@ -295,6 +349,25 @@ impl Sources {
         self.inbox.clear();
         for item in &env.items {
             ensure!(!cancelled(), "查找已取消");
+            let (id, rev) = (item.id, item.rev);
+            let (target, source) = if item.inbox {
+                #[cfg(feature = "inbox")]
+                {
+                    (Target::Inbox(id), SearchSource::Inbox { id, rev })
+                }
+                #[cfg(not(feature = "inbox"))]
+                continue;
+            } else {
+                (Target::Work(id), SearchSource::Work { id, rev })
+            };
+            docs.options.insert(
+                target,
+                if item.home == desk.scope {
+                    Choice::Ready(source)
+                } else {
+                    Choice::OtherScope
+                },
+            );
             if !here.contains(&item.id) {
                 extra.work(self, item, inspect::work_status(item.status));
             }
