@@ -50,7 +50,7 @@ struct Package {
 }
 
 // Release checks require the same published DAG and checksum on both hosts.
-// Development compares the actual Cargo package IDs and source paths in sdk.rs.
+// Development replaces only the first-party SDK graph, never the DAG.
 fn dag_pin(root: &Path) -> Result<Package> {
     let path = root.join("Cargo.lock");
     let lock: Lockfile = toml::from_str(&fs::read_to_string(&path)?)
@@ -88,6 +88,7 @@ pub(super) fn check_dag(root: &Path, other: &Path) -> Result<()> {
 }
 
 pub fn check(root: &Path) -> Result<()> {
+    dag_pin(root)?;
     let lock = fs::read_to_string(root.join("Cargo.lock")).context("reading Desktop Cargo.lock")?;
     let notices = fs::read_to_string(root.join(FILE)).context(FILE)?;
     validate(&lock, &notices, CRATES)
@@ -106,17 +107,12 @@ fn validate(lock: &str, notices: &str, crates: &[&str]) -> Result<()> {
             "{FILE}: multiple locked versions of {name}, review attribution"
         );
         let prefix = format!("](https://crates.io/crates/{name}/");
-        if name == "meros-dag" && package.source.is_none() {
-            let source =
-                "https://github.com/MCB-SMART-BOY/meros/tree/master/crates/mechanisms/meros-dag";
-            let link = format!("[{name} {version}]({source})");
+        if name == "meros-dag" {
             ensure!(
-                notices.contains(&link)
-                    && notices.matches(source).count() == 1
-                    && !notices.contains(&prefix),
-                "{FILE}: expected exactly one {link} for the local DAG"
+                package.source.as_deref()
+                    == Some("registry+https://github.com/rust-lang/crates.io-index"),
+                "the published meros-dag must come from crates.io"
             );
-            continue;
         }
         let link = format!("[{name} {version}{prefix}{version})");
         ensure!(

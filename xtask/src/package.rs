@@ -10,6 +10,49 @@ use std::{
     process::Command,
 };
 
+// Cargo's encoded flags keep a directory containing spaces in one argument.
+// Map specific roots last since rustc uses the last matching prefix.
+fn release_flags(root: &Path, target: &Path) -> Result<String> {
+    let mut flags = Vec::new();
+    let mut map = |path: &Path, public: &str| -> Result<()> {
+        let path = path.to_str().context("non-UTF8 release directory")?;
+        ensure!(!path.contains('\x1f'), "invalid release directory");
+        flags.push(format!("--remap-path-prefix={path}={public}"));
+        Ok(())
+    };
+    for (name, public) in [
+        ("HOME", "/build/home"),
+        ("RUSTUP_HOME", "/build/rustup"),
+        ("CARGO_HOME", "/build/cargo"),
+    ] {
+        if let Some(dir) = std::env::var_os(name).map(PathBuf::from)
+            && dir.is_absolute()
+        {
+            map(&dir, public)?;
+        }
+    }
+    map(root, "/build/mcbtodo-desktop")?;
+    map(target, "/build/target")?;
+    Ok(flags.join("\x1f"))
+}
+
+#[test]
+fn release_flags_keep_paths_separate_and_map_both_directories() -> Result<()> {
+    let out = Path::new("/private/build output");
+    let flags = release_flags(Path::new("/private/work tree"), out)?;
+    let mut args = flags.rsplit('\x1f');
+    assert_eq!(
+        args.next(),
+        Some("--remap-path-prefix=/private/build output=/build/target")
+    );
+    assert_eq!(
+        args.next(),
+        Some("--remap-path-prefix=/private/work tree=/build/mcbtodo-desktop")
+    );
+    assert!(release_flags(Path::new("/private/one\x1f--cfg"), out).is_err());
+    Ok(())
+}
+
 fn compile(root: &Path, release_target: Option<(&Path, u64)>) -> Result<PathBuf> {
     let log = tempfile::tempfile()?;
     let mut cmd = Command::new("cargo");
@@ -41,6 +84,7 @@ fn compile(root: &Path, release_target: Option<(&Path, u64)>) -> Result<PathBuf>
                 cmd.env_remove(&key);
             }
         }
+        cmd.env("CARGO_ENCODED_RUSTFLAGS", release_flags(root, target)?);
     }
     run(&mut cmd)?;
     let mut reader = BufReader::new(log);

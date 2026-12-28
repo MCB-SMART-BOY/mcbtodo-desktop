@@ -37,18 +37,6 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/v')"
         with:
           persist-credentials: false
-          repository: MCB-SMART-BOY/libmeros
-          path: libmeros
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        with:
-          persist-credentials: false
-          repository: MCB-SMART-BOY/meros
-          path: meros
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        with:
-          persist-credentials: false
           repository: MCB-SMART-BOY/mcbtodo
           path: mcbtodo
       - name: Prepare native Rust and Linux dependencies
@@ -68,8 +56,7 @@ jobs:
           cargo fmt --manifest-path xtask/Cargo.toml --check
           cargo test --locked --manifest-path xtask/Cargo.toml
           cargo clippy --locked --manifest-path xtask/Cargo.toml --all-targets -- -D warnings
-      - name: Verify tagged registry dependencies and Arch recipes
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify locked registry dependencies and Arch recipes
         run: |
           cargo xtask check-sdk
           cargo xtask aur-test target/debug/mcbtodo-desktop
@@ -147,18 +134,6 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/v')"
         with:
           persist-credentials: false
-          repository: MCB-SMART-BOY/libmeros
-          path: libmeros
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        with:
-          persist-credentials: false
-          repository: MCB-SMART-BOY/meros
-          path: meros
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        with:
-          persist-credentials: false
           repository: MCB-SMART-BOY/mcbtodo
           path: mcbtodo
       - name: Install native toolchain
@@ -169,7 +144,7 @@ jobs:
         run: |
           cargo build --release --locked --bin mcbtodo-desktop
           cargo test --release --locked --lib --bin mcbtodo-desktop --test cli
-      - name: Verify the sibling SDK and native SQLite workspace
+      - name: Verify the registry SDK and native SQLite workspace with the sibling core
         if: "!startsWith(github.ref, 'refs/tags/v')"
         env:
           MCB_RUNTIME_DIR: ${{ github.workspace }}/mcbtodo/target/debug

@@ -15,7 +15,19 @@ source=("$pkgname-$pkgver-source.tar.gz::$url/releases/download/v$pkgver/$pkgnam
 sha256sums=('@SOURCE_SHA256@')
 
 build() {
-  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src"
+  # Keep original Cargo flags and avoid embedding the local builder's paths.
+  local -a flags=()
+  if [[ -n ${CARGO_ENCODED_RUSTFLAGS:-} ]]; then
+    flags+=("$CARGO_ENCODED_RUSTFLAGS")
+  elif [[ -n ${RUSTFLAGS:-} ]]; then
+    read -ra flags <<< "$RUSTFLAGS"
+  fi
+  flags+=("--remap-path-prefix=$HOME=/build/home"
+          "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/build/cargo"
+          "--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/build/rustup"
+          "--remap-path-prefix=$srcdir=/usr/src")
+  local IFS=$'\x1f'
+  export CARGO_ENCODED_RUSTFLAGS="${flags[*]}"
   cd "$srcdir/$pkgname-$pkgver"
   cargo build --locked --release --target-dir target --bin mcbtodo-desktop
   [[ $(target/release/mcbtodo-desktop --build-info) == '@CONTRACT@' ]]

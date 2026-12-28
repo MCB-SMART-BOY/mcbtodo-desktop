@@ -315,7 +315,8 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
     format!(
         r#"## 本次更新
 
-周视图可跨范围查看截止日，同一项工作可安排多个时段。可在独立窗口连接远程工作区，确认前可核对整组计划。Linux 桌面还可查阅 Vault 资料并关联跨库引用，私人摘录需经确认才会共享。
+- Linux 桌面可在你选择的项目中[使用本机 Agent](https://github.com/{REPO}/blob/{tag}/docs/agents.md)。先核对接收方、工作目录、工具和审批方式，再发送。停止运行后仍须检查实际产生的文件和外部操作。
+- 工作台会区分尚未发送、明确拒绝、待核对和已保存。回复中断时请核对原请求的回执，避免重复发起。计划更新或结果待核对时，重新打开计划并重新审阅。
 
 {MIGRATION}
 
@@ -409,12 +410,15 @@ mod tests {
     #[test]
     fn notes_link_the_correct_desktop_and_core_releases() -> Result<()> {
         let info = BuildInfo {
-            version: "0.12.0".into(),
-            sdk: "0.12.0".into(),
-            workspace_ipc: 12,
-            workspace_contract: "segments-v2.plan-set-v1.vault-v1".into(),
+            version: "0.13.0".into(),
+            sdk: "0.13.0".into(),
+            workspace_ipc: 13,
+            workspace_contract: "segments-v2.plan-set-v2.vault-v1.errors-v1".into(),
         };
-        let notes = release_notes(&info, "0.11.0");
+        let notes = release_notes(&info, "0.12.0");
+        assert!(notes.contains("无需转换"));
+        assert!(notes.contains("重新审阅"));
+        assert!(notes.contains("核对原请求"));
         assert!(notes.contains(crate::guide::MIGRATION));
         assert!(notes.contains(crate::guide::PLATFORMS));
         assert!(notes.contains("Linux、macOS 和 Windows 均支持本机库主"));
@@ -433,26 +437,27 @@ mod tests {
                 format!("{NAME}-windows-{cpu}.zip"),
             ] {
                 expected.insert(format!(
-                    "https://github.com/{REPO}/releases/download/v0.12.0/{file}"
+                    "https://github.com/{REPO}/releases/download/v0.13.0/{file}"
                 ));
             }
             for file in [
                 format!("mcbtodo-linux-{cpu}.tar.gz"),
-                format!("mcbtodo_0.11.0-1_{deb}.deb"),
-                format!("mcbtodo-0.11.0-1.{cpu}.rpm"),
+                format!("mcbtodo_0.12.0-1_{deb}.deb"),
+                format!("mcbtodo-0.12.0-1.{cpu}.rpm"),
                 format!("mcbtodo-cli-macos-{cpu}.tar.gz"),
                 format!("mcbtodo-cli-windows-{cpu}.zip"),
             ] {
                 expected.insert(format!(
-                    "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/{file}"
+                    "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/{file}"
                 ));
             }
         }
         expected.extend([
-            format!("https://github.com/{REPO}/releases/download/v0.12.0/SHA256SUMS"),
-            format!("https://github.com/{REPO}/blob/v0.12.0/README.md"),
-            "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.11.0".into(),
-            "https://crates.io/crates/mcbtodo-client/0.12.0".into(),
+            format!("https://github.com/{REPO}/releases/download/v0.13.0/SHA256SUMS"),
+            format!("https://github.com/{REPO}/blob/v0.13.0/README.md"),
+            format!("https://github.com/{REPO}/blob/v0.13.0/docs/agents.md"),
+            "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0".into(),
+            "https://crates.io/crates/mcbtodo-client/0.13.0".into(),
         ]);
         for link in notes.split("](").skip(1) {
             let (url, _) = link.split_once(')').context("unterminated link")?;

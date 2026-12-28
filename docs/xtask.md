@@ -100,7 +100,7 @@ cargo xtask release-install archive \
 
 ## 第三方声明
 
-`cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本。开发期的 meros-dag 链接到源码，已发布依赖需有一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
+`cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本。开发和正式构建均核对 meros-dag 的注册表校验和。已发布依赖需有一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
 
 Linux 的 [GPUI 渲染器](../vendor/gpui_renderer_wgpu/README.md) 使用仓内补丁。Linux 图中必须且只能出现一次位于 `vendor/gpui_renderer_wgpu` 的 `gpui_renderer_wgpu 0.3.0`。升级时核对上游版本、补丁、许可证和锁文件，重新检查弹窗背景与关闭后的重绘。
 
