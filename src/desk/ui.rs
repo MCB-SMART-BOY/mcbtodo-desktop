@@ -348,6 +348,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         self.guard_sources();
+        self.guard_ai_search();
         #[cfg(target_os = "android")]
         {
             // Views already applies the system-safe rectangle to the whole stack.
@@ -393,11 +394,15 @@ impl Workbench {
             }))
             .on_action(cx.listener(|app, _: &SwitchRail, w, cx| {
                 cx.stop_propagation();
-                app.toggle_rail(w, cx);
+                if app.shell_ready(cx) {
+                    app.toggle_rail(w, cx);
+                }
             }))
             .on_action(cx.listener(|app, _: &ToggleList, w, cx| {
                 cx.stop_propagation();
-                app.toggle_list(w, cx);
+                if app.shell_ready(cx) {
+                    app.toggle_list(w, cx);
+                }
             }))
             .child(content)
     }
@@ -436,13 +441,36 @@ impl Workbench {
             && self.settings.as_ref().is_none_or(|s| !s.desktop_controls())
     }
 
-    pub(super) fn global_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_available()
+    fn shell_ready(&self, cx: &App) -> bool {
+        #[cfg(all(feature = "inbox", target_os = "linux"))]
+        if self
+            .private_mail
+            .as_ref()
+            .is_some_and(|m| m.blocks_lookup(cx))
+        {
+            return false;
+        }
+        #[cfg(feature = "inbox")]
+        if self
+            .inbox_drafts
+            .get(&self.shown.scope)
+            .is_some_and(|d| d.read(cx).is_composing())
+        {
+            return false;
+        }
+        !self.settings_blocked(cx)
+            && !self.shown.confirm
+            && self.form.is_none()
             && !self.room.composing(cx)
             && !self.input.read(cx).is_composing()
-            && !self.field.read(cx).is_composing()
-            && !self.search.read(cx).is_composing()
-        {
+            && !self.session_composing(cx)
+            && ![&self.field, &self.end, &self.search]
+                .iter()
+                .any(|field| field.read(cx).is_composing())
+    }
+
+    pub(super) fn global_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_available() && self.shell_ready(cx) {
             self.open_lookup(w, cx)
         }
     }
@@ -872,6 +900,9 @@ impl Workbench {
                 if app.scope_picker {
                     cx.stop_propagation();
                     app.scope_filter.update(cx, |s, cx| s.focus(w, cx));
+                } else if app.page == Page::Chat && app.shell_ready(cx) {
+                    cx.stop_propagation();
+                    app.search_conversations(w, cx);
                 }
             }))
             .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
@@ -924,6 +955,10 @@ impl Workbench {
                     && !app.nav.finding
                 {
                     let key = event.keystroke.key.as_str();
+                    if key == "f4" && app.page == Page::Chat && app.shell_ready(cx) {
+                        app.toggle_chat_panel(false, w, cx);
+                        return;
+                    }
                     if key == "f2" {
                         app.toggle_sets(w, cx);
                         return;

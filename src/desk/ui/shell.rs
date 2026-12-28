@@ -19,8 +19,6 @@ pub(in crate::desk) enum DrawerLink {
     SwitchScope,
     OpenPeriod,
     Directory,
-    FoldRecent,
-    NewChat,
     Review,
     Chat,
     #[cfg(feature = "team")]
@@ -118,7 +116,12 @@ impl Workbench {
             return;
         }
         let width = self.viewport_width();
-        if self.chat_width(width) < 640. {
+        if (if self.nav.in_inbox() && self.page == Page::Board {
+            self.panes(width).paper_width()
+        } else {
+            self.chat_width(width)
+        }) < 640.
+        {
             #[cfg(feature = "inbox")]
             if self.nav.in_inbox() && self.page == Page::Board {
                 self.toggle_inbox_reader(w, cx);
@@ -312,6 +315,13 @@ impl Workbench {
         if !self.leave_settings_for_navigation(w, cx) {
             return false;
         }
+        #[cfg(all(target_os = "linux", feature = "inbox"))]
+        if !self.leave_private_mail(w, cx) {
+            return false;
+        }
+        if self.weekly.is_open() {
+            self.close_week(w, cx);
+        }
         if self.activity_focus.is_some() {
             self.close_activity(w, cx);
         }
@@ -334,12 +344,20 @@ impl Workbench {
         if !panes.drawer && self.panels.drawer {
             self.dismiss_drawer(w, cx);
         }
-        if self.full_settings() {
-            let work = self.settings_paper(
-                panes.paper_width(),
-                height - HEADER_HEIGHT - GUTTER - 2.,
-                cx,
-            );
+        if self.weekly.is_open() || self.full_settings() {
+            let work = if self.weekly.is_open() {
+                self.week_paper(
+                    panes.paper_width(),
+                    height - HEADER_HEIGHT - GUTTER - 2.,
+                    cx,
+                )
+            } else {
+                self.settings_paper(
+                    panes.paper_width(),
+                    height - HEADER_HEIGHT - GUTTER - 2.,
+                    cx,
+                )
+            };
             return self.work_paper(work, &panes, height - HEADER_HEIGHT, cx);
         }
         #[cfg(feature = "team")]
@@ -570,7 +588,6 @@ impl Workbench {
             | DrawerTarget::Resource(_)
             | DrawerTarget::Group(_)
             | Link(DrawerLink::OpenPeriod) => self.activate_document_target(target, true, w, cx),
-            DrawerTarget::Conversation(scope, id) => self.select_conversation(scope, id, w, cx),
             DrawerTarget::Work(id) => {
                 if self.page == Page::Board
                     && self
@@ -596,8 +613,6 @@ impl Workbench {
             Link(DrawerLink::Graph) => self.board_tab(Mode::Graph, w, cx),
             Link(DrawerLink::SwitchScope) => self.open_scopes(w, cx),
             Link(DrawerLink::Directory) => self.manage_scopes(w, cx),
-            Link(DrawerLink::FoldRecent) => self.fold_recent(cx),
-            Link(DrawerLink::NewChat) => self.new_conversation(w, cx),
             Link(DrawerLink::Review) => self.perform(Task::Plans, w, cx),
             Link(DrawerLink::Chat) => self.perform(Task::Chat, w, cx),
             #[cfg(feature = "team")]
@@ -1032,12 +1047,15 @@ impl Workbench {
                             inspect::work_status(r.item.status).to_string()
                         } else if let Some(block) = slot {
                             let date = block.start.with_timezone(&app.shown.zone).date_naive();
-                            let day =
-                                if date == chrono::Utc::now().with_timezone(&app.shown.zone).date_naive() {
-                                    "今天".to_owned()
-                                } else {
-                                    date.format("%-m 月 %-d 日").to_string()
-                                };
+                            let day = if date
+                                == chrono::Utc::now()
+                                    .with_timezone(&app.shown.zone)
+                                    .date_naive()
+                            {
+                                "今天".to_owned()
+                            } else {
+                                date.format("%-m 月 %-d 日").to_string()
+                            };
                             format!("{day} {}", agenda::time_label(&app.shown, block))
                         } else {
                             r.item.due.map_or_else(

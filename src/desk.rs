@@ -164,6 +164,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("ctrl-,", Back, Some("DailySettings")),
         KeyBinding::new("ctrl-f", Find, Some("DailySettings")),
+        KeyBinding::new("ctrl-shift-b", ToggleList, Some("DailySettings")),
+        KeyBinding::new("ctrl-f", Find, Some("DailyChat")),
         KeyBinding::new("f4", ToggleDetails, Some("DailySettings")),
         KeyBinding::new("up", PickPrev, Some("SettingsQuery")),
         KeyBinding::new("down", PickNext, Some("SettingsQuery")),

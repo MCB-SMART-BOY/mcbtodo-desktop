@@ -102,6 +102,7 @@ impl Workbench {
         self.last_turn = None;
         self.chat_share = None;
         self.activity_focus = None;
+        self.close_ai_search(cx);
         self.lookup = None;
         self.lookup_jump = None;
         self.palette = None;
@@ -261,6 +262,10 @@ impl Workbench {
             return false;
         }
         if self.close_focus.is_some() {
+            return false;
+        }
+        if self.stop_ai_search(cx) {
+            self.error = Some("正在取消 AI 搜索，请稍后关闭窗口。".into());
             return false;
         }
         if self.sending && self.live.is_none() {

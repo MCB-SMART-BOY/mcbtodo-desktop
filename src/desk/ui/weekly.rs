@@ -39,7 +39,7 @@ pub(in crate::desk) struct Planner {
 }
 
 impl Planner {
-    pub(super) fn is_open(&self) -> bool {
+    pub(in crate::desk) fn is_open(&self) -> bool {
         self.display.is_some()
     }
     pub(in crate::desk) fn submitted(&mut self, scope: Id, edits: &[(Id, NaiveDate)]) {

@@ -378,7 +378,7 @@ impl Workbench {
                     if item == Rights {
                         settings.access.details = true;
                     }
-                    let target=usize::from(item==Rights && self.offline.is_none())+1;
+                    let target = usize::from(item == Rights && self.offline.is_none()) + 1;
                     settings.scroll.scroll_to_top_of_item(target);
                 }
             }

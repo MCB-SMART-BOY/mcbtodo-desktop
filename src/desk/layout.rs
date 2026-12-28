@@ -21,7 +21,6 @@ pub(super) enum DrawerTarget {
     Link(ui::DrawerLink),
     Scope(Id),
     Work(Id),
-    Conversation(Id, Id),
     Draft(Id, Id),
     Group(&'static str),
     Resource(Id),
@@ -126,20 +125,18 @@ impl Panels {
         width - self.rail(width) - self.list_width(width, key) - paper_inset(width)
     }
 
+    fn inbox_min(&self, width: f32) -> f32 {
+        (self.list_width(width, ListKey::Inbox) + 380.).max(640.)
+    }
+
     fn sheet_for(&self, width: f32, key: ListKey) -> bool {
-        let list = self.list_width(width, key);
         let left = self.room(width, key);
         let min = match key {
             ListKey::Schedule => WEEK_MIN,
-            ListKey::Inbox => 380.,
+            ListKey::Inbox => self.inbox_min(width) - self.list_width(width, key),
             _ => 470.,
         };
-        let minimum = if key == ListKey::Inbox {
-            (640. - list).max(min)
-        } else {
-            min
-        };
-        left < minimum + detail_width(width) || width - self.rail(width) < SPLIT
+        left < min + detail_width(width) || width - self.rail(width) < SPLIT
     }
 
     fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
@@ -195,7 +192,11 @@ pub(super) struct Panes {
 
 impl Workbench {
     pub(super) fn needs_detail_sheet(&self, w: &Window) -> bool {
-        self.sheet(w.viewport_size().width.into())
+        self.sheet(if self.panels.viewport > 0. {
+            self.panels.viewport
+        } else {
+            w.viewport_size().width.into()
+        })
     }
 
     fn sheet(&self, width: f32) -> bool {
@@ -216,7 +217,7 @@ impl Workbench {
     }
 
     pub(super) fn shell_list(&self) -> Option<ListKey> {
-        if self.task_center_active() || self.full_settings() {
+        if self.weekly.is_open() || self.task_center_active() || self.full_settings() {
             return None;
         }
         match self.page {
@@ -234,7 +235,7 @@ impl Workbench {
     }
 
     pub(super) fn panes(&self, width: f32) -> Panes {
-        let detached = self.task_center_active() || self.full_settings();
+        let detached = self.weekly.is_open() || self.task_center_active() || self.full_settings();
         let details = if detached || self.page == Page::Chat {
             false
         } else if self
@@ -284,12 +285,7 @@ impl Workbench {
                 panes.reserve(width, 420., false);
             }
         } else if panes.inspector && inbox {
-            let list = self.panels.list_width(width, ListKey::Inbox);
-            panes.reserve(
-                width,
-                (list + 380.).max(if list > 0. { 640. } else { 470. }),
-                true,
-            );
+            panes.reserve(width, self.panels.inbox_min(width), true);
         } else if panes.inspector && panes.center == 0. {
             panes.overlay(width, false);
         }
@@ -413,6 +409,36 @@ mod tests {
                     }
                     if width == 1440. && !hidden {
                         assert_eq!(paper - detail_width(width), 675.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folding_inbox_list_preserves_the_reader_at_every_docked_width() {
+        let mut panels = Panels {
+            sidebar: true,
+            compact: false,
+            ..Default::default()
+        };
+        for hidden in [false, true] {
+            if hidden {
+                panels.hidden_lists.insert(ListKey::Inbox);
+            }
+            for w in 360..=1700 {
+                let width = w as f32;
+                for right in [detail_width(width) + 60., 540.] {
+                    let mut panes =
+                        Panes::fit(width, panels.rail(width), false, false, true, Some(right));
+                    panes.reserve(width, panels.inbox_min(width), true);
+                    assert_eq!(
+                        panes.floating,
+                        panels.sheet_for(width, ListKey::Inbox),
+                        "width {width}, hidden {hidden}"
+                    );
+                    if !panes.floating {
+                        assert!(panes.paper_width() >= 640.);
                     }
                 }
             }

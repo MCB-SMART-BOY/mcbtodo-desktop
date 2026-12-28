@@ -288,7 +288,7 @@ impl Workbench {
                 panel.selected = index;
             }
             settings.show(Tab::Models);
-            window.focus(&self.focus,cx);
+            window.focus(&self.focus, cx);
             cx.notify();
             return;
         }
@@ -579,11 +579,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         if !cfg!(target_os = "linux") {
-            return column()
-                .child(header)
-                .child(caption(
-                    "外部 Agent 仅能在 Linux 运行。你仍可使用本机记录。",
-                ));
+            return column().child(header).child(caption(
+                "外部 Agent 仅能在 Linux 运行。你仍可使用本机记录。",
+            ));
         }
         let settings = &panel.forms[panel.selected];
         let provider = &settings.provider;

@@ -87,7 +87,7 @@ pub(in crate::desk) struct Settings {
     drafts_expanded: bool,
     access: access::AccessPage,
     pub(super) scroll: ScrollHandle,
-    positions: std::collections::HashMap<Tab,ScrollHandle>,
+    positions: std::collections::HashMap<Tab, ScrollHandle>,
     level: Option<Level>,
     query: Option<search::Query>,
     connections: Option<connections::ModelSettings>,
@@ -109,16 +109,17 @@ impl Settings {
         })
     }
 
-    fn show(&mut self, tab:Tab){
-        if self.tab!=tab {
-            let next=self.positions.remove(&tab).unwrap_or_default();
-            self.positions.insert(self.tab,std::mem::replace(&mut self.scroll,next));
+    fn show(&mut self, tab: Tab) {
+        if self.tab != tab {
+            let next = self.positions.remove(&tab).unwrap_or_default();
+            self.positions
+                .insert(self.tab, std::mem::replace(&mut self.scroll, next));
         }
-        self.tab=tab;
-        self.quick=false;
+        self.tab = tab;
+        self.quick = false;
         self.panels.select(tab);
-        self.query=None;
-        self.highlighted_option=None;
+        self.query = None;
+        self.highlighted_option = None;
     }
 
     fn new(tab: Tab) -> Self {

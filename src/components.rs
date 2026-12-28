@@ -436,8 +436,6 @@ pub(crate) fn progress_mark(mark: ProgressMark) -> Div {
     }
 }
 
-pub(crate) use pane::header as inspector_header;
-
 pub(crate) fn title(label: impl Into<String>) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
