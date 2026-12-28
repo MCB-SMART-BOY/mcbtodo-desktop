@@ -669,6 +669,8 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
     // The root write advanced the workspace, so the first Enter must
     // retain the old input and request a fresh acknowledgement.
     win.key("Return")?;
+    let scope = Some("排期 / 设计");
+    win.window_title(&win.window, "会话 · 需处理", scope)?;
     let rows = ws.json(&["workbench", "--date", DATE])?;
     ensure!(
         !list(&rows["rows"])?
@@ -683,6 +685,9 @@ fn single_root(ws: &Workspace, gui_binary: &Path) -> Result<()> {
             .iter()
             .any(|r| r["item"]["title"] == "设计草稿" && r["item"]["home"] == design))
     })?;
+    // The CLI sees the commit before the window necessarily receives its
+    // reply. Closing during a pending write is intentionally rejected.
+    win.window_title(&win.window, "会话", scope)?;
     win.quit_with("ctrl+q")
 }
 
