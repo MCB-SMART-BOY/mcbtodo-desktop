@@ -194,7 +194,7 @@ impl Workbench {
                 );
             }
         }
-        let detail = p.show_coverage || p.warning.is_some() || (p.hits.is_empty() && !p.pending);
+        let detail = p.show_coverage;
         if detail {
             let scope = format!(
                 "{}。会话仅查标题，不查草稿或外部邮件。AI 只接收你选择并确认的本范围材料。",
@@ -226,7 +226,7 @@ impl Workbench {
             } else {
                 p.warning.unwrap_or("已查内容没有匹配")
             };
-            list = list.child(caption(text).px_2().py_3());
+            list = list.child(caption(text).whitespace_normal().px_2().py_3());
         }
         let mut prev = None;
         for (index, h) in p.hits.iter().enumerate() {
@@ -307,7 +307,9 @@ impl Workbench {
             }
             list = list.child(block.child(line));
         }
-        let guide = if let Some(reason) = p.warning {
+        let guide = if p.hits.is_empty() && !p.pending {
+            "Esc 返回 · Tab 切换操作"
+        } else if let Some(reason) = p.warning {
             reason
         } else if p.pending {
             "正在核对权限和版本…"
