@@ -10,7 +10,9 @@ use gpui_kit::{Focusable as _, prelude::FluentBuilder as _};
 use layout::DrawerTarget;
 
 use mcbtodo_client::desk::{Conversation, Tool};
+mod answers;
 mod approval;
+use crate::components::pane::{self, Role};
 pub(super) mod composer;
 mod picker;
 mod rich_text;
@@ -35,6 +37,8 @@ fn context_width(viewport: f32, paper: f32) -> f32 {
 /// Sessions are a transient picker. Only the context panel reserves space.
 #[derive(Default)]
 pub(in crate::desk) struct ChatPanels {
+    answer: Option<Box<answers::Search>>,
+    question: Option<answers::Running>,
     search: Option<Entity<InputState>>,
     session_cursor: Option<Id>,
     session_scroll: UniformListScrollHandle,
@@ -1078,35 +1082,32 @@ impl Workbench {
         if local_note {
             rail = rail.child(rule().my(px(10.))).child(self.turn_preview(cx));
         }
-        column()
-            .w(px(width))
-            .flex_none()
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .child(
-                row()
-                    .flex_none()
-                    .h(px(PAGE_BAR))
-                    .px(px(15.))
-                    .border_b_1()
-                    .border_color(rgb(colors().border))
-                    .child(section("会话上下文").flex_1())
-                    .child(self.add_material_button("context-materials", !floating, cx))
-                    .when(floating, |head| {
-                        head.child(
-                            control("back-to-conversation")
-                                .child(icon(Icon::Left, colors().muted))
-                                .child("返回会话")
-                                .on_click(
-                                    cx.listener(|app, _, w, cx| {
-                                        app.toggle_chat_panel(false, w, cx)
-                                    }),
-                                ),
-                        )
-                    }),
-            )
+        pane::frame(Role::Inspect, width)
+            .child(pane::header("会话上下文").child(self.add_material_button(
+                "context-materials",
+                !floating,
+                cx,
+            )))
             .child(rail)
+            .child(
+                pane::footer()
+                    .justify_end()
+                    .child(self.context_toggle(true, cx)),
+            )
+    }
+
+    fn context_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane::toggle(
+            "chat-context-toggle",
+            Role::Inspect,
+            open,
+            if open {
+                "收起会话上下文"
+            } else {
+                "展开会话上下文"
+            },
+        )
+        .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx)))
     }
 
     fn chat_review(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -1748,13 +1749,7 @@ impl Workbench {
             .flex_1()
             .overflow_hidden();
         let name = sessions.first().map_or("新会话", |t| t.title.as_str());
-        let mut head = row()
-            .flex_none()
-            .gap(px(if compact { 5. } else { 8. }))
-            .h(px(PAGE_BAR))
-            .px(px(if compact { 9. } else { 16. }))
-            .border_b_1()
-            .border_color(rgb(colors().border));
+        let mut head = pane::bar().gap(px(if compact { 4. } else { 8. }));
         if !left && !self.sending && self.chat_rename.is_none() {
             head = head.child(Self::new_chat_button("chat-inline-new", 16., cx));
         }
@@ -1816,8 +1811,12 @@ impl Workbench {
             head = head.child(self.vault_menu(compact, cx));
         }
         // The transcript and composer share the prototype's 6% gutters and
-        // centred measure. Leave room for the floating panel buttons on small windows.
-        let measure = (center * 0.88).min(790.).min((center - 80.).max(1.));
+        // centred measure. Narrow screens need space for the complete toolbar.
+        let measure = if compact {
+            (center - 20.).max(1.)
+        } else {
+            (center * 0.88).min(790.)
+        };
         let mut page = column()
             .flex_1()
             .w(px(measure))
@@ -1883,6 +1882,9 @@ impl Workbench {
         }
         if !hide_composer {
             page = page.child(self.composer(compact, short, height, w, cx));
+        }
+        if !right && (hide_composer || self.live.is_some()) {
+            page = page.child(self.context_toggle(false, cx).self_end());
         }
         if let Some(warning) = desk.conversation_warning() {
             let warning = if desk.agent_name() == "local"

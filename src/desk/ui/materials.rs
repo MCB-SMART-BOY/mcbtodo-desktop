@@ -3,6 +3,17 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
+fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
+    format!(
+        "{} · {}",
+        inspect::status(row).0,
+        row.item
+            .due
+            .map(|d| format!("{d} 截止"))
+            .unwrap_or_else(|| "无截止日".into())
+    )
+}
+
 /// The lookup and composer carry a typed identity, never a row index or a
 /// copied search snippet. A revision is part of the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +41,7 @@ impl SearchSource {
             Self::Inbox { id, .. } => id,
         }
     }
-    fn label(self) -> (&'static str, Icon) {
+    pub(super) fn label(self) -> (&'static str, Icon) {
         match self {
             Self::Work { .. } => ("工作", Icon::List),
             Self::Note { .. } => ("资料", Icon::Book),
@@ -61,7 +72,7 @@ pub(in crate::desk) struct Materials {
 }
 
 #[derive(PartialEq, Eq)]
-struct Recipient {
+pub(super) struct Recipient {
     root: Id,
     epoch: Id,
     actor: Id,
@@ -75,7 +86,7 @@ struct Recipient {
     service: Option<Id>,
 }
 impl Recipient {
-    fn current(d: &Desk) -> Self {
+    pub(super) fn current(d: &Desk) -> Self {
         Self {
             root: d.view.cursor.root,
             epoch: d.view.cursor.epoch,
@@ -193,16 +204,7 @@ impl Workbench {
                 .rows
                 .iter()
                 .find(|r| r.item.id == t.source.id() && !r.item.inbox)
-                .map(|r| {
-                    format!(
-                        "{} · {}",
-                        inspect::status(r).0,
-                        r.item
-                            .due
-                            .map(|d| format!("{d} 截止"))
-                            .unwrap_or_else(|| "无截止日".into())
-                    )
-                }),
+                .map(work_summary),
             SearchSource::Note { revision: rev, .. } => {
                 self.source_text(t.source.id(), rev).map(str::to_owned)
             }
@@ -748,9 +750,109 @@ impl Workbench {
     }
 }
 
+/// An ephemeral collection of checked, same-scope hits. Never copy a search
+/// index, an email body, a provider's live handle, or a conversation into it.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Citation {
+    pub source: SearchSource,
+    pub title: String,
+    pub extract: String,
+}
+
+fn matching_lines(text: &str, query: &str) -> String {
+    let hit = text.find(query).filter(|_| !query.is_empty());
+    let start = hit
+        .and_then(|i| text[..i].char_indices().rev().nth(40).map(|(i, _)| i))
+        .unwrap_or(0);
+    let sample = &text[start..];
+    let end = sample
+        .char_indices()
+        .nth(200)
+        .map_or(sample.len(), |(i, _)| i);
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        sample[..end].trim(),
+        if end < sample.len() { "…" } else { "" }
+    )
+}
+
+pub(super) fn citations(
+    desk: &Desk,
+    query: &str,
+    selections: &[SearchSource],
+) -> anyhow::Result<Vec<Citation>> {
+    use anyhow::{Context as _, ensure};
+    let env = desk.environment_if_current()?.context("工作区已更新")?;
+    let mut result = Vec::with_capacity(selections.len());
+    for &source in selections {
+        let id = source.id();
+        let (title, extract) = match source {
+            SearchSource::Work { rev, .. } => {
+                let row = desk
+                    .view
+                    .rows
+                    .iter()
+                    .find(|r| {
+                        r.item.id == id
+                            && r.item.home == desk.scope
+                            && !r.item.inbox
+                            && r.item.rev == rev
+                    })
+                    .context("工作已变化")?;
+                (row.item.title.clone(), work_summary(row))
+            }
+            SearchSource::Note { revision, .. } => {
+                ensure!(
+                    env.resources
+                        .iter()
+                        .any(|r| r.id == id && r.home == desk.scope && r.revision == revision),
+                    "资料已变化"
+                );
+                let title = env
+                    .labels
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
+                (
+                    title,
+                    matching_lines(&desk.read_resource(id, revision)?, query),
+                )
+            }
+            #[cfg(feature = "inbox")]
+            SearchSource::Inbox { rev, .. } => {
+                let entry = env
+                    .items
+                    .iter()
+                    .find(|v| v.id == id && v.home == desk.scope && v.rev == rev && v.inbox)
+                    .context("收件已变化")?;
+                (entry.title.clone(), String::new())
+            }
+        };
+        result.push(Citation {
+            source,
+            title,
+            extract,
+        });
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_quotes_the_match_without_the_unrelated_prefix_or_tail() {
+        let sample = format!(
+            "未选开头{}命中🟩{}未选结尾",
+            "前".repeat(100),
+            "后".repeat(250)
+        );
+        let hit = matching_lines(&sample, "命中");
+        assert!(hit.contains("命中🟩"));
+        assert!(hit.chars().count() <= 202 && !hit.contains("未选"));
+    }
+
     #[test]
     fn explicit_references_never_expand_into_commands() {
         let t = Target {
