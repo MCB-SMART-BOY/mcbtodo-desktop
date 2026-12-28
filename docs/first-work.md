@@ -8,9 +8,9 @@
 
 [先按系统选包](install.md)。图形工作台能查看和追踪依赖。单独新建两个同名工作、在画布上拖动或给它们排先后时间，都不会建立前置关系。这里用配套终端程序的 `add --after` 建关系，再回到窗口安排和核对。
 
-**Linux**　请在有图形会话的 Bash 里选下面一种方式，保持同一终端。
+**Linux**　请在图形会话中打开两个 Bash 终端，选择下面一种方式。两个终端都设好 `bin` 并执行随后的版本检查。
 
-- 已装 DEB、RPM 或 Arch 包时运行 `bin=/usr/bin`。
+- 已有配套的系统安装时优先运行 `bin=/usr/bin`。
 - 解压版在同时含有两套 `usr/bin` 文件的解压目录里运行 `bin="$PWD/usr/bin"`。刚下载可先照[免安装步骤](install.md#linux-免安装)校验并解压。
 
 ```bash
@@ -19,6 +19,8 @@ desktop="$bin/mcbtodo-desktop"
 "$core" --build-info
 "$desktop" --build-info
 ```
+
+若 Linux 已有后台服务单元，两个程序版本相同也可能因路径不同而无法自动启动。下文在第一个终端运行练习库的服务，第二个终端接入。[了解原因](install.md#linux-试用与系统服务)
 
 **macOS**　在放有 `mcbtodo` 和 `mcbtodo-desktop.app` 的文件夹中打开终端，运行以下命令。系统若拦截程序，请按[安装说明](install.md#macos)核对来源和系统策略。
 
@@ -35,7 +37,7 @@ desktop="$PWD/mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop"
 
 ## Linux 和 macOS 在新目录建库
 
-选好上面的 `core` 和 `desktop` 后，把这段命令一次贴入当前终端。它会在 /tmp 下打印一个临时目录。这里选短路径，便于本地服务建立连接。临时目录可能随系统清理而消失，请勿在此存放真实资料。括号里的设置只对本次练习生效。保留这个窗口，退出桌面后还能看到路径。
+选好上面的 `core` 和 `desktop` 后，**只在第一个终端**把这段命令一次贴入 Bash。它会在 /tmp 下打印一个临时目录。这里选短路径，便于本地服务建立连接。临时目录可能随系统清理而消失，请勿在此存放真实资料。括号里的设置只对本次练习生效。记录打印的绝对路径、`root`、`epoch` 和两项工作的编号。看 `why` 结果里试放标题下的编号和 `blocked by` 后的字幕编号，`Saved` 后面是提交编号。
 
 ```bash
 (
@@ -51,11 +53,43 @@ desktop="$PWD/mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop"
   "$core" --vault "$demo/film" add 核对字幕
   "$core" --vault "$demo/film" add 全片试放 --after 核对字幕
   "$core" --vault "$demo/film" why 全片试放
-  "$desktop" --vault "$demo/film"
+  if [ "$(uname -s)" = Linux ]; then
+    exec "$core" --vault "$demo/film" serve
+  fi
+  exec "$desktop" --vault "$demo/film"
 )
 ```
 
-接着[在窗口中核对](#从等待到解锁)。如果前面某一步失败，先检查最后一行输出，再看[如何恢复](#没有看到两项工作)。
+输出会显示试放还在等字幕。**macOS** 将直接打开桌面，跳到[窗口练习](#从等待到解锁)。**Linux** 第一个终端要保持运行，先别按 Ctrl+C。如果命令提前退出，请[核对原目录](#没有看到两项工作)，不要重复创建。
+
+### Linux 在第二个终端打开桌面
+
+确认第二个终端已按[找到程序](#找到程序)设好 `core` 和 `desktop`。单独执行这一行，粘贴第一个终端打印的「影展目录」绝对路径，再按回车。
+
+```bash
+read -r demo
+```
+
+接着运行下面整段。路径格式不对或目录已经消失时会停止。核对两个终端中的根、世代和工作编号相同。刚建好两项工作时序号是 2，标题含「影展」。从原库恢复时序号可能更大。读到 `workspace head` 只能确认库身份，前台服务仍在运行要看第一个终端。
+
+```bash
+(
+  set -eu
+  [[ $demo =~ ^/tmp/mcbtodo-film[.][[:alnum:]]{8}$ && -O $demo && ! -L $demo ]]
+  [[ -d $demo/film/.mcb && -O $demo/film && ! -L $demo/film ]]
+  cd "$demo"
+  export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_STATE_HOME="$demo/state"
+  export XDG_DATA_HOME="$demo/data" XDG_CACHE_HOME="$demo/cache"
+  export MCB_RUNTIME_DIR="$(dirname "$core")"
+  unset MCB_SESSION MCB_VAULT
+  "$core" --vault "$demo/film" workspace head
+  "$core" --vault "$demo/film" show 核对字幕 --ids
+  "$core" --vault "$demo/film" show 全片试放 --ids
+  exec "$desktop" --vault "$demo/film"
+)
+```
+
+现在转到[窗口练习](#从等待到解锁)。练习结束，先退出桌面，再回到第一个终端按 Ctrl+C 结束这次前台服务。
 
 ## Windows 在新目录建库
 
@@ -133,18 +167,25 @@ read -r demo
 ```bash
 (
   set -eu
-  test -d "$demo/film"
+  [[ $demo =~ ^/tmp/mcbtodo-film[.][[:alnum:]]{8}$ && -O $demo && ! -L $demo ]]
+  [[ -d $demo/film/.mcb && -O $demo/film && ! -L $demo/film ]]
   cd "$demo"
   export HOME="$demo" XDG_CONFIG_HOME="$demo/config" XDG_STATE_HOME="$demo/state"
   export XDG_DATA_HOME="$demo/data" XDG_CACHE_HOME="$demo/cache"
   export MCB_RUNTIME_DIR="$(dirname "$core")"
   unset MCB_SESSION MCB_VAULT
   "$core" --vault "$demo/film" workspace head
+  "$core" --vault "$demo/film" doctor
+  "$core" --vault "$demo/film" show 核对字幕 --ids
+  "$core" --vault "$demo/film" show 全片试放 --ids
   "$core" --vault "$demo/film" why 全片试放
 )
 ```
 
-核对根编号、世代和工作编号。确认无误后，在同一个终端重跑上面括号内整段，把最后一条 `why` 命令换成 `"$desktop" --vault "$demo/film"`。不要重复执行建库步骤。
+核对根编号、世代和工作编号。有工作缺失时先停下查原因。若 `doctor` 提到 `systemd_unit`，请读[服务与安装路径](recovery.md#后台服务配置与当前安装不一致)，不要删除或改写原服务。目录已消失、身份不一致或仍有疑问时不要继续。
+
+- **Linux**　如果原练习服务仍在运行，直接[在第二个终端接入](#linux-在第二个终端打开桌面)。确认练习服务已经退出且没有其他进程在使用这个练习库后，在第一个终端重跑上面括号内整段，只把最后一条 `why` 命令换成 `exec "$core" --vault "$demo/film" serve`，再从第二个终端接入。不要重新执行建库或添加命令。若第二个终端提示服务不可用，请先确认第一个终端仍在运行，等启动完成后只重试接入。旧的套接字文件可能在服务退出后留下，不要手动删除。
+- **macOS**　确认无误后，在同一个终端重跑上面括号内整段，把最后一条 `why` 命令换成 `exec "$desktop" --vault "$demo/film"`。
 
 ### 窗口里的结果不对
 

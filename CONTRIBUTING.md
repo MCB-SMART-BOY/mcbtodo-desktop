@@ -25,7 +25,7 @@ desktop="$PWD/target/debug/mcbtodo-desktop"
 "$desktop" --build-info
 ```
 
-核对后直接沿用这两个变量运行[影展练习的建库段](docs/first-work.md#linux-和-macos-在新目录建库)。用其中的新目录检验试放从等待到解锁再到等待，别用日常工作区。
+核对后，在第二个终端也重新设置这两个绝对路径。在两个终端中分别按指引运行[影展练习的建库段](docs/first-work.md#linux-和-macos-在新目录建库)。用其中的新目录检验试放从等待到解锁再到等待，别用日常工作区。
 
 ## 运行检查
 

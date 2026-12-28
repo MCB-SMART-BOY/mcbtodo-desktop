@@ -60,7 +60,15 @@ Windows 的 ZIP 和安装程序分批提供。先在[桌面发行页][desktop]�
 bin="$PWD/usr/bin"
 ```
 
-现在可以继续做[影展练习](first-work.md#找到程序)，或用 `MCB_RUNTIME_DIR="$PWD/usr/bin" ./usr/bin/mcbtodo-desktop --choose` 选择自己的库。包内的 [Linux 离线说明](../distro/README-linux.md)位于 `usr/share/doc/mcbtodo-desktop/README.md`。
+包内的 [Linux 离线说明](../distro/README-linux.md)在 `usr/share/doc/mcbtodo-desktop/README.md`。启动前先看下面的服务检查。
+
+### Linux 试用与系统服务
+
+`--build-info` 一致说明两端版本配套。自动启动还会检查后台服务指向的程序与目录。比如系统单元调用 `/usr/bin/mcbtodo serve`，解压版用的是另一个路径，即使两份程序内容相同也可能被拒绝。
+
+- 已有配套的系统安装，两端优先用 `bin=/usr/bin`。解压版用上面的 `bin`。切勿把旧版核心和新版桌面拼在一起。
+- 想从空目录试两项工作，按[影展练习](first-work.md#找到程序)打开两个 Bash 终端。已有单元或不确定时，单项练习也请用[离线说明的两个终端](../distro/README-linux.md#两个终端共用试用库)。这两条路线都只为新目录启动前台服务。
+- 打开已有工作区时先核对身份、目录和服务。确认兼容后可用 `MCB_RUNTIME_DIR="$bin" "$bin/mcbtodo-desktop" --choose` 选择。遇到[服务配置不一致](recovery.md#后台服务配置与当前安装不一致)，请保留原单元和原库。
 
 ## Linux 系统包
 

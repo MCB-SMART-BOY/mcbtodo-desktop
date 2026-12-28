@@ -11,7 +11,11 @@
 
 ## 单独打开 Markdown 工作台
 
-使用独立账户或 HOME，按[默认工作区说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/daily-loop.md#准备默认工作区)初始化并启动同一版服务后，运行 `mcbtodo-desktop --markdown`。追加 `--review` 直接看昨日未完成工作，`--date 2026-12-18` 固定观察日，`--agenda --timezone Asia/Shanghai` 以指定时区查看六周日历。
+下文操作针对 Markdown 工作区。**沿用核心的[临时库练习](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/daily-loop.md#准备默认工作区)时**，让第一个终端继续运行 `notes_cli serve`。在图形会话的第二个 Bash 终端按原说明恢复打印的 `notes_home` 和两个函数。先用 `notes_cli next` 核对工作，然后运行 `notes_env mcbtodo-desktop --markdown`。目录不明或程序要求重新初始化时先退出，别另建库。
+
+`notes_env` 只在子进程中切换 HOME。在普通终端直接运行 `mcbtodo-desktop --markdown` 会使用当前账号的默认 Markdown 库，可能写入日常工作。只有在有意打开该库、已核对当前环境与服务后才这样做。两种窗口的标题都含「Markdown 独立模式」，请在写入前核对工作内容。
+
+追加 `--review` 直接看昨日未完成工作，`--date 2026-12-18` 固定观察日，`--agenda --timezone Asia/Shanghai` 以指定时区查看六周日历。
 
 先看窗口标题里的「Markdown 独立模式」。这个窗口操作本机 Markdown 工作区，使用独立的计划、专注计时、提醒和撤回记录。SQLite 工作台的账号、搜索和执行记录不会带到这里。下文的快捷键仅适用于 Markdown 工作台。
 
