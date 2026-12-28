@@ -12,9 +12,56 @@ use std::{
 // application task also withdraws the item without blocking the window loop.
 pub(super) type Backend = Option<zruntime::Task<(), zruntime::Shared>>;
 
-pub(super) fn start(bridge: Bridge) -> Backend {
+pub(super) fn start(compositor: &str, bridge: Bridge) -> Backend {
     let rt = zruntime::SharedRuntime::current().ok()?;
-    Some(rt.spawn("mcbtodo-notifier", serve(rt.clone(), Arc::new(bridge))))
+    let runtime = rt.clone();
+    let x11 = compositor == "X11";
+    let wayland = compositor == "Wayland";
+    Some(rt.spawn("mcbtodo-notifier", async move {
+        let can_hide = x11
+            || wayland
+                && runtime
+                    .timeout(
+                        Duration::from_secs(1),
+                        zruntime::unblock(wayland_activation),
+                    )
+                    .await
+                    .unwrap_or(false);
+        serve(runtime, Arc::new(bridge), can_hide).await;
+    }))
+}
+
+// GPUI sends set_minimized but activate_window is a no-op without
+// xdg_activation_v1. Never borrow or consume a launcher's WAYLAND_SOCKET.
+fn wayland_activation() -> bool {
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::wl_registry,
+    };
+    struct Probe;
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return false;
+    }
+    let Ok(conn) = Connection::connect_to_env() else {
+        return false;
+    };
+    registry_queue_init::<Probe>(&conn).is_ok_and(|(globals, _)| {
+        globals
+            .contents()
+            .with_list(|list| list.iter().any(|g| g.interface == "xdg_activation_v1"))
+    })
 }
 
 struct Service(ksni::Handle<Item>);
@@ -25,12 +72,13 @@ impl Drop for Service {
     }
 }
 
-async fn serve(rt: zruntime::SharedRuntime, bridge: Arc<Bridge>) {
+async fn serve(rt: zruntime::SharedRuntime, bridge: Arc<Bridge>, can_hide: bool) {
     let Some(icon) = icon() else { return };
     loop {
         let item = Item {
             bridge: bridge.clone(),
             icon: icon.clone(),
+            can_hide,
             host: AtomicBool::new(true),
         };
         // ksni follows watcher and host changes. A daemon exit ends those
@@ -71,6 +119,7 @@ struct Item {
     bridge: Arc<Bridge>,
     icon: ksni::Icon,
     host: AtomicBool,
+    can_hide: bool,
 }
 
 impl ksni::Tray for Item {
@@ -93,9 +142,20 @@ impl ksni::Tray for Item {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         MENU.into_iter()
             .map(|(_, label, event)| {
+                let enabled = event != Event::Hide || self.can_hide;
                 StandardItem {
-                    label: label.into(),
-                    activate: Box::new(move |item: &mut Self, _| item.bridge.post(event)),
+                    enabled,
+                    label: if enabled {
+                        label
+                    } else {
+                        "隐藏窗口（此环境无法唤回）"
+                    }
+                    .into(),
+                    activate: Box::new(move |item: &mut Self, _| {
+                        if enabled {
+                            item.bridge.post(event);
+                        }
+                    }),
                     ..Default::default()
                 }
                 .into()
@@ -120,18 +180,38 @@ mod tests {
     use super::*;
     use ksni::Tray as _;
 
-    #[test]
-    fn sni_activation_and_menu_only_request_window_actions() {
+    fn fixture(can_hide: bool) -> (Item, async_channel::Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let bridge = Arc::new(Bridge {
             ready: Default::default(),
             tx,
         });
-        let mut item = Item {
-            bridge,
-            icon: icon().unwrap(),
-            host: AtomicBool::new(true),
+        (
+            Item {
+                bridge,
+                icon: icon().unwrap(),
+                host: AtomicBool::new(true),
+                can_hide,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn unavailable_restore_disables_hide_even_for_a_forced_menu_event() {
+        let (mut item, rx) = fixture(false);
+        let actions = item.menu();
+        let ksni::MenuItem::Standard(hide) = &actions[1] else {
+            panic!("expected hide")
         };
+        assert!(!hide.enabled);
+        (hide.activate)(&mut item, None);
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn sni_activation_and_menu_only_request_window_actions() {
+        let (mut item, rx) = fixture(true);
         let pixels = pixels(48).unwrap();
         for (rgba, argb) in pixels.pixels().zip(item.icon.data.as_chunks::<4>().0) {
             let [r, g, b, a] = rgba.0;
@@ -158,16 +238,7 @@ mod tests {
 
     #[test]
     fn a_watcher_without_a_host_must_not_allow_hiding() {
-        let (tx, rx) = async_channel::unbounded();
-        let bridge = Arc::new(Bridge {
-            ready: Default::default(),
-            tx,
-        });
-        let item = Item {
-            bridge,
-            icon: icon().unwrap(),
-            host: AtomicBool::new(true),
-        };
+        let (item, rx) = fixture(true);
         assert!(item.tray_unavailable(ksni::Error::NoHost));
         assert!(!item.host.load(Ordering::Acquire));
         assert!(rx.is_empty());

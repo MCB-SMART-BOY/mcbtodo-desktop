@@ -15,7 +15,7 @@ pub(super) struct Icon {
     failed_since: std::cell::Cell<Option<std::time::Instant>>,
 }
 
-pub(super) fn start(bridge: Bridge) -> Backend {
+pub(super) fn start(_: &str, bridge: Bridge) -> Backend {
     let tx = bridge.tx.clone();
     let previous = MenuEvent::set_event_handler(Some(Arc::new(move |selection| {
         for (id, _, event) in MENU {
