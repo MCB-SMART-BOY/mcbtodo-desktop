@@ -1,6 +1,7 @@
 //! Shared desktop presentation for daily lists and plan differences.
 pub(crate) mod backdrop;
 pub(crate) mod graph_paper;
+pub(crate) mod pane;
 pub(crate) mod time_grid;
 pub(crate) use crate::appearance::colors;
 use gpui_kit::StatefulInteractiveElement as _;
@@ -432,24 +433,7 @@ pub(crate) fn progress_mark(mark: ProgressMark) -> Div {
     }
 }
 
-/// All inspector shells keep their title and dismissal control outside
-/// the scrolling content, even when presented as a temporary sheet.
-pub(crate) fn inspector_header(label: impl Into<String>) -> Div {
-    row()
-        .h(px(PAGE_BAR))
-        .px(px(15.))
-        .gap(px(7.))
-        .flex_none()
-        .border_b_1()
-        .border_color(rgb(colors().border))
-        .child(
-            title(label)
-                .text_size(px(12.))
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-}
+pub(crate) use pane::header as inspector_header;
 
 pub(crate) fn title(label: impl Into<String>) -> Div {
     div()

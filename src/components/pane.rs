@@ -1,0 +1,194 @@
+//! Shared frame for destinations, local selections, object details and chat.
+//! The page supplies one scroll viewport between the fixed header and footer.
+use super::*;
+use crate::icons::{Icon, icon};
+use gpui_kit::component::tooltip::Tooltip;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Global,
+    List,
+    Inspect,
+    Assistant,
+}
+
+pub(crate) fn list_width(viewport: f32) -> f32 {
+    // 232 at 910, 234 at 1066, 240 at 1360 and 254 at 1440.
+    232. + ((viewport - 966.) / 50.).clamp(0., 8.) + ((viewport - 1360.) * 0.175).clamp(0., 14.)
+}
+
+pub(crate) fn frame(role: Role, width: f32) -> Div {
+    let c = colors();
+    let pane = column()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .overflow_hidden()
+        .border_color(rgb(c.border));
+    match role {
+        Role::Global => pane.bg(rgb(c.bg)),
+        Role::List => pane.border_r_1().bg(rgb(c.panel)),
+        Role::Inspect | Role::Assistant => pane.border_l_1().bg(rgb(c.panel)),
+    }
+}
+
+pub(crate) fn bar() -> Div {
+    row()
+        .flex_none()
+        .min_w_0()
+        .h(px(PAGE_BAR))
+        .pl(px(17.))
+        .pr(px(10.))
+        .gap(px(7.))
+        .border_b_1()
+        .border_color(rgb(colors().border))
+}
+
+pub(crate) fn header(label: impl Into<String>) -> Div {
+    bar().child(title(label).flex_1().min_w_0().text_size(px(15.)))
+}
+
+pub(crate) fn footer() -> Div {
+    row()
+        .min_w_0()
+        .flex_none()
+        .min_h(px(56.))
+        .px(px(11.))
+        .py(px(6.))
+        .gap(px(7.))
+        .border_t_1()
+        .border_color(rgb(colors().border))
+}
+
+pub(crate) fn group(label: impl Into<String>) -> Div {
+    caption(label)
+        .flex_none()
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .h(px(32.))
+        .line_height(px(32.))
+        .px(px(9.))
+}
+
+pub(crate) fn rule() -> Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .my(px(10.))
+        .bg(rgb(colors().border))
+}
+
+pub(crate) fn entry(
+    id: impl Into<ElementId>,
+    glyph: Icon,
+    label: impl Into<String>,
+    subtitle: Option<String>,
+    selected: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let c = colors();
+    let two = subtitle.is_some();
+    let h = if two {
+        56.
+    } else if cfg!(target_os = "android") {
+        44.
+    } else {
+        36.
+    };
+    let text = column()
+        .flex_1()
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(label.clone()),
+        )
+        .children(subtitle.map(|sub| caption(sub).line_height(px(18.)).truncate()));
+    let line = clickable(id)
+        .aria_label(label)
+        .aria_selected(selected)
+        .min_w_0()
+        .w_full()
+        .h(px(h))
+        .justify_start()
+        .px(px(10.))
+        .gap(px(9.))
+        .text_color(rgb(if selected { c.text } else { c.subtle }))
+        .child(icon(glyph, if selected { c.accent } else { c.muted }).flex_none())
+        .child(text);
+    if selected {
+        line.bg(rgb(c.select))
+    } else {
+        line.hover(|s| s.bg(rgb(c.hover)))
+    }
+}
+
+pub(crate) fn fact(label: impl Into<String>, value: impl Into<String>) -> Div {
+    row()
+        .w_full()
+        .min_h(px(32.))
+        .flex_none()
+        .child(caption(label).flex_none())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .whitespace_normal()
+                .child(value.into()),
+        )
+}
+
+pub(crate) fn toggle(
+    id: &'static str,
+    role: Role,
+    open: bool,
+    label: &'static str,
+) -> Stateful<Div> {
+    let glyph = match (role, open) {
+        (Role::Global, true) => Icon::CloseRail,
+        (Role::Global, false) => Icon::OpenRail,
+        (Role::List, true) => Icon::CloseList,
+        (Role::List, false) => Icon::OpenList,
+        (Role::Inspect, true) => Icon::CloseDetails,
+        (Role::Inspect, false) => Icon::OpenDetails,
+        (Role::Assistant, _) => Icon::Chat,
+    };
+    let c = colors();
+    let size = if cfg!(target_os = "android") {
+        44.
+    } else {
+        32.
+    };
+    control(id)
+        .aria_label(label)
+        .aria_expanded(open)
+        .px_0()
+        .size(px(size))
+        .occlude()
+        .when(!open, |b| {
+            b.bg(rgb(c.panel)).border_1().border_color(rgb(c.border))
+        })
+        .child(icon(glyph, if open { c.accent } else { c.subtle }))
+        .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn list_does_not_steal_a_calendar_column_at_the_breakpoint() {
+        assert_eq!(
+            [390., 910., 1066., 1360., 1440., 2000.].map(list_width),
+            [232., 232., 234., 240., 254., 254.]
+        );
+        for width in 390..1800 {
+            let x = width as f32;
+            assert!((0. ..=1.).contains(&(list_width(x + 1.) - list_width(x))));
+        }
+    }
+}
