@@ -25,6 +25,8 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。L
 
 ## Windows
 
+Windows 的 ZIP 和安装程序分批提供。先在[桌面发行页][desktop]确认同版本同架构的 Desktop MSI 和校验文件都在，再选 MSI。若尚无 MSI，下载[表中 Win ZIP 一行](#按平台下载)的桌面和核心两份程序包。不要拿旧版安装器配新版核心。
+
 安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](../distro/windows/README.md)
 
 在 PowerShell 里以 x64 MSI 为例，运行 `Get-FileHash .\mcbtodo-desktop-windows-x86_64.msi -Algorithm SHA256`，将输出与校验清单逐字对照。ZIP 也可用同一命令换成实际文件名。默认安装后运行[两项工作练习](first-work.md#windows-在新目录建库)。若要单独更新核心，先读[取消 Private core 的条件](../distro/windows/README.md)。
@@ -52,7 +54,13 @@ Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。L
 )
 ```
 
-看到两次 `OK` 和[配套输出](#先核对配套)后，留在当前目录。用 `bin="$PWD/usr/bin"` 开始[影展练习](first-work.md#找到程序)，或用 `MCB_RUNTIME_DIR="$PWD/usr/bin" ./usr/bin/mcbtodo-desktop --choose` 选择自己的库。包内的 [Linux 离线说明](../distro/README-linux.md)位于 `usr/share/doc/mcbtodo-desktop/README.md`。
+看到两次 `OK` 和[配套输出](#先核对配套)后，留在当前目录，设置两个程序所在位置。
+
+```bash
+bin="$PWD/usr/bin"
+```
+
+现在可以继续做[影展练习](first-work.md#找到程序)，或用 `MCB_RUNTIME_DIR="$PWD/usr/bin" ./usr/bin/mcbtodo-desktop --choose` 选择自己的库。包内的 [Linux 离线说明](../distro/README-linux.md)位于 `usr/share/doc/mcbtodo-desktop/README.md`。
 
 ## Linux 系统包
 
