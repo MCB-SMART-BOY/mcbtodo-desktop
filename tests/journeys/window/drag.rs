@@ -8,15 +8,7 @@ enum Source {
 }
 
 fn drag(win: &Window, source: Source, to: (u32, u32), cancel: bool) -> Result<()> {
-    let point = |(x, y): (u32, u32)| {
-        win.xdo(&[
-            "mousemove",
-            "--window",
-            &win.window,
-            &x.to_string(),
-            &y.to_string(),
-        ])
-    };
+    let point = |(x, y): (u32, u32)| win.point(&x.to_string(), &y.to_string());
     let scroll = |direction| -> Result<()> {
         point((595, 520))?;
         let before = win.frame()?;
@@ -28,7 +20,8 @@ fn drag(win: &Window, source: Source, to: (u32, u32), cancel: bool) -> Result<()
             // The pending chips follow the final hour. Reach them by scrolling
             // the same viewport as the schedule.
             scroll("5")?;
-            (273, 729)
+            // First pending chip, just above the independent list toggle.
+            (273, 763)
         }
         Source::Appointment(x, y) => (x, y),
     };
