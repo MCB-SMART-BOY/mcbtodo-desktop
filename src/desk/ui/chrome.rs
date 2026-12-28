@@ -229,15 +229,11 @@ impl Workbench {
         }
         let search = search_button(
             "header-search",
-            if tiny {
-                "查找"
-            } else {
-                "在当前范围查找"
-            },
+            if tiny { "查找" } else { "全局查找" },
             search_width,
             width,
         )
-        .on_click(cx.listener(|app, _, w, cx| app.perform(Task::Find, w, cx)));
+        .on_click(cx.listener(|app, _, w, cx| app.global_lookup(w, cx)));
         let return_to_review =
             !self.task_center_active() && self.page == Page::Board && self.nav.review_board;
         let search = if return_to_review {
@@ -506,13 +502,7 @@ impl Workbench {
     ) -> Div {
         let date = self.shown.view.date;
         let compact = width < 766.;
-        let mut bar = row()
-            .flex_none()
-            .px(px(16.))
-            .h(px(PAGE_BAR))
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(colors().border));
+        let mut bar = pane::bar();
         if self.page == Page::Review && self.nav.review_board {
             bar = bar.child(
                 control("show-comparison")
