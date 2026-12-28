@@ -158,7 +158,7 @@ impl Workbench {
                     } else {
                         format!("AI 搜索 · {count}")
                     })
-                    .on_click(cx.listener(move |a, _, w, cx| a.ask_lookup(generation, w, cx))),
+                    .on_click(cx.listener(move |a, _, _, cx| a.ask_lookup(generation, cx))),
             );
         }
         card = card.child(tools);
@@ -196,9 +196,23 @@ impl Workbench {
         }
         let detail = p.show_coverage || p.warning.is_some() || (p.hits.is_empty() && !p.pending);
         if detail {
-            card=card.child(div().id("coverage-details").max_h(px(68.)).overflow_y_scroll().child(
-                caption(format!("{}。会话仅查标题，不查草稿或外部邮件。AI 只接收你选择并确认的本范围材料。",p.coverage))
-                .whitespace_normal().text_size(px(12.)).line_height(px(17.)).px_2()));
+            let scope = format!(
+                "{}。会话仅查标题，不查草稿或外部邮件。AI 只接收你选择并确认的本范围材料。",
+                p.coverage
+            );
+            card = card.child(
+                div()
+                    .id("coverage-details")
+                    .max_h(px(68.))
+                    .overflow_y_scroll()
+                    .child(
+                        caption(scope)
+                            .whitespace_normal()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .px_2(),
+                    ),
+            );
         }
         let reserved = 170. + if show_commands { 32. } else { 0. } + if detail { 68. } else { 0. };
         let mut list = column()
@@ -209,10 +223,8 @@ impl Workbench {
         if p.hits.is_empty() {
             let text = if p.pending {
                 "正在查找…"
-            } else if let Some(reason) = p.warning {
-                reason
             } else {
-                "已查内容没有匹配"
+                p.warning.unwrap_or("已查内容没有匹配")
             };
             list = list.child(caption(text).px_2().py_3());
         }
