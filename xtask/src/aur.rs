@@ -214,7 +214,7 @@ pub fn test(binary: &Path) -> Result<()> {
         "distro/mcbtodo.svg",
         "LICENSE",
         "THIRD-PARTY-NOTICES.md",
-        "README.md",
+        "distro/README-linux.md",
     ] {
         install(&root.join(file), &tree.join(file), 0o644)?;
     }

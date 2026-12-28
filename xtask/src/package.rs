@@ -148,7 +148,10 @@ pub(crate) fn stage(root: &Path, binary: &Path, dst: &Path, info: &BuildInfo) ->
     for (input, target) in [
         ("distro/mcbtodo.desktop", system::ENTRY),
         ("distro/mcbtodo.svg", system::ICON),
-        ("README.md", "usr/share/doc/mcbtodo-desktop/README.md"),
+        (
+            "distro/README-linux.md",
+            "usr/share/doc/mcbtodo-desktop/README.md",
+        ),
         ("LICENSE", system::LICENSE),
         (
             "THIRD-PARTY-NOTICES.md",
@@ -372,6 +375,36 @@ mod tests {
             )?;
         }
         Ok(stage)
+    }
+
+    #[test]
+    fn linux_guide_works_without_the_source_tree() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let work = tempfile::tempdir()?;
+        let fake = fixture(work.path())?;
+        let target = work.path().join("payload");
+        let core = crate::CoreFixture::read(root)?;
+        let manifest = fs::read_to_string(root.join("Cargo.toml"))?.parse::<toml::Table>()?;
+        let info = BuildInfo {
+            version: manifest["package"]["version"].as_str().unwrap().into(),
+            sdk: "fixture".into(),
+            workspace_ipc: 1,
+            workspace_contract: "fixture".into(),
+        };
+        stage(root, &fake.join(system::BIN), &target, &info)?;
+        let tar = work.path().join("desktop.tar.gz");
+        archive(&target, &tar, 42)?;
+        let unpacked = work.path().join("unpacked");
+        release::unpack_desktop(&tar, &unpacked, "aarch64")?;
+        let text = fs::read_to_string(unpacked.join("usr/share/doc/mcbtodo-desktop/README.md"))?;
+        assert!(!text.contains("<img") && !text.contains("!["));
+        for link in text.split("](").skip(1) {
+            assert!(link.starts_with("https://"), "link depends on a checkout");
+        }
+        assert!(text.contains(&format!("mcbtodo-desktop/blob/v{}/", info.version)));
+        assert!(text.contains(&format!("mcbtodo/releases/tag/v{}", core.version)));
+        assert!(text.contains("./usr/bin/mcbtodo-desktop --choose"));
+        Ok(())
     }
 
     #[test]

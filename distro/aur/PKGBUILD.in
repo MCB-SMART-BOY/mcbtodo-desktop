@@ -46,6 +46,6 @@ package() {
   install -Dm644 distro/mcbtodo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mcbtodo.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/third-party-notices.md"
-  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 distro/README-linux.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   printf '%s\n' '@REQUIREMENTS@' > "$pkgdir/usr/share/doc/$pkgname/requires.json"
 }
