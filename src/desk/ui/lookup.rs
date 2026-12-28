@@ -32,34 +32,19 @@ enum Target {
 }
 
 impl Target {
-    fn label(self) -> &'static str {
+    fn group(self) -> (u8, Icon, &'static str) {
         match self {
-            Self::Work(_) => "工作",
-            #[cfg(feature = "inbox")]
-            Self::Inbox(_) => "收件",
-            Self::Resource(_) => "资料",
-            Self::Plan(..) => "计划",
-            Self::Scope(_) => "范围和项目",
-            Self::Chat(..) => "会话",
-            Self::Page(_) => "页面",
-            Self::Setting(_) => "设置",
+            Self::Work(_) => (0, Icon::Calendar, "工作"),
             #[cfg(feature = "team")]
-            Self::Run { .. } => "执行记录",
-        }
-    }
-    fn group(self) -> (u8, Icon) {
-        match self {
-            Self::Work(_) => (0, Icon::Calendar),
-            #[cfg(feature = "team")]
-            Self::Run { .. } => (1, Icon::Clock),
-            Self::Resource(_) => (2, Icon::Book),
+            Self::Run { .. } => (1, Icon::Clock, "执行记录"),
+            Self::Resource(_) => (2, Icon::Book, "资料"),
             #[cfg(feature = "inbox")]
-            Self::Inbox(_) => (3, Icon::Inbox),
-            Self::Plan(..) => (4, Icon::Plan),
-            Self::Scope(_) => (5, Icon::Scope),
-            Self::Chat(..) => (6, Icon::Chat),
-            Self::Page(_) => (7, Icon::Pane),
-            Self::Setting(_) => (8, Icon::Settings),
+            Self::Inbox(_) => (3, Icon::Inbox, "收件"),
+            Self::Plan(..) => (4, Icon::Plan, "计划"),
+            Self::Scope(_) => (5, Icon::Scope, "范围和项目"),
+            Self::Chat(..) => (6, Icon::Chat, "会话"),
+            Self::Page(_) => (7, Icon::Pane, "页面"),
+            Self::Setting(_) => (8, Icon::Settings, "设置"),
         }
     }
     fn id(self) -> Option<Id> {

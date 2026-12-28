@@ -1,7 +1,7 @@
 //! A transient question over the exact hits selected in local search.
 //! Only an explicit handoff can put text in the normal conversation editor.
 use super::*;
-use materials::{Citation, Recipient, SearchSource, citations};
+use materials::{Material, Recipient, SearchSource, citations};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const CHANGED: &str = "来源或授权已变化。请返回结果，重新选取当前范围的材料。";
@@ -12,7 +12,7 @@ pub(in crate::desk::ui) struct Search {
     seen: Observation,
     recipient: Recipient,
     question: String,
-    hits: Vec<Citation>,
+    hits: Vec<Material>,
     phase: Phase,
     selected: Option<Action>,
     scroll: ScrollHandle,
@@ -62,7 +62,7 @@ impl Search {
             text.push_str(answer);
             text.push_str("\n\n参考来源");
             for (i, hit) in self.hits.iter().enumerate() {
-                text.push_str(&format!("\n[{}] {}", i + 1, hit.title));
+                text.push_str(&format!("\n[{}] {}", i + 1, hit.target.title));
             }
         }
         // Do not let a trailing @ in the user query or a source title
@@ -256,14 +256,14 @@ fn ask(
     desk: Arc<Desk>,
     id: Id,
     query: String,
-    hits: Vec<Citation>,
+    hits: Vec<Material>,
     stop: Arc<AtomicBool>,
 ) -> Result<String, &'static str> {
     use mcbtodo_client::vault::{Resource, Selection};
     if hits.is_empty() || stop.load(Ordering::Acquire) {
         return Err(CANCELLED);
     }
-    let sources: Vec<_> = hits.iter().map(|hit| hit.source).collect();
+    let sources: Vec<_> = hits.iter().map(|hit| hit.target.source).collect();
     let origin = desk.clone();
     let question = query.clone();
     let cancelled = stop.clone();
@@ -304,23 +304,23 @@ fn ask(
     _: Arc<Desk>,
     _: Id,
     _: String,
-    _: Vec<Citation>,
+    _: Vec<Material>,
     _: Arc<AtomicBool>,
 ) -> Result<String, &'static str> {
     Err("此平台支持本地查找。外部问答需要 Linux。")
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn source_text(hits: &[Citation]) -> String {
+fn source_text(hits: &[Material]) -> String {
     hits.iter()
         .enumerate()
         .map(|(i, hit)| {
             format!(
                 "[{}] {} · {}\n{}",
                 i + 1,
-                hit.source.label().0,
-                hit.title,
-                hit.extract
+                hit.target.source.label().0,
+                hit.target.title,
+                hit.excerpt
             )
         })
         .collect::<Vec<_>>()
@@ -397,7 +397,7 @@ impl Workbench {
         {
             actions.push(Action::Continue);
         }
-        actions.extend(s.hits.iter().map(|hit| Action::Source(hit.source)));
+        actions.extend(s.hits.iter().map(|hit| Action::Source(hit.target.source)));
         actions
     }
 
@@ -427,7 +427,7 @@ impl Workbench {
         if let Some(s) = self.ai_review_mut() {
             s.selected = Some(actions[i]);
             if let Action::Source(source) = actions[i]
-                && let Some(index) = s.hits.iter().position(|hit| hit.source == source)
+                && let Some(index) = s.hits.iter().position(|hit| hit.target.source == source)
             {
                 let from_end = (s.hits.len() - index) * 2;
                 let count = s.scroll.children_count();
@@ -548,12 +548,14 @@ impl Workbench {
             Phase::Review => self.search_blocker().or(Some(
                 "只发送本次问题和下列选段。服务可能联网、计费或保留内容。不读取旧会话，不启用工具。",
             )),
-            Phase::Waiting if stopping=>Some("正在停止…"),
+            Phase::Waiting if stopping => Some("正在停止…"),
             Phase::Waiting => Some("正在等待回答。离开本页会停止等待。"),
             Phase::Problem(message) => Some(*message),
             Phase::Answer(text) => {
                 let answer = rich_text::render(format!("answer-text-{id}"), text);
-                body = body.child(section("回答")).child(div().w_full().flex_none().min_w_0().child(answer));
+                body = body
+                    .child(section("回答"))
+                    .child(div().w_full().flex_none().min_w_0().child(answer));
                 None
             }
         };
@@ -563,7 +565,7 @@ impl Workbench {
         if !s.hits.is_empty() {
             body = body.child(section("本次选取的来源"));
             for (i, hit) in s.hits.iter().enumerate() {
-                let source = hit.source;
+                let source = hit.target.source;
                 let action = Action::Source(source);
                 let title = format!("[{}] {} · 查看原件", i + 1, source.label().0);
                 let button = pane::entry(
@@ -585,7 +587,7 @@ impl Workbench {
                         .flex_none()
                         .whitespace_normal()
                         .px_2()
-                        .child(format!("{}\n{}", hit.title, hit.extract)),
+                        .child(format!("{}\n{}", hit.target.title, hit.excerpt)),
                 );
             }
         }
@@ -626,21 +628,25 @@ mod tests {
     fn selected_hits_are_numbered_without_private_keys_or_command_replay() {
         let desk = crate::desk::tests::desk();
         let hits = vec![
-            Citation {
-                source: SearchSource::Work {
-                    id: Id::new_v4(),
-                    rev: 9,
+            Material {
+                target: materials::Target {
+                    source: SearchSource::Work {
+                        id: Id::new_v4(),
+                        rev: 9,
+                    },
+                    title: "安排".into(),
                 },
-                title: "安排".into(),
-                extract: "待处理".into(),
+                excerpt: "待处理".into(),
             },
-            Citation {
-                source: SearchSource::Note {
-                    id: Id::new_v4(),
-                    revision: Id::new_v4(),
+            Material {
+                target: materials::Target {
+                    source: SearchSource::Note {
+                        id: Id::new_v4(),
+                        revision: Id::new_v4(),
+                    },
+                    title: "合计 @".into(),
                 },
-                title: "合计 @".into(),
-                extract: "蓝 8".into(),
+                excerpt: "蓝 8".into(),
             },
         ];
         assert_eq!(

@@ -52,13 +52,14 @@ impl SearchSource {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Target {
-    source: SearchSource,
-    title: String,
+pub(super) struct Target {
+    pub(super) source: SearchSource,
+    pub(super) title: String,
 }
-struct Material {
-    target: Target,
-    excerpt: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Material {
+    pub(super) target: Target,
+    pub(super) excerpt: String,
 }
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
@@ -750,27 +751,40 @@ impl Workbench {
     }
 }
 
-/// An ephemeral collection of checked, same-scope hits. Never copy a search
-/// index, an email body, a provider's live handle, or a conversation into it.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Citation {
-    pub source: SearchSource,
-    pub title: String,
-    pub extract: String,
+// The inventory label budget can end before the authorized text does.
+// Derive the same bounded title for a hit and its reviewed selection.
+pub(super) fn note_title(id: Id, title: Option<&str>, body: Option<&str>) -> String {
+    fn from_text(text: &str) -> Option<String> {
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        let title: String = line
+            .trim_start_matches('#')
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        (!title.is_empty()).then_some(title)
+    }
+    title
+        .map(str::to_owned)
+        .or_else(|| body.and_then(from_text))
+        .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()))
 }
 
+/// Rebuild only selected material. The chat editor and search own separate
+/// selections. Search can use a narrower excerpt and cannot inherit attachments.
 pub(super) fn citations(
     desk: &Desk,
     query: &str,
     selections: &[SearchSource],
-) -> anyhow::Result<Vec<Citation>> {
+) -> anyhow::Result<Vec<Material>> {
     use anyhow::{Context as _, ensure};
     let env = desk.environment()?;
     let query = crate::search::Query::new(query);
     let mut result = Vec::with_capacity(selections.len());
     for &source in selections {
         let id = source.id();
-        let (title, extract) = match source {
+        let (title, excerpt) = match source {
             SearchSource::Work { rev, .. } => {
                 let row = desk
                     .view
@@ -792,12 +806,9 @@ pub(super) fn citations(
                         .any(|r| r.id == id && r.home == desk.scope && r.revision == revision),
                     "资料已变化"
                 );
-                let title = env
-                    .labels
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
-                (title, query.selection(&desk.read_resource(id, revision)?))
+                let text = desk.read_resource(id, revision)?;
+                let title = note_title(id, env.labels.get(&id).map(String::as_str), Some(&text));
+                (title, query.selection(&text))
             }
             #[cfg(feature = "inbox")]
             SearchSource::Inbox { rev, .. } => {
@@ -809,10 +820,9 @@ pub(super) fn citations(
                 (entry.title.clone(), String::new())
             }
         };
-        result.push(Citation {
-            source,
-            title,
-            extract,
+        result.push(Material {
+            target: Target { source, title },
+            excerpt,
         });
     }
     Ok(result)
@@ -821,6 +831,15 @@ pub(super) fn citations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_cached_titles_use_only_readable_text() {
+        let id = Id::from_u128(42);
+        let text = Some("\n # 超出缓存的标题 \n 不相关正文");
+        assert_eq!(note_title(id, Some("当前标题"), text), "当前标题");
+        assert_eq!(note_title(id, None, text), "超出缓存的标题");
+        assert_eq!(note_title(id, None, None), "资料 · 00000000");
+    }
+
     #[test]
     fn search_quotes_the_match_without_the_unrelated_prefix_or_tail() {
         let sample = format!(
