@@ -41,14 +41,6 @@ impl Workbench {
         let id = item.id;
         let sources = self.mail.index.sources(id);
         let mut area = column().gap_2().flex_none();
-        if self.nav.compact_details {
-            area = area.child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.title.clone()),
-            );
-        }
         let reported = sources.iter().any(|e| e.reported);
         let detail = if self.mail.index.failed.contains(&id) {
             "本机依据读取失败，请检查状态目录。"
@@ -64,53 +56,18 @@ impl Workbench {
             "请先核对来源，再决定是否调整工作。"
         };
         area = area
-            .child(
-                row()
-                    .child(icon(Icon::Plan, colors().accent))
-                    .child(
-                        caption("整理建议")
-                            .text_color(rgb(colors().accent))
-                            .text_size(px(12.)),
-                    )
-                    .child(div().flex_1())
-                    .child(caption(short_code(id)).text_size(px(11.))),
-            )
+            .child(pane::group("整理建议").px_0())
             .child(div().text_size(px(13.)).line_height(px(22.)).child(detail));
         if reported && sources.iter().any(|e| !e.reported) {
             area = area.child(
                 caption("转述尚未核实，建议暂不据此改期。")
                     .text_color(rgb(colors().amber))
+                    .bg(rgb(colors().soft))
+                    .rounded_md()
+                    .p_2()
                     .line_height(px(20.)),
             );
         }
-        let label = if sources.is_empty() {
-            "原始来源".into()
-        } else {
-            format!("原始来源 · {}", sources.len())
-        };
-        area = area.child(
-            row()
-                .flex_wrap()
-                .gap_1()
-                .child(
-                    control("citation")
-                        .px_1()
-                        .child(icon(Icon::File, colors().muted))
-                        .child(label)
-                        .on_click(cx.listener(move |a, _, w, cx| a.view_evidence(id, w, cx))),
-                )
-                .child(
-                    control("reply")
-                        .px_1()
-                        .child(icon(Icon::Edit, colors().muted))
-                        .child(if self.mail.index.has_reply(id) {
-                            "继续草稿"
-                        } else {
-                            "起草回复"
-                        })
-                        .on_click(cx.listener(move |a, _, w, cx| a.edit_reply(id, w, cx))),
-                ),
-        );
         if let Some(original) = self.inbox_reference(id) {
             let query = original.to_lowercase();
             let mut matched = self
@@ -126,7 +83,9 @@ impl Workbench {
                 .take(3)
                 .peekable();
             if matched.peek().is_some() {
-                area = area.child(caption("可能相关 · 按原文匹配").text_size(px(11.)).mt_2());
+                area = area
+                    .child(pane::rule())
+                    .child(pane::group("可能相关 · 按原文匹配").px_0());
                 for r in matched {
                     let target = r.item.id;
                     area = area.child(
@@ -234,19 +193,7 @@ impl Workbench {
         if self.nav.compact_details {
             area = area.child(self.work_resource_links(id, cx));
         }
-        area.child(
-            row()
-                .pt_3()
-                .mt_1()
-                .border_t_1()
-                .border_color(rgb(colors().rule))
-                .child(icon(Icon::Folder, colors().muted))
-                .child(
-                    caption(scope_caption(&self.shown, item.home))
-                        .text_size(px(12.))
-                        .line_height(px(18.)),
-                ),
-        )
+        area
     }
 
     pub(super) fn inbox_receipt(&self, cx: &mut Context<Self>) -> Option<Div> {
