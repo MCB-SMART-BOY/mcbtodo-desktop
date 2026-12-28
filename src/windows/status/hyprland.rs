@@ -40,7 +40,7 @@ impl Parking {
     }
 
     fn dispatch(&self, event: Event) -> io::Result<()> {
-        // Only a process id, a random hexadecimal nonce and a boolean are
+        // Only a process id, a random hexadecimal nonce and booleans are
         // interpolated. Never interpolate a workspace name or environment.
         let command = format!(
             r#"/dispatch function()
@@ -60,6 +60,8 @@ for _,w in ipairs(hl.get_windows({{class='mcbtodo',mapped=true}})) do
         hl.dispatch(hl.dsp.window.move({{window=w,workspace=tonumber(id),follow=false}}))
         if {focus} then hl.dispatch(hl.dsp.focus({{window=w}})) end
       end
+    elseif {show} and ws.id>0 and ws.name==tostring(ws.id) and not w.hidden then
+      hl.dispatch(hl.dsp.focus({{window=w}}))
     end
   end
 end
@@ -67,6 +69,7 @@ end"#,
             pid = std::process::id(),
             nonce = self.token.simple(),
             hide = event == Event::Hide,
+            show = event == Event::Show,
             focus = matches!(event, Event::Show | Event::Quit),
         );
         let mut stream = UnixStream::connect(&self.socket)?;
@@ -84,17 +87,14 @@ end"#,
 
     pub(super) fn apply(&self, event: Event) {
         // A lost reply may mean that the move did happen. Never retry a hide.
-        if event == Event::Hide && self.dispatch(event).is_ok() {
-            return;
-        }
-        let event_if_restore = if event == Event::Hide {
-            Event::Available(false)
-        } else {
-            event
+        let restore = match event {
+            Event::Hide if self.dispatch(event).is_ok() => return,
+            Event::Hide => Event::Available(false),
+            other => other,
         };
         for delay in [0, 100, 500] {
             std::thread::sleep(Duration::from_millis(delay));
-            if self.dispatch(event_if_restore).is_ok() {
+            if self.dispatch(restore).is_ok() {
                 return;
             }
         }

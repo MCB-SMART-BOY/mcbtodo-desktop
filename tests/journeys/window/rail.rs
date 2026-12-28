@@ -20,7 +20,26 @@ fn icon_rail_survives_drawer_and_restart_without_changing_work() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
+        // Both shortcuts open the settings page. Global search must return
+        // to that page, not to a second preferences dialog or the workbench.
+        win.key("F1")?;
+        win.title("设置")?;
+        win.key("ctrl+k")?;
+        win.title("全局搜索")?;
+        win.key("Escape")?;
+        win.title("设置")?;
+        win.key("Escape")?;
+        win.title("工作台")?;
+        win.viewport("480", "600")?;
         win.key("ctrl+comma")?;
+        win.title("设置")?;
+        win.key("Escape")?; // Back to the settings directory.
+        win.title("设置")?;
+        win.key("Escape")?;
+        win.title("工作台")?;
+        win.viewport("1360", "860")?;
+        win.key("ctrl+comma")?;
+        win.title("设置")?;
         win.click("555", "211")?;
         win.key("Escape")?;
         poll("icon preference", || saved("icons"))?;

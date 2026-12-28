@@ -24,18 +24,13 @@ impl Picker {
 
 impl AgentKit {
     pub(in crate::desk::ui) fn project_title(&self) -> Option<&'static str> {
-        let p = match self.panel.as_ref()? {
-            PanelState::Project(p) => p,
+        match self.panel.as_ref()? {
+            PanelState::Project(p) if p.issue.is_some() => Some("请检查项目"),
+            PanelState::Project(p) if p.reviewed.is_some() => Some("核对项目"),
+            PanelState::Project(_) => Some("选择项目"),
             #[cfg(feature = "team")]
-            PanelState::Skills(_) => return None,
-        };
-        Some(if p.issue.is_some() {
-            "请检查项目"
-        } else if p.reviewed.is_some() {
-            "核对项目"
-        } else {
-            "选择项目"
-        })
+            PanelState::Skills(_) => None,
+        }
     }
 }
 
