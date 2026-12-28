@@ -225,7 +225,7 @@ impl<'a> Window<'a> {
         self.settled_frame(&before, 0, "fixed desktop viewport", true)
     }
 
-    fn click(&self, x: &str, y: &str) -> Result<()> {
+    fn point(&self, x: &str, y: &str) -> Result<()> {
         self.xdo(&["mousemove", "--window", &self.window, x, y])?;
         // A clipped warp can hit a neighbouring write action.
         use x11rb::protocol::xproto::ConnectionExt;
@@ -239,6 +239,11 @@ impl<'a> Window<'a> {
             point.win_x,
             point.win_y
         );
+        Ok(())
+    }
+
+    fn click(&self, x: &str, y: &str) -> Result<()> {
+        self.point(x, y)?;
         let before = self.frame()?;
         self.xdo(&["click", "1"])?;
         self.transition(&before, &format!("click at {x},{y}"))

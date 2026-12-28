@@ -409,3 +409,76 @@ fn review_cannot_drop_an_unsubmitted_adjustment() -> Result<()> {
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires paired runtime, Xvfb and private clipboard"]
+fn folded_columns_can_reopen_independently_without_losing_inbox_text() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "影展排期"])?;
+        let _service = ws.start()?;
+        let item = ws.cli(&["add", "核对字幕", "--ids"])?;
+        ws.cli(&["schedule", item.trim(), &format!("{DATE}T09:00"), "10:00"])?;
+        let subject = "请先核对片尾第二行的译名";
+        ws.cli(&["inbox", subject])?;
+        let original = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "860")?;
+        for key in ["ctrl+shift+b", "ctrl+alt+b", "F4"] {
+            win.key(key)?;
+        }
+        for x in ["30", "246", "1326"] {
+            win.click(x, "832")?;
+        }
+        // Start from the phone list. A wide-window selection would skip
+        // the path which used to lose the reader after folding its list.
+        win.viewport("390", "700")?;
+        win.click("32", "675")?;
+        win.click("70", "145")?;
+        win.viewport("1066", "740")?;
+        let check_reader = || -> Result<()> {
+            let _previous = win.set_clipboard("尚未复制")?;
+            win.point("784", "68")?;
+            win.xdo(&["click", "1"])?;
+            poll("selected inbox text", || win.clipboard_matches(subject))
+        };
+        check_reader()?;
+        win.key("ctrl+shift+b")?;
+        check_reader()?;
+        win.click("169", "713")?;
+        check_reader()?;
+        ensure!(ws.cli(&["workspace", "head"])? == original);
+        win.quit_with("ctrl+q")
+    })
+}
+
+#[test]
+#[ignore = "requires paired runtime and a private Xvfb display"]
+fn global_lookup_returns_to_the_active_page_without_dispatching_a_command() -> Result<()> {
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "跨页搜索"])?;
+        let _service = ws.start()?;
+        ws.cli(&["add", "核对字幕"])?;
+        let original = ws.cli(&["workspace", "head"])?;
+        let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
+        win.title("工作台")?;
+        win.viewport("1360", "860")?;
+        for (y, page) in [
+            ("293", "我的一周"),
+            ("560", "设置"),
+            ("456", "任务中心"),
+            ("421", "会话"),
+            ("221", "手账"),
+        ] {
+            win.click("67", y)?;
+            win.title(page)?;
+            win.key("ctrl+k")?;
+            win.title("全局搜索")?;
+            win.paste("/done")?;
+            win.key("Escape")?;
+            win.title(page)?;
+        }
+        ensure!(ws.cli(&["workspace", "head"])? == original);
+        win.quit_with("ctrl+q")
+    })
+}

@@ -91,6 +91,13 @@ struct History {
 }
 
 impl Workbench {
+    pub(in crate::desk::ui) fn center_input_busy(&self, cx: &App) -> bool {
+        self.background
+            .center
+            .as_ref()
+            .is_some_and(|p| p.composing(cx) || p.confirming.is_some() || p.submitting)
+    }
+
     pub(in crate::desk) fn review_count(&self) -> Option<usize> {
         if self.read_denied
             || self.offline.is_some()

@@ -442,6 +442,10 @@ impl Workbench {
     }
 
     fn shell_ready(&self, cx: &App) -> bool {
+        #[cfg(feature = "team")]
+        if self.center_input_busy(cx) {
+            return false;
+        }
         #[cfg(all(feature = "inbox", target_os = "linux"))]
         if self
             .private_mail
@@ -492,6 +496,7 @@ impl Workbench {
         // The native window switcher should reflect the active page and any
         // pending decision, without exposing message content or work titles.
         let page = match self.page {
+            _ if self.task_center_active() => "任务中心",
             _ if self.weekly.is_open() => "我的一周",
             Page::Chat => "会话",
             Page::Scopes if self.room.analysis() => "关系图",
@@ -546,6 +551,11 @@ impl Workbench {
         };
         #[cfg(target_os = "linux")]
         let page = self.agents.project_title().unwrap_or(page);
+        let page = if self.lookup.is_some() && self.workspace_available() {
+            "全局搜索"
+        } else {
+            page
+        };
         let mut title = if self.shown.remote_address().is_some() {
             format!("mcbtodo · 远程 · {page}")
         } else {
