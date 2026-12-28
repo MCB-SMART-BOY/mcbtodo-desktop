@@ -287,10 +287,8 @@ impl Workbench {
             {
                 panel.selected = index;
             }
-            settings.tab = Tab::Models;
-            settings.quick = false;
-            settings.panels.select(Tab::Models);
-            settings.query = None;
+            settings.show(Tab::Models);
+            window.focus(&self.focus,cx);
             cx.notify();
             return;
         }
@@ -304,22 +302,9 @@ impl Workbench {
         let settings = self
             .settings
             .get_or_insert_with(|| Settings::new(Tab::Models));
-        settings.tab = Tab::Models;
-        settings.quick = false;
-        settings.panels.select(Tab::Models);
-        settings.query = None;
+        settings.show(Tab::Models);
         settings.connections = Some(ModelSettings { forms, selected });
         cx.notify();
-    }
-
-    pub(in crate::desk::ui) fn select_program(
-        &mut self,
-        name: &'static str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.configure_model(name, w, cx);
-        w.focus(&self.focus, cx);
     }
 
     pub(super) fn select_connection(
@@ -331,7 +316,7 @@ impl Workbench {
         if self.sending || self.offline.is_some() {
             return;
         }
-        self.select_program(target.agent, w, cx);
+        self.configure_model(target.agent, w, cx);
         self.switch_source(matches!(target.source, SourceRow::Existing(_)), w, cx);
         let Some(form) = self.connection_mut() else {
             return;
@@ -595,9 +580,7 @@ impl Workbench {
     ) -> Div {
         if !cfg!(target_os = "linux") {
             return column()
-                .p_4()
-                .gap_3()
-                .child(title("模型与连接").text_size(px(23.)))
+                .child(header)
                 .child(caption(
                     "外部 Agent 仅能在 Linux 运行。你仍可使用本机记录。",
                 ));
@@ -696,7 +679,7 @@ impl Workbench {
                             ),
                     )
                     .on_click(cx.listener(move |app, _, w, cx| {
-                        app.select_program(name, w, cx);
+                        app.configure_model(name, w, cx);
                     })),
             );
         }

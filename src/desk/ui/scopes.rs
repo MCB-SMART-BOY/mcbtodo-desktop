@@ -124,6 +124,8 @@ pub(in crate::desk) struct Room {
     picker: Option<Option<Id>>,
     directory_menu: Option<directory::Menu>,
     directory_focus: Option<(Id, Id)>,
+    directory_folded: bool,
+    sets_folded: bool,
     // History only carries an object ID. The current environment must
     // independently authorize the revision before any content is shown.
     document: Option<Id>,
@@ -322,8 +324,12 @@ impl Room {
         }
     }
 }
-use crate::components::{DETAIL_WIDTH, PAGE_BAR as BAR_HEIGHT};
-const TAB_HEIGHT: f32 = 41.;
+use crate::components::{
+    DETAIL_WIDTH, PAGE_BAR as BAR_HEIGHT,
+    pane::{self, Role},
+};
+
+const SPLIT_WIDTH: f32 = 584. + DETAIL_WIDTH;
 
 // Mouse dismissal follows Escape, including IME and unsaved draft handling.
 fn close_room_dialog(cx: &mut Context<Workbench>) -> Stateful<Div> {
@@ -341,8 +347,6 @@ fn room_dialog_header(name: &'static str, cx: &mut Context<Workbench>) -> Div {
         .child(title(name).flex_1())
         .child(close_room_dialog(cx))
 }
-
-use crate::components::inspector_header as detail_header;
 
 // Interpolate between the compact and regular measurements of the draft.
 // Use the actual reading column so docking a panel cannot clip the text.
@@ -690,7 +694,7 @@ impl Workbench {
             return;
         }
         if !self.room.browsing()
-            && self.panes(f32::from(w.viewport_size().width)).paper_width() < 930.
+            && self.panes(f32::from(w.viewport_size().width)).paper_width() < SPLIT_WIDTH
         {
             self.room.sets.options = false;
             self.room.sets.detail = false;
@@ -703,8 +707,9 @@ impl Workbench {
             let width = self
                 .panes(w.viewport_size().width.to_f64() as f32)
                 .paper_width();
+            let center = sets::canvas_width(width, self.room.sets_folded);
             if let Some(env) = &self.room.inventory
-                && let Some(index) = self.room.sets.step_reference(env, width, by)
+                && let Some(index) = self.room.sets.step_reference(env, center, by)
             {
                 self.room.reference_scroll.scroll_to_item(index);
                 cx.notify();
@@ -717,6 +722,12 @@ impl Workbench {
             cx.notify();
         }
     }
+    fn scope_footer(&self, cx: &mut Context<Self>) -> Div {
+        pane::footer()
+            .child(div().flex_1())
+            .child(self.details_toggle(true, cx))
+    }
+
     pub(super) fn scope_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.room.editing()
             || self.sending
@@ -740,7 +751,8 @@ impl Workbench {
             return;
         }
         match key {
-            "f4" if self.room.is_journal() => self.details(w, cx),
+            "f4" => self.details(w, cx),
+            "o" if !self.room.browsing() => self.details(w, cx),
             "0" => {
                 self.remember();
                 self.room.home()
@@ -750,13 +762,6 @@ impl Workbench {
             "3" => self.open_room_tab(Tab::References, w, cx),
             #[cfg(all(target_os = "linux", feature = "vault-sources"))]
             "4" => self.open_room_tab(Tab::Sources, w, cx),
-            "o" if !self.room.browsing()
-                && self.panes(f32::from(w.viewport_size().width)).paper_width() < 930. =>
-            {
-                let sets = &mut self.room.sets;
-                sets.options = !sets.options && !sets.detail;
-                sets.detail = false;
-            }
             "j" | "k" => self.room_step(if key == "j" { 1 } else { -1 }, w, cx),
             "r" if !self.room.browsing() => {
                 self.room.sets = sets::Lens::default();
@@ -863,44 +868,47 @@ impl Workbench {
                 .child(self.resource_confirmation(env, base, edit, width, cx));
         }
         if let Some(tabs) = documents {
-            return root.child(self.reading_view(env, tabs, width, height - TAB_HEIGHT, cx));
+            return root.child(self.reading_view(
+                env,
+                tabs,
+                width,
+                (height - BAR_HEIGHT).max(0.),
+                cx,
+            ));
         }
-        let analysis = !self.room.browsing();
-        let mut tabs = row()
-            .h(px(BAR_HEIGHT))
-            .px_4()
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(colors().border));
-        if !analysis {
+        let mut tabs;
+        if self.room.browsing() {
+            #[cfg(not(all(target_os = "linux", feature = "vault-sources")))]
+            {
+                tabs = pane::header("目录");
+            }
             #[cfg(all(target_os = "linux", feature = "vault-sources"))]
             {
-                let sources = self.room.tab != Tab::Sources;
-                tabs = tabs.child(
+                let directory = self.room.tab == Tab::Directory;
+                let label = if directory {
+                    "目录"
+                } else {
+                    self.room.source_title()
+                };
+                let (name, target) = if directory {
+                    ("来源", Tab::Sources)
+                } else {
+                    ("返回目录", Tab::Directory)
+                };
+                tabs = pane::header(label).child(
                     outline("switch-sources")
-                        .child(if sources { "来源" } else { "返回目录" })
-                        .on_click(cx.listener(move |a, _, w, cx| {
-                            a.open_room_tab(
-                                if sources {
-                                    Tab::Sources
-                                } else {
-                                    Tab::Directory
-                                },
-                                w,
-                                cx,
-                            )
-                        })),
+                        .child(name)
+                        .on_click(cx.listener(move |a, _, w, cx| a.open_room_tab(target, w, cx))),
                 );
             }
-            tabs = tabs
-                .child(title("目录").text_size(px(15.)))
-                .child(div().flex_1())
-                .child(
-                    outline("analyse-members")
-                        .child("集合分析")
-                        .on_click(cx.listener(|a, _, w, cx| a.analyse_membership(w, cx))),
-                );
+            tabs = tabs.child(
+                outline("analyse-members")
+                    .child("集合分析")
+                    .on_click(cx.listener(|a, _, w, cx| a.analyse_membership(w, cx))),
+            );
         } else {
+            let width = sets::canvas_width(width, self.room.sets_folded);
+            tabs = pane::bar();
             if width >= 740. {
                 tabs = tabs.child(title("关系图").text_size(px(15.)));
             }
@@ -934,27 +942,21 @@ impl Workbench {
                     .child(switch),
             );
         }
-        if !self.room.browsing() && width < 930. {
-            let active = self.room.sets.options || self.room.sets.detail;
+        if width >= 740. && self.room.browsing() {
             tabs = tabs.child(
-                outline("set-options")
-                    .child(if active {
-                        "返回列表   O"
-                    } else {
-                        "集合选项   O"
-                    })
-                    .on_click(cx.listener(|app, _, w, cx| app.scope_key("o", w, cx))),
+                caption(scope_caption(&self.shown, scope.id))
+                    .min_w_0()
+                    .truncate(),
             );
-        } else if width >= 690. {
-            tabs = tabs.child(caption(scope_caption(&self.shown, scope.id)).truncate());
         }
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         if self.room.tab == Tab::Sources {
             return root.child(tabs).child(self.source_view(env, width, cx));
         }
         if !self.room.browsing() {
-            return root.child(tabs).child(self.query_page(
+            return root.child(self.query_page(
                 env,
+                tabs,
                 width,
                 (height - BAR_HEIGHT).max(0.),
                 cx,
@@ -1049,11 +1051,7 @@ impl Workbench {
             .occlude()
             .on_mouse_down_out(cx.listener(|app, _, w, cx| app.dismiss_scopes(w, cx)))
             .child(
-                row()
-                    .flex_none()
-                    .h(px(48.))
-                    .px_4()
-                    .child(title("切换范围").flex_1())
+                pane::header("切换范围")
                     .child(caption("↑ ↓ 选择    ↵ 进入"))
                     .child(
                         control("dismiss-scope-picker")
@@ -1064,32 +1062,27 @@ impl Workbench {
                     ),
             )
             .child(
-                div().px_3().pb_2().flex_none().child(
+                div().px_3().py_2().flex_none().child(
                     Input::new(&self.scope_filter)
-                        .aria_label("筛选范围名称 Ctrl K")
+                        .aria_label("筛选范围名称")
                         .w_full(),
                 ),
             )
             .child(choices)
             .child(
-                row()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(colors().border))
-                    .p_3()
-                    .child(
-                        control("environment")
-                            .w_full()
-                            .text_color(rgb(colors().accent))
-                            .child(icon(Icon::Scope, colors().accent))
-                            .child("管理当前范围与资料")
-                            .child(div().flex_1())
-                            .child(chrome::key("Ctrl S"))
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                app.dismiss_scopes(w, cx);
-                                app.manage_scopes(w, cx)
-                            })),
-                    ),
+                pane::footer().child(
+                    control("environment")
+                        .w_full()
+                        .text_color(rgb(colors().accent))
+                        .child(icon(Icon::Scope, colors().accent))
+                        .child("管理当前范围与资料")
+                        .child(div().flex_1())
+                        .child(chrome::key("Ctrl S"))
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            app.dismiss_scopes(w, cx);
+                            app.manage_scopes(w, cx)
+                        })),
+                ),
             );
         crate::components::dialog_overlay(panel)
     }
@@ -1099,43 +1092,21 @@ impl Workbench {
         let id = scope.id;
         let selected = id == self.picker_scope;
         let indent = depth.min(5) as f32 * 18.;
-        let mut entry = row()
-            .id(("scope-entry", index))
-            .h(px(42.))
-            .w_full()
-            .gap_3()
-            .pl(px(12. + indent))
-            .pr_2()
-            .rounded_md()
-            .cursor_pointer()
-            .bg(rgb(if selected {
-                colors().select
+        let mut entry = pane::entry(
+            ("scope-entry", index),
+            if scope.home.is_none() {
+                Icon::Scope
             } else {
-                colors().panel
-            }))
-            .hover(move |v| {
-                v.bg(rgb(if selected {
-                    colors().select
-                } else {
-                    colors().hover
-                }))
-            })
-            .child(if scope.home.is_none() {
-                icon(Icon::Scope, colors().accent)
-            } else {
-                icon(
-                    Icon::Folder,
-                    if selected {
-                        colors().accent
-                    } else {
-                        colors().muted
-                    },
-                )
-            })
-            .child(div().flex_1().truncate().child(scope.name.clone()))
-            .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, w, cx| {
-                app.pick_scope(id, w, cx);
-            }));
+                Icon::Folder
+            },
+            scope.name.clone(),
+            None,
+            selected,
+        )
+        .pl(px(12. + indent))
+        .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, w, cx| {
+            app.pick_scope(id, w, cx);
+        }));
         if id == desk.scope {
             entry = entry
                 .child(caption("当前"))
@@ -1145,7 +1116,7 @@ impl Workbench {
         } else if scope.project.is_some() {
             entry = entry.child(icon(Icon::Calendar, colors().muted));
         }
-        div().h(px(46.)).px_3().child(entry)
+        div().h(px(46.)).px(px(9.)).child(entry)
     }
 
     fn scope_options(

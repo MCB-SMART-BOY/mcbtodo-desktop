@@ -167,15 +167,10 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
     model
 }
 pub(super) fn section(name: &str) -> Div {
-    caption(name)
-        .mt(px(18.))
-        .pt(px(18.))
-        .mb_2()
-        .border_t_1()
-        .border_color(rgb(colors().rule))
+    column()
         .flex_none()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(colors().text))
+        .child(pane::rule())
+        .child(pane::group(name).px_0())
 }
 fn action_row(id: impl Into<ElementId>, name: impl Into<String>) -> Stateful<Div> {
     control(id)
@@ -586,20 +581,26 @@ impl Workbench {
         for item in work.iter().take(self.link_limit(3, id, work.len())) {
             let work_id = item.id;
             info = info.child(
-                action_row(format!("linked-work-{work_id}"), item.title.clone())
-                    .child(
-                        caption(inspect::work_status(item.status))
-                            .text_size(px(11.))
-                            .flex_none(),
-                    )
-                    .child(icon(Icon::Right, colors().muted))
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        if a.shown.view.rows.iter().any(|r| r.item.id == work_id) {
-                            a.inspect_journal_work(work_id, w, cx);
-                        } else {
-                            a.open_item(work_id, false, w, cx);
-                        }
-                    })),
+                pane::entry(
+                    format!("linked-work-{work_id}"),
+                    Icon::List,
+                    item.title.clone(),
+                    None,
+                    false,
+                )
+                .child(
+                    caption(inspect::work_status(item.status))
+                        .text_size(px(11.))
+                        .flex_none(),
+                )
+                .child(icon(Icon::Right, colors().muted))
+                .on_click(cx.listener(move |a, _, w, cx| {
+                    if a.shown.view.rows.iter().any(|r| r.item.id == work_id) {
+                        a.inspect_journal_work(work_id, w, cx);
+                    } else {
+                        a.open_item(work_id, false, w, cx);
+                    }
+                })),
             );
         }
         if work.is_empty() {
@@ -609,18 +610,10 @@ impl Workbench {
         if let Some(links) = connections {
             info = info.child(links);
         }
-        let property = |key: &str, value: String| {
-            row()
-                .h(px(32.))
-                .flex_none()
-                .text_size(px(12.))
-                .child(caption(key).w(px(65.)).flex_none())
-                .child(div().min_w_0().flex_1().truncate().child(value))
-        };
         let members = env.members.iter().filter(|m| m.item == id).count();
         info = info
             .child(section("文档属性"))
-            .child(property("归属", scope_caption(&self.shown, doc.home)))
+            .child(pane::fact("归属", scope_caption(&self.shown, doc.home)))
             .child(
                 control("document-collections")
                     .px_0()
@@ -637,11 +630,11 @@ impl Workbench {
                         }
                     })),
             )
-            .child(property(
+            .child(pane::fact(
                 "格式",
                 directory::revision_label(&doc.media).to_owned(),
             ))
-            .child(property("目录", self.document_group(id).to_owned()));
+            .child(pane::fact("目录", self.document_group(id).to_owned()));
         let scope = self.shown.scope;
         let link = env
             .relations

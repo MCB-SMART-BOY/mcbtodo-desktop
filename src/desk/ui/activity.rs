@@ -355,15 +355,7 @@ impl Workbench {
             .child(body)
             .children(crate::components::backdrop::layer(true))
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .bg(gpui_kit::rgba(colors().scrim))
+                dialog_backdrop()
                     .child(
                         div()
                             .id("activity-scrim")

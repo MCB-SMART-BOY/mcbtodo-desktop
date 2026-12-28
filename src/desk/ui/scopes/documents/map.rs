@@ -341,12 +341,7 @@ impl Workbench {
                     .on_click(cx.listener(|a, _, _, cx| a.center_map_selection(cx))),
             );
         }
-        row()
-            .h(px(BAR_HEIGHT))
-            .px_4()
-            .flex_none()
-            .border_b_1()
-            .border_color(rgb(colors().border))
+        pane::bar()
             .child(title("关系图").text_size(px(15.)))
             .child(tools)
     }

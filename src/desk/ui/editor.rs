@@ -914,7 +914,15 @@ impl Workbench {
                 }
             }
         }
-        footer.child(self.form_actions(form, submit, cx))
+        let actions = self.form_actions(form, submit, cx);
+        footer.child(
+            row()
+                .min_w_0()
+                .child(actions.flex_1())
+                .when(form.page != Page::Review, |bar| {
+                    bar.child(self.details_toggle(true, cx))
+                }),
+        )
     }
 }
 

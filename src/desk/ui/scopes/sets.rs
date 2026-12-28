@@ -55,9 +55,17 @@ enum ReferenceRow {
     Expand,
 }
 
+// Commands and rendering use the same visible canvas, including after a fold.
+pub(super) fn canvas_width(width: f32, folded: bool) -> f32 {
+    if width >= SPLIT_WIDTH && !folded {
+        width - DETAIL_WIDTH
+    } else {
+        width
+    }
+}
+
 fn reference_columns(width: f32) -> usize {
-    let available = width - 32. - if width < 930. { 0. } else { 346. };
-    ((available + 8.) / 198.).floor().max(1.) as usize
+    ((width - 32. + 8.) / 198.).floor().max(1.) as usize
 }
 
 fn object_visible(env: &Environment, id: Id) -> bool {
@@ -800,6 +808,7 @@ impl Workbench {
         let refs = self.room.tab == Tab::References;
         let mut side = column()
             .flex_1()
+            .min_h_0()
             .px_4()
             .py_3()
             .bg(rgb(colors().panel))
@@ -817,23 +826,11 @@ impl Workbench {
                 return side.child(caption("原对象已无法查看，请重新选择。"));
             }
             side = side
-                .child(
-                    row().flex_none().child(title("对象详情").flex_1()).child(
-                        control("return-query")
-                            .child("‹ 返回")
-                            .on_click(cx.listener(|a, _, _, cx| {
-                                a.room.sets.detail = false;
-                                cx.notify()
-                            })),
-                    ),
-                )
                 .child(mono(format!("#{}", boundary::tag(id))).text_color(rgb(colors().accent)))
                 .child(title(label(e, id)))
                 .child(caption(moment(&self.shown, e, id)));
             if let Some(i) = e.items.iter().find(|i| i.id == id) {
-                side = side
-                    .child(caption("项目层级"))
-                    .child(scope_caption(&self.shown, i.home));
+                side = side.child(pane::fact("项目层级", scope_caption(&self.shown, i.home)));
                 let pre = e
                     .relations
                     .iter()
@@ -888,9 +885,7 @@ impl Workbench {
             return side.child(actions);
         }
         let expr = if refs {
-            side = side
-                .child(title("收录关系"))
-                .child(caption("集合成员 · 不改变账号权限"));
+            side = side.child(caption("集合成员 · 不改变账号权限"));
             if p.recursive && p.expandable(e) {
                 side = side.child(caption("已递归展开下级集合。"));
                 "包含下级集合"
@@ -901,7 +896,7 @@ impl Workbench {
         } else {
             let (a, b) = p.pair;
             let (x, y) = (p.name(a, e), p.name(b, e));
-            let mut pairs = row().flex_none().flex_wrap();
+            let mut pairs = row().flex_none().flex_wrap().gap_1();
             for (i, j) in [(0, 1), (0, 2), (1, 2), (2, 3), (0, 3), (1, 3)] {
                 if j == 3 && self.room.tab != Tab::Matrix {
                     continue;
@@ -912,7 +907,7 @@ impl Workbench {
                         format!("{} · {}", LETTER[i], LETTER[j]),
                         p.pair == (i, j),
                     )
-                    .w(px(80.))
+                    .w(px(74.))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.room.sets.pair = (i, j);
                         app.room.sets.exact = false;
@@ -922,7 +917,7 @@ impl Workbench {
             }
             let mut ops = row().flex_none().flex_wrap().gap_1();
             for (i, (op, name)) in Membership::CHOICES.into_iter().enumerate() {
-                ops = ops.child(segment(("op", i), name, p.op == op).w(px(130.)).on_click(
+                ops = ops.child(segment(("op", i), name, p.op == op).w(px(118.)).on_click(
                     cx.listener(move |app, _, _, cx| {
                         app.room.sets.op = op;
                         cx.notify();
@@ -930,12 +925,7 @@ impl Workbench {
                 ));
             }
             side = side
-                .child(
-                    row()
-                        .flex_none()
-                        .child(title("比较集合").flex_1())
-                        .child(caption("按直接成员")),
-                )
+                .child(caption("按直接成员"))
                 .child(caption(format!("① {x}　② {y}")))
                 .child(pairs)
                 .child(caption("运算"))
@@ -971,16 +961,14 @@ impl Workbench {
         );
         for &id in result {
             side = side.child(
-                row()
-                    .flex_none()
-                    .id(format!("result-{id}"))
-                    .min_h(px(32.))
-                    .gap_1()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .cursor_pointer()
-                    .child(div().truncate().flex_1().child(label(e, id)))
-                    .child(caption(moment(&self.shown, e, id)))
-                    .on_click(cx.listener(move |a, _, _, cx| a.pick_member(id, cx))),
+                pane::entry(
+                    format!("result-{id}"),
+                    Icon::Layers,
+                    label(e, id),
+                    Some(moment(&self.shown, e, id)),
+                    false,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| a.pick_member(id, cx))),
             );
         }
         if refs {
@@ -1254,6 +1242,7 @@ impl Workbench {
     pub(super) fn query_page(
         &self,
         e: &Environment,
+        tabs: Div,
         width: f32,
         height: f32,
         cx: &mut Context<Self>,
@@ -1304,18 +1293,37 @@ impl Workbench {
                     .child("复位")
                     .on_click(cx.listener(|a, _, w, cx| a.scope_key("r", w, cx))),
             );
-        let small = width < 930.;
-        // On a single pane display, stacking controls, results and the
-        // inspector can leave less than one visible row. Keep the switch
-        // reachable in the page header and scroll the options with the side.
-        if small && (p.options || p.detail) {
-            return column().flex_1().child(self.side(
-                e,
-                &t,
-                &result,
-                (!p.detail).then_some(legend),
-                cx,
-            ));
+        let small = width < SPLIT_WIDTH;
+        let center = canvas_width(width, self.room.sets_folded);
+        let mut panel = None;
+        if (small && (p.options || p.detail)) || center < width {
+            let header = if p.detail {
+                pane::header("对象详情").child(control("return-query").child("返回").on_click(
+                    cx.listener(|a, _, _, cx| {
+                        a.room.sets.detail = false;
+                        cx.notify()
+                    }),
+                ))
+            } else if tab == Tab::References {
+                pane::header("收录关系")
+            } else {
+                pane::header("比较集合")
+            };
+            let frame = pane::frame(Role::Inspect, if small { width } else { DETAIL_WIDTH });
+            if small {
+                return frame
+                    .flex_1()
+                    .border_l_0()
+                    .child(header)
+                    .child(self.side(e, &t, &result, (!p.detail).then_some(legend), cx))
+                    .child(self.scope_footer(cx));
+            }
+            panel = Some(
+                frame
+                    .child(header)
+                    .child(self.side(e, &t, &result, None, cx))
+                    .child(self.scope_footer(cx)),
+            );
         }
         let mut body = column().flex_1().px_4();
         if !small || height > 410. {
@@ -1323,18 +1331,13 @@ impl Workbench {
         }
 
         if tab == Tab::References {
-            body = body.child(self.references(e, width, cx))
+            body = body.child(self.references(e, center, cx))
         } else if tab == Tab::Matrix {
             body = body.child(self.matrix(e, &t, &result, cx))
         } else {
             body = body.child(self.boundary(e, &t, &result, height, cx))
         }
-        let mut footer = row()
-            .flex_wrap()
-            .flex_none()
-            .py_2()
-            .border_t_1()
-            .border_color(rgb(colors().border));
+        let mut footer = pane::footer().flex_wrap();
         if p.trial.is_some() {
             let mut before = t.clone();
             before[1] = e.today.clone();
@@ -1363,7 +1366,7 @@ impl Workbench {
         } else if t[2].is_empty() {
             footer = footer.child(caption(format!("{} 暂无成员", p.name(2, e))));
         }
-        if !small && p.trial.is_none() {
+        if center > 750. && height > 410. && p.trial.is_none() {
             footer = footer
                 .child(div().flex_1())
                 .child(caption(if tab == Tab::References {
@@ -1378,24 +1381,20 @@ impl Workbench {
                     "1 / 2 / 3  切换视图      J K  选择      H L  运算      Space  试排"
                 }))
         }
-        body = body.child(footer);
-        if small {
-            body
-        } else {
-            row()
-                .flex_1()
-                .items_stretch()
-                .gap_0()
-                .min_h_0()
-                .child(body)
-                .child(
-                    column()
-                        .w(px(346.))
-                        .border_l_1()
-                        .border_color(rgb(colors().border))
-                        .child(self.side(e, &t, &result, None, cx)),
-                )
+        if panel.is_none() {
+            footer = footer
+                .child(div().flex_1())
+                .child(self.details_toggle(false, cx));
         }
+        let main = column().flex_1().child(tabs).child(body).child(footer);
+        row()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .items_stretch()
+            .gap_0()
+            .child(main)
+            .children(panel)
     }
 }
 #[cfg(test)]
@@ -1493,6 +1492,31 @@ mod tests {
         );
         assert_eq!(lens.step_reference(&env, 480., -1), Some(1));
         assert_eq!(lens.selected, Some(inner));
+    }
+
+    #[test]
+    fn folded_details_give_the_fourth_member_room_on_the_first_row() {
+        use mcbtodo_client::model::workspace::Member;
+        let [scope, doc, rev] = [1, 2, 3].map(Id::from_u128);
+        let mut env = super::super::test_environment(scope, doc, rev);
+        env.members = (4..8)
+            .map(|id| Member {
+                scope,
+                item: Id::from_u128(id),
+            })
+            .collect();
+        for (width, folded, row) in [(990., false, 2), (990., true, 1), (850., false, 1)] {
+            let mut lens = Lens {
+                reference_scope: Some(scope),
+                selected: Some(Id::from_u128(6)),
+                ..Lens::default()
+            };
+            assert_eq!(
+                lens.step_reference(&env, canvas_width(width, folded), 1),
+                Some(row)
+            );
+            assert_eq!(lens.selected, Some(Id::from_u128(7)));
+        }
     }
 
     #[test]

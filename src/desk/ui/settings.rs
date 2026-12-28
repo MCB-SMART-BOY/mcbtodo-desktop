@@ -16,7 +16,7 @@ mod recovery;
 mod search;
 pub(super) use search::setting_targets;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
     Appearance,
     Schedule,
@@ -87,6 +87,7 @@ pub(in crate::desk) struct Settings {
     drafts_expanded: bool,
     access: access::AccessPage,
     pub(super) scroll: ScrollHandle,
+    positions: std::collections::HashMap<Tab,ScrollHandle>,
     level: Option<Level>,
     query: Option<search::Query>,
     connections: Option<connections::ModelSettings>,
@@ -108,6 +109,18 @@ impl Settings {
         })
     }
 
+    fn show(&mut self, tab:Tab){
+        if self.tab!=tab {
+            let next=self.positions.remove(&tab).unwrap_or_default();
+            self.positions.insert(self.tab,std::mem::replace(&mut self.scroll,next));
+        }
+        self.tab=tab;
+        self.quick=false;
+        self.panels.select(tab);
+        self.query=None;
+        self.highlighted_option=None;
+    }
+
     fn new(tab: Tab) -> Self {
         Self {
             tab,
@@ -122,6 +135,7 @@ impl Settings {
             drafts_expanded: false,
             access: Default::default(),
             scroll: ScrollHandle::new(),
+            positions: Default::default(),
             level: None,
             query: None,
             connections: None,
@@ -331,12 +345,7 @@ impl Workbench {
             return;
         }
         let settings = self.settings.get_or_insert_with(|| Settings::new(tab));
-        settings.quick = false;
-        settings.tab = tab;
-        settings.panels.select(tab);
-        settings.highlighted_option = None;
-        settings.scroll = ScrollHandle::new();
-        settings.query = None;
+        settings.show(tab);
         if tab == Tab::Schedule && settings.hours.is_none() {
             self.edit_hours(self.preference_layers.hours(), w, cx);
         }
@@ -405,7 +414,7 @@ impl Workbench {
         let Some(settings) = &mut self.settings else {
             return;
         };
-        if self.sending {
+        if self.sending || settings.discard_focus.is_some() {
             return;
         }
         if settings.dirty_connections(cx) != 0 {

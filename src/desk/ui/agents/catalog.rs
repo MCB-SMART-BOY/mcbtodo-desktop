@@ -17,12 +17,23 @@ enum Selected {
 #[derive(Default)]
 struct Editor {
     input: Option<Entity<InputState>>,
-    found: Matches,
-    automatic: Option<Candidate>,
-    blocked: bool,
+    found: Option<Matches>,
+    defaults: Matches,
+    stale: bool,
     pending: Option<Candidate>,
     lookup: Option<Id>,
     message: Option<&'static str>,
+}
+
+impl Editor {
+    fn candidates(&self) -> &[Candidate] {
+        &self.found.as_ref().unwrap_or(&self.defaults).candidates
+    }
+    fn typing(&self, cx: &App) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|i| !i.read(cx).value().is_empty() || i.read(cx).is_composing())
+    }
 }
 
 #[derive(Default)]
@@ -47,12 +58,7 @@ impl ProgramSettings {
     pub(in crate::desk::ui) fn dirty(&self, cx: &App) -> usize {
         self.editors
             .values()
-            .filter(|e| {
-                e.pending.is_some()
-                    || e.input.as_ref().is_some_and(|i| {
-                        !i.read(cx).value().is_empty() || i.read(cx).is_composing()
-                    })
-            })
+            .filter(|e| e.pending.is_some() || e.typing(cx))
             .count()
     }
     fn loaded(&self, owner: Owner) -> Option<&Saved> {
@@ -129,10 +135,12 @@ impl Workbench {
                 s.programs.saved = Some(saved);
                 for (name, found, stale) in rows {
                     let editor = s.programs.editors.entry(name).or_default();
-                    editor.automatic = found.automatic().cloned();
-                    editor.blocked = found.first_blocked;
-                    editor.found = found;
-                    editor.message = if stale { Some(location::CHANGED) } else { None };
+                    editor.defaults = found;
+                    editor.stale = stale;
+                    if editor.pending.is_none() && !editor.typing(cx) {
+                        editor.found = None;
+                        editor.message = None;
+                    }
                 }
                 cx.notify()
             });
@@ -173,6 +181,7 @@ impl Workbench {
                                 editor.lookup = None;
                                 editor.pending = None;
                                 editor.message = None;
+                                editor.found = Some(Matches::default());
                                 cx.notify();
                             }
                             InputEvent::PressEnter { .. } if !field.read(cx).is_composing() => {
@@ -189,6 +198,7 @@ impl Workbench {
             _ => {}
         }
         if s.programs.selected.as_ref() != Some(&selection) {
+            self.agents.program_status = None;
             s.programs.scroll = ScrollHandle::new();
         }
         s.programs.selected = Some(selection);
@@ -290,11 +300,11 @@ impl Workbench {
                                 "未找到可执行入口。桌面和终端的 PATH 可能不同，请选择程序文件。",
                             );
                         }
-                        e.found = matches;
+                        e.found = Some(matches);
                     }
                     Err(message) => {
                         e.message = Some(message);
-                        e.found = Matches::default();
+                        e.found = Some(Matches::default());
                     }
                 }
                 cx.notify();
@@ -343,6 +353,7 @@ impl Workbench {
                 field.update(cx, |s, cx| s.set_value("", w, cx));
             }
             e.pending = None;
+            e.found = None;
             self.refresh_program_catalog(cx);
             self.agents.program_status = Some(Ok(if reset {
                 "已恢复自动查找。下次核对项目时生效。"
@@ -417,9 +428,17 @@ impl Workbench {
                     "正在查找…".into()
                 } else if let Some(saved) = state.loaded(owner) {
                     if let Some(c) = saved.get(name) {
-                        format!("手选 · {}", c.entry.display())
+                        format!(
+                            "{} · {}",
+                            if state.editors.get(name).is_some_and(|e| e.stale) {
+                                "需重新核对"
+                            } else {
+                                "手选"
+                            },
+                            c.entry.display()
+                        )
                     } else if let Some(first) =
-                        state.editors.get(name).and_then(|e| e.automatic.as_ref())
+                        state.editors.get(name).and_then(|e| e.defaults.automatic())
                     {
                         format!("自动 · {}", first.entry.display())
                     } else {
@@ -439,41 +458,80 @@ impl Workbench {
             list =
                 list.child(note("仅使用本机库主身份进入本地工作区时，可以查看项目程序。").px_2());
         }
-        list = list
-            .child(pane::rule())
-            .child(pane::group("受限连接与自定义接收方"));
+        main.child(self.installed_programs(list.child(pane::rule()), cx))
+    }
+
+    // The modal and settings display the very same inventory, in the same order.
+    // Only the modal exposes a direct command alongside the entry.
+    pub(super) fn installed_programs(
+        &self,
+        mut list: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         if self.agents.loading.is_some() {
-            list = list.child(note("正在检测…").px_2());
-        } else if let Some(error) = &self.agents.error {
-            list = list.child(note(error.clone()).text_color(rgb(colors().red)).px_2());
+            return list.child(note("正在检测…").px_2());
+        }
+        if let Some(error) = &self.agents.error {
+            return list.child(note(error.clone()).text_color(rgb(colors().red)).px_2());
+        }
+        list = list.child(pane::group(if self.settings.is_some() {
+            "受限连接与自定义接收方"
         } else {
-            if self.agents.recipients().next().is_none() {
-                list = list.child(note("尚未检测到可用接收方。").px_2());
+            "会话接收方"
+        }));
+        if self.agents.recipients().next().is_none() {
+            list = list.child(note("尚未检测到可用接收方。").px_2());
+        }
+        let entry = |p: &AgentProgram, cx: &mut Context<Self>| {
+            let protocol = programs::protocol_label(&p.protocol);
+            if self.settings.is_some() {
+                return self.catalog_row(Selected::Installed(p.clone()), protocol.into(), cx);
             }
-            for p in self.agents.recipients() {
-                list = list.child(self.catalog_row(
-                    Selected::Installed(p.clone()),
-                    programs::protocol_label(&p.protocol).into(),
-                    cx,
-                ));
-            }
-            list = list.child(
-                note("自定义程序在 shell-agents.toml 配置。修改后重新检测。")
-                    .px_2()
-                    .py_1(),
-            );
-            if self.agents.programs.iter().any(|p| p.protocol == "tui") {
-                list = list.child(pane::rule()).child(pane::group("独立终端"));
-                for p in self.agents.programs.iter().filter(|p| p.protocol == "tui") {
-                    list = list.child(self.catalog_row(
-                        Selected::Installed(p.clone()),
-                        "仅启动终端".into(),
-                        cx,
-                    ));
-                }
+            let name = &p.name;
+            let active = p.protocol != "tui" && self.shown.agent_name() == name;
+            let path = if active && let Some(project) = self.shown.agent_project() {
+                format!("本机项目 · {}", project.program().display())
+            } else {
+                format!("{protocol} · {}", p.program.display())
+            };
+            let detail = if active && let Some((model, _)) = self.shown.active_model() {
+                format!("{model} · {path}")
+            } else {
+                path
+            };
+            pane::entry(
+                format!("program-info-{name}"),
+                Icon::Command,
+                chat::agent_label(name),
+                Some(detail.clone()),
+                active,
+            )
+            .cursor_default()
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+            })
+            .child(self.program_action(p, cx))
+        };
+        for p in self.agents.recipients() {
+            list = list.child(entry(p, cx));
+        }
+        let mut terminals = self
+            .agents
+            .programs
+            .iter()
+            .filter(|p| p.protocol == "tui")
+            .peekable();
+        if terminals.peek().is_some() {
+            list = list.child(pane::rule()).child(pane::group("独立终端"));
+            for p in terminals {
+                list = list.child(entry(p, cx));
             }
         }
-        main.child(list)
+        list.child(
+            note("自定义程序在 shell-agents.toml 配置。修改后重新检测。")
+                .px_2()
+                .py_1(),
+        )
     }
 
     pub(in crate::desk::ui) fn program_inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -493,7 +551,7 @@ impl Workbench {
         let visible = self.offline.is_none() && !self.read_denied;
         match s.programs.selected.as_ref().filter(|_| visible) {
             Some(Selected::Project(name)) if self.project_owner().is_some() => {
-                content = content.child(title(chat::agent_label(name).to_owned()));
+                content = content.child(title(chat::agent_label(name).to_owned()).flex_none());
                 if s.programs.scan.is_some() {
                     content = content.child(note("正在查找本机程序…"));
                 } else if let Some(Err(message)) = &s.programs.saved {
@@ -527,7 +585,11 @@ impl Workbench {
                 if self.agents.loading.is_none() && self.agents.programs.contains(p) =>
             {
                 content = content
-                    .child(title(chat::agent_label(&p.name).to_owned()).whitespace_normal())
+                    .child(
+                        title(chat::agent_label(&p.name).to_owned())
+                            .flex_none()
+                            .whitespace_normal(),
+                    )
                     .child(pane::fact(
                         "连接方式",
                         programs::protocol_label(&p.protocol),
@@ -580,17 +642,23 @@ impl Workbench {
             } else {
                 "自动 · 桌面 PATH 首项"
             }));
-        if let Some(c) = current.or(e.automatic.as_ref()) {
+        if let Some(c) = current.or(e.defaults.automatic()) {
             body = body.child(path_text(&c.entry));
             if c.target != c.entry {
                 body = body.child(note("实际文件")).child(path_text(&c.target));
             }
-        } else if e.blocked {
+        } else if e.defaults.first_blocked {
             body = body.child(note("首项不可用，未自动改选。"));
         } else {
             body = body.child(note("未找到程序。终端和桌面的 PATH 可能不同。"));
         }
         let enabled = location::supported(&self.shown);
+        if e.stale {
+            body = body.child(
+                note("已保存的程序有变化，请重新选择。不会自动改用其他程序。")
+                    .text_color(rgb(colors().amber)),
+            );
+        }
         if current.is_some() && enabled {
             body = body.child(
                 button("auto-program", "恢复自动查找")
@@ -629,15 +697,14 @@ impl Workbench {
         }
         if let Some(message) = &e.message {
             body = body.child(note(*message).text_color(rgb(colors().amber)));
+        } else if e.typing(cx) && e.found.as_ref().is_some_and(|m| m.candidates.is_empty()) {
+            body = body.child(note("按 Enter 或点「查找」核对入口。"));
         }
-        if !e.found.candidates.is_empty() {
-            body = body.child(note(format!(
-                "可执行入口 · {} 个",
-                e.found.candidates.len()
-            )));
+        if !e.candidates().is_empty() {
+            body = body.child(note(format!("可执行入口 · {} 个", e.candidates().len())));
         }
-        for (i, c) in e.found.candidates.iter().enumerate() {
-            let alias = c.alias_of(&e.found.candidates[..i]);
+        for (i, c) in e.candidates().iter().enumerate() {
+            let alias = c.alias_of(&e.candidates()[..i]);
             let mut line = column()
                 .flex_none()
                 .gap_1()
@@ -651,17 +718,26 @@ impl Workbench {
                 if c.entry != c.target {
                     line = line.child(note("实际文件")).child(path_text(&c.target));
                 }
-            } else if enabled && current != Some(c) {
+            } else if current == Some(c) {
+                line = line.child(note("已保存"));
+            } else if enabled {
                 let selected = c.clone();
                 line = line.child(
                     control(("pick-program", i))
-                        .child("选这个入口")
+                        .justify_start()
+                        .px_0()
+                        .aria_label(format!("选择入口 {}", c.entry.display()))
+                        .child(if current.is_none() && e.defaults.automatic() == Some(c) {
+                            "自动首选 · 固定此入口"
+                        } else {
+                            "选这个入口"
+                        })
                         .text_color(rgb(colors().accent))
                         .on_click(cx.listener(move |a, _, _, cx| {
                             let Some(e) = a.active_editor(name) else {
                                 return;
                             };
-                            if e.found.candidates.contains(&selected) && e.lookup.is_none() {
+                            if e.candidates().contains(&selected) && e.lookup.is_none() {
                                 e.pending = Some(selected.clone());
                                 e.message = None;
                                 cx.notify();
@@ -671,11 +747,7 @@ impl Workbench {
             }
             body = body.child(line);
         }
-        if e.pending.is_some()
-            || e.input
-                .as_ref()
-                .is_some_and(|i| !i.read(cx).value().is_empty())
-        {
+        if e.pending.is_some() || e.typing(cx) {
             body = body.child(
                 control("cancel-path")
                     .child("取消本次选择")

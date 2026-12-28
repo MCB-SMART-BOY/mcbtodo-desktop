@@ -411,16 +411,28 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn toggle_resource_details(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.page != Page::Scopes
-            || !self.room.is_journal()
-            || self.panels.journal_work.is_some()
-            || self.room.editing()
-            || self.form.is_some()
-            || self.room.decision.is_some()
-        {
+        if self.page != Page::Scopes || self.panels.journal_work.is_some() || self.form.is_some() {
             return false;
         }
-        self.room.library.inspector.toggle();
+        if self.room.editing()
+            || self.room_modal_open()
+            || self.room.picker.is_some()
+            || self.room.decision.is_some()
+        {
+            return true;
+        }
+        let wide = self.panes(self.viewport_width()).paper_width() >= SPLIT_WIDTH;
+        match self.room.tab {
+            Tab::Journal => self.room.library.inspector.toggle(),
+            Tab::Directory if wide => self.room.directory_folded ^= true,
+            _ if self.room.browsing() => return true,
+            _ if wide => self.room.sets_folded ^= true,
+            _ => {
+                let sets = &mut self.room.sets;
+                sets.options = !sets.options && !sets.detail;
+                sets.detail = false;
+            }
+        }
         cx.notify();
         true
     }
@@ -718,10 +730,11 @@ impl Workbench {
                 }),
             ));
         }
-        let mut footer = row().flex_none().flex_wrap().text_size(px(12.));
+        let paper = column().flex_1();
+        let mut tools = row().flex_none().flex_wrap().child(map_button);
         if editable && doc.media == "text/markdown" {
             let revision = *rev;
-            footer = footer.child(
+            tools = tools.child(
                 outline("extract")
                     .child(icon(Icon::Plus, colors().muted))
                     .keep_text_selection("selected-passage")
@@ -731,19 +744,6 @@ impl Workbench {
                     })),
             );
         }
-        let paper = column().flex_1();
-        footer = footer
-            .mt(px(18.))
-            .pt(px(18.))
-            .border_t_1()
-            .border_color(rgb(colors().rule))
-            .child(map_button)
-            .child(
-                control("ask-document")
-                    .child(icon(Icon::Chat, colors().subtle))
-                    .child("询问文档")
-                    .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
-            );
         let first = lib.place.map_or(0, |p| p.first);
         let lines = lib.current_index.lines;
         let heading = lib
@@ -812,14 +812,21 @@ impl Workbench {
         }
         let mut paper = paper.child(
             reading
-                .children(editor.is_none().then_some(footer))
+                .children(
+                    editor.is_none().then_some(
+                        column()
+                            .flex_none()
+                            .mt(px(8.))
+                            .child(pane::rule())
+                            .child(tools),
+                    ),
+                )
                 .contain_text_selection(format!("document-{id}-{rev}-{first}")),
         );
         if lines > PAGE_LINES {
-            let mut foot = row()
-                .flex_none()
-                .h(px(38.))
-                .px_3()
+            let mut foot = pane::footer()
+                .pr(px(if lib.inspector.visible() { 12. } else { 54. }))
+                .flex_wrap()
                 .child(caption(format!(
                     "第 {} – {} 行 / 共 {lines} 行",
                     first + 1,
@@ -861,7 +868,7 @@ impl Workbench {
     ) -> Div {
         let lib = &self.room.library;
         let show = !(lib.inspector.dock.is_none() && self.room.editing())
-            && lib.inspector.visible()
+            && self.resource_details_open()
             && self.panels.journal_work.is_none()
             && self.form.is_none()
             && (!self.room.editing()
@@ -874,27 +881,35 @@ impl Workbench {
         let split = show && lib.inspector.dock.is_some();
         let dock_width = lib.inspector.dock.unwrap_or_default();
         let center = if split { width - dock_width } else { width };
-        let mut main = column().flex_1().min_w_0().child(tabs);
-        if !show
-            && lib.map.is_none()
-            && let Some(id) = self.room.document
-        {
-            // A standalone reader needs link targets but no reverse index.
-            let titles = links::titles(env, &visible_documents(env, self.shown.scope));
-            return main.child(self.resource_sheet(env, id, &titles, center, cx));
-        }
+        // A standalone reader only needs outgoing titles, not the reverse index.
         let references = self
             .room
             .document
+            .filter(|_| show || lib.map.is_some())
             .map(|_| lib.references(env, self.shown.scope));
-        main = main.child(match (self.room.document, references.as_ref()) {
-            (Some(id), Some(index)) => match &lib.map {
-                Some(map) => self.resource_map(env, index, map, id, center, cx),
-                None => self.resource_sheet(env, id, &index.titles, center, cx),
-            },
+        let page = match (self.room.document, references.as_ref(), &lib.map) {
+            (Some(id), Some(index), Some(map)) => {
+                self.resource_map(env, index, map, id, center, cx)
+            }
+            (Some(id), Some(index), _) => self.resource_sheet(env, id, &index.titles, center, cx),
+            (Some(id), None, _) => {
+                let titles = links::titles(env, &visible_documents(env, self.shown.scope));
+                self.resource_sheet(env, id, &titles, center, cx)
+            }
             _ => self.journal_view(env, center, height, cx),
-        });
+        };
+        let mut main = column().relative().flex_1().child(tabs).child(page);
+        let can_toggle =
+            !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none();
         if !show {
+            if can_toggle {
+                main = main.child(
+                    self.details_toggle(false, cx)
+                        .absolute()
+                        .right(px(11.))
+                        .bottom(px(12.)),
+                );
+            }
             return main;
         }
         let name = if self.room.document.is_some() {
@@ -902,29 +917,10 @@ impl Workbench {
         } else {
             "本期概览"
         };
-        let mut heading = detail_header(name);
-        if let Some(id) = self.room.document {
-            heading = heading.child(
-                control("discuss-document")
-                    .px_1()
-                    .aria_label("在会话中询问文档")
-                    .child(icon(Icon::Chat, colors().subtle))
-                    .child(caption("询问"))
-                    .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
-            );
-        }
-        heading = heading.child(
-            control("close-inspector")
-                .px_1()
-                .aria_label("收起文档检查器 F4")
-                .child(icon(Icon::Pane, colors().muted))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.toggle_resource_details(cx);
-                })),
-        );
         let contents = column()
             .id(format!("document-details-{:?}", self.room.document))
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .p(px(17.));
         let details = if let (Some(id), Some(index)) = (self.room.document, references.as_ref()) {
@@ -932,32 +928,52 @@ impl Workbench {
         } else {
             self.period_info(env, cx)
         };
-        let panel = column()
-            .flex_none()
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .child(heading)
+        let actual = if split {
+            dock_width
+        } else if width < 560. {
+            width
+        } else {
+            330.
+        };
+        let mut panel = pane::frame(Role::Inspect, actual)
+            .child(pane::header(name))
             .child(contents.child(details));
-        if !split {
-            let overlap = if width < 560. { width } else { 330. };
-            return main.relative().child(
-                panel
-                    .id("temporary-document-inspector")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(overlap))
-                    .shadow(flyout_shadow())
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|a, _, _, cx| {
-                        a.room.library.inspector.overlay = false;
-                        cx.notify();
-                    })),
+        if can_toggle {
+            let mut footer = pane::footer();
+            if let Some(id) = self.room.document {
+                footer = footer.child(
+                    control("discuss-document")
+                        .aria_label("在会话中询问文档")
+                        .child(icon(Icon::Chat, colors().subtle))
+                        .child("询问文档")
+                        .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
+                );
+            }
+            panel = panel.child(
+                footer
+                    .child(div().flex_1())
+                    .child(self.details_toggle(true, cx)),
             );
         }
-        let panel = panel.w(px(dock_width));
+        if !split {
+            return main.child(
+                pane::overlay()
+                    .child(
+                        pane::scrim("dismiss-document-inspector").on_click(cx.listener(
+                            |a, _, _, cx| {
+                                cx.stop_propagation();
+                                a.room.library.inspector.overlay = false;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        panel
+                            .id("temporary-document-inspector")
+                            .shadow(flyout_shadow()),
+                    ),
+            );
+        }
         row()
             .flex_1()
             .items_stretch()

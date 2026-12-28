@@ -190,75 +190,53 @@ impl Workbench {
                     .map(|index| {
                         let (target, name) = rows[index].clone();
                         let Some(target) = target else {
-                            return caption(name)
-                                .flex_none()
-                                .h(px(30.))
-                                .px_2()
-                                .text_size(px(11.));
+                            return pane::group(name).h(px(pane::ROW_HEIGHT));
                         };
-                        let button = control(("tree-row", index))
-                            .flex_none()
-                            .w_full()
-                            .text_size(px(12.))
-                            .justify_start()
-                            .h(px(29.))
-                            .px_1();
-                        let button = match target {
-                            DrawerTarget::Draft(_, _) => button
-                                .child(caption("草稿").text_color(rgb(colors().amber)))
-                                .child(div().flex_1().truncate().child(name)),
-                            DrawerTarget::Resource(id) | DrawerTarget::Pinned(id) => {
-                                let active = app.room.document == Some(id)
-                                    && !matches!(target, DrawerTarget::Pinned(_));
-                                let dirty =
-                                    app.room.library.drafts.contains_key(&(app.shown.scope, id));
-                                button
-                                    .gap_1()
-                                    .pl(px(37.))
-                                    .when(active, |b| b.bg(rgb(colors().select)))
-                                    .child(crate::icons::icon_at(
-                                        if matches!(target, DrawerTarget::Pinned(_)) {
-                                            Icon::Pin
-                                        } else {
-                                            Icon::File
-                                        },
-                                        if active {
-                                            colors().accent
-                                        } else {
-                                            colors().muted
-                                        },
-                                        14.,
-                                    ))
-                                    .child(div().flex_1().min_w_0().truncate().child(name))
-                                    .child(
-                                        caption(if dirty { "●" } else { "" })
-                                            .text_color(rgb(colors().amber)),
-                                    )
-                            }
-                            DrawerTarget::Group(group) => button
-                                .child(icon(
-                                    if app.room.library.folded.contains(group) {
-                                        Icon::Right
-                                    } else {
-                                        Icon::Down
-                                    },
-                                    colors().muted,
-                                ))
-                                .when(group != GROUPS[0], |v| {
-                                    v.child(crate::icons::icon_at(
-                                        Icon::Folder,
-                                        colors().muted,
-                                        14.,
-                                    ))
-                                })
-                                .child(caption(name).text_size(px(12.))),
-                            DrawerTarget::Link(crate::desk::ui::DrawerLink::OpenPeriod) => button
-                                .child(icon(Icon::Calendar, colors().muted))
-                                .child(name),
-                            _ => button.child(icon(Icon::Folder, colors().muted)).child(name),
+                        let lib = &app.room.library;
+                        let (glyph, active, badge) = match target {
+                            DrawerTarget::Draft(..) => (Icon::Edit, false, Some("草稿")),
+                            DrawerTarget::Resource(id) | DrawerTarget::Pinned(id) => (
+                                if matches!(target, DrawerTarget::Pinned(_)) {
+                                    Icon::Pin
+                                } else {
+                                    Icon::File
+                                },
+                                app.room.document == Some(id)
+                                    && matches!(target, DrawerTarget::Resource(_)),
+                                lib.drafts
+                                    .contains_key(&(app.shown.scope, id))
+                                    .then_some("●"),
+                            ),
+                            DrawerTarget::Group(group) => (
+                                if lib.folded.contains(group) {
+                                    Icon::Right
+                                } else {
+                                    Icon::Down
+                                },
+                                false,
+                                None,
+                            ),
+                            DrawerTarget::Link(crate::desk::ui::DrawerLink::OpenPeriod) => (
+                                Icon::Calendar,
+                                app.room.document.is_none() && app.room.is_journal(),
+                                None,
+                            ),
+                            _ => (Icon::Folder, false, None),
                         };
-                        div().h(px(30.)).px(px(10.)).child(
-                            app.drawer_mark(target, button).on_click(cx.listener(
+                        let button = pane::entry(("tree-row", index), glyph, name, None, active)
+                            .when(
+                                matches!(
+                                    target,
+                                    DrawerTarget::Resource(_) | DrawerTarget::Pinned(_)
+                                ),
+                                |b| b.pl(px(22.)),
+                            )
+                            .children(
+                                badge.map(|text| caption(text).text_color(rgb(colors().amber))),
+                            );
+                        div()
+                            .px(px(9.))
+                            .child(app.drawer_mark(target, button).on_click(cx.listener(
                                 move |app, e: &gpui_kit::ClickEvent, w, cx| {
                                     app.activate_document_target(
                                         target,
@@ -267,8 +245,7 @@ impl Workbench {
                                         cx,
                                     );
                                 },
-                            )),
-                        )
+                            )))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -307,7 +284,7 @@ impl Workbench {
                     control("period-tab")
                         .rounded_none()
                         .relative()
-                        .h(px(TAB_HEIGHT - 1.))
+                        .h(px(BAR_HEIGHT - 1.))
                         .px(px(12.))
                         .text_size(px(12.))
                         .text_color(rgb(colors().subtle))
@@ -340,7 +317,7 @@ impl Workbench {
                     .pl(px(12.))
                     .pr_0()
                     .rounded_none()
-                    .h(px(TAB_HEIGHT - 1.))
+                    .h(px(BAR_HEIGHT - 1.))
                     .gap(px(7.))
                     .text_size(px(12.))
                     .child(icon_at(Icon::File, colors().muted, 14.))
@@ -388,7 +365,7 @@ impl Workbench {
                         .group("resource-tab")
                         .relative()
                         .max_w(px(if width < 760. { 146. } else { 188. }))
-                        .h(px(TAB_HEIGHT - 1.))
+                        .h(px(BAR_HEIGHT - 1.))
                         .gap(px(7.))
                         .pr(px(7.))
                         .hover(|s| s.bg(rgb(colors().soft)))
@@ -404,17 +381,7 @@ impl Workbench {
                 );
             }
         }
-        let mut bar = row()
-            .flex_none()
-            .gap(px(3.))
-            .text_size(px(12.))
-            .h(px(TAB_HEIGHT))
-            .bg(rgb(colors().panel))
-            .border_b_1()
-            .border_color(rgb(colors().border))
-            .pl(px(4.))
-            .pr(px(11.))
-            .child(strip);
+        let mut bar = pane::bar().gap(px(3.)).pl(px(4.)).child(strip);
         if let Some(edit) = &self.room.editor {
             if edit.in_reader(&self.room, &self.shown) {
                 if matches!(edit.document, DocumentEdit::Checklist(_)) && width > 630. {

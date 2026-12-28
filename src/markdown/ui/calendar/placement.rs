@@ -345,16 +345,15 @@ impl WorkspaceApp {
         let pending = &self.schedule.pending;
         let selected = self
             .selected_work()
-            .and_then(|id| self.schedule.work.get(&id))
-            .and_then(|n| pending.iter().position(|i| i == n));
+            .and_then(|id| self.schedule.pending_index(id));
         let index = if next {
             selected.map_or(0, |i| i + 1)
         } else {
             selected.unwrap_or(pending.len()).saturating_sub(1)
         };
-        if let Some(&work) = pending.get(index) {
-            let id = self.cache.graph()[work].id;
-            if self.layout().list.is_some() && !self.inspectors.list_visible(self.visit()) {
+        if let Some(row) = pending.get(index) {
+            let id = self.cache.graph()[row.work].id;
+            if !self.inspectors.list_visible(self.visit()) {
                 self.inspectors.toggle_list(self.visit());
             }
             self.locate(Location::Day(Some(Slot::Pending(id))), cx);
@@ -377,37 +376,42 @@ impl WorkspaceApp {
                 cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|i| {
-                            let work = app.cache.graph().get(*app.schedule.pending.get(i)?)?;
+                            let info = app.schedule.pending.get(i)?;
+                            let work = app.cache.graph().get(info.work)?;
                             let id = work.id;
                             let slot = Slot::Pending(id);
-                            let label =
-                                format!("{} · {}  拖动到日历预览排期", work.title, abbreviated(id));
+                            let label = format!("{} · {id}  拖动到日历预览排期", work.title);
+                            let tag = if info.namesake {
+                                Some(abbreviated(id))
+                            } else if work.blocked {
+                                Some("受阻".into())
+                            } else if let Some(day) = info.due {
+                                Some(format!("{} 截止", day.format("%-m/%-d")))
+                            } else if work.status != WorkUnitStatus::Todo {
+                                Some(app.state_label(work.status, false).0.into())
+                            } else {
+                                info.project
+                                    .and_then(|i| app.cache.outline().get(i))
+                                    .map(|p| p.title.clone())
+                            };
                             let card = pane::entry(
                                 format!("pending-{id}"),
                                 Icon::List,
                                 work.title.clone(),
-                                Some(format!(
-                                    "{}  ·  {}",
-                                    if work.blocked {
-                                        "受阻"
-                                    } else {
-                                        app.state_label(work.status, false).0
-                                    },
-                                    abbreviated(id)
-                                )),
+                                None,
                                 app.location == Location::Day(Some(slot)),
+                            )
+                            .children(
+                                tag.map(|s| {
+                                    caption(s).truncate().max_w(px(78.)).text_size(px(11.))
+                                }),
                             )
                             .when(app.calendar_hover(cx), |card| {
                                 card.tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
                             })
                             .on_click(cx.listener(
                                 move |app, _, _, cx| {
-                                    if app
-                                        .schedule
-                                        .work
-                                        .get(&id)
-                                        .is_some_and(|n| app.schedule.pending.contains(n))
-                                    {
+                                    if app.schedule.pending_index(id).is_some() {
                                         app.locate(Location::Day(Some(slot)), cx);
                                     }
                                 },

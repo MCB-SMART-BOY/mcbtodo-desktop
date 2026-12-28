@@ -805,7 +805,7 @@ impl WorkspaceApp {
         let grid =
             time_grid::with_horizontal_scrollbar(body, &self.calendar.horizontal, width, viewport);
         // A compact window still needs a drag source without covering the calendar.
-        if self.layout().list.is_none() && !self.schedule.pending.is_empty() {
+        if self.has_pending_tray() && self.inspectors.list_visible(self.visit()) {
             column()
                 .flex_1()
                 .min_h_0()
@@ -813,7 +813,7 @@ impl WorkspaceApp {
                 .child(
                     self.pending_list(cx)
                         .flex_none()
-                        .h(px(72.))
+                        .h(px(pane::ROW_HEIGHT + 16.))
                         .border_t_1()
                         .border_color(rgb(colors().border)),
                 )

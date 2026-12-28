@@ -536,7 +536,12 @@ impl Workbench {
         {
             body = body.child(self.background_controls(item, run_id, cx).flex_none());
         }
-        let actions = pane::footer().text_size(px(12.)).flex_wrap().justify_end();
+        let actions = row()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(12.))
+            .flex_wrap()
+            .justify_end();
         #[cfg(target_os = "linux")]
         let actions = if team::can_background(entry.row, self)
             && entry.number == entry.row.item.execution.runs.len()
@@ -682,10 +687,11 @@ impl Workbench {
         if compact {
             pane = pane.children(self.center_signals(panel, cx));
         }
+        let mut footer = pane::footer().child(actions);
         if !compact {
-            actions = actions.child(self.center_toggle(true, cx));
+            footer = footer.child(self.center_toggle(true, cx));
         }
-        pane.child(body).child(actions)
+        pane.child(body).child(footer)
     }
 
     fn review_in_center(

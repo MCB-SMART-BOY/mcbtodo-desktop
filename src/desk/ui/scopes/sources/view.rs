@@ -1,13 +1,11 @@
 use super::*;
 
 fn bar() -> Div {
-    row()
-        .px_4()
-        .py_2()
+    pane::bar()
+        .h_auto()
+        .min_h(px(BAR_HEIGHT))
+        .py_1()
         .flex_wrap()
-        .flex_none()
-        .border_b_1()
-        .border_color(rgb(colors().border))
 }
 
 fn plain(text: &str) -> Div {
@@ -46,7 +44,8 @@ impl Workbench {
     ) -> Div {
         let state = &self.room.sources;
         let mut pane = column().flex_1().bg(rgb(colors().panel));
-        if self.source_access().is_none() || self.source_access() != state.access {
+        let access = self.source_access();
+        if access.is_none() || access != state.access {
             return pane.child(caption("连接后可重新核对来源。").p_5());
         }
         if let Some(message) = &state.notice {
@@ -60,53 +59,6 @@ impl Workbench {
                 cx,
             )));
         }
-        if matches!(state.screen, Screen::List) && !state.saved {
-            let mut sources = row()
-                .id("vault-providers")
-                .overflow_x_scroll()
-                .flex_1()
-                .min_w_0();
-            for (i, provider) in state.providers.iter().enumerate() {
-                let ticket = state.request;
-                let name = provider.name();
-                let active = i == state.active;
-                sources = sources.child(
-                    row()
-                        .id(("source-provider", i))
-                        .h(px(34.))
-                        .px_3()
-                        .flex_none()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .aria_label(name.to_owned())
-                        .bg(rgb(if active {
-                            colors().select
-                        } else {
-                            colors().panel
-                        }))
-                        .hover(|s| s.bg(rgb(colors().hover)))
-                        .child(icon(
-                            if active { Icon::Check } else { Icon::Layers },
-                            if active {
-                                colors().accent
-                            } else {
-                                colors().muted
-                            },
-                        ))
-                        .child(div().max_w(px(200.)).truncate().child(name.to_owned()))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.room.sources.request == ticket {
-                                app.select_provider(i, cx);
-                            }
-                        })),
-                );
-            }
-            let mut header = bar().child(sources);
-            if state.providers.len() > 1 && width >= 700. {
-                header = header.child(caption("H / L 切换"));
-            }
-            pane = pane.child(header.child(self.source_button("r", "刷新  R", false, cx)));
-        }
         match &state.screen {
             Screen::List | Screen::Replace => pane.child(self.source_list(env, width, cx)),
             _ => pane.child(self.source_details(env, width, cx)),
@@ -118,41 +70,73 @@ impl Workbench {
         let replacing = matches!(state.screen, Screen::Replace);
         let links = state.links();
         let mut toolbar = bar();
+        if links {
+            toolbar = toolbar.child(caption(format!(
+                "当前范围 · {} 条引用",
+                saved(env, self.shown.scope).count()
+            )));
+        } else {
+            let mut sources = row()
+                .id("vault-providers")
+                .overflow_x_scroll()
+                .flex_1()
+                .min_w_0();
+            for (i, provider) in state.providers.iter().enumerate() {
+                let ticket = state.request;
+                let name = provider.name();
+                let active = i == state.active;
+                sources = sources.child(
+                    pane::entry(
+                        ("source-provider", i),
+                        Icon::Layers,
+                        name.to_owned(),
+                        None,
+                        active,
+                    )
+                    .w_auto()
+                    .max_w(px(224.))
+                    .flex_none()
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.room.sources.request == ticket {
+                            app.select_provider(i, cx);
+                        }
+                    })),
+                );
+            }
+            toolbar = toolbar.child(sources);
+            if state.providers.len() > 1 && width >= 700. {
+                toolbar = toolbar.child(caption("H / L 切换"));
+            }
+            toolbar = toolbar
+                .child(caption(format!("{} 项", state.rows.len())))
+                .child(self.source_button("r", "刷新  R", false, cx));
+        }
         if replacing {
             toolbar = toolbar
                 .child(self.source_button("back", "返回  Esc", false, cx))
                 .child(caption("选择要替换的引用，原关联对象不变。"));
         } else {
-            let count = saved(env, self.shown.scope).count();
-            toolbar = toolbar
-                .child(
-                    title(if links {
-                        format!("当前范围的引用 · {count}")
-                    } else {
-                        format!("来源资料 · {}", state.rows.len())
-                    })
-                    .text_size(px(14.)),
-                )
-                .child(self.source_button(
-                    "t",
-                    if links {
-                        "看资料  T"
-                    } else {
-                        "已关联  T"
-                    },
-                    false,
-                    cx,
-                ));
+            toolbar = toolbar.child(self.source_button(
+                "t",
+                if links {
+                    "看资料  T"
+                } else {
+                    "已关联  T"
+                },
+                false,
+                cx,
+            ));
             if width > 680. && (links || state.readable) {
-                toolbar = toolbar
-                    .child(div().flex_1())
-                    .child(caption("↑ ↓ 选择    ↵ 打开"));
+                toolbar = toolbar.child(caption("↑ ↓ 选择    ↵ 打开"));
             }
         }
         let mut list = column()
             .flex_1()
             .w_full()
             .id("source-rows")
+            .min_h_0()
+            .px(px(9.))
+            .py_1()
             .overflow_y_scroll()
             .track_scroll(&state.scroll);
         if links {
@@ -213,7 +197,7 @@ impl Workbench {
                 list = list.child(caption("当前来源没有可显示的资料。").p_5());
             }
         }
-        let mut footer = bar().border_t_1();
+        let mut footer = pane::footer().flex_wrap();
         if links {
             if !replacing
                 && env.editable
@@ -266,41 +250,24 @@ impl Workbench {
         } else {
             label
         };
-        work_line(("source-entry", index), selected)
-            .h(px(64.))
-            .aria_label(label.clone())
-            .child(icon(
-                if links { Icon::Graph } else { Icon::Book },
-                if selected {
-                    colors().accent
-                } else {
-                    colors().muted
-                },
-            ))
-            .child(
-                column()
-                    .flex_1()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(label),
-                    )
-                    .child(caption(detail).truncate()),
-            )
-            .child(icon(Icon::Right, colors().muted))
-            .on_click(cx.listener(move |app, _, w, cx| {
-                let state = &mut app.room.sources;
-                if state.request == ticket
-                    && state.links() == links
-                    && matches!(state.screen, Screen::List | Screen::Replace)
-                {
-                    state.index = index;
-                    app.source_key("enter", w, cx);
-                }
-            }))
+        pane::entry(
+            ("source-entry", index),
+            if links { Icon::Graph } else { Icon::Book },
+            label,
+            Some(detail),
+            selected,
+        )
+        .child(icon(Icon::Right, colors().muted))
+        .on_click(cx.listener(move |app, _, w, cx| {
+            let state = &mut app.room.sources;
+            if state.request == ticket
+                && state.links() == links
+                && matches!(state.screen, Screen::List | Screen::Replace)
+            {
+                state.index = index;
+                app.source_key("enter", w, cx);
+            }
+        }))
     }
 
     fn source_details(&self, env: &Environment, width: f32, cx: &mut Context<Self>) -> Div {
@@ -308,6 +275,7 @@ impl Workbench {
         let mut tools = bar().child(self.source_button("back", "返回  Esc", false, cx));
         let mut body = column()
             .id("source-text")
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&state.scroll)
             .w_full()

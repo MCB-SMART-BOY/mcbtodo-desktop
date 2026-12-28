@@ -945,12 +945,7 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let undo = p.status == PlanStatus::Applied;
-        let mut bar = pane::footer()
-            .flex_wrap()
-            .when(!split, |s| s.pl(px(shell::CORNER_INSET)));
-        if split && !desk.confirm {
-            bar = bar.child(self.details_toggle(true, cx));
-        }
+        let mut bar = row().flex_1().min_w_0().flex_wrap();
         if !self.plan_available() {
             return bar.child(caption(if self.offline.is_some() {
                 "连接已断开"
@@ -1305,10 +1300,14 @@ impl Workbench {
                     ),
             );
         }
-        panel
-            .child(rows)
-            .children(self.feedback())
-            .child(self.decision_bar(p, height < 470., split, cx))
+        panel.child(rows).children(self.feedback()).child(
+            pane::footer()
+                .when(!split, |s| s.pl(px(shell::CORNER_INSET)))
+                .child(self.decision_bar(p, height < 470., split, cx))
+                .when(split && !desk.confirm, |bar| {
+                    bar.child(self.details_toggle(true, cx))
+                }),
+        )
     }
 }
 

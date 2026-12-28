@@ -86,8 +86,8 @@ impl Destination {
             ),
             Access => (
                 Tab::Privacy,
-                "Agent 能力与权限",
-                "主体 工具审批 工具请求 允许工具 外发 发送消息 附件 附上当前工作 共享计划 共享草稿 草拟 起草 建议 草案 数据 隐私 shell 命令 权限管理 安全 permission privacy agent tools",
+                "发送与工具权限",
+                "主体 能力与权限 工具审批 工具请求 允许工具 外发 发送消息 附件 附上当前工作 共享计划 共享草稿 草拟 起草 建议 草案 数据 隐私 shell 命令 权限管理 安全 permission privacy agent tools",
             ),
             Rights => (
                 Tab::Members,
@@ -367,8 +367,8 @@ impl Workbench {
             }
         }
         match item {
-            OpenCode => self.select_program("opencode", w, cx),
-            Codex => self.select_program("codex", w, cx),
+            OpenCode => self.configure_model("opencode", w, cx),
+            Codex => self.configure_model("codex", w, cx),
             Local => self.select_local_services(w, cx),
             Grants | Rights if !self.lost_access() => {
                 if item == Grants {
@@ -378,13 +378,8 @@ impl Workbench {
                     if item == Rights {
                         settings.access.details = true;
                     }
-                    settings.scroll.scroll_to_top_of_item(
-                        if item == Grants && self.offline.is_none() {
-                            2
-                        } else {
-                            1
-                        },
-                    );
+                    let target=usize::from(item==Rights && self.offline.is_none())+1;
+                    settings.scroll.scroll_to_top_of_item(target);
                 }
             }
             _ => {}

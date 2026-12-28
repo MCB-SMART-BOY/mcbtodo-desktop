@@ -831,20 +831,21 @@ impl Workbench {
         floating: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut header = detail_header("归属与访问");
+        let mut header = pane::header("归属与访问");
         if floating {
             header = header.child(close_room_dialog(cx));
         }
-        let info = column()
-            .w(px(DETAIL_WIDTH))
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .child(header);
+        let footer = (!floating).then(|| self.scope_footer(cx));
+        let finish = |body: Stateful<Div>| {
+            pane::frame(Role::Inspect, DETAIL_WIDTH)
+                .child(header)
+                .child(body)
+                .children(footer)
+        };
         let mut body = column()
             .id(format!("object-info-{id}"))
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .text_size(px(12.))
             .p(px(17.));
@@ -866,7 +867,7 @@ impl Workbench {
                     .map(|r| (revision_label(&r.media), Some(r.home)))
             })
         else {
-            return info.child(body.child(caption("当前范围没有可读取的对象详情。")));
+            return finish(body.child(caption("当前范围没有可读取的对象详情。")));
         };
         let member = env.members.iter().any(|m| m.scope == home && m.item == id);
         let local = owner == Some(home);
@@ -895,13 +896,7 @@ impl Workbench {
                 .to_owned(),
             ),
         ] {
-            body = body.child(
-                row()
-                    .min_h(px(32.))
-                    .flex_none()
-                    .child(caption(key).w(px(65.)).flex_none())
-                    .child(div().min_w_0().flex_1().child(val)),
-            );
+            body = body.child(pane::fact(key, val));
         }
         body = body.child(
             caption(if !env.editable {
@@ -943,7 +938,7 @@ impl Workbench {
         if env.editable {
             actions = self.object_actions(actions, home, id, member, local, cx);
         }
-        info.child(body.child(actions))
+        finish(body.child(actions))
     }
     fn object_row(
         &self,
@@ -958,75 +953,52 @@ impl Workbench {
         let item = env.items.iter().find(|i| i.id == id);
         let scope = env.scopes.iter().any(|s| s.id == id);
         let document = !scope && item.is_none();
-        let mut line = row()
-            .flex_none()
-            .flex_wrap()
-            .min_h(px(42.))
-            .px(px(17.))
-            .gap(px(11.))
-            .text_size(px(12.))
-            .bg(rgb(if focus == Some(id) {
-                colors().select
-            } else {
-                colors().panel
-            }))
-            .border_b_1()
-            .border_color(rgb(colors().rule))
-            .child(
-                row()
-                    .id(format!("obj-{id}"))
-                    .flex_1()
-                    .min_w(px(118.))
-                    .gap(px(11.))
-                    .h(px(41.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(icon(
-                        if scope {
-                            Icon::Folder
-                        } else if item.is_some() {
-                            Icon::List
-                        } else {
-                            Icon::File
-                        },
-                        if local {
-                            colors().muted
-                        } else {
-                            colors().accent
-                        },
-                    ))
-                    .child(div().flex_1().truncate().child(label(env, id)))
-                    .on_click(cx.listener(move |a, event: &gpui_kit::ClickEvent, w, cx| {
-                        if focus.is_some() && event.click_count() == 1 {
-                            a.room.directory_focus = Some((home, id));
-                            cx.notify()
-                        } else if document && event.click_count() > 1 {
-                            a.open_resource(id, w, cx)
-                        } else {
-                            a.read_object(id, w, cx)
-                        }
-                    })),
-            );
+        let glyph = if scope {
+            Icon::Folder
+        } else if document {
+            Icon::File
+        } else {
+            Icon::List
+        };
+        let mut facts = Vec::new();
+        if !local {
+            facts.push(kind.to_owned());
+        }
         if let Some(date) = self.room.library.entry_dates.get(&id) {
-            line = line.child(caption(format!("日记 · {date}")));
+            facts.push(format!("日记 · {date}"));
         }
         if document && !env.labels.contains_key(&id) {
-            line = line.child(caption("标题未载入"));
+            facts.push("标题未载入".into());
         }
-        if !local {
-            line = line.child(caption(kind))
-        }
-
         if let Some(item) = item {
-            line = line.child(caption(if item.inbox {
+            facts.push(if item.inbox {
                 "收件箱".into()
             } else if item.status.is_active() {
                 item.block
                     .map_or_else(|| "未排期".into(), |b| agenda::time_label(&self.shown, b))
             } else {
                 inspect::work_status(item.status).into()
-            }));
+            });
         }
+        let entry = pane::entry(
+            format!("obj-{id}"),
+            glyph,
+            label(env, id),
+            (!facts.is_empty()).then(|| facts.join(" · ")),
+            focus == Some(id),
+        )
+        .flex_1()
+        .on_click(cx.listener(move |a, event: &gpui_kit::ClickEvent, w, cx| {
+            if focus.is_some() && event.click_count() == 1 {
+                a.room.directory_focus = Some((home, id));
+                cx.notify()
+            } else if document && event.click_count() > 1 {
+                a.open_resource(id, w, cx)
+            } else {
+                a.read_object(id, w, cx)
+            }
+        }));
+        let line = row().flex_none().px(px(9.)).child(entry);
         if focus.is_some() {
             return line.child(
                 control(format!("open-{id}"))
@@ -1168,21 +1140,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let home = scope.id;
-        let split = width >= 954.;
+        let split = width >= SPLIT_WIDTH;
         let mut pane = column().flex_1().child(tabs);
         if let Some(target) = self.room.picker {
             return pane.child(self.picker(env, home, target, cx).p_4());
         }
-        let mut tools = row()
+        let mut tools = pane::footer()
             .flex_wrap()
-            .flex_none()
             .gap(px(2.))
-            .px(px(12.))
-            .py(px(5.))
             .text_size(px(12.))
-            .border_t_1()
-            .border_color(rgb(colors().rule))
-            .pr(px(43.))
             .child(
                 control("open-chat")
                     .child(icon(Icon::Chat, colors().muted))
@@ -1190,8 +1156,7 @@ impl Workbench {
                     .on_click(
                         cx.listener(move |a, _, w, cx| a.choose_scope(home, Page::Chat, w, cx)),
                     ),
-            )
-            .child(div().flex_1());
+            );
         if self.shown.can_write_work() {
             tools = tools.child(
                 outline("add-work")
@@ -1284,7 +1249,14 @@ impl Workbench {
             None
         };
         if groups.iter().all(Vec::is_empty) {
-            list = list.child(caption("这里还没有内容。可以新建工作、子范围或文档。").p(px(17.)));
+            list = list.child(
+                caption(if env.editable {
+                    "这里还没有内容。可以新建工作、子范围或文档。"
+                } else {
+                    "当前范围没有可见内容。"
+                })
+                .p(px(17.)),
+            );
         }
         for (idx, (name, items)) in [
             "收件箱",
@@ -1301,17 +1273,7 @@ impl Workbench {
             if items.is_empty() {
                 continue;
             }
-            list = list.child(
-                row()
-                    .h(px(32.))
-                    .px(px(17.))
-                    .flex_none()
-                    .bg(rgb(colors().soft))
-                    .border_b_1()
-                    .border_color(rgb(colors().rule))
-                    .child(caption(name).font_weight(FontWeight::SEMIBOLD))
-                    .child(caption(items.len().to_string())),
-            );
+            list = list.child(pane::group(format!("{name}   {}", items.len())).pl(px(18.)));
             for (id, kind) in items {
                 list = list.child(self.object_row(env, home, id, (kind, idx != 5), focus, cx));
             }
@@ -1329,8 +1291,14 @@ impl Workbench {
                 .py_1(),
             );
         }
+        let selected = focus.filter(|_| !self.room.directory_folded);
+        if focus.is_some() && selected.is_none() {
+            tools = tools
+                .child(div().flex_1().min_w(px(10.)))
+                .child(self.details_toggle(false, cx));
+        }
         let pane = pane.child(tools);
-        if let Some(id) = focus {
+        if let Some(id) = selected {
             row()
                 .flex_1()
                 .min_h_0()

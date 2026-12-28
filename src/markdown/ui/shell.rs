@@ -137,13 +137,23 @@ impl WorkspaceApp {
         })
     }
 
+    pub(super) fn has_pending_tray(&self) -> bool {
+        matches!(self.location, Location::Day(_))
+            && self.calendar.view != calendar::View::Day
+            && self.layout().list.is_none()
+            && !self.schedule.pending.is_empty()
+    }
+
     pub(super) fn page_footer(&self, content: Div) -> Div {
         let l = self.layout();
         pane::footer()
             .when(l.list_width == 0., |f| {
-                self.leading_toggle(f).when(l.list.is_some(), |f| {
-                    f.child(self.app_toggle(Role::List, false))
-                })
+                self.leading_toggle(f)
+                    .when(l.list.is_some() || self.has_pending_tray(), |f| {
+                        f.child(
+                            self.app_toggle(Role::List, self.inspectors.list_visible(self.visit())),
+                        )
+                    })
             })
             .child(content.flex_1().min_w_0())
             .when(

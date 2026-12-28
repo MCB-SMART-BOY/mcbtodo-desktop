@@ -223,13 +223,21 @@ pub(super) fn neighbors(details: &DependencyDetails) -> impl Iterator<Item = &Wo
 }
 
 #[derive(Default)]
+pub(super) struct Pending {
+    pub work: usize,
+    pub project: Option<usize>,
+    pub due: Option<NaiveDate>,
+    pub namesake: bool,
+}
+
+#[derive(Default)]
 pub(super) struct Schedule {
     /// Indices into the shared calendar, in display order.
     days: HashMap<NaiveDate, Vec<usize>>,
     pub start: Option<NaiveDate>,
     pub blocks: HashMap<Id, (NaiveDate, usize)>,
     pub work: HashMap<Id, usize>,
-    pub pending: Vec<usize>,
+    pub pending: Vec<Pending>,
 }
 
 impl Schedule {
@@ -270,6 +278,12 @@ impl Schedule {
             schedule.days.insert(day, indices);
         }
         use mcbtodo_client::model::WorkUnitStatus;
+        let outline = cache.outline();
+        let by_id: HashMap<_, _> = outline.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+        let mut counts = HashMap::new();
+        for node in cache.graph() {
+            *counts.entry(node.title.as_str()).or_insert(0usize) += 1;
+        }
         schedule.pending = cache
             .graph()
             .iter()
@@ -279,10 +293,23 @@ impl Schedule {
                     item.status,
                     WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
                 ) && !schedule.blocks.contains_key(&item.id))
-                .then_some(i)
+                .then(|| {
+                    let row = by_id.get(&item.id).map(|&i| &outline[i]);
+                    Pending {
+                        work: i,
+                        project: row.and_then(|r| by_id.get(&r.project_id?).copied()),
+                        due: row.and_then(|r| r.work_item.as_ref()?.deadline?.local_date(zone)),
+                        namesake: counts[item.title.as_str()] > 1,
+                    }
+                })
             })
             .collect();
         schedule
+    }
+
+    pub fn pending_index(&self, id: Id) -> Option<usize> {
+        let index = *self.work.get(&id)?;
+        self.pending.iter().position(|row| row.work == index)
     }
 
     pub fn day(&self, day: NaiveDate) -> &[usize] {
@@ -331,7 +358,7 @@ impl Schedule {
             if let Some(&(date, index)) = self.blocks.get(&id) {
                 return (date, Some(Slot::from(&rows[index])));
             }
-            if show_pending && self.work.get(&id).is_some_and(|i| self.pending.contains(i)) {
+            if show_pending && self.pending_index(id).is_some() {
                 return (day, Some(Slot::Pending(id)));
             }
             return (day, None);
@@ -420,7 +447,7 @@ mod tests {
         schedule.days.extend([(tue, vec![0]), (wed, vec![1])]);
         schedule.blocks.insert(rows[1].id, (wed, 1));
         schedule.work.insert(pending, 0);
-        schedule.pending.push(0);
+        schedule.pending.push(Pending::default());
         assert_eq!(
             schedule.calendar_target(&rows, tue, Some(Slot::Work(rows[1].id)), true),
             (wed, Some(Slot::from(&rows[1])))

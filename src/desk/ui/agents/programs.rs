@@ -146,6 +146,7 @@ impl Workbench {
             }))
             .on_click(cx.listener(move |app, _, w, cx| {
                 if chosen
+                    || app.read_denied
                     || app.sending
                     || app.offline.is_some()
                     || app.agents.loading.is_some()
@@ -162,7 +163,7 @@ impl Workbench {
                     if let Some(&editor) =
                         chat::composer::MODEL_EDITORS.iter().find(|n| **n == name)
                     {
-                        app.select_program(editor, w, cx);
+                        app.configure_model(editor, w, cx);
                     } else {
                         app.submit(
                             Source::Button(DeskAction::Agent(AgentSelection::Select(name.clone()))),
@@ -176,112 +177,14 @@ impl Workbench {
             }))
     }
 
-    fn program_card(&self, p: &AgentProgram, cx: &mut Context<Self>) -> Div {
-        let name = p.name.clone();
-        let terminal = p.protocol == "tui";
-        let project = self
-            .shown
-            .agent_project()
-            .filter(|a| !terminal && a.agent() == name);
-        let chosen = !terminal
-            && self.shown.agent_name() == name
-            && (project.is_none() || self.settings.is_none());
-        let path = match project {
-            Some(current) if chosen => format!("本机项目 · {}", current.program().display()),
-            _ => p.program.display().to_string(),
-        };
-        let detail = if chosen && let Some((model, _)) = self.shown.active_model() {
-            format!("{model}  ·  {path}")
-        } else {
-            path
-        };
-        let hint = format!("{name}\n{detail}");
-        let button = self.program_action(p, cx);
-        row()
-            .flex_none()
-            .gap_2()
-            .rounded_md()
-            .px_3()
-            .py_2()
-            .bg(rgb(if chosen {
-                colors().selected_tint
-            } else {
-                colors().panel
-            }))
-            .child(
-                column()
-                    .id(format!("program-info-{}", p.name))
-                    .min_w_0()
-                    .flex_1()
-                    .gap_1()
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(chat::agent_label(&p.name).to_owned()),
-                            )
-                            .child(caption(protocol_label(&p.protocol)).truncate()),
-                    )
-                    .child(caption(detail).truncate())
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                    }),
-            )
-            .child(button)
-    }
-
-    pub(in crate::desk::ui) fn programs_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut list = column()
-            .id("installed-programs")
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_2();
-        if self.agents.loading.is_some() {
-            return list.child(caption("正在查找本机程序…"));
-        }
-        if let Some(error) = &self.agents.error {
-            return list.child(caption(error.clone()).text_color(rgb(colors().red)));
-        }
-        list = list.child(chat::section(if cfg!(feature = "team") {
-            "会话与后台任务"
-        } else {
-            "会话接收方"
-        }));
-        let mut recipients = self.agents.recipients().peekable();
-        if recipients.peek().is_none() {
-            list = list.child(caption("未检测到接收方。请检查程序路径和协议。"));
-        }
-        for p in recipients {
-            list = list.child(self.program_card(p, cx));
-        }
-        let mut terminals = self
-            .agents
-            .programs
-            .iter()
-            .filter(|p| p.protocol == "tui")
-            .peekable();
-        if terminals.peek().is_some() {
-            list = list.child(chat::section("独立终端"));
-            for p in terminals {
-                list = list.child(self.program_card(p, cx));
-            }
-        }
-        list
-    }
-
-    pub(in crate::desk::ui) fn terminal_notice(&self) -> Option<Div> {
+    pub(super) fn terminal_notice(&self) -> Option<Div> {
         self.agents.programs.iter().any(|p| p.protocol == "tui").then(|| {
             caption("终端以本人权限在独立目录运行，可用个人登录，可能联网计费。工作台不传问题或附件，不接收结果。")
                 .line_height(px(19.)).flex_none().text_color(rgb(colors().amber))
         })
     }
 
-    pub(in crate::desk::ui) fn program_status(&self) -> Option<Div> {
+    pub(super) fn program_status(&self) -> Option<Div> {
         if self.agents.launching.is_some() {
             return Some(caption("正在打开终端…"));
         }
@@ -306,11 +209,17 @@ impl Workbench {
                     .child(self.close_kit(cx)),
             )
             .children(self.terminal_notice())
-            .child(self.programs_list(cx).max_h(px((height - 263.).max(88.))))
+            .child(
+                self.installed_programs(
+                    column()
+                        .id("installed-programs")
+                        .min_h_0()
+                        .overflow_y_scroll(),
+                    cx,
+                )
+                .max_h(px((height - 228.).max(88.))),
+            )
             .children(self.program_status())
-            .child(caption(
-                "在 shell-agents.toml 接入自制程序。请先核对程序路径和协议。",
-            ))
             .child(
                 row()
                     .justify_between()

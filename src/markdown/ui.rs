@@ -111,7 +111,7 @@ impl WorkspaceApp {
                 .text_size(px(12.))
                 .child(caption(name).w(px(65.)).flex_none())
         };
-        let uuid = d.item.id.to_string();
+        let id = d.item.id;
         let mut col = column()
             .flex_none()
             .child(
@@ -120,7 +120,12 @@ impl WorkspaceApp {
                     .text_size(px(11.))
                     .text_color(rgb(colors().muted))
                     .mb_2()
-                    .tooltip(move |w, cx| Tooltip::new(uuid.clone()).build(w, cx)),
+                    .cursor_pointer()
+                    .aria_label(format!("复制完整工作编号 {id}"))
+                    .tooltip(move |w, cx| Tooltip::new(format!("{id}   点击复制")).build(w, cx))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(id.to_string()))
+                    }),
             )
             .child(
                 div()
@@ -596,7 +601,9 @@ impl Render for WorkspaceApp {
             .on_action(cx.listener(|app, _: &FindMarkdown, w, cx| app.start_search(w, cx)))
             .on_action(cx.listener(|app, _: &ToggleRail, _, cx| app.toggle_rail(cx)))
             .on_action(cx.listener(|app, _: &ToggleList, _, cx| {
-                if app.layout().list.is_some() {
+                if !app.inspectors.overlay
+                    && (app.layout().list.is_some() || app.has_pending_tray())
+                {
                     app.inspectors.toggle_list(app.visit());
                     app.reveal();
                     cx.notify();
@@ -988,15 +995,20 @@ impl Render for WorkspaceApp {
                     .child(
                         self.leading_toggle(pane::footer())
                             .child(self.app_toggle(Role::List, true))
-                            .when(list == List::Pending, |f| {
-                                f.child(caption("拖入日历预览排期").truncate())
-                            }),
+                            .when(
+                                list == List::Pending && !self.schedule.pending.is_empty(),
+                                |f| f.child(caption("拖入日历预览排期").truncate()),
+                            ),
                     ),
             );
         }
         if !board && !graph && !matches!(self.location, Location::Review(_)) {
             if matches!(self.location, Location::Inbox(_)) && layout.list.is_none() {
                 sheet = sheet.child(self.page_footer(caption("选一条按 F4 查看详情").truncate()));
+            } else if self.has_pending_tray() {
+                sheet = sheet.child(self.page_footer(
+                    caption(format!("待安排  {}", self.schedule.pending.len())).truncate(),
+                ));
             } else if !layout.details
                 || layout.list_width == 0. && (layout.list.is_some() || layout.rail == 0.)
             {

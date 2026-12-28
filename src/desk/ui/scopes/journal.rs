@@ -646,11 +646,10 @@ impl Workbench {
             .flex_none()
             .gap_1()
             .text_size(px(12.))
-            .child(title("本期安排").text_size(px(13.)).mb_1())
-            .child(caption(format!(
-                "共 {} 项 · 当前完成 {completed} 项",
-                planned.len()
-            )))
+            .child(pane::fact(
+                "本期安排",
+                format!("已完成 {completed} / {}", planned.len()),
+            ))
             .child(caption("按截止日或时段相交，含本范围和直接收录的工作。").text_size(px(11.)));
         let all = self.room.journal.show_all_work;
         let hidden = planned.len().saturating_sub(12)
@@ -660,27 +659,24 @@ impl Workbench {
                 continue;
             }
             if index == reading.planned_count {
-                info = info.child(
-                    title("仅关联本期记录")
-                        .text_size(px(13.))
-                        .mt(px(18.))
-                        .mb_1(),
-                );
+                info = info.child(pane::group("仅关联本期记录").px_0());
             }
             if let Some(item) = items.get(&id) {
                 info = info.child(
-                    control(("period-work", index))
-                        .justify_start()
-                        .px_1()
-                        .child(icon(Icon::List, colors().muted))
-                        .child(div().flex_1().truncate().child(item.title.clone()))
-                        .on_click(cx.listener(move |a, _, w, cx| {
-                            if a.shown.view.rows.iter().any(|r| r.item.id == id) {
-                                a.inspect_journal_work(id, w, cx);
-                            } else {
-                                a.open_item(id, false, w, cx);
-                            }
-                        })),
+                    pane::entry(
+                        ("period-work", index),
+                        Icon::List,
+                        item.title.clone(),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        if a.shown.view.rows.iter().any(|r| r.item.id == id) {
+                            a.inspect_journal_work(id, w, cx);
+                        } else {
+                            a.open_item(id, false, w, cx);
+                        }
+                    })),
                 );
             }
         }
@@ -698,15 +694,9 @@ impl Workbench {
                     })),
             );
         }
-        info = info.child(
-            title("本期发生")
-                .text_size(px(13.))
-                .mt(px(18.))
-                .pt(px(18.))
-                .mb_1()
-                .border_t_1()
-                .border_color(rgb(colors().rule)),
-        );
+        info = info
+            .child(pane::rule())
+            .child(pane::group("本期发生").px_0());
         match &reading.activity {
             Ok(activity) => {
                 info = info
@@ -726,15 +716,8 @@ impl Workbench {
                 }
                 if env.editable {
                     info = info
-                        .child(
-                            title("最近编辑")
-                                .text_size(px(13.))
-                                .mt(px(18.))
-                                .pt(px(18.))
-                                .mb_1()
-                                .border_t_1()
-                                .border_color(rgb(colors().rule)),
-                        )
+                        .child(pane::rule())
+                        .child(pane::group("最近编辑").px_0())
                         .child(
                             caption("独立于本期 · 最近 32 批、1 MiB 内最多 8 个对象。")
                                 .text_size(px(11.)),
@@ -742,11 +725,14 @@ impl Workbench {
                     for record in &activity.recent {
                         let id = record.id;
                         info = info.child(
-                            control(format!("recent-{id}"))
-                                .justify_start()
-                                .px_1()
-                                .child(div().flex_1().truncate().child(label(env, id)))
-                                .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
+                            pane::entry(
+                                format!("recent-{id}"),
+                                Icon::History,
+                                label(env, id),
+                                None,
+                                false,
+                            )
+                            .on_click(cx.listener(move |a, _, w, cx| a.read_object(id, w, cx))),
                         );
                     }
                 }
