@@ -10,7 +10,7 @@ use gpui_kit::{Focusable as _, prelude::FluentBuilder as _};
 pub(super) use pane::rule;
 
 use mcbtodo_client::desk::{Conversation, Tool};
-mod answers;
+pub(super) mod answers;
 mod approval;
 use crate::components::pane::{self, Role};
 pub(super) mod composer;
@@ -42,7 +42,6 @@ fn list_fits(paper: f32, context: f32) -> bool {
 
 #[derive(Default)]
 pub(in crate::desk) struct ChatPanels {
-    answer: Option<Box<answers::Search>>,
     question: Option<answers::Running>,
     search: Option<Entity<InputState>>,
     session_cursor: Option<Id>,

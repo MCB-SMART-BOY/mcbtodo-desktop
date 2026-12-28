@@ -9,7 +9,7 @@ use mcbtodo_client::desk::{
 };
 
 const PAGE: usize = 8;
-const MAX_SOURCES: usize = 6;
+pub(super) const MAX_SOURCES: usize = 6;
 const GROUPS: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -218,6 +218,7 @@ pub(in crate::desk) struct Lookup {
     part: LookupPart,
     selected: usize,
     chosen: Vec<SearchSource>,
+    pub(super) answer: Option<Box<chat::answers::Search>>,
     scroll: ScrollHandle,
     show_coverage: bool,
     coverage: String,
@@ -233,6 +234,7 @@ impl Lookup {
         self.pending = false;
         self.hits.clear();
         self.chosen.clear();
+        self.answer = None;
         self.readable.clear();
         self.partial = false;
         self.selected = 0;
@@ -283,6 +285,30 @@ impl Workbench {
             _ => return None,
         })
     }
+    /// Search results and citations share the same validated navigation path.
+    pub(super) fn visit_citation(
+        &mut self,
+        source: SearchSource,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.lookup.as_ref() else {
+            return;
+        };
+        let target = p
+            .hits
+            .iter()
+            .find(|h| self.source_for(h.target) == Some(source))
+            .map(|h| h.target);
+        self.close_ai_search(cx);
+        if let Some(target) = target {
+            self.check_destination(target, w, cx)
+        } else if let Some(p) = &mut self.lookup {
+            p.invalidate();
+            cx.notify();
+        }
+    }
+
     fn choose_source(&mut self, generation: Id, target: Target, cx: &mut Context<Self>) {
         let Some(p) = &self.lookup else { return };
         if generation != p.generation
@@ -308,7 +334,7 @@ impl Workbench {
         p.part = LookupPart::Results;
         cx.notify();
     }
-    fn ask_lookup(&mut self, generation: Id, w: &mut Window, cx: &mut Context<Self>) {
+    fn ask_lookup(&mut self, generation: Id, cx: &mut Context<Self>) {
         let Some(p) = &self.lookup else { return };
         if p.generation != generation
             || !p.can_ask()
@@ -320,7 +346,7 @@ impl Workbench {
         let query = p.query.clone();
         let chosen = p.chosen.clone();
         self.lookup.as_mut().unwrap().part = LookupPart::Results;
-        self.open_ai_search(query, chosen, w, cx);
+        self.open_ai_search(query, chosen, cx);
     }
 
     pub(in crate::desk::ui) fn lookup_matches(&self, query: &str, cx: &App) -> bool {
@@ -386,6 +412,7 @@ impl Workbench {
             hits: Vec::new(),
             selected: 0,
             chosen: vec![],
+            answer: None,
             scroll: Default::default(),
             show_coverage: false,
             more: Continuations::default(),
@@ -609,7 +636,7 @@ impl Workbench {
         }
         if clicked.is_none() {
             match p.part {
-                LookupPart::Ask => return self.ask_lookup(p.generation, w, cx),
+                LookupPart::Ask => return self.ask_lookup(p.generation, cx),
                 LookupPart::Include => {
                     if let Some(hit) = p.hits.get(p.selected) {
                         self.choose_source(p.generation, hit.target, cx);

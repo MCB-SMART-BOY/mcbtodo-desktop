@@ -139,15 +139,15 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.lookup.is_none() {
+        let blocked = self.shown.confirm || !self.enabled(Task::Find);
+        let Some(p) = self.lookup.as_mut() else {
             return;
-        }
-        if self.shown.confirm || !self.enabled(Task::Find) {
-            self.lookup.as_mut().unwrap().warning = Some("请先结束当前编辑或确认。");
+        };
+        if blocked {
+            p.warning = Some("请先结束当前编辑或确认。");
             cx.notify();
             return;
         }
-        let p = self.lookup.as_mut().unwrap();
         let input = p.input.clone();
         let generation = p.generation;
         let desk = self.shown.clone();
@@ -189,9 +189,9 @@ impl Workbench {
                     return;
                 };
                 app.close_lookup(w, cx);
-                if !(app.settings.is_some() && matches!(target, Target::Setting(_)))
-                    && !app.begin_shell_navigation(w, cx)
-                {
+                let within_settings =
+                    app.settings.is_some() && matches!(target, Target::Setting(_));
+                if !within_settings && !app.begin_shell_navigation(w, cx) {
                     return;
                 }
                 if jump.scope == app.shown.scope {
@@ -276,7 +276,9 @@ impl Workbench {
             Target::Scope(_) => self.open_room_tab(scopes::Tab::Directory, w, cx),
             Target::Chat(_, id) if self.shown.conversations().iter().any(|c| c.id == id) => {
                 self.navigate(Page::Chat, w, cx);
-                self.select_conversation(scope, id, w, cx);
+                if self.page == Page::Chat {
+                    self.select_conversation(scope, id, w, cx);
+                }
             }
             Target::Page(page) if page.available(&self.shown) => page.open(self, w, cx),
             Target::Setting(key) => {

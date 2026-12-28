@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const CHANGED: &str = "来源或授权已变化。请返回结果，重新选取当前范围的材料。";
 const CANCELLED: &str = "已停止等待。已发出的内容无法撤回，没有自动重发。";
 
-pub(super) struct Search {
+pub(in crate::desk::ui) struct Search {
     id: Id,
     seen: Observation,
     recipient: Recipient,
@@ -74,7 +74,15 @@ impl Search {
 
 impl Workbench {
     pub(in crate::desk) fn ai_search_open(&self) -> bool {
-        self.chat_panels.answer.is_some()
+        self.ai_review().is_some()
+    }
+
+    fn ai_review(&self) -> Option<&Search> {
+        self.lookup.as_ref()?.answer.as_deref()
+    }
+
+    fn ai_review_mut(&mut self) -> Option<&mut Search> {
+        self.lookup.as_mut()?.answer.as_deref_mut()
     }
 
     pub(in crate::desk) fn ai_search_busy(&self) -> bool {
@@ -92,25 +100,35 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn close_ai_search(&mut self, cx: &mut Context<Self>) {
-        if self.chat_panels.answer.take().is_some() {
-            self.stop_ai_search(cx);
+        if self.clear_review() {
             cx.notify();
         }
     }
 
+    fn clear_review(&mut self) -> bool {
+        let Some(review) = self.lookup.as_mut().and_then(|p| p.answer.take()) else {
+            return false;
+        };
+        if let Some(running) = self
+            .chat_panels
+            .question
+            .as_ref()
+            .filter(|q| q.id == review.id)
+        {
+            running.cancel();
+        }
+        true
+    }
+
     pub(in crate::desk) fn guard_ai_search(&mut self) {
-        if self.chat_panels.answer.as_ref().is_some_and(|s| {
-            self.lookup.is_none()
-                || self.offline.is_some()
+        if self.ai_review().is_some_and(|s| {
+            self.offline.is_some()
                 || self.read_denied
                 || !s.current(&self.shown)
                 || matches!(s.phase, Phase::Waiting | Phase::Answer(_))
                     && !self.shown.agent_access().focus
         }) {
-            self.chat_panels.answer = None;
-            if let Some(running) = &self.chat_panels.question {
-                running.cancel();
-            }
+            self.clear_review();
         }
     }
 
@@ -118,22 +136,16 @@ impl Workbench {
         &mut self,
         query: String,
         sources: Vec<SearchSource>,
-        _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending
-            || self.read_denied
-            || self.offline.is_some()
-            || self.ai_search_open()
-            || !self.lookup_matches(&query, cx)
-        {
+        if self.sending || self.ai_search_open() || !self.lookup_matches(&query, cx) {
             return;
         }
         let id = Id::new_v4();
         let desk = self.shown.clone();
         let phase = if query.trim().is_empty() {
             Phase::Problem("先输入要查的内容，再选择来源。")
-        } else if sources.len() > 6 {
+        } else if sources.len() > lookup::MAX_SOURCES {
             Phase::Problem("一次最多选取 6 项。请返回结果减少选项。")
         } else if sources.is_empty() {
             Phase::Problem(
@@ -143,7 +155,10 @@ impl Workbench {
             Phase::Reading
         };
         let loading = matches!(phase, Phase::Reading);
-        self.chat_panels.answer = Some(Box::new(Search {
+        let Some(lookup) = self.lookup.as_mut() else {
+            return;
+        };
+        lookup.answer = Some(Box::new(Search {
             id,
             seen: Observation::capture(&desk),
             recipient: Recipient::current(&desk),
@@ -163,7 +178,7 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.guard_ai_search();
-                if let Some(s) = app.chat_panels.answer.as_mut().filter(|s| s.id == id) {
+                if let Some(s) = app.ai_review_mut().filter(|s| s.id == id) {
                     match result {
                         Ok(hits) => {
                             s.hits = hits;
@@ -179,15 +194,15 @@ impl Workbench {
     }
 
     fn ask_search(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.chat_panels.answer.as_mut() else {
-            return;
-        };
-        if !matches!(s.phase, Phase::Review)
-            || s.hits.is_empty()
-            || self.chat_panels.question.is_some()
-        {
+        if self.ai_search_busy() {
             return;
         }
+        let Some(s) = self
+            .ai_review_mut()
+            .filter(|s| matches!(s.phase, Phase::Review) && !s.hits.is_empty())
+        else {
+            return;
+        };
         let id = s.id;
         let question = s.question.trim().to_string();
         let hits = s.hits.clone();
@@ -214,7 +229,7 @@ impl Workbench {
                     .question
                     .take()
                     .is_some_and(|r| r.cancelled.load(Ordering::Acquire));
-                if let Some(s) = app.chat_panels.answer.as_mut().filter(|s| s.id == id) {
+                if let Some(s) = app.ai_review_mut().filter(|s| s.id == id) {
                     s.phase = if cancelled {
                         Phase::Problem(CANCELLED)
                     } else {
@@ -387,7 +402,7 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn cycle_ai_search(&mut self, reverse: bool, cx: &mut Context<Self>) {
-        let Some(s) = &self.chat_panels.answer else {
+        let Some(s) = self.ai_review() else {
             return;
         };
         let actions = self.answer_actions(s, cx);
@@ -398,7 +413,7 @@ impl Workbench {
             None if reverse => n - 1,
             None => 0,
         };
-        if let Some(s) = self.chat_panels.answer.as_mut() {
+        if let Some(s) = self.ai_review_mut() {
             s.selected = Some(actions[i]);
             if let Action::Source(source) = actions[i]
                 && let Some(index) = s.hits.iter().position(|hit| hit.source == source)
@@ -412,7 +427,7 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn accept_ai_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = &self.chat_panels.answer
+        if let Some(s) = self.ai_review()
             && let Some(action) = s.selected
         {
             self.answer_action(s.id, action, w, cx)
@@ -420,7 +435,7 @@ impl Workbench {
     }
 
     fn answer_action(&mut self, id: Id, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = &self.chat_panels.answer else {
+        let Some(s) = self.ai_review() else {
             return;
         };
         if s.id != id
@@ -443,11 +458,16 @@ impl Workbench {
             }
             Action::Connect => {
                 self.close_lookup(w, cx);
-                self.open_agent_settings(w, cx)
+                if self.begin_shell_navigation(w, cx) {
+                    self.open_agent_settings(w, cx)
+                }
             }
             Action::Continue => {
                 let draft = s.draft();
                 self.close_lookup(w, cx);
+                if !self.begin_shell_navigation(w, cx) {
+                    return;
+                }
                 self.navigate(Page::Chat, w, cx);
                 if self.page == Page::Chat && self.input.read(cx).value().is_empty() {
                     self.complete(&draft, w, cx);
@@ -455,20 +475,12 @@ impl Workbench {
                     self.notice = Some("已带入会话草稿。核对接收方和内容后再发送。".into());
                 }
             }
-            Action::Source(source) => {
-                self.close_lookup(w, cx);
-                match source {
-                    SearchSource::Work { id, .. } => self.inspect_visible_work(id, w, cx),
-                    SearchSource::Note { id, .. } => self.open_resource(id, w, cx),
-                    #[cfg(feature = "inbox")]
-                    SearchSource::Inbox { id, .. } => self.open_inbox(Some(id), w, cx),
-                }
-            }
+            Action::Source(source) => self.visit_citation(source, w, cx),
         }
     }
 
     pub(in crate::desk::ui) fn ai_search_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let s = self.chat_panels.answer.as_deref()?;
+        let s = self.ai_review()?;
         let id = s.id;
         let actions = self.answer_actions(s, cx);
         let selected = s.selected;
@@ -493,7 +505,14 @@ impl Workbench {
             .py_2()
             .text_size(px(13.))
             .line_height(px(20.))
-            .child(pane::fact("问题", s.question.trim()))
+            .child(section("问题"))
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .whitespace_normal()
+                    .child(s.question.trim().to_owned()),
+            )
             .child(pane::fact("范围", self.shown.scope_label()));
         let desk = &self.shown;
         if !s.hits.is_empty() {
