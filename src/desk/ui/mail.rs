@@ -22,7 +22,7 @@ enum Intent {
     Next,
     Prev,
     Read(usize),
-    View(usize),
+    View(Id, u64),
     Pick(usize),
     Keep,
     Preview,
@@ -75,7 +75,8 @@ pub(in crate::desk) struct Mail {
     pub(in crate::desk) seen: Observation,
     store: Store,
     items: Vec<Entry>,
-    selected: Option<usize>,
+    selected: Option<Id>,
+    list_open: Option<bool>,
     page: PageState,
     path: Entity<InputState>,
     text: Entity<TextareaState>,
@@ -105,6 +106,7 @@ impl Mail {
             store,
             items,
             selected: None,
+            list_open: None,
             page: PageState::Library,
             path: cx
                 .new(|cx| InputState::new(w, cx).placeholder("单一来源的委托 JSON 文件绝对路径")),
@@ -126,9 +128,31 @@ impl Mail {
         })
     }
     fn entry(&self) -> Result<&Entry> {
-        self.selected
-            .and_then(|n| self.items.get(n))
+        self.items
+            .iter()
+            .find(|e| Some(e.id) == self.selected)
             .context("请先选中摘录")
+    }
+    pub(super) fn blocks_lookup(&self, cx: &App) -> bool {
+        self.busy.is_some()
+            || self.confirm.is_some()
+            || matches!(&self.page, PageState::Source(live) if live.review.is_some())
+            || self.composing(cx)
+    }
+    fn composing(&self, cx: &App) -> bool {
+        [&self.path, &self.subject, &self.question]
+            .iter()
+            .any(|s| s.read(cx).is_composing())
+            || self.draft.read(cx).is_composing()
+            || self.text.read(cx).is_composing()
+    }
+    fn editing(&self, cx: &App) -> bool {
+        self.dirty(cx)
+            || self.blocks_lookup(cx)
+            || !self.subject.read(cx).value().is_empty()
+            || !self.question.read(cx).value().is_empty()
+            || matches!(&self.page, PageState::Connect if !self.path.read(cx).value().is_empty())
+            || matches!(&self.page, PageState::Source(live) if live.opened.is_some())
     }
     pub(in crate::desk) fn dirty(&self, cx: &App) -> bool {
         let original = self.entry().ok().map_or("", |e| e.draft.as_str());
@@ -146,10 +170,10 @@ impl Mail {
         change(&self.question, "", w, cx);
         self.notice.clear();
     }
-    fn view(&mut self, idx: usize, w: &mut Window, cx: &mut Context<Workbench>) -> Result<()> {
+    fn view(&mut self, id: Id, w: &mut Window, cx: &mut Context<Workbench>) -> Result<()> {
         self.clear(w, cx);
         self.page = PageState::Library;
-        self.selected = Some(idx);
+        self.selected = Some(id);
         let entry = self.entry()?;
         write(&self.draft, &entry.draft, w, cx);
         if entry.message.body.len() <= 8192 {
@@ -167,8 +191,8 @@ impl Mail {
         self.clear(w, cx);
         self.page = PageState::Library;
         self.items = items;
-        if let Some(i) = self.items.iter().position(|e| Some(e.id) == selected) {
-            self.view(i, w, cx)?;
+        if let Some(id) = selected.filter(|&id| self.items.iter().any(|e| e.id == id)) {
+            self.view(id, w, cx)?;
         }
         Ok(())
     }
@@ -181,6 +205,19 @@ impl Mail {
 }
 
 impl Workbench {
+    pub(super) fn leave_private_mail(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mail) = &mut self.private_mail else {
+            return true;
+        };
+        if mail.editing(cx) {
+            mail.notice = "请先处理私人输入或关闭原文，再前往搜索结果。".into();
+            cx.notify();
+            return false;
+        }
+        self.mail_intent(Intent::Close, w, cx);
+        self.private_mail.is_none()
+    }
+
     pub(in crate::desk) fn open_mail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending
             || self.form.is_some()
@@ -436,7 +473,18 @@ impl Workbench {
                     l.answer = None;
                 }
             }
-            View(idx) => m.view(idx, w, cx)?,
+            View(id, revision) => {
+                ensure!(
+                    m.items
+                        .iter()
+                        .any(|e| e.id == id && e.message.revision == revision),
+                    "摘录已变化，请刷新"
+                );
+                m.view(id, w, cx)?;
+                if self.panels.viewport < 640. {
+                    m.list_open = Some(false);
+                }
+            }
             Read(idx) => {
                 let l = m.live()?;
                 let choice = l.list.rows.get(idx).context("请刷新")?.clone();

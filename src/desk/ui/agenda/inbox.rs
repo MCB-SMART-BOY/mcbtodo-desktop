@@ -301,16 +301,20 @@ impl Workbench {
         self.nav.query = id.map(|id| id.to_string()).unwrap_or_default();
         // A wide inbox opens like a reader. Select only from this cursor's
         // inventory, and never replace an explicit target with a different ID.
-        self.mail.reading = id.is_some() || self.chat_width(w.viewport_size().width.into()) >= 640.;
         self.nav.inbox_focus = id.or_else(|| self.inbox_entries().next().map(|(_, item)| item.id));
         self.nav.inbox_list.scroll_to_item(0, ScrollStrategy::Top);
         self.nav.compact_details = false;
         if id.is_some() && !self.needs_detail_sheet(w) {
             self.nav.hide_details = false;
         }
+        self.mail.reading = id.is_some() || !self.narrow_inbox();
         self.notice = None;
         self.nav.reset_focus(Arc::make_mut(&mut self.shown));
         cx.notify();
+    }
+
+    fn narrow_inbox(&self) -> bool {
+        self.panes(self.viewport_width()).paper_width() < 640.
     }
 
     pub(in crate::desk::ui) fn inbox_key(
@@ -349,8 +353,7 @@ impl Workbench {
         if key == "f4" {
             self.details(w, cx);
         } else if matches!(key, "enter" | "o") {
-            let width = self.panes(w.viewport_size().width.into()).paper_width();
-            if width < 640. && !self.mail.reading {
+            if self.narrow_inbox() && !self.mail.reading {
                 self.mail.reading = true;
             } else {
                 self.nav.hide_details = false;
@@ -363,9 +366,7 @@ impl Workbench {
     pub(in crate::desk::ui) fn back_inbox(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.nav.compact_details {
             self.nav.compact_details = false;
-        } else if self.panes(w.viewport_size().width.into()).paper_width() < 640.
-            && self.mail.reading
-        {
+        } else if self.narrow_inbox() && self.mail.reading {
             self.mail.reading = false;
         } else {
             self.nav.hide_details = true;
