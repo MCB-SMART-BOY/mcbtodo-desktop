@@ -39,6 +39,16 @@ pub(crate) fn frame(role: Role, width: f32) -> Div {
     }
 }
 
+// Dismiss on a complete click inside the scrim. A mouse-down handler on
+// the panel's exterior would also dispatch that press to the page underneath.
+pub(crate) fn overlay() -> Div {
+    row().absolute().inset_0().items_stretch().gap_0().occlude()
+}
+
+pub(crate) fn scrim(id: &'static str) -> Stateful<Div> {
+    div().id(id).flex_1().bg(gpui_kit::rgba(colors().scrim))
+}
+
 pub(crate) fn bar() -> Div {
     row()
         .flex_none()
