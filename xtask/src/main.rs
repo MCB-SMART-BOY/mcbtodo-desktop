@@ -59,7 +59,7 @@ enum Task {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<std::ffi::OsString>,
     },
-    /// Verify all six core archives against a trusted commit and print the CI fixture JSON.
+    /// Verify all five core archives against a trusted commit and print the CI fixture JSON.
     CoreFixture {
         dist: PathBuf,
         #[arg(long)]
@@ -168,7 +168,7 @@ enum Task {
         next: PathBuf,
         next_core: PathBuf,
     },
-    /// Verify and combine all six native builds. Upload only with --publish.
+    /// Verify and combine all five native builds. Upload only with --publish.
     #[cfg(target_os = "linux")]
     Release {
         builds: PathBuf,

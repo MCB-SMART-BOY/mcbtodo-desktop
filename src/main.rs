@@ -1,6 +1,9 @@
 //! Desktop workspace window for mcbtodo.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+compile_error!("mcbtodo Desktop requires Apple Silicon and macOS 27.0 or later");
+
 use std::{path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result};

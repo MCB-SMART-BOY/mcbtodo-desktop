@@ -4,7 +4,7 @@
 
 ## 只构建桌面
 
-Linux 从空的父目录开始。需要 Git、C/C++ 工具链、pkg-config、X11、Wayland、字体和 Vulkan 开发库。Ubuntu 的包名见 [CI 的 Prepare native Rust and Linux dependencies](.github/workflows/ci.yml)。macOS 需要 Xcode 命令行工具，Windows 使用 MSVC 工具链。下面使用 Bash，默认未设置 CARGO_TARGET_DIR。
+Linux 从空的父目录开始。需要 Git、C/C++ 工具链、pkg-config、X11、Wayland、字体和 Vulkan 开发库。Ubuntu 的包名见 [CI 的 Prepare native Rust and Linux dependencies](.github/workflows/ci.yml)。Windows 使用 MSVC 工具链。Mac 请用 Apple Silicon、macOS 27 和 Xcode 27，在构建终端中运行 `export MACOSX_DEPLOYMENT_TARGET=27.0`，详见[原生发行](docs/xtask.md#原生发行)。下面使用 Bash，默认未设置 CARGO_TARGET_DIR。
 
 ```bash
 git clone https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git

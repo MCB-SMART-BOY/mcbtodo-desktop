@@ -199,9 +199,11 @@ impl Release<'_> {
     }
 
     fn download(&self, dir: &Path, mode: Mode, arch: &str) -> Result<Asset> {
+        crate::check_target(OS, arch)?;
         fs::create_dir_all(dir)?;
         let core = self.repo == "mcbtodo";
         let platform = format!("{OS}-{arch}");
+        #[cfg(windows)]
         let product = if core { "mcbtodo-cli" } else { self.repo };
         let prefix = if core { "" } else { "desktop-" };
         let record = format!("provenance-{prefix}{platform}.json");
@@ -228,13 +230,12 @@ impl Release<'_> {
         };
         let path = match mode {
             Mode::Archive => {
-                let stem = if cfg!(target_os = "linux") {
-                    self.repo
+                let archive = if core {
+                    crate::core_archive(OS, arch)
                 } else {
-                    product
+                    format!("{}-{platform}.{}", self.repo, crate::extension(OS))
                 };
-                let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
-                check(&format!("{stem}-{platform}.{ext}"), &meta)?
+                check(&archive, &meta)?
             }
             #[cfg(target_os = "linux")]
             Mode::Packages => {

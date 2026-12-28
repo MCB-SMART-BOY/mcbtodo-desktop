@@ -103,6 +103,20 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
             .parent()
             .context("missing app directory")?
             .join("mcbtodo-desktop.app");
+        // Earlier published Desktop apps predate the macOS 27 requirement.
+        if semver::Version::parse(&pair.info.version)? > semver::Version::new(0, 13, 0) {
+            use crate::portable::macos;
+            macos::check_deployment(&desktop)?;
+            let minimum = crate::output(
+                Command::new("/usr/bin/plutil")
+                    .args(["-extract", "LSMinimumSystemVersion", "raw"])
+                    .arg(app.join("Contents/Info.plist")),
+            )?;
+            ensure!(
+                minimum == macos::MINIMUM,
+                "unexpected minimum macOS version"
+            );
+        }
         run(Command::new("/usr/bin/codesign")
             .args(["--verify", "--strict"])
             .arg(&app))?;

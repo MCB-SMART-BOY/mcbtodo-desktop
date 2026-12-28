@@ -470,10 +470,10 @@ mod tests {
         let dir = work.path();
         let tests = dir.join("tests");
         fs::create_dir(&tests)?;
-        fs::write(
-            tests.join("core-release.json"),
-            r#"{"version":"0.9.1","sha256":{"mcbtodo-linux-aarch64.tar.gz":"wrong checksum"}}"#,
-        )?;
+        let mut pin: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/core-release.json"))?;
+        pin["sha256"]["mcbtodo-linux-aarch64.tar.gz"] = "wrong checksum".into();
+        fs::write(tests.join("core-release.json"), pin.to_string())?;
         let local = dir.join("input");
         fs::write(&local, "not a release")?;
         let err = runtime(

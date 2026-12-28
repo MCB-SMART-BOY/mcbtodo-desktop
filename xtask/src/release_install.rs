@@ -12,6 +12,8 @@ pub(crate) use inputs::Pair;
 use inputs::Releases;
 use std::env::consts::{ARCH, OS};
 
+#[cfg(target_os = "macos")]
+pub(crate) use runtime::reopen;
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::service;
 pub(crate) use workspace::History;
@@ -43,12 +45,18 @@ pub struct Options {
     desktop_version: String,
 }
 
+#[test]
+fn installation_targets_exclude_intel_macs() {
+    for os in ["linux", "windows", "macos"] {
+        assert!(crate::check_target(os, "aarch64").is_ok());
+        assert_eq!(crate::check_target(os, "x86_64").is_ok(), os != "macos");
+    }
+    assert!(crate::check_target("macos", "arm64").is_err());
+}
+
 impl Options {
     pub fn run(self) -> Result<()> {
-        ensure!(
-            matches!(ARCH, "aarch64" | "x86_64") && matches!(OS, "linux" | "macos" | "windows"),
-            "unsupported native platform {OS}-{ARCH}"
-        );
+        crate::check_target(OS, ARCH)?;
         #[cfg(windows)]
         crate::windows::native_cpu(ARCH)?;
         #[cfg(target_os = "linux")]

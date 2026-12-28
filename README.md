@@ -43,7 +43,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-de
 | --- | --- | --- |
 | Linux | [两份 tar.gz 解到同一目录](docs/install.md#linux-免安装)，也可用 [DEB、RPM 或 AUR](docs/install.md#linux-系统包) | 图形会话、Vulkan 和中文字体。[试用与系统服务共存](docs/install.md#linux-试用与系统服务) |
 | Windows | [MSI 保留 Private core](docs/install.md#windows)，或把两个 ZIP 中的程序放在一起 | 本机 NTFS 工作区。安装包和程序未附发布者签名 |
-| macOS | [核心与 .app 并排放置](docs/install.md#macos) | 应用只有临时签名，未经 Apple 公证，系统可能拒绝打开 |
+| macOS · Apple Silicon | [核心与 .app 并排放置](docs/install.md#macos) | 本分支的新构建最低要求 macOS 27.0。应用只有临时签名，未经 Apple 公证 |
 
 ### 如何升级
 

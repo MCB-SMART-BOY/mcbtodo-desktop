@@ -12,12 +12,12 @@ IPC 是两个程序通信时的协议号，契约说明它们对工作区数据�
 
 ## 按平台下载
 
-Intel 和 AMD 电脑选 x64，Apple 芯片和 Windows on Arm 设备选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
+Mac 只选 Apple Silicon 对应的 ARM64。Windows 的 Intel 和 AMD 电脑选 x64，Windows on Arm 选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
 
 | 安装包 | x64 | ARM64 |
 | --- | --- | --- |
 | Windows | [安装 MSI][msi-x64] | [安装 MSI][msi-arm] |
-| macOS | [桌面][macos-x64] · [核心][macos-x64-core] | [桌面][macos-arm] · [核心][macos-arm-core] |
+| macOS · Apple Silicon | — | [桌面][macos-arm] · [核心][macos-arm-core] |
 | Linux DEB | [桌面][debian-x64] · [核心][debian-x64-core] | [桌面][debian-arm] · [核心][debian-arm-core] |
 | Linux RPM | [桌面][fedora-x64] · [核心][fedora-x64-core] | [桌面][fedora-arm] · [核心][fedora-arm-core] |
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
@@ -34,6 +34,8 @@ Windows 的 ZIP 和安装程序分批提供。先在[桌面发行页][desktop]�
 在 PowerShell 里以 x64 MSI 为例，运行 `Get-FileHash .\mcbtodo-desktop-windows-x86_64.msi -Algorithm SHA256`，将输出与校验清单逐字对照。ZIP 也可用同一命令换成实际文件名。默认安装后运行[两项工作练习](first-work.md#windows-在新目录建库)。若要单独更新核心，先读[取消 Private core 的条件](../distro/windows/README.md)。
 
 ## macOS
+
+本分支从下一版起只发布 Apple Silicon 版，最低系统为 macOS 27.0。在苹果菜单的「关于本机」中核对芯片和系统版本。上表仍是已发布的 [Desktop 0.13.0][desktop] 和[核心 0.12.0][core]，旧版附件和系统要求以各自发行页为准。
 
 解压两个归档，将 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁。应用采用临时签名，未经 Apple 公证。Gatekeeper 可能拒绝运行。请遵循设备的系统信任策略。
 
@@ -94,8 +96,6 @@ Arch Linux 的下一版 [AUR 预编译桌面](https://aur.archlinux.org/packages
 [core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0
 [msi-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-x86_64.msi
 [msi-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-windows-aarch64.msi
-[macos-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-macos-x86_64.tar.gz
-[macos-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-macos-x86_64.tar.gz
 [macos-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop-macos-aarch64.tar.gz
 [macos-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-macos-aarch64.tar.gz
 [debian-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-desktop_0.13.0-1_amd64.deb

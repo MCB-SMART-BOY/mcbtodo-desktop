@@ -18,7 +18,13 @@ use std::{
 mod native;
 
 const REPO: &str = "MCB-SMART-BOY/mcbtodo-desktop";
-const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
+
+fn linux_arches() -> impl Iterator<Item = &'static str> {
+    crate::TARGETS
+        .into_iter()
+        .filter_map(|(os, cpu)| (os == "linux").then_some(cpu))
+}
+
 type Hashes = BTreeMap<String, String>;
 
 #[derive(Serialize, Deserialize)]
@@ -208,7 +214,7 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
     );
     let mut binaries = BTreeMap::new();
     let mut paired = None;
-    for cpu in ARCHES {
+    for cpu in linux_arches() {
         let archive = tar_name(cpu);
         let hash = verified(dist, &archive)?;
         let filename = record(cpu);
@@ -255,7 +261,7 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
 
 fn collect(builds: &Path, dist: &Path, version: &str) -> Result<BTreeSet<String>> {
     let mut all = BTreeSet::new();
-    for cpu in ARCHES {
+    for cpu in linux_arches() {
         let dir = builds.join(format!("desktop-{cpu}"));
         let files = assets(version, cpu)?;
         let names: BTreeSet<String> = files
@@ -327,7 +333,7 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
 | 系统 | x64 · Intel / AMD | ARM64 |
 | --- | --- | --- |
 | Windows ZIP | [桌面]({download}/{NAME}-windows-x86_64.zip) · [核心]({core}/mcbtodo-cli-windows-x86_64.zip) | [桌面]({download}/{NAME}-windows-aarch64.zip) · [核心]({core}/mcbtodo-cli-windows-aarch64.zip) |
-| macOS | [桌面]({download}/{NAME}-macos-x86_64.tar.gz) · [核心]({core}/mcbtodo-cli-macos-x86_64.tar.gz) | [桌面]({download}/{NAME}-macos-aarch64.tar.gz) · [核心]({core}/mcbtodo-cli-macos-aarch64.tar.gz) |
+| macOS 27.0 起 · Apple Silicon | — | [桌面]({download}/{NAME}-macos-aarch64.tar.gz) · [核心]({core}/mcbtodo-cli-macos-aarch64.tar.gz) |
 | Ubuntu / Debian | [桌面]({download}/{NAME}_{version}-1_amd64.deb) · [核心]({core}/mcbtodo_{core_version}-1_amd64.deb) | [桌面]({download}/{NAME}_{version}-1_arm64.deb) · [核心]({core}/mcbtodo_{core_version}-1_arm64.deb) |
 | Fedora | [桌面]({download}/{NAME}-{version}-1.x86_64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.x86_64.rpm) | [桌面]({download}/{NAME}-{version}-1.aarch64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.aarch64.rpm) |
 | 其他 Linux | [桌面]({download}/{NAME}-linux-x86_64.tar.gz) · [核心]({core}/mcbtodo-linux-x86_64.tar.gz) | [桌面]({download}/{NAME}-linux-aarch64.tar.gz) · [核心]({core}/mcbtodo-linux-aarch64.tar.gz) |
@@ -343,6 +349,27 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
         contract = info.workspace_contract,
         sdk = info.sdk
     )
+}
+
+fn check_builds(builds: &Path) -> Result<()> {
+    let mut expected = BTreeSet::from(crate::TARGETS.map(|(os, cpu)| {
+        if os == "linux" {
+            format!("desktop-{cpu}")
+        } else {
+            format!("desktop-{os}-{cpu}")
+        }
+    }));
+    for entry in fs::read_dir(builds)? {
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_dir()
+                && expected.remove(entry.file_name().to_string_lossy().as_ref()),
+            "unexpected release input {:?}",
+            entry.file_name()
+        );
+    }
+    ensure!(expected.is_empty(), "missing release inputs: {expected:?}");
+    Ok(())
 }
 
 pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result<()> {
@@ -367,6 +394,7 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
             );
         }
     }
+    check_builds(builds)?;
     let (files, info) = new_output(out, |stage| {
         let mut files = collect(builds, stage, &version)?;
         let info = verify_archives(root, stage)?.info;
@@ -425,17 +453,13 @@ mod tests {
         assert!(notes.contains("保全新旧两份完整工作区和回执"));
         assert!(!crate::guide::PLATFORMS.contains("升级"));
         assert!(!crate::guide::PLATFORMS.contains("恢复"));
+        assert!(!notes.contains("macos-x86_64"));
+        assert!(notes.contains("macOS 27") && notes.contains("Apple Silicon"));
         let mut expected = BTreeSet::new();
-        for cpu in ARCHES {
+        for cpu in linux_arches() {
             let deb = deb_arch(cpu)?;
             let [_, tar, deb_file, rpm] = assets(&info.version, cpu)?;
-            for file in [
-                tar,
-                deb_file,
-                rpm,
-                format!("{NAME}-macos-{cpu}.tar.gz"),
-                format!("{NAME}-windows-{cpu}.zip"),
-            ] {
+            for file in [tar, deb_file, rpm, format!("{NAME}-windows-{cpu}.zip")] {
                 expected.insert(format!(
                     "https://github.com/{REPO}/releases/download/v0.13.0/{file}"
                 ));
@@ -444,7 +468,6 @@ mod tests {
                 format!("mcbtodo-linux-{cpu}.tar.gz"),
                 format!("mcbtodo_0.12.0-1_{deb}.deb"),
                 format!("mcbtodo-0.12.0-1.{cpu}.rpm"),
-                format!("mcbtodo-cli-macos-{cpu}.tar.gz"),
                 format!("mcbtodo-cli-windows-{cpu}.zip"),
             ] {
                 expected.insert(format!(
@@ -453,6 +476,8 @@ mod tests {
             }
         }
         expected.extend([
+            format!("https://github.com/{REPO}/releases/download/v0.13.0/{NAME}-macos-aarch64.tar.gz"),
+            "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/mcbtodo-cli-macos-aarch64.tar.gz".into(),
             format!("https://github.com/{REPO}/releases/download/v0.13.0/SHA256SUMS"),
             format!("https://github.com/{REPO}/blob/v0.13.0/README.md"),
             format!("https://github.com/{REPO}/blob/v0.13.0/docs/agents.md"),
@@ -478,7 +503,7 @@ mod tests {
             workspace_ipc: 5,
             workspace_contract: "fixture".into(),
         };
-        for cpu in ARCHES {
+        for cpu in linux_arches() {
             let dir = work.path().join(format!("desktop-{cpu}"));
             fs::create_dir(&dir)?;
             for name in assets(&info.version, cpu)? {
@@ -490,6 +515,22 @@ mod tests {
     }
 
     #[test]
+    fn assembly_requires_five_native_builds_and_rejects_an_extra_mac() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for name in ["aarch64", "x86_64", "windows-aarch64", "windows-x86_64"] {
+            fs::create_dir(root.join(format!("desktop-{name}")))?;
+        }
+        let intel = root.join("desktop-macos-x86_64");
+        fs::create_dir(&intel)?;
+        assert!(check_builds(root).is_err());
+        fs::create_dir(root.join("desktop-macos-aarch64"))?;
+        assert!(check_builds(root).is_err());
+        fs::remove_dir(intel)?;
+        check_builds(root)
+    }
+
+    #[test]
     fn collect_exact_files_and_preserve_existing_output() -> Result<()> {
         let fixture = builds()?;
         let input = fixture.path();
@@ -497,7 +538,7 @@ mod tests {
         new_output(&out, |dst| {
             let files = collect(input, dst, "0.10.1")?;
             assert_eq!(files.len(), 18);
-            for cpu in ARCHES {
+            for cpu in linux_arches() {
                 let record: serde_json::Value =
                     serde_json::from_reader(File::open(dst.join(record(cpu)))?)?;
                 assert_eq!(record["version"], "0.10.1");

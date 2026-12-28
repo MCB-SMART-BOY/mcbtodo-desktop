@@ -79,7 +79,7 @@ pub(crate) fn service(core: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn reopen(core: &Path, desktop: &Path) -> Result<()> {
+pub(crate) fn reopen(core: &Path, desktop: &Path) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let sample = super::History::seed(dir.path(), core)?;
     let head = || {

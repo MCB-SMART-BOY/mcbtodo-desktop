@@ -23,20 +23,19 @@ pub fn portable(
     os: &str,
     arch: &str,
 ) -> anyhow::Result<String> {
-    let (suffix, instructions, launch) = match os {
+    crate::check_target(os, arch)?;
+    let (instructions, launch) = match os {
         "windows" => (
-            "zip",
             "使用 ZIP 时，将解压出的 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁，双击桌面程序启动。使用 Desktop MSI 时，默认选项 **Private core** 已含核心，可从开始菜单打开。请勿手动覆盖 MSI 安装的私有核心。",
             r".\mcbtodo-desktop.exe",
         ),
         "macos" => (
-            "tar.gz",
-            "将解压出的 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁，双击应用启动。",
+            "需要 macOS 27.0 或更高版本和 Apple Silicon。将解压出的 `mcbtodo` 放在 `mcbtodo-desktop.app` 旁，双击应用启动。",
             "./mcbtodo-desktop.app/Contents/MacOS/mcbtodo-desktop",
         ),
         _ => anyhow::bail!("unsupported portable platform {os}"),
     };
-    let archive = format!("mcbtodo-cli-{os}-{arch}.{suffix}");
+    let archive = crate::core_archive(os, arch);
     let url = format!(
         "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{core_version}/{archive}"
     );
@@ -78,20 +77,24 @@ mod tests {
             workspace_ipc: 12,
             workspace_contract: "segments-v2.plan-set-v1.vault-v1".into(),
         };
-        for (os, ext) in [("windows", "zip"), ("macos", "tar.gz")] {
-            for arch in ["aarch64", "x86_64"] {
-                let guide = portable(&info, "0.11.0", os, arch)?;
-                let url = format!(
-                    "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-{os}-{arch}.{ext}"
-                );
-                assert!(guide.contains(&format!("]({url})")));
-                assert!(guide.contains(&format!("]({url}.sha256)")));
-                assert_eq!(guide.contains("Private core"), os == "windows");
-                assert!(guide.contains(MIGRATION) && guide.contains(PLATFORMS));
-                assert!(guide.contains(&info.workspace_contract));
-                assert!(guide.contains("不能直接用旧备份覆盖新库"));
-                assert!(guide.contains("新增事件和外部效果"));
+        assert!(portable(&info, "0.11.0", "macos", "x86_64").is_err());
+        for (os, arch) in crate::TARGETS {
+            if os == "linux" {
+                continue;
             }
+            let ext = crate::extension(os);
+            let guide = portable(&info, "0.11.0", os, arch)?;
+            let url = format!(
+                "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-{os}-{arch}.{ext}"
+            );
+            assert!(guide.contains(&format!("]({url})")));
+            assert!(guide.contains(&format!("]({url}.sha256)")));
+            assert_eq!(guide.contains("Private core"), os == "windows");
+            assert!(guide.contains(MIGRATION) && guide.contains(PLATFORMS));
+            assert!(guide.contains(&info.workspace_contract));
+            assert!(guide.contains("不能直接用旧备份覆盖新库"));
+            assert!(guide.contains("新增事件和外部效果"));
+            assert_eq!(guide.contains("macOS 27.0"), os == "macos");
         }
         Ok(())
     }

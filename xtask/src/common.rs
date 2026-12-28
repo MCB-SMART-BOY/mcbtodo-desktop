@@ -24,6 +24,36 @@ pub const FILES: [&str; 7] = [
     "usr/share/licenses/mcbtodo-desktop/third-party-notices.md",
 ];
 
+// Shared by packing, publication and the release-install downloader.
+pub const TARGETS: [(&str, &str); 5] = [
+    ("linux", "x86_64"),
+    ("linux", "aarch64"),
+    ("windows", "x86_64"),
+    ("windows", "aarch64"),
+    ("macos", "aarch64"),
+];
+
+pub fn check_target(os: &str, arch: &str) -> Result<()> {
+    ensure!(
+        TARGETS.contains(&(os, arch)),
+        "unsupported native platform {os}-{arch}"
+    );
+    Ok(())
+}
+
+pub fn extension(os: &str) -> &'static str {
+    if os == "windows" { "zip" } else { "tar.gz" }
+}
+
+pub fn core_archive(os: &str, arch: &str) -> String {
+    let cli = if os == "linux" {
+        "mcbtodo"
+    } else {
+        "mcbtodo-cli"
+    };
+    format!("{cli}-{os}-{arch}.{}", extension(os))
+}
+
 pub fn root() -> PathBuf {
     // The alias is run in the desktop checkout. Do not bake the builder's path into the tool.
     std::env::current_dir().expect("cannot resolve the current directory")
@@ -120,6 +150,13 @@ impl CoreFixture {
         let fixture: Self =
             serde_json::from_reader(File::open(root.join("tests/core-release.json"))?)?;
         Version::parse(&fixture.version)?;
+        ensure!(
+            fixture.sha256.len() == TARGETS.len()
+                && TARGETS
+                    .iter()
+                    .all(|&(os, arch)| fixture.sha256.contains_key(&core_archive(os, arch))),
+            "core fixture must cover exactly the supported targets"
+        );
         Ok(fixture)
     }
 
