@@ -61,7 +61,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-de
 
 ## Android
 
-[下载 Android 0.13.0 和核对摘要](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.13.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-android-0.13.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/SHA256SUMS-android) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
 APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 

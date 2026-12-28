@@ -2,11 +2,11 @@
 
 [在手机上安装或更新](README.md) · [核对已下载的 APK](#签名后核对) · [修改共享界面](#开发构建) · [按正式版本构建](#从已发布的-sdk-构建) · [运行回归测试](TESTING.md)
 
-0.13.0 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请使用[正式签名件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)，不需要构建源码。
+0.13.0 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请到 [Desktop 0.13.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0)顶部下载 Android 正式签名件。
 
 ## 签名后核对
 
-在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/mcbtodo-android-0.13.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/provenance-android.json)和[校验清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
+在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-android-0.13.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)和[独立校验表 SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
 
 ```bash
 sha256sum -c SHA256SUMS-android
@@ -71,7 +71,7 @@ cargo xtask build
 
 ## 从已发布的 SDK 构建
 
-[Android 0.13.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/android-v0.13.0/provenance-android.json)记录两个 `android-v0.13.0` 标签的实际提交、七份暂存锁和公开包摘要。Desktop 发行用的 `v0.13.0` 另含桌面安装包测试配对和文档，复核 Android 时用下表中的标签。
+[Android 0.13.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)记录两个 `android-v0.13.0` 标签的实际提交、七份暂存锁和公开包摘要。Desktop 发行用的 `v0.13.0` 另含桌面安装包测试配对和文档，复核 Android 时用下表中的标签。
 
 | 同级目录 | 本版源码 | 用途 |
 | --- | --- | --- |
@@ -98,6 +98,10 @@ cargo xtask registry-release ../../android-release
 1. 两条命令均检查七份锁，分别来自 Desktop、Android 工具、shell、gpui-test、history-tests、android-owner 和 native。工具把必要源码复制到新目录，保留私有宿主的路径依赖，移除公开包的本地路径和 SDK 开发补丁。仅暂存副本的清单与锁会调整。根清单仍引用开发路径时，工具会在暂存前停止。
 2. 对后五个工程分别按 ARM64、x86_64 用锁解析，逐项核对公开包版本、来源和校验和。两个入口均须使用同一份 Desktop、九个公开 mcbtodo 包各一份、相同 SDK 特性及工作台默认功能。`meros-dag` 也必须与根锁一致。
 3. `--check` 在暂存目录做工具预检。完整命令在已核对的暂存目录构建，输出两仓父目录下的 `android-release/mcbtodo-unsigned.apk`。保存源码提交、暂存锁、工具版本和摘要。构建不读取签名材料，正式签名另行完成。
+
+### 发布 Android 安装包
+
+本版三件文件与[核心仓首次发布的原件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)逐字节相同。发布新版时，把同批正式签名 APK、`SHA256SUMS-android` 和 `provenance-android.json` 一起放到 Desktop 同版发行页。保留原始来源记录和桌面端校验表。上传后从公开链接取回三件，按[签名后核对](#签名后核对)复验。
 
 ### 怎样比对复建结果
 
