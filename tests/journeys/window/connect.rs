@@ -70,7 +70,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             win.paste("27b")?;
             win.key("Return")?; // locate the model without sending or activating
             ensure!(!default_saved()?, "a settings search changed the default");
-            win.click("477", "813")?;
+            win.click("515", "818")?;
             poll("explicitly saved default", default_saved)?;
             connect_existing(&win)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
@@ -135,35 +135,15 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
 }
 
 fn click_original_conversation(win: &Window) -> Result<()> {
-    // The navigation groups above recent chats vary by feature. In the
-    // 240x156 capture, both titles span “personal-probe”, but only the
-    // first continues with “新会话”. Find the shorter title one row below.
-    let prefix = |line: &[u8; 240]| Window::painted(&line[3..9]) && Window::painted(&line[15..21]);
-    let suffix = |line: &[u8; 240]| Window::painted(&line[21..28]);
-    poll("visible recent conversation pair", || {
-        let frame = win.frame()?;
-        let lines = frame.as_chunks::<240>().0;
-        // Allow 4–8 samples between text baselines at this viewport.
-        for (top, rows) in lines.windows(9).enumerate() {
-            if prefix(&rows[0])
-                && suffix(&rows[0])
-                && let Some(offset) = rows[4..]
-                    .iter()
-                    .position(|line| prefix(line) && !suffix(line))
-            {
-                let y = ((top + 4 + offset) * 860 + 430) / lines.len();
-                win.click("88", &y.to_string())?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    })
+    // The chat page keeps the current thread first. Verify its neighbour
+    // by the archived ID and its complete message list in the caller.
+    win.click("323", "178")
 }
 
 fn connect_existing(win: &Window) -> Result<()> {
     win.title("设置")?;
     // The only configured provider is selected. No separate model setup.
-    win.click("1090", "815")?;
+    win.click("1280", "818")?;
     win.title("会话")
 }
 
@@ -409,7 +389,7 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("with-material @")?;
-        win.click("642", "250")?;
+        win.click("642", "264")?;
         win.key("Escape")?;
         // Re-approve the prefilled directory without editing the name.
         win.key("ctrl+shift+o")?;
@@ -425,7 +405,7 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
             "material followed a re-selected project"
         );
         win.paste("with-material @")?;
-        win.click("810", "750")?;
+        win.click("830", "769")?;
         win.key("Return")?;
         poll("explicitly re-approved material", || {
             Ok(home.join("turn.json").exists())
@@ -453,7 +433,7 @@ fn project_rejects_a_changed_material_even_when_the_title_is_restored() -> Resul
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("stale-material @")?;
-        win.click("642", "250")?;
+        win.click("642", "264")?;
         for name in ["复核全部初选候选影片和未完成片序记录", "核对片序"] {
             let before = win.frame()?;
             ws.cli(&["edit", id, name])?;
@@ -496,7 +476,7 @@ fn project_approval_reaches_only_the_current_request() -> Result<()> {
                 let rows = frame.as_chunks::<240>().0;
                 for center in (106..146).rev() {
                     if rows[center - 2..=center + 2].iter().all(|row| {
-                        row[161..177].iter().filter(|&&b| b < 210).count() >= 12 && row[179] > 180
+                        row[163..179].iter().filter(|&&b| b < 210).count() >= 12 && row[181] > 215
                     }) {
                         y = center * 860 / 156;
                         return Ok(true);
@@ -507,7 +487,7 @@ fn project_approval_reaches_only_the_current_request() -> Result<()> {
             let receipt = home.join("decision");
             ensure!(!receipt.exists());
             win.click(
-                if expected == "decline" { "870" } else { "960" },
+                if expected == "decline" { "884" } else { "969" },
                 &y.to_string(),
             )?;
             poll("approval reached program", || Ok(receipt.exists()))?;
@@ -540,7 +520,7 @@ fn changed_project_cannot_receive_a_previous_attachment() -> Result<()> {
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("with-material @")?;
-        win.click("642", "250")?;
+        win.click("642", "264")?;
         win.key("Escape")?;
         choose_project(&win, &other)?;
         win.key("Return")?;

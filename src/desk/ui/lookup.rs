@@ -601,6 +601,7 @@ impl Workbench {
 
     fn step_hit(&mut self, step: isize, cx: &mut Context<Self>) {
         if self.ai_search_open() {
+            self.scroll_answer(step, cx);
             return;
         }
         if let Some(p) = &mut self.lookup

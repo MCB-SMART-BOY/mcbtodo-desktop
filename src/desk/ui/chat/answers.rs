@@ -401,6 +401,17 @@ impl Workbench {
         actions
     }
 
+    pub(in crate::desk::ui) fn scroll_answer(&self, step: isize, cx: &mut Context<Self>) {
+        if let Some(review) = self.ai_review() {
+            let scroll = &review.scroll;
+            let mut offset = scroll.offset();
+            offset.y = (offset.y - px(step as f32 * 48.))
+                .clamp(-scroll.max_offset().y.max(px(0.)), px(0.));
+            scroll.set_offset(offset);
+            cx.notify();
+        }
+    }
+
     pub(in crate::desk) fn cycle_ai_search(&mut self, reverse: bool, cx: &mut Context<Self>) {
         let Some(s) = self.ai_review() else {
             return;
@@ -527,19 +538,22 @@ impl Workbench {
                 body = body.child(pane::fact("服务", url));
             }
         }
+        let stopping = self
+            .chat_panels
+            .question
+            .as_ref()
+            .is_some_and(|r| r.cancelled.load(Ordering::Acquire));
         let note = match &s.phase {
             Phase::Reading => Some("正在本地核对来源和修订…"),
             Phase::Review => self.search_blocker().or(Some(
                 "只发送本次问题和下列选段。服务可能联网、计费或保留内容。不读取旧会话，不启用工具。",
             )),
-            Phase::Waiting => Some(if self.chat_panels.question.as_ref().is_some_and(|r|r.cancelled.load(Ordering::Acquire)) {
-                "正在停止…"
-            } else {
-                "正在等待回答。离开本页会停止等待。"
-            }),
+            Phase::Waiting if stopping=>Some("正在停止…"),
+            Phase::Waiting => Some("正在等待回答。离开本页会停止等待。"),
             Phase::Problem(message) => Some(*message),
             Phase::Answer(text) => {
-                body=body.child(section("回答")).child(rich_text::render(format!("answer-text-{id}"),text));
+                let answer = rich_text::render(format!("answer-text-{id}"), text);
+                body = body.child(section("回答")).child(div().w_full().flex_none().min_w_0().child(answer));
                 None
             }
         };
