@@ -697,7 +697,7 @@ impl Workbench {
             .overflow_y_scroll()
             .pt(px(26.))
             .px(px(width * 0.05))
-            .pb(px(65.))
+            .pb_4()
             .child(
                 row()
                     .self_start()
@@ -1001,6 +1001,14 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(in crate::desk::ui) fn inbox_list_visible(&self, width: f32) -> bool {
+        if width < 640. {
+            !self.mail.reading || self.inbox_selection().is_none()
+        } else {
+            !self.panels.hidden_lists.contains(&layout::ListKey::Inbox)
+        }
+    }
+
     pub(super) fn inbox_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let indices = self
             .inbox_entries()
@@ -1009,11 +1017,7 @@ impl Workbench {
             .collect::<Vec<_>>();
         let count = indices.len();
         let narrow = width < 640.;
-        let show_list = if narrow {
-            !self.mail.reading || self.inbox_selection().is_none()
-        } else {
-            self.list_visible(width)
-        };
+        let show_list = self.inbox_list_visible(width);
         let mut panel = column().flex_1();
         if let Some(receipt) = self.inbox_receipt(cx) {
             panel = panel.child(receipt);
@@ -1126,17 +1130,7 @@ impl Workbench {
             body = body.child(list.child(footer));
         }
         if remaining > 0. {
-            let mut reader = self.inbox_reader(remaining, cx).relative();
-            if !show_list {
-                reader = reader.child(
-                    div()
-                        .absolute()
-                        .bottom(px(12.))
-                        .left(px(12.))
-                        .child(self.list_toggle(false, cx)),
-                );
-            }
-            body = body.child(reader);
+            body = body.child(self.inbox_reader(remaining, cx));
         }
         panel.child(body)
     }

@@ -911,10 +911,6 @@ impl Workbench {
                     .min_w_0()
                     .gap(px(3.))
                     .text_size(px(12.))
-                    .when(
-                        self.session_width(w.viewport_size().width.into()) == 0.,
-                        |bar| bar.child(self.session_toggle(false, cx)),
-                    )
                     .child(self.add_material_button("composer-materials", !compact && local, cx))
                     .child(self.disclosure(&line, compact, cx))
                     .children(
@@ -925,11 +921,7 @@ impl Workbench {
                             .then(|| self.model_button(compact, cx)),
                     )
                     .child(self.recipient_menu(cx))
-                    .child(send)
-                    .when(
-                        !self.chat_panel(false, w.viewport_size().width.to_f64() as f32),
-                        |bar| bar.child(self.context_toggle(false, cx)),
-                    ),
+                    .child(send),
             ),
         )
     }

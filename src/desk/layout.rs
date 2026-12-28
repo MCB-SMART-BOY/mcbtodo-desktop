@@ -102,7 +102,7 @@ impl Default for Panels {
     }
 }
 impl Panels {
-    fn rail(&self, width: f32) -> f32 {
+    pub(super) fn rail(&self, width: f32) -> f32 {
         if self.sidebar && width > 620. {
             rail_width(width, self.compact)
         } else {

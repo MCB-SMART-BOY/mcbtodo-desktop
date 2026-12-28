@@ -338,7 +338,7 @@ impl Workbench {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let content = self.chat_width(width);
+        let content = self.paper_space(width);
         let left =
             width - content - crate::components::trailing_gutter(width) + self.session_width(width);
         let right = if width > FLOATING_CONTEXT_MAX && self.chat_panel(false, width) {

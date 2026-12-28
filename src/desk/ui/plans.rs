@@ -506,7 +506,7 @@ impl Workbench {
         if self.plan_available() && !desk.confirm && desk.can_draft() {
             panel = panel.child(
                 pane::footer()
-                    .when(!split, |s| s.pl(px(shell::CORNER_INSET)))
+                    .when(!split, |s| s.children(self.reopen_rail(cx)))
                     .child(
                         command("在会话中起草", DeskAction::NewPlan, cx)
                             .child(icon(Icon::Plus, colors().info)),
@@ -1064,10 +1064,9 @@ impl Workbench {
         &self,
         width: f32,
         height: f32,
-        w: &mut Window,
+        split: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let split = self.panes(f32::from(w.viewport_size().width)).center > 0.;
         let mut panel = pane::frame(pane::Role::Inspect, width).child(self.review_heading(cx));
         let desk = &self.shown;
         if let Some(form) = &self.form
@@ -1302,7 +1301,7 @@ impl Workbench {
         }
         panel.child(rows).children(self.feedback()).child(
             pane::footer()
-                .when(!split, |s| s.pl(px(shell::CORNER_INSET)))
+                .when(!split, |s| s.children(self.reopen_rail(cx)))
                 .child(self.decision_bar(p, height < 470., split, cx))
                 .when(split && !desk.confirm, |bar| {
                     bar.child(self.details_toggle(true, cx))

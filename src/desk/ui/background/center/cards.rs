@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::prelude::FluentBuilder as _;
 
 fn run_mark(state: RunStatus) -> Div {
     if state == RunStatus::Running {
@@ -687,7 +688,9 @@ impl Workbench {
         if compact {
             pane = pane.children(self.center_signals(panel, cx));
         }
-        let mut footer = pane::footer().child(actions);
+        let mut footer = pane::footer()
+            .when(compact, |s| s.children(self.reopen_rail(cx)))
+            .child(actions);
         if !compact {
             footer = footer.child(self.center_toggle(true, cx));
         }

@@ -247,10 +247,6 @@ fn session_index(items: &[Conversation], selected: Option<Id>) -> Option<usize> 
 }
 
 impl Workbench {
-    pub(super) fn chat_width(&self, width: f32) -> f32 {
-        let panes = self.panes(width);
-        (width - panes.rail - panes.trailing - 2.).max(1.)
-    }
     pub(in crate::desk) fn chat_panel(&self, left: bool, width: f32) -> bool {
         self.chat_panels.visible(left, width)
     }
@@ -267,7 +263,7 @@ impl Workbench {
         } else {
             0.
         };
-        list_fits(self.chat_width(viewport), context)
+        list_fits(self.paper_space(viewport), context)
     }
 
     fn session_width(&self, viewport: f32) -> f32 {
@@ -287,7 +283,7 @@ impl Workbench {
         if self.page != Page::Chat || self.settings.is_some() || self.model_picker.is_some() {
             return;
         }
-        let width = w.viewport_size().width.to_f64() as f32;
+        let width = self.viewport_width();
         self.panels.drawer = false;
         if left && self.chat_panels.drawer != Some(true) {
             if self.sessions_fit(width) {
@@ -321,8 +317,7 @@ impl Workbench {
         {
             return;
         }
-        self.chat_panels
-            .toggle(true, w.viewport_size().width.into());
+        self.chat_panels.toggle(true, self.viewport_width());
 
         self.chat_panels.session_scroll = UniformListScrollHandle::default();
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索会话标题"));
@@ -742,7 +737,9 @@ impl Workbench {
                     cx,
                 ))
             });
-        let mut footer = pane::footer().child(self.session_toggle(true, cx));
+        let mut footer = pane::footer()
+            .when(!picker, |r| r.children(self.reopen_rail(cx)))
+            .child(self.session_toggle(true, cx));
         let frame = if let Some(width) = dock {
             heading = heading.child(
                 control("filter-sessions")
@@ -1474,7 +1471,7 @@ impl Workbench {
             let mut empty = column()
                 .flex_none()
                 .items_start()
-                .py(px(if short { 8. } else { 55. }))
+                .py(px(if short || compact { 8. } else { 55. }))
                 .child(
                     row()
                         .size(px(23.))
@@ -1523,7 +1520,7 @@ impl Workbench {
                     .text_color(rgb(colors().subtle)),
                 );
             if local && !desk.drafting() {
-                let mut choices = column().items_start().gap(px(6.)).mt(px(18.));
+                let mut choices = row().flex_wrap().gap(px(6.)).mt(px(14.));
                 for (label, cmd, glyph) in [
                     ("当日安排", DeskAction::Today, Icon::Calendar),
                     ("下一步", DeskAction::Next, Icon::List),
@@ -1702,7 +1699,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let desk = &self.shown;
-        let width = self.chat_width(viewport);
+        let width = self.paper_space(viewport);
         let list = self.session_width(viewport);
         let picker = self.chat_panel(true, viewport);
         let right = self.chat_panel(false, viewport);
@@ -1710,6 +1707,17 @@ impl Workbench {
         let context = context_width(viewport, width);
         let center = width - list - if right && !drawer { context } else { 0. };
         let compact = center < 600.;
+        let dock = pane::restore(
+            (list == 0.).then(|| self.reopen_rail(cx)).flatten(),
+            (list == 0. && !picker).then(|| self.session_toggle(false, cx)),
+            (!right).then(|| self.context_toggle(false, cx)),
+        );
+        let height = height
+            - if dock.is_some() {
+                pane::DOCK_HEIGHT
+            } else {
+                0.
+            };
         let short = height < 610.;
         let sessions = desk.conversations();
         let mut body = row()
@@ -1839,15 +1847,6 @@ impl Workbench {
         if !hide_composer {
             page = page.child(self.composer(compact, short, height, w, cx));
         }
-        if (hide_composer || self.live.is_some()) && (list == 0. || !right) {
-            page = page.child(
-                row()
-                    .flex_none()
-                    .when(list == 0., |bar| bar.child(self.session_toggle(false, cx)))
-                    .child(div().flex_1())
-                    .when(!right, |bar| bar.child(self.context_toggle(false, cx))),
-            );
-        }
         if let Some(warning) = desk.conversation_warning() {
             let warning = if desk.agent_name() == "local"
                 && !line.trim().is_empty()
@@ -1863,7 +1862,8 @@ impl Workbench {
             column()
                 .flex_1()
                 .child(head)
-                .child(column().items_center().flex_1().child(page)),
+                .child(column().items_center().min_h_0().flex_1().child(page))
+                .children(dock),
         );
         if right && !drawer {
             body = body.child(self.chat_context(context, false, cx));

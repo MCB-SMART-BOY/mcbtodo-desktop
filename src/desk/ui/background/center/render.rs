@@ -421,7 +421,8 @@ impl Workbench {
                         .flex_1()
                         .child(self.center_header(p, None, width, cx))
                         .children(self.center_signals(p, cx))
-                        .child(caption(error).p_5()),
+                        .child(caption(error).p_5().flex_1())
+                        .children(pane::restore(self.reopen_rail(cx), None, None)),
                 );
             }
         };
@@ -575,8 +576,9 @@ impl Workbench {
         }
         list = list.child(rows);
         let reopen = selected.is_some() && p.folded;
-        if height > 570. || reopen {
-            let mut foot = pane::footer();
+        let rail = self.reopen_rail(cx);
+        if height > 570. || reopen || rail.is_some() {
+            let mut foot = pane::footer().children(rail);
             if height > 570. {
                 let context = if p.source == SourceView::Scope {
                     let scope = self.shown.scope_label();
@@ -699,7 +701,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let panel = self.background.center.as_ref().expect("task center");
-        self.queue_body(panel, self.chat_width(width), height, cx)
+        self.queue_body(panel, self.paper_space(width), height, cx)
     }
 
     fn center_shortcut(&self, cx: &mut Context<Self>) -> bool {
@@ -722,7 +724,7 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let room = self.chat_width(width);
+        let room = self.paper_space(width);
         self.background_root(cx)
             .capture_action(cx.listener(|app, _: &Find, w, cx| {
                 if !app.center_shortcut(cx) {

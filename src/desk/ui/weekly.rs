@@ -352,7 +352,10 @@ impl Workbench {
 
     fn week_footer(&self, week: &Week, cx: &mut Context<Self>) -> Div {
         let p = &self.weekly;
-        let mut tools = pane::footer().flex_wrap().justify_between();
+        let mut tools = pane::footer()
+            .children(self.reopen_rail(cx))
+            .flex_wrap()
+            .justify_between();
         if p.choices.is_empty() {
             for (id, name, day) in [
                 (
@@ -566,7 +569,7 @@ impl Workbench {
                     .p_4()
                     .child(box_),
             )
-            .children(footer)
+            .children(footer.or_else(|| pane::restore(self.reopen_rail(cx), None, None)))
     }
 
     pub(super) fn week_layer(&self, body: Div, width: f32, cx: &mut Context<Self>) -> Div {

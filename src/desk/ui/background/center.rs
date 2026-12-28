@@ -230,7 +230,7 @@ impl Workbench {
         let width = w.viewport_size().width.to_f64() as f32;
         let rows = self.center_entries(&self.shown.view.rows, source);
         let target = if source == SourceView::Scope
-            && (selected.is_some() || self.chat_width(width) >= SPLIT)
+            && (selected.is_some() || self.paper_space(width) >= SPLIT)
         {
             rows.iter()
                 .find(|e| e.accepts(segment) && selected.is_none_or(|key| key == e.key()))

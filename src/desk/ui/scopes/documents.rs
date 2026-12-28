@@ -858,6 +858,10 @@ impl Workbench {
         }
         paper
     }
+    pub(super) fn reader_can_toggle(&self) -> bool {
+        !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none()
+    }
+
     pub(super) fn reading_view(
         &self,
         env: &Environment,
@@ -898,18 +902,8 @@ impl Workbench {
             }
             _ => self.journal_view(env, center, height, cx),
         };
-        let mut main = column().relative().flex_1().child(tabs).child(page);
-        let can_toggle =
-            !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none();
+        let main = column().relative().flex_1().child(tabs).child(page);
         if !show {
-            if can_toggle {
-                main = main.child(
-                    self.details_toggle(false, cx)
-                        .absolute()
-                        .right(px(11.))
-                        .bottom(px(12.)),
-                );
-            }
             return main;
         }
         let name = if self.room.document.is_some() {
@@ -938,7 +932,7 @@ impl Workbench {
         let mut panel = pane::frame(Role::Inspect, actual)
             .child(pane::header(name))
             .child(contents.child(details));
-        if can_toggle {
+        if self.reader_can_toggle() {
             let mut footer = pane::footer();
             if let Some(id) = self.room.document {
                 footer = footer.child(

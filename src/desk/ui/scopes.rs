@@ -802,14 +802,16 @@ impl Workbench {
         }
         self.document_menu(env, cx)
     }
-    pub(super) fn scopes(
-        &mut self,
-        width: f32,
-        height: f32,
-        viewport: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.room.library.resize(width, viewport);
+    pub(super) fn prepare_reader(&mut self, width: f32) -> bool {
+        self.room.library.resize(width, self.viewport_width());
+        self.room.is_journal()
+            && self.reader_can_toggle()
+            && !self.resource_details_open()
+            && self.room.visible_env(&self.shown).is_some()
+            && self.room.decision.is_none()
+    }
+
+    pub(super) fn scopes(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         if self.room.tab == Tab::Sources {
             self.prepare_sources(cx);

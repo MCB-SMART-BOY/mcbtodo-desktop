@@ -85,11 +85,6 @@ impl Workbench {
         }
     }
 
-    #[cfg(feature = "inbox")]
-    pub(super) fn list_visible(&self, width: f32) -> bool {
-        width >= 640. && !self.panels.hidden_lists.contains(&self.list_key())
-    }
-
     pub(super) fn viewport_width(&self) -> f32 {
         self.panels.viewport
     }
@@ -120,7 +115,7 @@ impl Workbench {
         if (if self.nav.in_inbox() && self.page == Page::Board {
             self.panes(width).paper_width()
         } else {
-            self.chat_width(width)
+            self.paper_space(width)
         }) < 640.
         {
             #[cfg(feature = "inbox")]
@@ -383,24 +378,30 @@ impl Workbench {
             work = work.child(self.dialogue(width, work_h, w, cx));
         } else if panes.center > 0. {
             let list = self.shell_list().is_some() && panes.list == 0.;
+            #[cfg(feature = "inbox")]
+            let list = list
+                || (self.page == Page::Board
+                    && self.nav.in_inbox()
+                    && !self.inbox_list_visible(panes.paper_width()));
             let inspect = match self.page {
                 Page::Review => self.panels.review_folded && self.review_can_fold(width),
                 Page::Board => !panes.inspector && !self.first_work() && !self.panels.fold_form,
+                Page::Scopes => self.prepare_reader(panes.paper_width()),
                 _ => false,
             };
-            let restore_rail = panes.rail == 0. && panes.list == 0. && self.inline_controls();
-            let dock = if list || inspect || restore_rail {
-                if cfg!(target_os = "android") {
-                    52.
+            let dock = pane::restore(
+                (panes.list == 0.).then(|| self.reopen_rail(cx)).flatten(),
+                list.then(|| self.list_toggle(false, cx)),
+                inspect.then(|| self.details_toggle(false, cx)),
+            );
+            let body_h = work_h
+                - if dock.is_some() {
+                    pane::DOCK_HEIGHT
                 } else {
-                    40.
-                }
-            } else {
-                0.
-            };
-            let body_h = work_h - dock;
+                    0.
+                };
             let body = if self.page == Page::Scopes {
-                self.scopes(panes.paper_width(), body_h, width, cx)
+                self.scopes(panes.paper_width(), body_h, cx)
             } else {
                 self.board_content(
                     panes.paper_width().max(1.),
@@ -409,28 +410,18 @@ impl Workbench {
                     cx,
                 )
             };
-            let mut center = column()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .child(body);
-            if dock > 0. {
-                center = center.child(
-                    row()
-                        .flex_none()
-                        .h(px(dock))
-                        .px(px(7.))
-                        .when(restore_rail, |r| r.child(self.rail_toggle(false, cx)))
-                        .when(list, |r| r.child(self.list_toggle(false, cx)))
-                        .child(div().flex_1())
-                        .when(inspect, |r| r.child(self.details_toggle(false, cx))),
-                );
-            }
-            work = work.child(center);
+            work = work.child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(body)
+                    .children(dock),
+            );
         }
         if self.page == Page::Review && panes.right > 0. {
-            work = work.child(self.review_panel(panes.right, work_h, w, cx))
+            work = work.child(self.review_panel(panes.right, work_h, panes.center > 0., cx))
         } else if panes.inspector && !panes.floating {
             work = work.child(self.details_panel(panes.right, panes.center > 0., cx))
         }
@@ -449,15 +440,13 @@ impl Workbench {
         surface
     }
 
-    fn inline_controls(&self) -> bool {
-        self.full_settings()
-            || (!self.weekly.is_open()
-                && !self.task_center_active()
-                && (self.page == Page::Board || self.shell_list().is_some()))
+    pub(super) fn paper_space(&self, width: f32) -> f32 {
+        let panes = self.panes(width);
+        (width - panes.rail - panes.trailing - 2.).max(1.)
     }
 
     pub(super) fn reopen_rail(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        (self.panes(self.viewport_width()).rail == 0. && !self.panels.drawer)
+        (self.panels.rail(self.viewport_width()) == 0. && !self.panels.drawer)
             .then(|| self.rail_toggle(false, cx))
     }
 
@@ -492,24 +481,6 @@ impl Workbench {
         }
         if panes.rail == 0. {
             card = card.ml(px(trailing_gutter(self.viewport_width())));
-            if self.inline_controls() {
-                return content.child(card);
-            }
-            return column()
-                .flex_1()
-                .min_h_0()
-                .child(content.child(card))
-                .child(
-                    row()
-                        .flex_none()
-                        .h(px(if cfg!(target_os = "android") {
-                            48.
-                        } else {
-                            38.
-                        }))
-                        .pl(px(8.))
-                        .child(self.rail_toggle(false, cx)),
-                );
         }
         content.child(card)
     }
