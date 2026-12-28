@@ -1,13 +1,16 @@
-//! Read-only search. There is no command or composer path from this module.
+//! Local results stay in this window. Only a separate explicit action can open AI review.
 //! A query owns one checked projection and only retains matching excerpts.
+use super::materials::SearchSource;
 use super::*;
+use crate::search::Query;
 use mcbtodo_client::desk::{
     Environment,
     environment::{Coverage, Material},
 };
-use unicode_normalization::UnicodeNormalization;
 
 const PAGE: usize = 8;
+const MAX_SOURCES: usize = 6;
+const GROUPS: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Target {
@@ -15,7 +18,11 @@ enum Target {
     #[cfg(feature = "inbox")]
     Inbox(Id),
     Resource(Id),
-    Plan(Id),
+    Plan(Id, Id),
+    Scope(Id),
+    Chat(Id, Id),
+    Page(Place),
+    Setting(&'static str),
     #[cfg(feature = "team")]
     Run {
         home: Id,
@@ -31,7 +38,11 @@ impl Target {
             #[cfg(feature = "inbox")]
             Self::Inbox(_) => "收件",
             Self::Resource(_) => "资料",
-            Self::Plan(_) => "计划",
+            Self::Plan(..) => "计划",
+            Self::Scope(_) => "范围和项目",
+            Self::Chat(..) => "会话",
+            Self::Page(_) => "页面",
+            Self::Setting(_) => "设置",
             #[cfg(feature = "team")]
             Self::Run { .. } => "执行记录",
         }
@@ -44,16 +55,25 @@ impl Target {
             Self::Resource(_) => (2, Icon::Book),
             #[cfg(feature = "inbox")]
             Self::Inbox(_) => (3, Icon::Inbox),
-            Self::Plan(_) => (4, Icon::Plan),
+            Self::Plan(..) => (4, Icon::Plan),
+            Self::Scope(_) => (5, Icon::Scope),
+            Self::Chat(..) => (6, Icon::Chat),
+            Self::Page(_) => (7, Icon::Pane),
+            Self::Setting(_) => (8, Icon::Settings),
         }
     }
-    fn id(self) -> Id {
+    fn id(self) -> Option<Id> {
         match self {
-            Self::Work(id) | Self::Resource(id) | Self::Plan(id) => id,
+            Self::Work(id)
+            | Self::Resource(id)
+            | Self::Plan(_, id)
+            | Self::Scope(id)
+            | Self::Chat(_, id) => Some(id),
+            Self::Page(_) | Self::Setting(_) => None,
             #[cfg(feature = "inbox")]
-            Self::Inbox(id) => id,
+            Self::Inbox(id) => Some(id),
             #[cfg(feature = "team")]
-            Self::Run { run, .. } => run,
+            Self::Run { run, .. } => Some(run),
         }
     }
 }
@@ -66,43 +86,8 @@ struct Hit {
     rank: u8,
 }
 
-fn fold(text: &str) -> String {
-    text.nfkc().flat_map(char::to_lowercase).collect()
-}
-
-fn rank(q: &str, id: Id, title: &str) -> Option<u8> {
-    if q.is_empty() {
-        return Some(5);
-    }
-    let key = id.to_string();
-    let number = q.strip_prefix('#').unwrap_or(q);
-    // Lists use the variable end of the UUID. Earlier versions and resource
-    // references show a prefix. Preserve every collision as its own target.
-    if number == key
-        || (number.len() == 8 && key.starts_with(number))
-        || (number.len() == 4 && key.ends_with(number))
-    {
-        return Some(0);
-    }
-    let title = fold(title);
-    if title == q {
-        return Some(1);
-    }
-    if title.starts_with(q)
-        || q.strip_prefix('#')
-            .is_some_and(|s| !s.is_empty() && key.starts_with(s))
-    {
-        return Some(2);
-    }
-    if title.contains(q) {
-        return Some(3);
-    }
-    let mut text = title.chars();
-    q.chars().all(|c| text.any(|v| v == c)).then_some(4)
-}
-
 #[derive(Default)]
-struct Continuations([bool; 5]);
+struct Continuations([bool; GROUPS]);
 
 impl Continuations {
     fn any(&self) -> bool {
@@ -125,16 +110,25 @@ enum LookupPart {
     Results,
     Coverage,
     More,
+    Include,
+    Ask,
 }
 
 impl LookupPart {
-    fn cycle(self, reverse: bool, more: bool) -> Self {
+    fn cycle(self, reverse: bool, more: bool, source: bool, ask: bool) -> Self {
         use LookupPart::*;
-        match (self, reverse) {
-            (Results, true) | (Coverage, false) if more => More,
-            (Results, _) | (More, true) => Coverage,
-            (Coverage, _) | (More, false) => Results,
-        }
+        let parts = [Results, Include, Ask, Coverage, More];
+        let index = parts.iter().position(|&p| p == self).unwrap_or_default();
+        let step = if reverse { parts.len() - 1 } else { 1 };
+        (1..=parts.len())
+            .map(|n| parts[(index + n * step) % parts.len()])
+            .find(|p| match p {
+                More => more,
+                Include => source,
+                Ask => ask,
+                _ => true,
+            })
+            .unwrap_or(Results)
     }
 }
 
@@ -159,7 +153,7 @@ fn next_hit(hits: &[Hit], old: Option<Target>, request: Request) -> usize {
 // One busy source must not bury all matching objects of other types.
 fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
     hits.sort_by_key(|h| (h.rank, h.target));
-    let mut groups = [0usize; 5];
+    let mut groups = [0usize; GROUPS];
     hits.retain(|h| {
         let count = &mut groups[h.target.group().0 as usize];
         *count += 1;
@@ -167,7 +161,7 @@ fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
     });
     // Keep the best match first, then group by source. The per-source cap
     // must be applied *after* ranking or a later exact match could disappear.
-    let mut best = [u8::MAX; 5];
+    let mut best = [u8::MAX; GROUPS];
     for h in &hits {
         let g = h.target.group().0 as usize;
         best[g] = best[g].min(h.rank);
@@ -179,43 +173,6 @@ fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
     (hits, Continuations(groups.map(|n| n > limit)))
 }
 
-// Work in scalar boundaries even when a query matches a composed form.
-// Preserve original spelling when possible and never return the whole source.
-fn excerpt(text: &str, q: &str) -> Option<String> {
-    if text.is_empty() || q.is_empty() {
-        return None;
-    }
-    let normalized;
-    let (source, pos) = if let Some(n) = text.find(q) {
-        (text, n)
-    } else {
-        normalized = fold(text);
-        (normalized.as_str(), normalized.find(q)?)
-    };
-    let prefix = &source[..pos];
-    let start = prefix.char_indices().rev().nth(10).map_or(0, |(n, _)| n);
-    let end = source[start..]
-        .char_indices()
-        .nth(52)
-        .map_or(source.len(), |(n, _)| start + n);
-    let excerpt = source[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        excerpt,
-        if end < source.len() { "…" } else { "" }
-    ))
-}
-
-#[derive(Default)]
-struct Documents {
-    titles: Vec<(Id, String)>,
-    excerpts: HashMap<Target, String>,
-    scanned: bool,
-}
 fn coverage_text(c: &Coverage) -> String {
     let mut text = format!(
         "正文 {}/{} · 计划明细 {}/{}",
@@ -242,200 +199,17 @@ fn coverage_text(c: &Coverage) -> String {
     text
 }
 
-struct Sources {
-    desk: Arc<Desk>,
-    docs: Documents,
-    #[cfg(feature = "team")]
-    actors: HashMap<Id, String>,
-    #[cfg(feature = "inbox")]
-    inbox: Vec<(Id, String)>,
-}
-
-impl Sources {
-    #[cfg(feature = "team")]
-    fn actor(&self, person: &mcbtodo_client::desk::Performer, by: Option<Id>) -> String {
-        use mcbtodo_client::desk::Performer;
-        let user = self.desk.user_id();
-        let actor = team::actor(person, by, user);
-        match actor {
-            Performer::Me => format!("我 · {}", self.desk.user_name()),
-            Performer::Member(id) if self.actors.contains_key(&id) => self.actors[&id].clone(),
-            _ => team::label(&actor),
-        }
-    }
-
-    fn full_text(
-        &mut self,
-        query: &str,
-        cancelled: impl Fn() -> bool,
-    ) -> anyhow::Result<(Environment, String)> {
-        let q = fold(query.trim());
-        let mut docs = Documents {
-            scanned: true,
-            ..Default::default()
-        };
-        let (env, coverage) = self.desk.scan_materials(cancelled, |source| match source {
-            Material::Document { id, title, text } => {
-                let name = title
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("资料 · {:.8}", id.to_string()));
-                docs.titles.push((id, name));
-                if let Some(hit) = text.and_then(|s| excerpt(s, &q)) {
-                    docs.excerpts.insert(Target::Resource(id), hit);
-                }
-            }
-            Material::Plan(p) => {
-                let hit = p
-                    .rows
-                    .iter()
-                    .flat_map(|row| [&row.title, &row.before, &row.after])
-                    .find_map(|s| excerpt(s, &q))
-                    .or_else(|| {
-                        p.conflicts
-                            .iter()
-                            .find_map(|c| excerpt(&crate::plan_feedback::conflict_label(c, p), &q))
-                    })
-                    .or_else(|| {
-                        p.issues.iter().find_map(|i| {
-                            excerpt(&crate::plan_feedback::issue_label(i, p, false), &q)
-                        })
-                    });
-                if let Some(hit) = hit {
-                    docs.excerpts.insert(Target::Plan(p.id), hit);
-                }
-            }
-        })?;
-        self.docs = docs;
-        let mut status = coverage_text(&coverage);
-        #[cfg(feature = "inbox")]
-        {
-            self.inbox = agenda::inbox_indices(&env, self.desk.scope)
-                .into_iter()
-                .map(|i| {
-                    let item = &env.items[i];
-                    (item.id, item.title.clone())
-                })
-                .collect();
-            status.push_str(&format!(" · 收件 {}", self.inbox.len()));
-        }
-        status.push_str(&format!(
-            " · 工作 {}",
-            self.desk.view.rows.iter().filter(|r| !r.item.inbox).count()
-        ));
-        #[cfg(feature = "team")]
-        status.push_str(" · 可见执行与意见");
-        Ok((env, status))
-    }
-
-    fn scan(self, query: &str, limit: usize) -> (Vec<Hit>, Continuations) {
-        let q = fold(query.trim());
-        let mut hits = Vec::new();
-        let mut add = |target: Target, title: &str, note: &str, context: &[&str]| {
-            let title_rank = rank(&q, target.id(), title);
-            let fragment = self
-                .docs
-                .excerpts
-                .get(&target)
-                .cloned()
-                .or_else(|| context.iter().find_map(|s| excerpt(s, &q)));
-            if let Some(rank) = title_rank.or_else(|| fragment.as_ref().map(|_| 5)) {
-                let note = match fragment {
-                    Some(part) if !note.contains(&part) => format!("{note}  ·  {part}"),
-                    _ => note.to_owned(),
-                };
-                hits.push(Hit {
-                    rank,
-                    target,
-                    title: title.to_owned(),
-                    note,
-                });
-            }
-        };
-        for row in &self.desk.view.rows {
-            let item = &row.item;
-            if item.inbox {
-                continue;
-            }
-            #[cfg(feature = "team")]
-            let actor = item
-                .execution
-                .assignment
-                .executor
-                .as_ref()
-                .map(|who| self.actor(who, item.execution.assigned_by))
-                .unwrap_or_default();
-            #[cfg(not(feature = "team"))]
-            let actor = String::new();
-            let state = inspect::status(row).0;
-            let note = if actor.is_empty() {
-                state.to_owned()
-            } else {
-                format!("{state} · {actor}")
-            };
-            let home = agenda::scope_name(&self.desk, item.home);
-            add(
-                Target::Work(item.id),
-                &item.title,
-                &format!("{home} / {note}"),
-                &[&actor],
-            );
-            #[cfg(feature = "team")]
-            if !q.is_empty() {
-                for (index, run) in item.execution.runs.iter().enumerate() {
-                    let actor = self.actor(&run.executor, Some(run.assigned_by));
-                    add(
-                        Target::Run {
-                            home: item.home,
-                            item: item.id,
-                            run: run.id,
-                        },
-                        &item.title,
-                        &format!(
-                            "第 {} 次 · {} · {actor} · 工作 {:.8}",
-                            index + 1,
-                            team::status(run.status),
-                            item.id.to_string()
-                        ),
-                        &[&run.result, &run.feedback, &actor],
-                    );
-                }
-            }
-        }
-        for p in &self.desk.plans {
-            let name = p
-                .first_selected
-                .as_ref()
-                .map(|h| h.title.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&p.source);
-            let summary = format!(
-                "计划摘要 · {} · 已选 {}/{} 项",
-                plan_status(p.status, false),
-                p.selected,
-                p.total
-            );
-            add(Target::Plan(p.id), name, &summary, &[&p.source, &summary]);
-        }
-        for (id, title) in self.docs.titles {
-            if self.docs.scanned && self.docs.excerpts.contains_key(&Target::Resource(id)) {
-                add(Target::Resource(id), &title, "当前正文", &[]);
-            } else {
-                add(Target::Resource(id), &title, "标题与编号", &[]);
-            }
-        }
-        #[cfg(feature = "inbox")]
-        for (id, title) in self.inbox {
-            add(Target::Inbox(id), &title, "待整理", &[]);
-        }
-        page(hits, limit)
-    }
-}
+mod index;
+use index::{Documents, Sources};
+mod routes;
+pub(in crate::desk) use routes::LookupJump;
+use routes::Place;
 
 pub(in crate::desk) struct Lookup {
     input: Entity<InputState>,
     focus: Option<FocusHandle>,
     seen: Observation,
-    generation: u64,
+    generation: Id,
     pending: bool,
     query: String,
     limit: usize,
@@ -443,6 +217,7 @@ pub(in crate::desk) struct Lookup {
     more: Continuations,
     part: LookupPart,
     selected: usize,
+    chosen: Vec<SearchSource>,
     scroll: ScrollHandle,
     show_coverage: bool,
     coverage: String,
@@ -451,11 +226,113 @@ pub(in crate::desk) struct Lookup {
     warning: Option<&'static str>,
 }
 
+impl Lookup {
+    fn invalidate(&mut self) {
+        self.pending = false;
+        self.hits.clear();
+        self.chosen.clear();
+        self.selected = 0;
+        self.more = Continuations::default();
+        self.part = LookupPart::Results;
+        self.coverage = "本次无法核对资料和权限".into();
+        self.warning = Some("请刷新工作区后重新查找。");
+    }
+
+    fn can_ask(&self) -> bool {
+        !self.query.trim().is_empty() && !self.pending && self.warning.is_none()
+    }
+}
+
 impl Workbench {
+    fn source_for(&self, target: Target) -> Option<SearchSource> {
+        let desk = &self.shown;
+        let env = self.room.visible_env(desk)?;
+        let item = |id| {
+            env.items
+                .iter()
+                .find(|i| i.id == id && i.home == desk.scope)
+        };
+        Some(match target {
+            Target::Work(id) => SearchSource::Work {
+                id,
+                rev: item(id).filter(|i| !i.inbox)?.rev,
+            },
+            #[cfg(feature = "inbox")]
+            Target::Inbox(id) => SearchSource::Inbox {
+                id,
+                rev: item(id).filter(|i| i.inbox)?.rev,
+            },
+            Target::Resource(id) => SearchSource::Note {
+                id,
+                revision: env
+                    .resources
+                    .iter()
+                    .find(|d| {
+                        d.id == id
+                            && d.home == desk.scope
+                            && matches!(d.media.as_str(), "text/markdown" | "text/plain")
+                    })?
+                    .revision,
+            },
+            _ => return None,
+        })
+    }
+    fn choose_source(&mut self, generation: Id, target: Target, cx: &mut Context<Self>) {
+        let Some(p) = &self.lookup else { return };
+        if generation != p.generation
+            || !self.lookup_matches(&p.query, cx)
+            || !p.can_ask()
+            || self.ai_search_open()
+        {
+            return;
+        }
+        let Some(index) = p.hits.iter().position(|h| h.target == target) else {
+            return;
+        };
+        let Some(source) = self.source_for(target) else {
+            return;
+        };
+        let p = self.lookup.as_mut().unwrap();
+        if let Some(old) = p.chosen.iter().position(|s| *s == source) {
+            p.chosen.remove(old);
+        } else if p.chosen.len() < MAX_SOURCES {
+            p.chosen.push(source);
+        }
+        p.selected = index;
+        p.part = LookupPart::Results;
+        cx.notify();
+    }
+    fn ask_lookup(&mut self, generation: Id, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.lookup else { return };
+        if p.generation != generation
+            || !p.can_ask()
+            || !self.lookup_matches(&p.query, cx)
+            || self.ai_search_open()
+        {
+            return;
+        }
+        let query = p.query.clone();
+        let chosen = p.chosen.clone();
+        self.lookup.as_mut().unwrap().part = LookupPart::Results;
+        self.open_ai_search(query, chosen, w, cx);
+    }
+
+    pub(in crate::desk::ui) fn lookup_matches(&self, query: &str, cx: &App) -> bool {
+        self.lookup.as_ref().is_some_and(|p| {
+            !self.read_denied
+                && self.offline.is_none()
+                && !p.pending
+                && p.warning.is_none()
+                && p.seen == Observation::capture(&self.shown)
+                && p.query == query
+                && !p.input.read(cx).is_composing()
+                && p.input.read(cx).value().as_ref() == query
+        })
+    }
+
     pub(super) fn open_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled(Task::Find)
             || self.lookup.is_some()
-            || self.settings.is_some()
             || self.read_denied
             || self.model_picker.is_some()
             || self.scope_picker
@@ -471,7 +348,7 @@ impl Workbench {
             self.dismiss_drawer(w, cx);
         }
         let focus = w.focused(cx);
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder("查找工作、正文、计划或编号"));
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索工作、资料、会话或设置"));
         cx.subscribe_in(
             &input,
             w,
@@ -483,6 +360,9 @@ impl Workbench {
                 }
                 match event {
                     InputEvent::Change => app.query_lookup(Request::Search, cx),
+                    InputEvent::PressEnter { .. } if app.ai_search_open() => {
+                        app.accept_ai_search(w, cx)
+                    }
                     InputEvent::PressEnter { .. } => app.visit_hit(None, w, cx),
                     _ => {}
                 }
@@ -493,12 +373,13 @@ impl Workbench {
             input: input.clone(),
             focus,
             seen: Observation::capture(&self.shown),
-            generation: 0,
+            generation: Id::nil(),
             pending: false,
             query: String::new(),
             limit: PAGE,
             hits: Vec::new(),
             selected: 0,
+            chosen: vec![],
             scroll: Default::default(),
             show_coverage: false,
             more: Continuations::default(),
@@ -516,6 +397,7 @@ impl Workbench {
         if self.lookup.is_none() {
             return;
         }
+        self.close_ai_search(cx);
         let mut sources = Sources {
             desk: self.shown.clone(),
             docs: Documents {
@@ -545,9 +427,9 @@ impl Workbench {
         let input = p.input.clone();
         let query = input.read(cx).value().to_string();
         p.coverage = if query.trim().is_empty() {
-            "输入关键词后查找本范围可读正文和计划明细".into()
+            "输入关键词查找所有可见范围".into()
         } else {
-            "正在核对权限、资料修订和计划明细…".into()
+            "正在核对权限、范围和资料版本…".into()
         };
         p.live = Arc::new(());
         let live = Arc::downgrade(&p.live);
@@ -564,13 +446,14 @@ impl Workbench {
             p.scroll.scroll_to_item(0);
         }
         if !more {
-            p.hits.clear();
+            p.chosen.clear();
         }
+        p.hits.clear();
         p.part = LookupPart::Results;
         p.warning = None;
         p.more = Continuations::default();
         p.pending = true;
-        p.generation += 1;
+        p.generation = Id::new_v4();
         let generation = p.generation;
         let limit = p.limit;
         cx.notify();
@@ -603,18 +486,19 @@ impl Workbench {
                 let Some(p) = &mut app.lookup else {
                     return;
                 };
-                if p.input != input
-                    || generation != p.generation
-                    || app.read_denied
+                if p.input != input || generation != p.generation {
+                    return;
+                }
+                if app.read_denied
+                    || app.offline.is_some()
                     || p.seen != Observation::capture(&app.shown)
                 {
+                    p.invalidate();
+                    cx.notify();
                     return;
                 }
                 let Ok((inventory, (hits, more))) = result else {
-                    p.hits.clear();
-                    p.pending = false;
-                    p.coverage = "本次无法核对资料和权限".into();
-                    p.warning = Some("请刷新工作区后重新查找。");
+                    p.invalidate();
                     cx.notify();
                     return;
                 };
@@ -639,6 +523,7 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn close_lookup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_ai_search(cx);
         if let Some(p) = self.lookup.take() {
             w.focus(p.focus.as_ref().unwrap_or(&self.focus), cx);
             cx.notify();
@@ -646,16 +531,29 @@ impl Workbench {
     }
 
     fn cycle_lookup(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        if self.ai_search_open() {
+            self.cycle_ai_search(reverse, cx);
+            return;
+        }
+        let can_choose = self.lookup.as_ref().is_some_and(|p| {
+            p.can_ask()
+                && p.hits
+                    .get(p.selected)
+                    .is_some_and(|h| self.source_for(h.target).is_some())
+        });
         if let Some(p) = &mut self.lookup
             && !p.pending
             && !p.input.read(cx).is_composing()
         {
-            p.part = p.part.cycle(reverse, p.more.any());
+            p.part = p.part.cycle(reverse, p.more.any(), can_choose, p.can_ask());
             cx.notify();
         }
     }
 
     fn step_hit(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.ai_search_open() {
+            return;
+        }
         if let Some(p) = &mut self.lookup
             && !p.input.read(cx).is_composing()
         {
@@ -676,16 +574,12 @@ impl Workbench {
         }
     }
 
-    fn visit_hit(
-        &mut self,
-        clicked: Option<(u64, Target)>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn visit_hit(&mut self, clicked: Option<(Id, Target)>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.lookup else {
             return;
         };
-        if p.pending
+        if self.ai_search_open()
+            || p.pending
             || p.input.read(cx).is_composing()
             || p.input.read(cx).value().as_ref() != p.query
         {
@@ -693,6 +587,13 @@ impl Workbench {
         }
         if clicked.is_none() {
             match p.part {
+                LookupPart::Ask => return self.ask_lookup(p.generation, w, cx),
+                LookupPart::Include => {
+                    if let Some(hit) = p.hits.get(p.selected) {
+                        self.choose_source(p.generation, hit.target, cx);
+                    }
+                    return;
+                }
                 LookupPart::Coverage => {
                     let p = self.lookup.as_mut().unwrap();
                     p.show_coverage = !p.show_coverage;
@@ -717,48 +618,7 @@ impl Workbench {
                 None => return,
             },
         };
-        let desk = &self.shown;
-        let current = p.seen == Observation::capture(desk)
-            && self.enabled(Task::Find)
-            && !self.read_denied
-            && match target {
-                Target::Work(id) => desk
-                    .view
-                    .rows
-                    .iter()
-                    .any(|r| r.item.id == id && !r.item.inbox),
-                Target::Plan(id) => desk.plans.iter().any(|p| p.id == id),
-                Target::Resource(id) => self.resource_titles().iter().any(|r| r.0 == id),
-                #[cfg(feature = "inbox")]
-                Target::Inbox(id) => self
-                    .inbox_rows()
-                    .is_some_and(|v| v.iter().any(|r| r.0 == id)),
-                #[cfg(feature = "team")]
-                Target::Run { home, item, run } => desk.view.rows.iter().any(|r| {
-                    r.item.id == item
-                        && r.item.home == home
-                        && r.item.execution.runs.iter().any(|v| v.id == run)
-                }),
-            };
-        if !current || desk.confirm {
-            self.lookup.as_mut().unwrap().warning = Some(if desk.confirm {
-                "请先退出原计划确认，再打开查找结果。"
-            } else {
-                "记录已变化，请重新查找。"
-            });
-            cx.notify();
-            return;
-        }
-        self.close_lookup(w, cx);
-        match target {
-            Target::Work(id) => self.inspect_visible_work(id, w, cx),
-            Target::Plan(id) => self.open_plan(id, w, cx),
-            Target::Resource(id) => self.open_resource(id, w, cx),
-            #[cfg(feature = "inbox")]
-            Target::Inbox(id) => self.open_inbox(Some(id), w, cx),
-            #[cfg(feature = "team")]
-            Target::Run { home, item, run } => self.open_run(home, item, run, w, cx),
-        }
+        self.check_destination(target, w, cx);
     }
 }
 

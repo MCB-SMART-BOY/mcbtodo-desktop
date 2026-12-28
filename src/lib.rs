@@ -6,6 +6,7 @@
 mod desk;
 mod markdown;
 mod plan_feedback;
+mod search;
 #[cfg(all(target_os = "linux", feature = "inbox"))]
 pub mod private_mail;
 mod setup;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::pane;
 use gpui_kit::prelude::FluentBuilder as _;
 
 impl Workbench {
@@ -17,14 +18,13 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let generation = p.generation;
-        let (_, popup_w) = crate::components::search_popup_bounds(width);
         // InputState keeps focus through preedit, pagination and resize.
         let field = search_field(width, p.part == LookupPart::Results)
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&p.input)
                         .appearance(false)
-                        .aria_label("查找当前范围")
+                        .aria_label("全局搜索")
                         .w_full(),
                 ),
             )
@@ -35,226 +35,13 @@ impl Workbench {
                     .child("Esc")
                     .on_click(cx.listener(|app, _, w, cx| app.close_lookup(w, cx))),
             );
-        let coverage = p.coverage.clone();
-        let mut card = search_panel(width).p_2().child(
-            row()
-                .px_2()
-                .h(px(28.))
-                .flex_none()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.shown.scope_label()),
-                )
-                .when(!p.show_coverage, |s| {
-                    s.child(
-                        caption(coverage.clone())
-                            .max_w(px(popup_w * 0.70))
-                            .truncate()
-                            .text_size(px(11.)),
-                    )
-                }),
-        );
-        let query = p.input.read(cx).value().to_string();
-        let commands = palette::matches(&query);
-        let show_commands = self.form.is_none() && !self.sending && !commands.is_empty();
-        if show_commands {
-            let hint = if query.trim().is_empty() {
-                "查找命令与快捷键".to_owned()
-            } else {
-                format!("在命令面板中查看 · {}", commands[0].label(&self.shown))
-            };
-            card = card.child(
-                control("lookup-commands")
-                    .w_full()
-                    .gap_2()
-                    .child(icon(Icon::Command, colors().subtle))
-                    .child(div().truncate().flex_1().child(hint))
-                    .child(chrome::key("Ctrl Shift P"))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.close_lookup(w, cx);
-                        app.open_panel(Panel::Actions, w, cx);
-                        if app.palette.is_some() && !query.trim().is_empty() {
-                            app.command_input
-                                .update(cx, |s, cx| s.set_value(query.clone(), w, cx));
-                        }
-                    })),
-            );
-        }
-        if p.show_coverage || p.hits.is_empty() && !p.pending {
-            card = card.child(
-                caption(coverage)
-                    .whitespace_normal()
-                    .line_height(px(17.))
-                    .text_size(px(11.))
-                    .px_2()
-                    .pb_2(),
-            );
-        }
-        let reserved = if p.show_coverage || p.hits.is_empty() && !p.pending {
-            226.
+        let card = if let Some(answer) = self.ai_search_panel(cx) {
+            search_panel(width)
+                .h(px((height - 80.).clamp(152., 540.)))
+                .child(answer)
         } else {
-            158.
-        } + if show_commands { 36. } else { 0. };
-        let mut results = column()
-            .id("lookup-results")
-            .overflow_y_scroll()
-            .max_h(px((height - reserved).clamp(84., 470.)))
-            .track_scroll(&p.scroll);
-        if p.hits.is_empty() {
-            results = results.child(
-                caption(if p.pending {
-                    "正在查找…"
-                } else {
-                    "本次已查的内容没有匹配"
-                })
-                .px_2()
-                .py_5(),
-            );
-        }
-        // One child per destination keeps the keyboard index and scroll target
-        // identical. Section labels are attached to their first destination.
-        let mut prev = None;
-        for (i, hit) in p.hits.iter().enumerate() {
-            let target = hit.target;
-            let (group, kind) = target.group();
-            let selected = p.selected == i && p.part == LookupPart::Results;
-            let id = target.id();
-            let hint = format!("{}\n{}\n#{id}", hit.title, hit.note);
-            let mut block = column().flex_none();
-            if prev != Some(group) {
-                block = block.child(
-                    caption(target.label())
-                        .text_size(px(12.))
-                        .px_2()
-                        .h(px(24.))
-                        .pt_1(),
-                );
-                prev = Some(group);
-            }
-            let ink = if selected {
-                colors().accent
-            } else {
-                colors().text
-            };
-            let mut line = row()
-                .id(("search-result", i))
-                .w_full()
-                .h(px(29.))
-                .px_2()
-                .gap_2()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(selected, |s| s.bg(rgb(colors().selected_tint)))
-                .child(icon(kind, ink))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_size(px(13.))
-                        .text_color(rgb(ink))
-                        .truncate()
-                        .child(hit.title.clone()),
-                )
-                .when(!hit.note.is_empty(), |r| {
-                    r.child(
-                        caption(hit.note.clone())
-                            .max_w(px(112.))
-                            .text_size(px(11.))
-                            .truncate(),
-                    )
-                })
-                .child(
-                    caption(match target {
-                        Target::Work(id) => agenda::short_code(id),
-                        _ => format!("#{:.8}", id.to_string()),
-                    })
-                    .text_size(px(11.))
-                    .flex_none(),
-                )
-                .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    app.visit_hit(Some((generation, target)), w, cx)
-                }));
-            if selected {
-                line = line.child(div().text_color(rgb(ink)).child("↵"));
-            } else {
-                line = line.hover(|s| s.bg(rgb(colors().hover)));
-            }
-            let block = block.child(line);
-            results = results.child(block.when(selected && !hit.note.is_empty(), |b| {
-                b.child(
-                    caption(hit.note.clone())
-                        .px_2()
-                        .text_size(px(11.))
-                        .truncate(),
-                )
-            }));
-        }
-        let mut footer = row()
-            .flex_none()
-            .mt_2()
-            .pt_2()
-            .px_2()
-            .border_t_1()
-            .border_color(rgb(colors().border))
-            .child(
-                column()
-                    .flex_1()
-                    .child(
-                        caption("↑ ↓ 选择    Tab 切换    ↵ 确认")
-                            .text_size(px(11.))
-                            .truncate(),
-                    )
-                    .child(
-                        caption(p.warning.unwrap_or("仅当前范围，未查私人会话和未保存草稿"))
-                            .text_size(px(11.))
-                            .text_color(rgb(if p.warning.is_some() {
-                                colors().amber
-                            } else {
-                                colors().muted
-                            }))
-                            .whitespace_normal(),
-                    ),
-            )
-            .child(
-                control("lookup-coverage")
-                    .when(p.part == LookupPart::Coverage, |s| {
-                        s.border_1()
-                            .border_color(rgb(colors().focus))
-                            .bg(rgb(colors().selected_tint))
-                    })
-                    .text_size(px(12.))
-                    .px_1()
-                    .text_color(rgb(colors().accent))
-                    .child(if p.show_coverage {
-                        "收起覆盖"
-                    } else {
-                        "查看覆盖"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        if let Some(p) = &mut app.lookup {
-                            p.show_coverage = !p.show_coverage;
-                            cx.notify();
-                        }
-                    })),
-            );
-        if p.more.any() {
-            footer = footer.child(
-                control("more-hits")
-                    .when(p.part == LookupPart::More, |s| {
-                        s.border_1()
-                            .border_color(rgb(colors().focus))
-                            .bg(rgb(colors().selected_tint))
-                    })
-                    .px_1()
-                    .child("更多结果")
-                    .on_click(cx.listener(|app, _, _, cx| app.query_lookup(Request::Expand, cx))),
-            );
-        }
-        card = card.child(results).child(footer);
+            self.results_card(p, generation, width, height, cx)
+        };
         window_content()
             .relative()
             // The active InputState owns Enter (including IME confirmation).
@@ -267,7 +54,11 @@ impl Workbench {
                     return;
                 }
                 cx.stop_propagation();
-                app.close_lookup(w, cx);
+                if app.ai_search_open() {
+                    app.close_ai_search(cx);
+                } else {
+                    app.close_lookup(w, cx);
+                }
             }))
             .capture_action(cx.listener(|app, _: &DrawerNext, _, cx| {
                 if app.lookup_composing(cx) {
@@ -301,7 +92,6 @@ impl Workbench {
                 cx.stop_propagation();
                 app.step_hit(1, cx)
             }))
-            .child(self.header(width, cx))
             .child(body)
             .child(
                 div()
@@ -318,5 +108,245 @@ impl Workbench {
                     .child(field)
                     .child(card),
             )
+    }
+
+    fn results_card(
+        &self,
+        p: &Lookup,
+        generation: Id,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut card = search_panel(width).p_2();
+        let mut tools = row()
+            .w_full()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .h(px(40.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if self.shown.is_owner() {
+                        "全部可见范围".to_owned()
+                    } else {
+                        self.shown.scope_label()
+                    }),
+            );
+        if !p.query.trim().is_empty() {
+            let count = p.chosen.len();
+            tools = tools.child(
+                control("ask-search")
+                    .aria_label("AI 搜索，先预览选中的来源")
+                    .gap_1()
+                    .px_2()
+                    .h(px(34.))
+                    .when(p.part == LookupPart::Ask, |s| {
+                        s.border_1()
+                            .border_color(rgb(colors().focus))
+                            .bg(rgb(colors().selected_tint))
+                    })
+                    .when(!p.can_ask(), |s| s.opacity(0.5))
+                    .child(icon(Icon::Model, colors().accent))
+                    .child(if count == 0 {
+                        "AI 搜索".to_string()
+                    } else {
+                        format!("AI 搜索 · {count}")
+                    })
+                    .on_click(cx.listener(move |a, _, w, cx| a.ask_lookup(generation, w, cx))),
+            );
+        }
+        card = card.child(tools);
+        let show_commands =
+            self.form.is_none() && !self.sending && p.query.starts_with(':') && height > 370.;
+        if show_commands {
+            let query = p.query.clone();
+            if let Some(first) = palette::matches(&query).first() {
+                card = card.child(
+                    control("lookup-commands")
+                        .w_full()
+                        .h(px(32.))
+                        .gap_2()
+                        .child(icon(Icon::Command, colors().subtle))
+                        .child(
+                            div()
+                                .truncate()
+                                .flex_1()
+                                .child(format!("在命令面板中查看 · {}", first.label(&self.shown))),
+                        )
+                        .child(chrome::key("Ctrl Shift P"))
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if !app.lookup_matches(&query, cx) {
+                                return;
+                            }
+                            app.close_lookup(w, cx);
+                            app.open_panel(Panel::Actions, w, cx);
+                            if app.palette.is_some() {
+                                app.command_input
+                                    .update(cx, |s, cx| s.set_value(query.clone(), w, cx));
+                            }
+                        })),
+                );
+            }
+        }
+        let detail = p.show_coverage || p.warning.is_some() || (p.hits.is_empty() && !p.pending);
+        if detail {
+            card=card.child(div().id("coverage-details").max_h(px(68.)).overflow_y_scroll().child(
+                caption(format!("{}。会话仅查标题，不查草稿或外部邮件。AI 只接收你选择并确认的本范围材料。",p.coverage))
+                .whitespace_normal().text_size(px(12.)).line_height(px(17.)).px_2()));
+        }
+        let reserved = 170. + if show_commands { 32. } else { 0. } + if detail { 68. } else { 0. };
+        let mut list = column()
+            .id("lookup-results")
+            .overflow_y_scroll()
+            .max_h(px((height - reserved).clamp(56., 470.)))
+            .track_scroll(&p.scroll);
+        if p.hits.is_empty() {
+            let text = if p.pending {
+                "正在查找…"
+            } else if let Some(reason) = p.warning {
+                reason
+            } else {
+                "已查内容没有匹配"
+            };
+            list = list.child(caption(text).px_2().py_3());
+        }
+        let mut prev = None;
+        for (index, h) in p.hits.iter().enumerate() {
+            let target = h.target;
+            let (group, kind) = target.group();
+            let active = p.selected == index;
+            let mut block = column().flex_none();
+            if prev != Some(group) {
+                block = block.child(pane::group(target.label()));
+                prev = Some(group);
+            }
+            let number = target.id().map(|id| match target {
+                Target::Work(_) => agenda::short_code(id),
+                _ => format!("#{:.8}", id.to_string()),
+            });
+            let hint = format!(
+                "{}\n{}{}",
+                h.title,
+                h.note,
+                target.id().map(|id| format!("\n#{id}")).unwrap_or_default()
+            );
+            let entry = pane::entry(
+                ("search-result", index),
+                kind,
+                h.title.clone(),
+                Some(h.note.clone()),
+                active,
+            )
+            .flex_1()
+            .min_w_0()
+            .when_some(number.filter(|_| width > 500.), |e, code| {
+                e.child(caption(code).flex_none().text_size(px(11.)))
+            })
+            .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
+            .on_click(
+                cx.listener(move |a, _, w, cx| a.visit_hit(Some((generation, target)), w, cx)),
+            );
+            let mut line = row().w_full().items_center().gap_1().child(entry);
+            if p.can_ask()
+                && let Some(source) = self.source_for(target)
+            {
+                let included = p.chosen.contains(&source);
+                let can_add = included || p.chosen.len() < MAX_SOURCES;
+                let name = if included { "移除" } else { "加入" };
+                line = line.child(
+                    control(("include-source", index))
+                        .h(px(if cfg!(target_os = "android") {
+                            44.
+                        } else {
+                            34.
+                        }))
+                        .min_w(px(46.))
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(if included {
+                            colors().accent
+                        } else {
+                            colors().subtle
+                        }))
+                        .aria_label(format!("{name} AI 搜索来源 {}", h.title))
+                        .when(included, |s| s.bg(rgb(colors().selected_tint)))
+                        .when(!can_add, |s| s.opacity(0.45))
+                        .when(active && p.part == LookupPart::Include, |s| {
+                            s.border_1().border_color(rgb(colors().focus))
+                        })
+                        .child(name)
+                        .on_click(
+                            cx.listener(move |a, _, _, cx| a.choose_source(generation, target, cx)),
+                        ),
+                );
+            }
+            list = list.child(block.child(line));
+        }
+        let guide = if let Some(reason) = p.warning {
+            reason
+        } else if p.pending {
+            "正在核对权限和版本…"
+        } else if p.chosen.len() == MAX_SOURCES {
+            "已选 6 项，请先移除再添加"
+        } else if p.can_ask() {
+            "加入来源后预览 · Tab 切换"
+        } else {
+            "↑ ↓ 选择　↵ 打开　Tab 切换"
+        };
+        let mut footer = row()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .pt_1()
+            .px_1()
+            .border_t_1()
+            .border_color(rgb(colors().rule))
+            .child(
+                caption(guide)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.)),
+            )
+            .child(
+                control("lookup-coverage")
+                    .px_1()
+                    .h(px(34.))
+                    .text_size(px(12.))
+                    .when(p.part == LookupPart::Coverage, |s| {
+                        s.border_1().border_color(rgb(colors().focus))
+                    })
+                    .child(if p.show_coverage {
+                        "收起范围"
+                    } else {
+                        "查看范围"
+                    })
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        if let Some(p) = a.lookup.as_mut() {
+                            p.show_coverage = !p.show_coverage;
+                            cx.notify();
+                        }
+                    })),
+            );
+        if p.more.any() {
+            footer = footer.child(
+                control("more-hits")
+                    .px_1()
+                    .h(px(34.))
+                    .text_size(px(12.))
+                    .when(p.part == LookupPart::More, |s| {
+                        s.border_1().border_color(rgb(colors().focus))
+                    })
+                    .child("更多结果")
+                    .on_click(cx.listener(|a, _, _, cx| a.query_lookup(Request::Expand, cx))),
+            );
+        }
+        card.child(list).child(footer)
     }
 }

@@ -568,6 +568,7 @@ pub struct Workbench {
     #[cfg(all(target_os = "linux", feature = "inbox"))]
     private_mail: Option<ui::mail::Mail>,
     lookup: Option<ui::Lookup>,
+    lookup_jump: Option<ui::LookupJump>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
     shown: Arc<Desk>,
@@ -945,6 +946,7 @@ impl Workbench {
             #[cfg(all(target_os = "linux", feature = "inbox"))]
             private_mail: None,
             lookup: None,
+            lookup_jump: None,
             activity_focus: None,
             queued: None,
             sending: false,

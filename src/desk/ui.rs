@@ -28,7 +28,7 @@ mod settings;
 pub(super) use settings::Settings;
 mod activity;
 mod lookup;
-pub(super) use lookup::Lookup;
+pub(super) use lookup::{Lookup, LookupJump};
 mod palette;
 mod plans;
 pub(super) use palette::Palette;
