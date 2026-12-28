@@ -221,15 +221,6 @@ impl Workbench {
         let rev = work.rev;
         let actor = self.entry_actor(entry, source);
         let tone = crate::desk::ui::run_ink(run.status);
-        let field = |label: &'static str, value: String| {
-            row()
-                .flex_none()
-                .min_h(px(32.))
-                .text_size(px(12.))
-                .line_height(px(20.))
-                .child(caption(label).w(px(65.)).flex_none())
-                .child(div().min_w_0().flex_1().whitespace_normal().child(value))
-        };
         let status = match work.status {
             mcbtodo_client::model::WorkItemStatus::Completed => "已完成",
             mcbtodo_client::model::WorkItemStatus::Archived => "已归档",
@@ -237,39 +228,25 @@ impl Workbench {
             _ if entry.row.ready => "未完成",
             _ => "前置阻塞",
         };
-        let mut heading = row()
-            .h(px(45.))
-            .flex_none()
-            .px(px(15.))
-            .gap(px(7.))
-            .border_b_1()
-            .border_color(rgb(colors().rule));
-        let back = control("back-center-list")
-            .px_1()
-            .child(icon(
-                if compact { Icon::Left } else { Icon::Close },
-                colors().subtle,
-            ))
-            .aria_label("收起执行详情")
-            .tooltip(|w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("返回执行列表").build(w, cx)
-            })
-            .on_click(cx.listener(|app, _, w, cx| app.center_choose(None, w, cx)));
-        let label = title(if entry.mine {
+        let label = if entry.mine {
             "执行复核"
         } else {
             "执行详情"
-        })
-        .text_size(px(12.))
-        .flex_1();
-        if compact {
-            heading = heading
-                .child(back)
-                .child(label)
-                .child(self.center_tools(panel, true, cx));
+        };
+        let heading = if compact {
+            pane::bar()
+                .child(
+                    control("back-center-list")
+                        .px_1()
+                        .child(icon(Icon::Left, colors().subtle))
+                        .aria_label("返回执行列表")
+                        .on_click(cx.listener(|app, _, w, cx| app.center_choose(None, w, cx))),
+                )
+                .child(title(label).text_size(px(15.)).min_w_0().flex_1())
+                .child(self.center_tools(panel, false, cx))
         } else {
-            heading = heading.child(label).child(back);
-        }
+            pane::header(label)
+        };
         let mut body = column()
             .flex_1()
             .min_h_0()
@@ -307,7 +284,8 @@ impl Workbench {
                 row()
                     .min_h(px(32.))
                     .flex_none()
-                    .child(caption("执行状态").w(px(65.)).flex_none())
+                    .justify_between()
+                    .child(caption("执行状态").flex_none())
                     .child(
                         row().gap(px(6.)).child(run_mark(run.status)).child(
                             caption(if entry.mine {
@@ -319,9 +297,9 @@ impl Workbench {
                         ),
                     ),
             )
-            .child(field("工作状态", status.into()))
-            .child(field("归属", agenda::scope_name(&self.shown, home)))
-            .child(field("执行者", actor));
+            .child(pane::fact("工作状态", status))
+            .child(pane::fact("归属", agenda::scope_name(&self.shown, home)))
+            .child(pane::fact("执行者", actor));
         let latest = entry.number == work.execution.runs.len();
         if !latest {
             body = body
@@ -344,11 +322,11 @@ impl Workbench {
             let reviewer = run.reviewed_with.as_ref().and_then(|a| a.reviewer.as_ref());
             let recorder = role(&Performer::Member(by), None);
             if let Some(person) = reviewer {
-                body = body.child(field("复核人", role(person, run.review_assigned_by)));
+                body = body.child(pane::fact("复核人", role(person, run.review_assigned_by)));
             } else {
-                body = body.child(field("复核人", recorder.clone()));
+                body = body.child(pane::fact("复核人", recorder.clone()));
             }
-            body = body.child(field("复核记录人", recorder));
+            body = body.child(pane::fact("复核记录人", recorder));
         } else if latest
             && run.status == RunStatus::PendingReview
             && let Some(by) = inspect::TeamPanel::reviewer(&work.execution)
@@ -359,11 +337,11 @@ impl Workbench {
                 reviewer.map_or_else(|| "由指派者核对".into(), |p| role(p, current.assigned_by));
             delegated = matches!(reviewer, Some(Performer::Person(_) | Performer::Agent(_)));
             body = body
-                .child(field("复核人", name))
-                .child(field("复核记录人", role(&Performer::Member(by), None)));
+                .child(pane::fact("复核人", name))
+                .child(pane::fact("复核记录人", role(&Performer::Member(by), None)));
         }
         body = body
-            .child(field(
+            .child(pane::fact(
                 "执行时间",
                 format!(
                     "{}  ·  {}",
@@ -415,10 +393,10 @@ impl Workbench {
                 })
                 .unwrap_or_else(|| "未排期".into());
             body = body
-                .child(field("发起人", who))
-                .child(field("原计划", planned))
-                .child(field("工作编号", item.to_string()))
-                .child(field("执行编号", run_id.to_string()))
+                .child(pane::fact("发起人", who))
+                .child(pane::fact("原计划", planned))
+                .child(pane::fact("工作编号", item.to_string()))
+                .child(pane::fact("执行编号", run_id.to_string()))
                 .child(
                     row()
                         .flex_wrap()
@@ -470,7 +448,7 @@ impl Workbench {
         }
         if !run.result.is_empty() {
             body = body
-                .child(chat::rule())
+                .child(pane::rule())
                 .child(title("共享记录").text_size(px(12.)).mb_2().flex_none())
                 .child(
                     div()
@@ -485,7 +463,7 @@ impl Workbench {
             }
         }
         if !run.feedback.is_empty() {
-            body = body.child(field("复核意见", run.feedback.clone()));
+            body = body.child(pane::fact("复核意见", run.feedback.clone()));
         }
         if let Some((idx, earlier)) = work
             .execution
@@ -524,18 +502,18 @@ impl Workbench {
                     })),
             );
             if panel.show_previous {
-                body = body.child(field("退回意见", earlier.feedback.clone()));
+                body = body.child(pane::fact("退回意见", earlier.feedback.clone()));
             }
         }
         let can_review =
             entry.mine && self.center_blocker().is_none() && panel.review_at == Some((key, rev));
         if can_review {
             body = body
-                .child(chat::rule())
+                .child(pane::rule())
                 .child(title("复核意见").flex_none().text_size(px(12.)).mb_2())
                 .child(
                     Textarea::new(&panel.feedback)
-                        .bg(gpui_kit::rgb(crate::appearance::colors().field))
+                        .bg(gpui_kit::rgb(colors().field))
                         .disabled(panel.confirming.is_some())
                         .aria_label("复核意见")
                         .w_full()
@@ -558,16 +536,7 @@ impl Workbench {
         {
             body = body.child(self.background_controls(item, run_id, cx).flex_none());
         }
-        let actions = row()
-            .px(px(12.))
-            .py(px(10.))
-            .gap(px(6.))
-            .text_size(px(12.))
-            .flex_none()
-            .flex_wrap()
-            .border_t_1()
-            .border_color(rgb(colors().rule))
-            .justify_end();
+        let actions = pane::footer().text_size(px(12.)).flex_wrap().justify_end();
         #[cfg(target_os = "linux")]
         let actions = if team::can_background(entry.row, self)
             && entry.number == entry.row.item.execution.runs.len()
@@ -604,18 +573,20 @@ impl Workbench {
         let seen = Observation::capture(&self.shown);
         let mut actions = actions;
         if self.navigation_blocker().is_none() && !panel.editing_review(cx) {
+            let label = if home != self.shown.scope
+                && !self.shown.view.rows.iter().any(|r| r.item.id == item)
+            {
+                "前往归属查看"
+            } else {
+                "定位本次执行"
+            };
             actions = actions.child(
                 control("center-work")
                     .px_1()
-                    .child(
-                        if home != self.shown.scope
-                            && !self.shown.view.rows.iter().any(|r| r.item.id == item)
-                        {
-                            "前往归属查看"
-                        } else {
-                            "定位本次执行"
-                        },
-                    )
+                    .aria_label(label)
+                    .tooltip(move |w, cx| calendar::hover_note(label).build(w, cx))
+                    .child(icon(Icon::Pin, colors().subtle))
+                    .children(compact.then_some(label))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         if seen == Observation::capture(&app.shown) {
                             app.open_run(home, item, run_id, w, cx);
@@ -626,7 +597,7 @@ impl Workbench {
         if can_review {
             if let Some((approve, _, _)) = &panel.confirming {
                 if !*approve {
-                    body = body.child(field(
+                    body = body.child(pane::fact(
                         "退回与后续",
                         crate::desk::ui::weekly::consequences(
                             &self.shown.view.rows,
@@ -637,7 +608,7 @@ impl Workbench {
                 } else if run.agent_delivery
                     == Some(mcbtodo_client::desk::AgentDelivery::ReceiptOnly)
                 {
-                    body = body.child(field(
+                    body = body.child(pane::fact(
                         "核对交付",
                         "仅有收件回执，未共享成果。通过后不能补交。".to_string(),
                     ));
@@ -710,6 +681,9 @@ impl Workbench {
         let mut pane = column().child(heading);
         if compact {
             pane = pane.children(self.center_signals(panel, cx));
+        }
+        if !compact {
+            actions = actions.child(self.center_toggle(true, cx));
         }
         pane.child(body).child(actions)
     }

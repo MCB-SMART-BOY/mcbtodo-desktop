@@ -245,6 +245,7 @@ impl Observed {
                     .get(index)
                     .filter(|r| !self.seen.confirm || r.selected)
                 {
+                    app.panels.review_folded = false;
                     app.nav.inspected_change = Some((plan.id, index, row.id));
                     app.review_scroll
                         .set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -354,6 +355,7 @@ impl Workbench {
             && self.shown.plans.iter().any(|p| p.id == id)
         {
             self.review_picker = false;
+            self.panels.review_folded = false;
             if self.shown.plan.as_ref().is_some_and(|p| p.id == id)
                 && !self.shown.plan_needs_recheck(id)
             {
@@ -386,20 +388,15 @@ impl Workbench {
 
     fn review_heading(&self, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
-        let mut head = row().h(px(PAGE_BAR)).px_4().flex_none().child(
-            title(if self.review_picker {
-                "共享计划"
-            } else if self.form.is_some() {
-                "调整草案"
-            } else if desk.confirm {
-                review_labels(desk).0
-            } else {
-                "计划概览"
-            })
-            .text_size(px(15.))
-            .min_w_0()
-            .flex_1(),
-        );
+        let mut head = pane::header(if self.review_picker {
+            "共享计划"
+        } else if self.form.is_some() {
+            "调整草案"
+        } else if desk.confirm {
+            review_labels(desk).0
+        } else {
+            "计划概览"
+        });
         if !desk.confirm
             && desk.plan.is_some()
             && (desk.plans.len() > 1 || self.review_picker)
@@ -409,11 +406,15 @@ impl Workbench {
             let label = if switching {
                 "返回审阅".into()
             } else {
-                format!("切换计划 · {}", desk.plans.len())
+                format!("切换 · {}", desk.plans.len())
             };
             head = head.child(
                 control("choose-plan")
-                    .text_size(px(13.))
+                    .aria_label(if switching {
+                        "返回审阅"
+                    } else {
+                        "切换计划"
+                    })
                     .text_color(rgb(colors().info))
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -426,6 +427,8 @@ impl Workbench {
         }
         head.child(
             control("close-review")
+                .px_1()
+                .aria_label("退出计划审阅")
                 .child(icon(Icon::Close, colors().muted))
                 .tooltip(|w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("关闭审阅，保留已保存的草案")
@@ -442,8 +445,7 @@ impl Workbench {
             .flex_1()
             .id(format!("plans-{scope}"))
             .overflow_y_scroll()
-            .gap_1()
-            .p_3();
+            .p_2();
         if desk.plans.is_empty() {
             body = body
                 .justify_center()
@@ -469,43 +471,42 @@ impl Workbench {
                 },
                 None => format!("第 {} 份", i + 1),
             };
-            let mut entry = column()
-                .id(format!("plan-{id}"))
-                .flex_none()
-                .rounded_md()
-                .p_3()
-                .gap_2()
-                .child(
-                    row()
-                        .child(title(name).min_w_0().flex_1().text_size(px(15.)))
-                        .child(caption(plan_status(p.status, false))),
-                )
-                .child(
-                    row()
-                        .child(caption(detail).min_w_0().flex_1().truncate())
-                        .child(caption(format!("已选 {} / {} 项", p.selected, p.total))),
-                );
-            entry = entry.child(
-                caption(format!("{} · #{:.8}", desk.scope_label(), id.to_string())).truncate(),
+            let status = plan_status(p.status, false);
+            let count = format!("已选 {} / {} 项", p.selected, p.total);
+            let key = format!("#{:.8}", id.to_string());
+            let info = format!(
+                "{name} · {status} · {count}\n{} · {key} · {detail}",
+                desk.scope_label()
             );
-            if current {
-                entry = entry.bg(rgb(colors().select));
-            }
+            let mut entry = pane::entry(
+                format!("plan-{id}"),
+                Icon::Plan,
+                name,
+                Some(format!("{key} · {detail}")),
+                current,
+            )
+            .child(
+                column()
+                    .flex_none()
+                    .items_end()
+                    .child(caption(status))
+                    .child(caption(count).text_size(px(11.))),
+            )
+            .aria_label(info.clone())
+            .tooltip(move |w, cx| calendar::hover_note(&info).build(w, cx));
             if self.plan_available() && !desk.confirm {
                 entry = entry
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(colors().hover)))
                     .on_click(cx.listener(move |app, _, w, cx| app.select_plan(scope, id, w, cx)));
+            } else {
+                entry = entry.cursor_default();
             }
             body = body.child(entry);
         }
         let mut panel = column().flex_1().child(body);
         if self.plan_available() && !desk.confirm && desk.can_draft() {
             panel = panel.child(
-                column()
-                    .p_3()
+                pane::footer()
                     .when(!split, |s| s.pl(px(shell::CORNER_INSET)))
-                    .flex_none()
                     .child(
                         command("在会话中起草", DeskAction::NewPlan, cx)
                             .child(icon(Icon::Plus, colors().info)),
@@ -515,44 +516,31 @@ impl Workbench {
         panel
     }
 
+    fn plan_step(&self, id: Id, step: isize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (glyph, tip) = if step < 0 {
+            (Icon::Left, "上一份计划  [")
+        } else {
+            (Icon::Right, "下一份计划  ]")
+        };
+        let jump = control(format!("jump-{step}")).px_1().aria_label(tip);
+        let desk = &self.shown;
+        if self.plan_available()
+            && !self.review_picker
+            && !desk.confirm
+            && let Some(id) = adjacent(&desk.plans, Some(id), step)
+        {
+            let scope = desk.scope;
+            jump.child(icon(glyph, colors().subtle))
+                .tooltip(move |w, cx| calendar::hover_note(tip).build(w, cx))
+                .on_click(cx.listener(move |app, _, w, cx| app.select_plan(scope, id, w, cx)))
+        } else {
+            jump.child(icon(glyph, colors().disabled)).cursor_default()
+        }
+    }
+
     fn plan_head(&self, p: &DayPlan, split: bool, cx: &mut Context<Self>) -> Div {
         let desk = &self.shown;
         let summary = p.summary();
-        let mut line = row()
-            .min_w_0()
-            .child(
-                title(proposal_label(p))
-                    .min_w_0()
-                    .flex_1()
-                    .text_size(px(16.)),
-            )
-            .child(caption(match (p.status, desk.pending_redo()) {
-                (PlanStatus::Draft, Some(true)) => "待重做",
-                (PlanStatus::Draft, Some(false)) => "待撤销",
-                _ => plan_status(p.status, desk.confirm),
-            }));
-        if self.plan_available() && !desk.confirm && desk.plans.len() > 1 && !split {
-            for (step, symbol, tip) in [
-                (-1, Icon::Left, "上一份计划  ["),
-                (1, Icon::Right, "下一份计划  ]"),
-            ] {
-                let mut jump = control(format!("jump-{step}")).px_1();
-                if let Some(id) = adjacent(&desk.plans, Some(p.id), step) {
-                    let scope = desk.scope;
-                    jump = jump
-                        .child(icon(symbol, colors().info))
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
-                        })
-                        .on_click(
-                            cx.listener(move |app, _, w, cx| app.select_plan(scope, id, w, cx)),
-                        );
-                } else {
-                    jump = jump.child(icon(symbol, colors().border)).cursor_default();
-                }
-                line = line.child(jump);
-            }
-        }
         let label = match (p.status, desk.confirm) {
             (PlanStatus::Draft, false) if !desk.can_decide() => "草案只读",
             (PlanStatus::Draft, false) => "选择和调整会同步到共享草案",
@@ -561,37 +549,33 @@ impl Workbench {
             (PlanStatus::Applied, true) => "确认后整批恢复原值",
             (PlanStatus::Undone, _) => "已撤回的改动",
         };
-        if split {
-            let mut summary_row = row().flex_none().child(
-                caption(format!("已选 {} / {} 项", summary.selected, summary.total)).flex_1(),
-            );
-            if !p.issues.is_empty() {
-                summary_row = summary_row.child(chip(
-                    format!("需要处理 {}", p.issues.len()),
-                    rgb(colors().red),
-                ));
-            }
-            return column()
-                .px_5()
-                .pt_2()
-                .pb_3()
-                .gap_1()
-                .flex_none()
-                .border_b_1()
-                .border_color(rgb(colors().border))
-                .child(summary_row)
-                .child(caption(label).text_size(px(11.)));
-        }
-        column()
+        let mut head = column()
             .flex_none()
             .gap_1()
             .px_4()
-            .pt_1()
-            .pb_3()
+            .py_2()
             .border_b_1()
-            .border_color(rgb(colors().border))
-            .child(line)
-            .child(
+            .border_color(rgb(colors().border));
+        if !split {
+            let mut line = row()
+                .min_w_0()
+                .child(
+                    title(proposal_label(p))
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(16.)),
+                )
+                .child(caption(match (p.status, desk.pending_redo()) {
+                    (PlanStatus::Draft, Some(true)) => "待重做",
+                    (PlanStatus::Draft, Some(false)) => "待撤销",
+                    _ => plan_status(p.status, desk.confirm),
+                }));
+            if self.plan_available() && !desk.confirm && desk.plans.len() > 1 {
+                line = line
+                    .child(self.plan_step(p.id, -1, cx))
+                    .child(self.plan_step(p.id, 1, cx));
+            }
+            head = head.child(line).child(
                 caption(format!(
                     "{} · #{:.8} · {}",
                     desk.scope_label(),
@@ -599,15 +583,18 @@ impl Workbench {
                     desk.zone
                 ))
                 .truncate(),
-            )
-            .child(
-                row()
-                    .child(caption(label).min_w_0().flex_1())
-                    .child(caption(format!(
-                        "已选 {} / {} 项",
-                        summary.selected, summary.total
-                    ))),
-            )
+            );
+        }
+        let mut counts = row()
+            .flex_none()
+            .child(caption(format!("已选 {} / {} 项", summary.selected, summary.total)).flex_1());
+        if !p.issues.is_empty() {
+            counts = counts.child(chip(
+                format!("需要处理 {}", p.issues.len()),
+                rgb(colors().red),
+            ));
+        }
+        head.child(counts).child(caption(label).whitespace_normal())
     }
 
     fn difference(
@@ -958,15 +945,12 @@ impl Workbench {
     ) -> Div {
         let desk = &self.shown;
         let undo = p.status == PlanStatus::Applied;
-        let mut bar = row()
-            .flex_none()
+        let mut bar = pane::footer()
             .flex_wrap()
-            .min_h(px(57.))
-            .py_2()
-            .px_3()
-            .when(!split, |s| s.pl(px(shell::CORNER_INSET)))
-            .border_t_1()
-            .border_color(rgb(colors().border));
+            .when(!split, |s| s.pl(px(shell::CORNER_INSET)));
+        if split && !desk.confirm {
+            bar = bar.child(self.details_toggle(true, cx));
+        }
         if !self.plan_available() {
             return bar.child(caption(if self.offline.is_some() {
                 "连接已断开"
@@ -1029,7 +1013,19 @@ impl Workbench {
             return bar.child(caption("计划或权限变化，请重新核对。"));
         }
         if desk.can_draft() {
-            bar = bar.child(command("在会话中起草", DeskAction::NewPlan, cx));
+            bar = bar.child(
+                command(
+                    if split {
+                        "起草"
+                    } else {
+                        "在会话中起草"
+                    },
+                    DeskAction::NewPlan,
+                    cx,
+                )
+                .aria_label("在会话中起草")
+                .tooltip(|w, cx| calendar::hover_note("在会话中起草").build(w, cx)),
+            );
         }
         bar = bar.child(div().flex_1());
         if p.status == PlanStatus::Undone {
@@ -1077,14 +1073,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let split = self.panes(f32::from(w.viewport_size().width)).center > 0.;
-        let mut panel = column()
-            .flex_none()
-            .w(px(width))
-            .overflow_hidden()
-            .border_l_1()
-            .border_color(rgb(colors().border))
-            .bg(rgb(colors().panel))
-            .child(self.review_heading(cx));
+        let mut panel = pane::frame(pane::Role::Inspect, width).child(self.review_heading(cx));
         let desk = &self.shown;
         if let Some(form) = &self.form
             && form.page == Page::Review
@@ -1241,20 +1230,19 @@ impl Workbench {
                 } else {
                     "未选用"
                 }))
-                .child(caption(if reverse { "当前" } else { "原值" }).mt_1())
-                .child(div().text_size(px(13.)).child(before))
-                .child(caption(if reverse {
-                    "撤回后"
-                } else if p.status == PlanStatus::Draft {
-                    "拟改为"
-                } else {
-                    "变更值"
-                }))
+                .child(pane::fact(if reverse { "当前" } else { "原值" }, before))
                 .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(rgb(colors().accent))
-                        .child(after),
+                    pane::fact(
+                        if reverse {
+                            "撤回后"
+                        } else if p.status == PlanStatus::Draft {
+                            "拟改为"
+                        } else {
+                            "变更值"
+                        },
+                        after,
+                    )
+                    .text_color(rgb(colors().accent)),
                 );
             if let Some(work) = desk.view.rows.iter().find(|r| r.item.id == line.id) {
                 detail = detail.child(
@@ -1305,7 +1293,7 @@ impl Workbench {
                     .py_3()
                     .gap_1()
                     .flex_none()
-                    .child(caption("来源与版本").font_weight(FontWeight::MEDIUM))
+                    .child(pane::group("来源与版本").px_0())
                     .child(
                         caption(format!(
                             "{} · {} · #{:.8}",

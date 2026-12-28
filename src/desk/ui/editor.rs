@@ -7,6 +7,7 @@ pub(super) use availability::{DAYS, overlaps};
 use availability::{alternatives, combined};
 use chrome::control;
 use chrono::{NaiveDate, TimeDelta, Timelike, Utc};
+use gpui_kit::prelude::FluentBuilder as _;
 use mcbtodo_client::model::{edit::parse_start, workspace::WorkItem};
 
 #[derive(Clone, Copy)]
@@ -15,6 +16,35 @@ enum Choice {
     Hour(u32),
     Minutes(i64),
     Slot(TimeBlock),
+}
+
+pub(super) fn day_step(offset: i64) -> Stateful<Div> {
+    let (glyph, label) = if offset < 0 {
+        (Icon::Left, "前一天")
+    } else {
+        (Icon::Right, "后一天")
+    };
+    control(format!("move-date-{offset}"))
+        .px_1()
+        .aria_label(label)
+        .child(icon(glyph, colors().subtle))
+}
+
+pub(super) fn time_choice(label: impl Into<String>, active: bool) -> Stateful<Div> {
+    let label = label.into();
+    let choice = control(label.clone())
+        .flex_1()
+        .px_1()
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .child(label);
+    if active {
+        choice
+            .bg(rgb(colors().select))
+            .text_color(rgb(colors().info))
+    } else {
+        choice
+    }
 }
 
 fn clock_on(day: NaiveDate, time: &str) -> String {
@@ -532,14 +562,12 @@ impl Workbench {
         }
         .unwrap_or(form.day);
         let today = Utc::now().with_timezone(&zone).date_naive();
-        let arrow = |offset: i64, kind, cx: &mut Context<Self>| {
-            control(format!("move-date-{offset}"))
-                .child(icon(kind, colors().info))
-                .on_click(cx.listener(move |app, _, w, cx| {
-                    if let Some(d) = day.checked_add_signed(TimeDelta::days(offset)) {
-                        app.choose_time(Choice::Date(d), w, cx);
-                    }
-                }))
+        let arrow = |offset: i64, cx: &mut Context<Self>| {
+            day_step(offset).on_click(cx.listener(move |app, _, w, cx| {
+                if let Some(d) = day.checked_add_signed(TimeDelta::days(offset)) {
+                    app.choose_time(Choice::Date(d), w, cx);
+                }
+            }))
         };
         let mut shortcuts = row().gap_1();
         for (days, label) in [(0, "今天"), (1, "明天"), (7, "+7 天")] {
@@ -547,17 +575,11 @@ impl Workbench {
             let Some(d) = anchor.checked_add_signed(TimeDelta::days(days)) else {
                 continue;
             };
-            let mut pick = control(label)
-                .text_size(px(13.))
-                .flex_1()
-                .child(label)
+            let pick = time_choice(label, day == d)
                 .tooltip(move |w, cx| calendar::hover_note(&format!("切换到 {d}")).build(w, cx))
                 .on_click(
                     cx.listener(move |app, _, w, cx| app.choose_time(Choice::Date(d), w, cx)),
                 );
-            if d == day {
-                pick = pick.bg(rgb(colors().select)).text_color(rgb(colors().info));
-            }
             shortcuts = shortcuts.child(pick);
         }
         column()
@@ -565,13 +587,13 @@ impl Workbench {
             .child(
                 row()
                     .gap_0()
-                    .child(arrow(-1, Icon::Left, cx))
+                    .child(arrow(-1, cx))
                     .child(div().flex_1().text_center().child(format!(
                         "{}  周{}",
                         day.format("%Y/%m/%d"),
                         WEEK[day.weekday().num_days_from_monday() as usize]
                     )))
-                    .child(arrow(1, Icon::Right, cx)),
+                    .child(arrow(1, cx)),
             )
             .child(shortcuts)
     }
@@ -589,16 +611,9 @@ impl Workbench {
         let mut length = row().gap_1();
 
         let pick = |label: String, choice, selected: bool, cx: &mut Context<Self>| {
-            let mut b = control(label.clone())
-                .flex_1()
+            time_choice(label, selected)
                 .px_0()
-                .text_size(px(13.))
-                .child(label)
-                .on_click(cx.listener(move |app, _, w, cx| app.choose_time(choice, w, cx)));
-            if selected {
-                b = b.bg(rgb(colors().select)).text_color(rgb(colors().info));
-            }
-            b
+                .on_click(cx.listener(move |app, _, w, cx| app.choose_time(choice, w, cx)))
         };
         // Common times are direct editing shortcuts, not gap suggestions.
         let target = form.kind.inbox_target().or(form
@@ -655,35 +670,23 @@ impl Workbench {
     }
 
     pub(super) fn create_dialog(&self, form: &Form, cx: &mut Context<Self>) -> Div {
-        let heading = row()
-            .flex_none()
-            .child(title("新建工作").text_size(px(15.)).flex_1())
-            .child(
-                control("close-create")
-                    .aria_label("取消新建工作")
-                    .child(icon(Icon::Close, colors().muted))
-                    .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
-            );
-        let mut panel = crate::components::dialog_surface("create-work")
-            .child(heading)
-            .child(
-                column()
-                    .gap(px(6.))
-                    .flex_none()
-                    .child(caption("工作标题"))
-                    .child(self.edit_input(&self.field, "工作标题".into(), 0)),
-            )
-            .child(
-                column()
-                    .gap(px(6.))
-                    .flex_none()
-                    .child(caption("当前范围"))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .child(agenda::scope_name(&self.shown, self.shown.scope)),
-                    ),
-            );
+        let heading = pane::header("新建工作").child(
+            control("close-create")
+                .aria_label("取消新建工作")
+                .child(icon(Icon::Close, colors().muted))
+                .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
+        );
+        let mut panel = column()
+            .id("create-fields")
+            .overflow_y_scroll()
+            .px_4()
+            .gap_2()
+            .child(caption("工作标题"))
+            .child(self.edit_input(&self.field, "工作标题".into(), 0))
+            .child(pane::fact(
+                "当前范围",
+                agenda::scope_name(&self.shown, self.shown.scope),
+            ));
         if self.shown.scope != self.shown.view.cursor.root
             && self.shown.is_owner()
             && self.shown.session_id().is_none()
@@ -710,26 +713,43 @@ impl Workbench {
                     .flex_none(),
             );
         }
-        crate::components::dialog_overlay(
-            panel.child(
-                row()
-                    .flex_none()
-                    .mt_2()
-                    .justify_end()
-                    .child(
-                        control("cancel-create")
-                            .child("取消")
-                            .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
-                    )
-                    .child(
-                        primary_button(
-                            "save-create",
-                            submit_label(form.kind, form.context.drafting),
-                        )
-                        .on_click(cx.listener(|app, _, w, cx| app.save_form(w, cx))),
-                    ),
-            ),
+        dialog_overlay(
+            dialog_surface("create-work")
+                .p_0()
+                .overflow_hidden()
+                .child(heading)
+                .child(panel)
+                .child(pane::footer().child(self.form_actions(
+                    form,
+                    submit_label(form.kind, form.context.drafting),
+                    cx,
+                ))),
         )
+    }
+
+    fn form_actions(&self, form: &Form, submit: &'static str, cx: &mut Context<Self>) -> Div {
+        let (cancel, label, save) = if form.kind.adding() {
+            ("cancel-create", "取消", "save-create")
+        } else {
+            ("cancel-edit", "放弃编辑", "save-edit")
+        };
+        row()
+            .min_w_0()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .child(
+                button(cancel, label)
+                    .aria_label(format!("{label} Esc"))
+                    .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
+            )
+            .child(primary_button(save, submit).on_click(cx.listener(
+                |app, event: &gpui_kit::ClickEvent, w, cx| {
+                    if event.click_count() == 1 {
+                        app.save_form(w, cx);
+                    }
+                },
+            )))
     }
 
     fn edit_input(&self, state: &Entity<InputState>, label: String, i: isize) -> impl IntoElement {
@@ -751,10 +771,6 @@ impl Workbench {
                 .child(self.edit_input(state, label, i))
         };
         let mut panel = column().flex_none().gap_3();
-        let wide = width >= 520.;
-        if !quick && form.kind != FormKind::Rename {
-            panel = panel.p_3().bg(rgb(colors().card)).rounded_lg();
-        }
         let mut heading = row().child(title(form.caption.clone()).text_size(px(15.)));
         if form.kind.schedule() {
             heading = heading.child(caption(self.shown.zone.to_string()).truncate());
@@ -768,26 +784,23 @@ impl Workbench {
                 caption("按序等长排列。先创建共享草案，采纳后才改变日程。").whitespace_normal(),
             );
         }
-        let inputs = if form.kind.schedule() && !wide {
-            column()
-                .gap_1()
+        let inputs = if form.kind.schedule() {
+            let field = |name: &'static str, state, tab| {
+                row()
+                    .min_w_0()
+                    .when(width >= 520., |v| v.flex_1())
+                    .child(caption(name))
+                    .child(entry(state, name.into(), tab))
+            };
+            let fields = if width >= 520. {
+                row()
+            } else {
+                column().gap_1()
+            };
+            fields
                 .flex_none()
-                .child(
-                    row()
-                        .child(caption("开始"))
-                        .child(entry(&self.field, "开始".into(), 0)),
-                )
-                .child(
-                    row()
-                        .child(caption("结束"))
-                        .child(entry(&self.end, "结束".into(), 1)),
-                )
-        } else if form.kind.schedule() {
-            row()
-                .child(caption("开始"))
-                .child(entry(&self.field, "开始".into(), 0))
-                .child(caption("结束"))
-                .child(entry(&self.end, "结束".into(), 1))
+                .child(field("开始", &self.field, 0))
+                .child(field("结束", &self.end, 1))
         } else {
             row().child(entry(&self.field, form.caption.clone(), 0))
         };
@@ -827,13 +840,11 @@ impl Workbench {
     // Buttons belong to the pane, never to the scrolling form. The same
     // guard is enforced on keyboard submission and on pointer activation.
     pub(super) fn edit_footer(&self, form: &Form, cx: &mut Context<Self>) -> Div {
-        let mut footer = column()
-            .flex_none()
-            .gap_1()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(rgb(colors().rule));
+        let mut footer = pane::footer()
+            .flex_col()
+            .items_stretch()
+            .justify_center()
+            .gap_1();
         let mut submit = submit_label(form.kind, form.context.drafting);
         if let Some(first) = self.first_time(form, cx) {
             let slot = |b: TimeBlock| {
@@ -903,23 +914,7 @@ impl Workbench {
                 }
             }
         }
-        footer.child(
-            row()
-                .justify_end()
-                .gap_2()
-                .child(
-                    button("cancel-edit", "放弃编辑")
-                        .aria_label("放弃编辑 Esc")
-                        .on_click(cx.listener(|app, _, w, cx| app.cancel_form(w, cx))),
-                )
-                .child(primary_button("save-edit", submit).on_click(cx.listener(
-                    |app, event: &gpui_kit::ClickEvent, w, cx| {
-                        if event.click_count() == 1 {
-                            app.save_form(w, cx)
-                        }
-                    },
-                ))),
-        )
+        footer.child(self.form_actions(form, submit, cx))
     }
 }
 

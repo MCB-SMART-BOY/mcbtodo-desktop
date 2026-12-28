@@ -25,6 +25,24 @@ impl Center {
 }
 
 impl Workbench {
+    fn reset_center(&mut self, source: SourceView, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.background.center.as_mut()
+            && p.can_leave(cx)
+        {
+            p.source = source;
+            p.segment = Segment::All;
+            p.query.update(cx, |query, cx| query.set_value("", w, cx));
+            p.clear_position();
+            #[cfg(target_os = "linux")]
+            {
+                self.background.recovery = None;
+            }
+            w.focus(&self.focus, cx);
+            self.sync_center(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn center_tools(
         &self,
         panel: &Center,
@@ -61,21 +79,7 @@ impl Workbench {
                 } else {
                     SourceView::Agents
                 };
-                if let Some(p) = app.background.center.as_mut()
-                    && p.can_leave(cx)
-                {
-                    p.source = source;
-                    p.segment = Segment::All;
-                    p.query.update(cx, |query, cx| query.set_value("", w, cx));
-                    p.clear_position();
-                    #[cfg(target_os = "linux")]
-                    {
-                        app.background.recovery = None;
-                    }
-                    w.focus(&app.focus, cx);
-                    app.sync_center(cx);
-                }
-                cx.notify();
+                app.reset_center(source, w, cx);
             })));
         if !self.sending || self.live.is_some() {
             bar = bar.child(
@@ -126,26 +130,18 @@ impl Workbench {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let history = panel.source == SourceView::Agents;
-        let label = if history {
+        let label = if panel.source == SourceView::Agents {
             "Agent 历史"
         } else {
             "任务中心"
         };
-        let mut bar = row()
-            .h(px(PAGE_BAR))
-            .flex_none()
-            .px(px(if width >= 520. { 16. } else { 9. }))
-            .gap(px(if width >= 520. { 8. } else { 4. }))
-            .border_b_1()
-            .border_color(rgb(colors().rule))
-            .child(title(label).text_size(px(15.)).flex_none());
-        if let Some(entries) = entries {
-            bar = bar.child(self.center_filter(panel, entries, cx));
-        }
-        bar.child(
-            row().flex_1().min_w_0().justify_end().child(
-                div().w_full().min_w_0().max_w(px(234.)).child(
+        let search = row()
+            .flex_1()
+            .min_w_0()
+            .children(entries.map(|rows| self.center_filter(panel, rows, cx)))
+            .justify_between()
+            .child(
+                div().min_w_0().flex_1().max_w(px(234.)).child(
                     Input::new(&panel.query)
                         .bg(rgb(colors().field))
                         .disabled(panel.editing_review(cx))
@@ -153,9 +149,17 @@ impl Workbench {
                         .h(px(30.))
                         .w_full(),
                 ),
-            ),
-        )
-        .child(self.center_tools(panel, width >= 600., cx))
+            );
+        if width < 560. {
+            return column()
+                .flex_none()
+                .child(pane::header(label).child(self.center_tools(panel, false, cx)))
+                .child(search.flex_none().px_3().py_1());
+        }
+        pane::bar()
+            .child(title(label).text_size(px(15.)).flex_none())
+            .child(search)
+            .child(self.center_tools(panel, width >= 650., cx))
     }
 
     pub(super) fn center_signals(&self, p: &Center, cx: &mut Context<Self>) -> Option<Div> {
@@ -290,6 +294,8 @@ impl Workbench {
         // Preserve all visible conditions and counts in one menu. The active
         // segment remains visible even when the query reduces its count to 0.
         let mut options = Vec::new();
+        let counted = self.review_count().is_some();
+        let mine = entries.iter().filter(|e| e.mine).count();
         for (segment, name) in [
             (Segment::All, "全部"),
             (Segment::Mine, "待我复核"),
@@ -313,11 +319,7 @@ impl Workbench {
             }
             let count = entries.iter().filter(|e| e.accepts(segment)).count();
             let active = p.segment == segment;
-            if !active
-                && segment == Segment::Review
-                && self.review_count().is_some()
-                && count == entries.iter().filter(|e| e.accepts(Segment::Mine)).count()
-            {
+            if !active && segment == Segment::Review && counted && count == mine {
                 continue;
             }
             if !active
@@ -326,7 +328,7 @@ impl Workbench {
             {
                 continue;
             }
-            let label = if segment == Segment::Mine && self.review_count().is_none() {
+            let label = if segment == Segment::Mine && !counted {
                 format!("{name} —")
             } else {
                 format!("{name} {count}")
@@ -387,8 +389,37 @@ impl Workbench {
         )
     }
 
+    fn fold_center(&mut self, folded: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.background.center.as_mut()
+            && p.expanded.is_some()
+            && p.folded != folded
+            && p.can_leave(cx)
+        {
+            p.folded = folded;
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn center_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane::toggle(
+            "center-inspector",
+            pane::Role::Inspect,
+            open,
+            if open {
+                "收起执行详情 F4"
+            } else {
+                "展开执行详情 F4"
+            },
+        )
+        .on_click(cx.listener(move |app, _, w, cx| {
+            cx.stop_propagation();
+            app.fold_center(open, w, cx)
+        }))
+    }
+
     fn queue_body(&self, p: &Center, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
-        let split = width >= 820.;
+        let split = width >= SPLIT;
         let main = row().items_stretch().min_h_0().flex_1().gap_0();
         let mut entries = match self.matching_entries(p, cx) {
             Ok(rows) => rows,
@@ -406,8 +437,8 @@ impl Workbench {
             .iter()
             .copied()
             .find(|e| Some(e.key()) == p.expanded && e.accepts(p.segment));
-        let detail_width = if width >= 1040. { DETAIL_WIDTH } else { 246. };
-        let list_width = if split && selected.is_some() {
+        let detail_width = detail_width(self.viewport_width());
+        let list_width = if split && !p.folded && selected.is_some() {
             width - detail_width
         } else {
             width
@@ -522,21 +553,7 @@ impl Workbench {
                 rows.child(
                     row().child(button("center-reset", "当前范围 · 查看全部").on_click(
                         cx.listener(|app, _, w, cx| {
-                            if let Some(p) = app.background.center.as_mut()
-                                && p.can_leave(cx)
-                            {
-                                p.source = SourceView::Scope;
-                                p.segment = Segment::All;
-                                p.query.update(cx, |query, cx| query.set_value("", w, cx));
-                                p.clear_position();
-                                #[cfg(target_os = "linux")]
-                                {
-                                    app.background.recovery = None;
-                                }
-                                w.focus(&app.focus, cx);
-                                app.sync_center(cx);
-                                cx.notify();
-                            }
+                            app.reset_center(SourceView::Scope, w, cx);
                         }),
                     )),
                 );
@@ -565,43 +582,40 @@ impl Workbench {
             );
         }
         list = list.child(rows);
-        if height > 570. {
-            let context = if p.source == SourceView::Scope {
-                let scope = self.shown.scope_label();
-                self.background
-                    .observed_time(&self.shown)
-                    .map(|at| format!("{scope}  ·  上次核对 {at}"))
-                    .unwrap_or(scope)
-            } else {
-                "仅显示当前可核实的记录".to_owned()
-            };
-            list = list.child(
-                row()
-                    .flex_none()
-                    .h(px(34.))
-                    .px(px(17.))
-                    .child(caption(context).text_size(px(11.)).flex_1().truncate())
-                    .child(
-                        caption(if entries.is_empty() {
-                            "/ 筛选记录"
-                        } else {
-                            "↑ ↓ 选择    ↵ 定位    / 筛选记录"
-                        })
-                        .text_size(px(11.)),
-                    ),
-            );
-        }
-        if let Some(e) = selected {
-            let pane = self.center_details(e, p, !split, cx);
-            if !split {
-                return main.child(pane.flex_1());
+        let reopen = selected.is_some() && p.folded;
+        if height > 570. || reopen {
+            let mut foot = pane::footer();
+            if height > 570. {
+                let context = if p.source == SourceView::Scope {
+                    let scope = self.shown.scope_label();
+                    self.background
+                        .observed_time(&self.shown)
+                        .map(|at| format!("{scope}  ·  上次核对 {at}"))
+                        .unwrap_or(scope)
+                } else {
+                    "仅显示当前可核实的记录".to_owned()
+                };
+                foot = foot.child(caption(context).flex_1().truncate());
+                if list_width > 485. {
+                    foot = foot.child(caption(if entries.is_empty() {
+                        "/ 筛选记录"
+                    } else {
+                        "↑ ↓ 选择    ↵ 定位    / 筛选记录"
+                    }));
+                }
             }
-            main.child(list).child(
-                pane.w(px(detail_width))
-                    .flex_none()
-                    .border_l_1()
-                    .border_color(rgb(colors().rule)),
-            )
+            if reopen {
+                foot = foot.justify_end().child(self.center_toggle(false, cx));
+            }
+            list = list.child(foot);
+        }
+        if let Some(e) = selected.filter(|_| !p.folded) {
+            let details = self.center_details(e, p, !split, cx);
+            if !split {
+                return main.child(details.flex_1());
+            }
+            main.child(list)
+                .child(pane::frame(pane::Role::Inspect, detail_width).child(details.flex_1()))
         } else {
             main.child(list)
         }
@@ -763,16 +777,25 @@ impl Workbench {
                         && p.confirming.take().is_some()
                     {
                         cx.notify();
-                    } else if room < 820.
+                    } else if room < SPLIT
                         && app
                             .background
                             .center
                             .as_ref()
-                            .is_some_and(|p| p.expanded.is_some())
+                            .is_some_and(|p| p.expanded.is_some() && !p.folded)
                     {
                         app.center_choose(None, w, cx);
                     } else {
                         app.close_center(w, cx);
+                    }
+                } else if e.keystroke.key == "f4" && !e.keystroke.modifiers.modified() && !e.is_held
+                {
+                    if let Some(p) = app.background.center.as_ref() {
+                        if p.expanded.is_some() {
+                            app.fold_center(!p.folded, w, cx);
+                        } else {
+                            app.center_key("down", w, cx);
+                        }
                     }
                 } else if !app.focus.is_focused(w) {
                     // Text fields must receive ordinary keystrokes as well as
@@ -785,12 +808,12 @@ impl Workbench {
                         }
                         "/" => {
                             if let Some(p) = app.background.center.as_ref() {
-                                if room < 820. && p.expanded.is_some() {
+                                if room < SPLIT && p.expanded.is_some() && !p.folded {
                                     app.center_choose(None, w, cx);
                                 }
                                 if let Some(p) = app.background.center.as_ref()
                                     && !p.editing_review(cx)
-                                    && (room >= 820. || p.expanded.is_none())
+                                    && (room >= SPLIT || p.expanded.is_none() || p.folded)
                                 {
                                     p.query.update(cx, |input, cx| input.focus(w, cx));
                                 }
