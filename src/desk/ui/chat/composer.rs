@@ -102,7 +102,7 @@ fn restored(input: &str, local: bool) -> String {
     }
 }
 
-#[cfg(any(test, all(feature = "team", target_os = "linux")))]
+#[cfg(any(test, target_os = "linux"))]
 fn question_hint(attached: bool, structured: bool, draft: bool) -> &'static str {
     if attached && structured && draft {
         "本机会话 · 可为所附工作起草最多 3 项共享修改"
@@ -911,6 +911,10 @@ impl Workbench {
                     .min_w_0()
                     .gap(px(3.))
                     .text_size(px(12.))
+                    .when(
+                        self.session_width(w.viewport_size().width.into()) == 0.,
+                        |bar| bar.child(self.session_toggle(false, cx)),
+                    )
                     .child(self.add_material_button("composer-materials", !compact && local, cx))
                     .child(self.disclosure(&line, compact, cx))
                     .children(
