@@ -622,7 +622,7 @@ impl Workbench {
                 .text_size(px(14.))
                 .line_height(px(28.))
                 .h(gpui_kit::relative(1.));
-            let viewport = div().w_full().overflow_hidden();
+            let viewport = column().w_full().overflow_hidden();
             // Conflicts can contain the complete saved revision below
             // the editor. Only that comparison needs outer scrolling.
             let viewport = if stale {

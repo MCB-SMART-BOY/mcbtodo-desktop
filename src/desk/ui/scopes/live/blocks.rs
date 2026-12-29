@@ -68,6 +68,16 @@ pub(super) fn structure(lines: &[&str], fences: &mut [Fence]) {
             continue;
         }
         if fences[i] == None
+            && lines[i].is_empty()
+            && let Some(next) = lines.get(i + 1)
+        {
+            let text = next.trim_start();
+            let title = text.trim_start_matches('#');
+            if (1..=6).contains(&(text.len() - title.len())) && title.starts_with([' ', '\t']) {
+                fences[i] = BeforeHeading;
+            }
+        }
+        if fences[i] == None
             && let Some(tag) = prose::callout(lines[i])
         {
             let (_, bg, fg) = prose::render::callout_style(tag);
