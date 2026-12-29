@@ -251,6 +251,7 @@ impl Workbench {
             field,
             live: live::Live::default(),
             source_mode: false,
+            excerpt_to: None,
             tool_page: None,
             completion: Some(0),
             initial: value,
@@ -655,7 +656,11 @@ impl Workbench {
         if matches!(edit.op, Operation::Markdown) {
             pane = pane.child(caption("保存后，获准读取范围说明的会话也能看到这篇文档。"));
         }
-        if matches!(edit.op, Operation::Note(_)) {
+        if let Some(name) = &edit.excerpt_to {
+            pane = pane.child(
+                caption(format!("摘入「{name}」 · 保存后有权读取此范围的成员可见。")).truncate(),
+            );
+        } else if matches!(edit.op, Operation::Note(_)) {
             pane = pane.child(caption("保存到当前范围，不自动关联为范围说明。"));
         }
         if let DocumentEdit::Checklist(ref pending) = edit.document

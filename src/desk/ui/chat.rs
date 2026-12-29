@@ -26,6 +26,7 @@ mod picker;
 mod recap;
 mod rich_text;
 mod transcript;
+pub(super) use transcript::NoteFigure;
 mod turn;
 mod vault;
 mod workspace;

@@ -378,7 +378,7 @@ impl Workbench {
         w.focus(&self.focus, cx);
         cx.notify();
     }
-    fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(mcb_chat_history, target_os = "linux"))]
         {
             self.materials.browser = None;

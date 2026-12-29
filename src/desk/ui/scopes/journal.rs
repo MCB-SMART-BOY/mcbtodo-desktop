@@ -147,18 +147,22 @@ pub(super) fn work_title(markdown: &str) -> String {
     let mut prose = None;
     let mut heading = None;
     let mut pending = None;
-    let mut fence: Option<char> = None;
+    let mut fence: Option<(char, usize)> = None;
     for line in markdown.lines().map(str::trim) {
         if line.starts_with("```") || line.starts_with("~~~") {
-            let marker = line.chars().next();
-            if fence.is_none() {
-                fence = marker;
-            } else if fence == marker {
-                fence = None;
+            let marker = line.chars().next().unwrap();
+            let after = line.trim_start_matches(marker);
+            let width = line.len() - after.len();
+            if let Some((start, n)) = fence {
+                if marker == start && width >= n && after.trim().is_empty() {
+                    fence = None;
+                }
+            } else {
+                fence = Some((marker, width));
             }
             continue;
         }
-        if fence.is_some() || line.is_empty() {
+        if fence.is_some() || line.is_empty() || line.starts_with("![") {
             continue;
         }
         if line.starts_with('#') {
@@ -182,13 +186,23 @@ pub(super) fn work_title(markdown: &str) -> String {
             prose.get_or_insert(text);
         }
     }
-    pending
-        .or(prose)
-        .or(heading)
+    [pending, prose, heading]
+        .into_iter()
+        .flatten()
+        .find_map(|line| {
+            // Use the same inline grammar as the reader. Never put pasted
+            // image bytes or the hidden URL of a labelled link in a task title.
+            let visible = if line.len() <= 4096 {
+                prose::parse(line)?.to_string()
+            } else if !line.contains("](") {
+                line.chars().take(120).collect()
+            } else {
+                return None;
+            };
+            let title = visible.trim();
+            (!title.is_empty()).then(|| title.chars().take(120).collect())
+        })
         .unwrap_or_default()
-        .chars()
-        .take(120)
-        .collect()
 }
 
 #[test]
@@ -197,6 +211,23 @@ fn extract_pending_before_date_or_done() {
     assert_eq!(work_title("```md\n- [ ] 示例\n```\n* [ ] 复核"), "复核");
     assert_eq!(work_title("自选段落"), "自选段落");
     assert!(work_title("- [X] 已做").is_empty());
+}
+
+#[test]
+fn imported_notes_offer_readable_work_titles_without_image_or_link_data() {
+    assert_eq!(work_title("# 首映前准备\n\n**排期建议**"), "排期建议");
+    assert_eq!(
+        work_title("# 剧场\n\n- [ ] 核对 [门票](https://example.org/name)"),
+        "核对 门票"
+    );
+    assert_eq!(
+        work_title("# 现场\n\n![图片](data:image/png;base64,AAAA)"),
+        "现场"
+    );
+    assert_eq!(
+        work_title("# 现场\n\n~~~~text\n~~~\n- [ ] 不是任务\n~~~~"),
+        "现场"
+    );
 }
 
 impl Room {

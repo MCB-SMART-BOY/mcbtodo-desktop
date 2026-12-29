@@ -222,3 +222,46 @@ impl Figure {
         }
     }
 }
+
+// Notes keep the original Markdown. Editing always opens the original fence,
+// even if a diagram engine cannot render it on the current device.
+pub(in crate::desk::ui) struct NoteFigure;
+impl gpui_kit::base::text::MarkdownPlugin for NoteFigure {
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn name(&self) -> &str {
+        "note-figure"
+    }
+    fn parse(
+        &self,
+        node: &gpui_kit::base::text::markdown_ast::Node,
+        ctx: &gpui_kit::base::text::MarkdownParseContext<'_>,
+    ) -> Option<gpui_kit::base::text::MarkdownNode> {
+        let gpui_kit::base::text::markdown_ast::Node::Code(code) = node else {
+            return None;
+        };
+        let raw = ctx.node_source(node)?;
+        let chart = Figure::parse(
+            ctx.offset() + code.position.as_ref()?.start.offset,
+            code.lang.as_deref()?,
+            raw,
+            &code.value,
+        )?;
+        Some(
+            gpui_kit::base::text::MarkdownNode::new(self.name(), chart)
+                .text(code.value.clone())
+                .markdown(raw.to_owned()),
+        )
+    }
+    fn render(
+        &self,
+        node: &gpui_kit::base::text::MarkdownNode,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        node.data::<Figure>()
+            .expect("only registered for diagram nodes")
+            .draw(w, cx)
+    }
+}

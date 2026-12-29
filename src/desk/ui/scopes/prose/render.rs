@@ -296,6 +296,7 @@ impl Workbench {
         let mut view = TextView::markdown(format!("note-{id}-{revision}-{line}"), text.clone())
             .markdown_raw_html(false)
             .plugin(Inline)
+            .plugin(crate::desk::ui::chat::NoteFigure)
             .image_source(image)
             .style(style())
             .link(|link, _| {

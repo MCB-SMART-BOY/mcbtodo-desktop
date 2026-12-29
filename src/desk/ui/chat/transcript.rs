@@ -5,6 +5,7 @@ mod citations;
 mod fence;
 mod figure;
 pub(super) use citations::Origin;
+pub(in crate::desk::ui) use figure::NoteFigure;
 mod find;
 pub(super) use find::excerpt;
 pub(super) mod patch;
@@ -203,6 +204,37 @@ impl Workbench {
                     )),
                 );
             }
+        }
+        if rich && self.can_write() && !self.shown.confirm && !self.parked() {
+            let original = key.clone();
+            let chosen = selection.clone();
+            let tooltip = if chosen.is_some() {
+                "把选段摘到手帐草稿"
+            } else {
+                "把这条回复摘到手帐草稿"
+            };
+            actions = actions.child(
+                control(("clip-reply", key.index))
+                    .min_w(height)
+                    .h(height)
+                    .px_1()
+                    .aria_label(tooltip)
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(w, cx)
+                    })
+                    .child(icon(Icon::Book, colors().muted))
+                    .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
+                        if e.click_count() != 1 || !original.matches(app) {
+                            return;
+                        }
+                        let anchor = original.clone();
+                        let text = chosen
+                            .as_ref()
+                            .map(|s| s.text.as_str())
+                            .unwrap_or_else(|| original.body());
+                        app.excerpt_note("会话摘录", text, move |a| anchor.matches(a), w, cx);
+                    })),
+            );
         }
         #[cfg(mcb_chat_history)]
         if key.user && !key.raw {

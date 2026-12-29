@@ -10,6 +10,7 @@ pub(super) mod boundary;
 mod compose;
 mod directory;
 mod documents;
+mod excerpt;
 mod journal;
 mod live;
 pub(in crate::desk::ui) mod prose;
@@ -69,6 +70,7 @@ struct Editor {
     field: Entity<TextareaState>,
     live: live::Live,
     source_mode: bool,
+    excerpt_to: Option<String>,
     tool_page: Option<(bool, usize)>,
     completion: Option<usize>,
     initial: String,

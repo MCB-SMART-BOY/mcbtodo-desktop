@@ -124,6 +124,36 @@ impl Workbench {
                     .child(body.to_owned()),
             );
         }
+        if self.can_write() && !self.shown.confirm && !self.parked() {
+            preview = preview.child(
+                control("file-note")
+                    .w_full()
+                    .gap_1()
+                    .child(icon(Icon::Book, colors().subtle))
+                    .child("摘到手帐草稿")
+                    .on_click(cx.listener(move |app, e: &gpui_kit::ClickEvent, w, cx| {
+                        if e.click_count() != 1
+                            || app.materials.preview != Some(key)
+                            || !app.materials.open
+                        {
+                            return;
+                        }
+                        if let Some(file) = app.materials.files.iter().find(|f| f.key == key) {
+                            let data = file.data.clone();
+                            app.file_to_note(
+                                &data,
+                                move |a| {
+                                    a.materials.open
+                                        && a.materials.preview == Some(key)
+                                        && a.materials.files.iter().any(|f| f.key == key)
+                                },
+                                w,
+                                cx,
+                            );
+                        }
+                    })),
+            );
+        }
         Some(preview)
     }
 
