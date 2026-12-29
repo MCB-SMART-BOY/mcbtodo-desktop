@@ -8,6 +8,11 @@ fn boundary(index: usize, user: bool, raw: &str) -> (usize, Option<&str>) {
     // Expanded attachments, commands and focus flags have no automatic
     // meaning in the new conversation. Keep only editable question text.
     let text = prompt_text(raw).trim();
+    let text = if text.ends_with(" · 原件不随消息保存〕") {
+        text.rsplit_once("\n〔本轮附件 · ").map_or(text, |(q, _)| q)
+    } else {
+        text
+    };
     (
         index,
         (!text.is_empty()
@@ -30,6 +35,18 @@ fn a_branch_retains_whole_turns_and_never_loads_a_command_as_an_edit() {
     assert_eq!(boundary(2, true, "/done"), (2, None));
     assert_eq!(boundary(4, true, "/ask /done"), (4, None));
     assert_eq!(boundary(6, true, "/ask 思考"), (6, Some("思考")));
+    assert_eq!(
+        boundary(
+            8,
+            true,
+            "/ask 片尾\n〔本轮附件 · 文本 1 份 · 原件不随消息保存〕"
+        ),
+        (8, Some("片尾"))
+    );
+    assert_eq!(
+        boundary(10, true, "/ask 片尾\n〔本轮附件 · 我的备注〕"),
+        (10, Some("片尾\n〔本轮附件 · 我的备注〕"))
+    );
     assert_eq!(boundary(8, true, &"字".repeat(1555)), (8, None));
 }
 

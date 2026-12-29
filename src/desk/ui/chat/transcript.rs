@@ -219,7 +219,14 @@ impl Workbench {
         actions
     }
 
-    fn chat_message(&self, i: usize, message: &Message, live: bool, cx: &mut Context<Self>) -> Div {
+    fn chat_message(
+        &self,
+        i: usize,
+        message: &Message,
+        live: bool,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let user = message.user;
         let actor = message.actor.as_deref();
         let who = if user {
@@ -360,7 +367,11 @@ impl Workbench {
         }
         if user {
             block = block
-                .max_w(gpui_kit::relative(0.88))
+                .max_w(gpui_kit::relative(if compact || actions.is_none() {
+                    0.88
+                } else {
+                    0.70
+                }))
                 .bg(rgb(colors().hover))
                 .px(px(15.))
                 .py(px(12.))
@@ -414,7 +425,16 @@ impl Workbench {
                 ),
             );
         }
-        if user {
+        if user && compact {
+            column()
+                .flex_none()
+                .group("chat-message")
+                .w_full()
+                .items_end()
+                .gap_1()
+                .child(block)
+                .children(actions)
+        } else if user {
             row()
                 .flex_none()
                 .group("chat-message")
@@ -584,7 +604,7 @@ impl Workbench {
                 && !message.text.trim_start().starts_with('/')
                 && reply.is_note_receipt()
             {
-                thread = thread.child(self.chat_message(i, message, false, cx));
+                thread = thread.child(self.chat_message(i, message, false, compact, cx));
                 history.next();
                 continue;
             }
@@ -615,7 +635,7 @@ impl Workbench {
                 history.next();
                 continue;
             }
-            thread = thread.child(self.chat_message(i, message, false, cx));
+            thread = thread.child(self.chat_message(i, message, false, compact, cx));
         }
         *self.chat_panels.transcript.rows.borrow_mut() = rows;
         self.resolve_pending_find(cx);
@@ -628,9 +648,16 @@ impl Workbench {
                 plan: None,
                 tools: vec![],
             };
-            thread = thread.child(self.chat_message(desk.messages.len(), &prompt, true, cx));
+            thread =
+                thread.child(self.chat_message(desk.messages.len(), &prompt, true, compact, cx));
             if let Some(part) = &live.message {
-                thread = thread.child(self.chat_message(desk.messages.len() + 1, part, true, cx));
+                thread = thread.child(self.chat_message(
+                    desk.messages.len() + 1,
+                    part,
+                    true,
+                    compact,
+                    cx,
+                ));
             }
         } else if self.sending {
             thread = thread.child(caption("处理中…").text_color(rgb(colors().info)));

@@ -28,6 +28,7 @@ fn rounds(log: &[Message], interrupted: bool) -> Vec<Round<'_>> {
                 || a.plan.is_some()
                 || Desk::shares_focus(&q.text)
                 || q.text.contains("\n\n【")
+                || q.text.contains("\n〔本轮附件 · ")
                 || q.text.contains("> 工作交接 ·")
                 || q.text.contains("> 前文摘录 ·")
                 || a.text.starts_with("本轮未完成")
