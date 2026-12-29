@@ -128,7 +128,9 @@ pub(crate) fn icon_at(kind: Icon, color: u32, sz: f32) -> Div {
         List => path!("M8 6h13M8 12h13M8 18h13 M3 6h1 M3 12h1 M3 18h1"),
         Graph => path!("M3 3h6v6H3z M15 15h6v6h-6z M3 15h6v6H3z M6 9v6 M9 6h9v9"),
         Pin => path!("M15 3l6 6-3 1-4 5v4l-9-9h4l5-4z M10 14l-7 7"),
-        More => path!("M4 12h.5 M11.75 12h.5 M19.5 12h.5"),
+        More => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>"#
+        }
         Down => path!("M6 9l6 6 6-6"),
         Scope | Model => path!("M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"),
         Chat => path!("M3 4h18v13H9l-6 4z M7 9h10 M7 13h6"),

@@ -221,6 +221,23 @@ pub(crate) fn entry(
     subtitle: Option<String>,
     selected: bool,
 ) -> Stateful<Div> {
+    let c = colors();
+    entry_mark(
+        id,
+        crate::icons::icon_at(glyph, if selected { c.text } else { c.muted }, 15.),
+        label,
+        subtitle,
+        selected,
+    )
+}
+
+pub(crate) fn entry_mark(
+    id: impl Into<ElementId>,
+    mark: impl gpui_kit::IntoElement,
+    label: impl Into<String>,
+    subtitle: Option<String>,
+    selected: bool,
+) -> Stateful<Div> {
     let label = label.into();
     let c = colors();
     let two = subtitle.is_some();
@@ -246,11 +263,7 @@ pub(crate) fn entry(
         .px(px(10.))
         .gap(px(9.))
         .text_color(rgb(if selected { c.text } else { c.subtle }))
-        .child(crate::icons::icon_at(
-            glyph,
-            if selected { c.text } else { c.muted },
-            15.,
-        ))
+        .child(mark)
         .child(text);
     if selected {
         line.bg(rgb(c.select))

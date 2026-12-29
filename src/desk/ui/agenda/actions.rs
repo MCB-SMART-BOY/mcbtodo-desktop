@@ -4,7 +4,7 @@ use super::*;
 use gpui_kit::{
     Anchor, WeakEntity,
     component::{
-        IconName, Sizable as _,
+        Sizable as _,
         button::{Button, ButtonVariants as _},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     },
@@ -143,7 +143,11 @@ impl Workbench {
             }
         };
         let more = Button::new("work-options")
-            .icon(IconName::Ellipsis)
+            .child(crate::icons::icon_at(
+                crate::icons::Icon::More,
+                colors().subtle,
+                18.,
+            ))
             .small()
             .ghost()
             .tab_stop(false)

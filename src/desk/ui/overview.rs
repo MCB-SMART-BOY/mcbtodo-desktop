@@ -11,55 +11,90 @@ pub(super) struct Tone {
     pub line: u32,
 }
 
-// Ink and the small calendar mark use different contrasts. Avoid depending
-// on the color for identity: long blocks and tooltips also name the scope.
-pub(super) fn tone(index: usize) -> Tone {
-    let dark = std::ptr::eq(colors(), &crate::appearance::DARK);
-    palette(index, dark)
-}
+// One identity color for the checkbox, agenda mark and both calendar grids.
+// The mark is stronger than its background. Text contrast is tested below.
+const MARKS: [(u32, u32); 10] = [
+    (0x3478df, 0x4994ff),
+    (0x229863, 0x36b67d),
+    (0xe0921d, 0xe6a535),
+    (0xd74b8d, 0xe26ca1),
+    (0x8961cd, 0xab83ef),
+    (0x149ca5, 0x40b8bd),
+    (0xd95054, 0xeb6365),
+    (0x69729a, 0x8a96be),
+    (0xd96a32, 0xec884f),
+    (0x82a12f, 0x92b543),
+];
 
 fn palette(index: usize, dark: bool) -> Tone {
-    // A project is a small ownership hint. Business state owns the surface.
-    let c = if dark {
-        &crate::appearance::DARK
+    let (light, night) = MARKS[index % MARKS.len()];
+    let (line, base, weight) = if dark {
+        (night, &crate::appearance::DARK, 18)
     } else {
-        &crate::appearance::LIGHT
+        (light, &crate::appearance::LIGHT, 12)
     };
-    let line = match index % 5 {
-        0 => c.event_edge,
-        1 => c.info,
-        2 => c.violet,
-        3 => c.jade,
-        _ => c.edge,
+    let mix = |a: u32, b: u32, pct: u32| {
+        [0, 8, 16].into_iter().fold(0, |rgb, shift| {
+            let channel = |color: u32| (color >> shift) & 255;
+            rgb | ((channel(a) * pct + channel(b) * (100 - pct)) / 100) << shift
+        })
     };
     Tone {
-        ink: c.accent,
-        fill: c.event_fill,
+        ink: mix(line, base.text, 31),
+        fill: mix(line, base.panel, weight),
         line,
     }
 }
 
-pub(super) fn scope_tone(desk: &Desk, id: Id) -> Tone {
-    // Entering a child scope should not recolor the very same owner.
-    if let Some(scope) = desk.scopes.iter().find(|s| s.id == id) {
-        if scope.home.is_none() {
-            return tone(0);
-        }
-    } else if id == desk.view.cursor.root {
-        return tone(0);
-    } else {
-        return Tone {
-            ink: colors().subtle,
-            line: colors().edge,
-            fill: colors().soft,
-        };
+fn assign_colors(slots: &mut HashMap<Id, usize>, desk: &Desk) {
+    // Keep an existing ID's mark when navigating or inserting a sibling.
+    // Resolve collisions in ID order, independent of filter and tree order.
+    if slots.len() == desk.scopes.len() && desk.scopes.iter().all(|s| slots.contains_key(&s.id)) {
+        return;
     }
-    // Scope ordering changes when a sibling is inserted or removed.
-    let index = id
-        .as_bytes()
-        .iter()
-        .fold(0usize, |acc, b| (acc * 31 + *b as usize) % 4);
-    tone(1 + index)
+    let ids: std::collections::BTreeSet<_> = desk.scopes.iter().map(|s| s.id).collect();
+    slots.retain(|id, _| ids.contains(id));
+    let mut used = [0; MARKS.len()];
+    for &index in slots.values() {
+        used[index] += 1;
+    }
+    for id in ids {
+        slots.entry(id).or_insert_with(|| {
+            if id == desk.view.cursor.root {
+                return 0;
+            }
+            // Reserve blue for the root. Distribute the first four projects
+            // across different hue families before using secondary shades.
+            let count = MARKS.len() - 1;
+            let start = id
+                .as_bytes()
+                .iter()
+                .fold(0usize, |h, b| (31 * h + *b as usize) % count);
+            let i = (0..count)
+                .map(|n| 1 + (start + n) % count)
+                .min_by_key(|i| (used[*i], *i >= 5))
+                .unwrap_or(1);
+            used[i] += 1;
+            i
+        });
+    }
+}
+
+impl Workbench {
+    pub(in crate::desk) fn sync_scope_colors(&mut self) {
+        assign_colors(&mut self.nav.ranges.colors, &self.shown);
+    }
+
+    pub(super) fn scope_tone(&self, id: Id) -> Tone {
+        self.nav.ranges.colors.get(&id).map_or_else(
+            || Tone {
+                ink: colors().subtle,
+                line: colors().edge,
+                fill: colors().soft,
+            },
+            |&i| palette(i, std::ptr::eq(colors(), &crate::appearance::DARK)),
+        )
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,11 +309,28 @@ mod tests {
             name: "项目".into(),
             project: None,
         });
-        let before = scope_tone(&desk, id).line;
+        let mut slots = HashMap::new();
+        assign_colors(&mut slots, &desk);
+        let before = slots[&id];
         desk.scope = id;
         desk.scopes.reverse();
-        assert_eq!(scope_tone(&desk, id).line, before);
-        assert_ne!(before, tone(0).line);
+        assign_colors(&mut slots, &desk);
+        assert_eq!(slots[&id], before);
+        assert_ne!(before, 0);
+        for n in 1..8 {
+            let mut other = desk.scopes[0].clone();
+            other.id = Id::from_u128(17 + n * 9);
+            desk.scopes.push(other);
+        }
+        assign_colors(&mut slots, &desk);
+        assert_eq!(slots[&id], before);
+        assert_eq!(
+            slots
+                .values()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            slots.len()
+        );
     }
 
     #[test]

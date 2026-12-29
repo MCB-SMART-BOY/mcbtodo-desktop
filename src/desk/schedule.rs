@@ -21,7 +21,7 @@ pub(super) enum Selection {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
-    Open,
+    None,
     All,
     Children,
     Reset,
@@ -38,7 +38,7 @@ pub(super) struct Ranges {
     pub selection: Selection,
     created: Option<(Observation, Id)>,
     pub descendants: bool,
-    pub open: bool,
+    pub colors: HashMap<Id, usize>,
     pub collapsed: HashSet<Id>,
     pub scroll: UniformListScrollHandle,
     projection: Option<Projection>,
@@ -94,32 +94,19 @@ impl Selection {
 
 impl Ranges {
     pub fn toggle(&mut self, id: Id, desk: &Desk) {
-        let mut ids = self.selection.resolve(&desk.scopes, desk.scope, false);
-        // Unchecking an inherited row must change what is on screen. Freeze
-        // the other visible rows as individual choices in that case.
-        let mut children = self.descendants;
-        if children
-            && let Some(p) = &self.projection
-            && p.homes.contains(&id)
-            && (!ids.contains(&id)
-                || desk
-                    .scopes
-                    .iter()
-                    .find(|s| s.id == id)
-                    .and_then(|s| s.home)
-                    .is_some_and(|p_id| p.homes.contains(&p_id)))
-        {
-            ids.clone_from(&p.homes);
-            children = false;
-        }
+        // A checkbox changes precisely one row, even after including a
+        // subtree. Freeze the other visible choices instead of re-expanding.
+        let mut ids = self
+            .selection
+            .resolve(&desk.scopes, desk.scope, self.descendants);
         if !ids.remove(&id) {
             ids.insert(id);
         }
-        if ids.is_empty() {
-            self.set(Selection::Current, false)
-        } else {
-            self.set(Selection::Homes(ids), children)
-        }
+        self.set(Selection::Homes(ids), false);
+    }
+
+    pub fn empty(&self) -> bool {
+        matches!(&self.selection, Selection::Homes(ids) if ids.is_empty())
     }
 
     pub fn set(&mut self, selection: Selection, descendants: bool) {
@@ -183,7 +170,7 @@ impl Ranges {
         let local_owner = desk.is_owner() && desk.session_id().is_none();
         let env =
             env.filter(|e| e.editable && e.cursor == desk.view.cursor && e.date == desk.view.date);
-        if local_owner && env.is_none() {
+        if local_owner && env.is_none() && !self.empty() {
             self.projection = None;
             return;
         }
@@ -201,7 +188,9 @@ impl Ranges {
         }
         let mut extra = HashSet::new();
         let mut rows = Vec::new();
-        if local_owner {
+        if homes.is_empty() {
+            // All unchecked, including after the last visible scope disappears.
+        } else if local_owner {
             let Some(env) = env else { return };
 
             let known: HashMap<_, _> = desk.view.rows.iter().map(|r| (r.item.id, r)).collect();
@@ -353,7 +342,8 @@ impl Workbench {
         self.nav.ranges.suspended = self.page != Page::Board;
         if self.read_denied {
             self.nav.ranges = Ranges::default();
-        } else if self.nav.filtering() {
+        } else if self.page == Page::Board {
+            self.sync_scope_colors();
             self.nav
                 .ranges
                 .sync(&self.shown, self.room.visible_env(&self.shown));
@@ -425,8 +415,22 @@ mod tests {
             for n in [4, 5, 2] {
                 ranges.toggle(id(n), &desk);
             }
-            assert!(!ranges.filtered());
+            assert!(ranges.empty() && ranges.filtered());
+            ranges.toggle(id(5), &desk);
+            assert!(ranges.selection == Selection::Homes([id(5)].into()));
         }
+    }
+
+    #[test]
+    fn toggling_a_parent_does_not_hide_its_children_or_a_sibling() {
+        let desk = tree();
+        let mut ranges = Ranges::default();
+        ranges.set(Selection::Homes([id(2), id(4)].into()), true);
+        ranges.toggle(id(2), &desk);
+        assert!(ranges.selection == Selection::Homes([id(3), id(4), id(5)].into()));
+        ranges.set(Selection::All, false);
+        ranges.toggle(id(3), &desk);
+        assert!(ranges.selection == Selection::Homes([1, 2, 4, 5].map(id).into()));
     }
 
     #[test]

@@ -464,7 +464,7 @@ impl Workbench {
                     .map(|(i, t)| (t, Reveal::Document(i))),
             );
         } else {
-            rows.splice(0..0, self.range_rows());
+            rows = self.range_rows();
             if self.nav.mode != Mode::Items {
                 rows.extend(
                     self.schedule_indices()
@@ -966,22 +966,17 @@ impl Workbench {
                             )
                         };
                         let name = r.item.title.clone();
-                        let label = if app.nav.filtering() {
-                            format!("{} · {label}", agenda::scope_name(&app.shown, r.item.home))
-                        } else {
-                            label
-                        };
                         let hint = format!(
                             "{name}\n{}\n{label} · {id}",
                             scope_caption(&app.shown, r.item.home)
                         );
-                        let line = pane::entry(
+                        let line = pane::entry_mark(
                             ("schedule-work", i),
-                            if r.item.status.is_active() {
-                                Icon::Calendar
-                            } else {
-                                Icon::Check
-                            },
+                            div()
+                                .size(px(8.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(app.scope_tone(r.item.home).line)),
                             name,
                             Some(label),
                             selected,
@@ -998,24 +993,21 @@ impl Workbench {
         .track_scroll(&self.panels.work_scroll)
         .flex_1()
         .min_h_0();
-        let heading = row()
-            .px(px(10.))
-            .h(px(37.))
-            .flex_none()
-            .child(if cfg!(feature = "team") && self.nav.mode == Mode::Week {
+        let heading = row().px(px(10.)).h(px(37.)).flex_none().child(
+            if cfg!(feature = "team") && self.nav.mode == Mode::Week {
                 self.schedule_actor(cx)
             } else {
                 pane::group("工作")
-            })
-            .child(div().flex_1())
-            .child(caption(format!("{count} 项")));
+            },
+        );
         column()
             .min_h_0()
             .flex_1()
             .child(heading)
-            .when(count == 0, |d| {
-                d.child(caption("此范围暂无工作").px_4().py_2())
-            })
+            .when(
+                count == 0 && !self.nav.ranges.empty() && !self.nav.ranges.waiting(),
+                |d| d.child(caption("此范围暂无工作").px_4().py_2()),
+            )
             .child(list)
     }
 

@@ -456,11 +456,6 @@ fn days_from(board: Schedule<'_>, start: NaiveDate) -> [Day<'_>; COLUMNS] {
     days
 }
 
-pub(super) fn scope_color(desk: &Desk, id: Id) -> (u32, u32) {
-    let t = overview::scope_tone(desk, id);
-    (t.ink, t.fill)
-}
-
 /// A project has its own dates, even before it owns any scheduled work.
 /// Only use the server's visible directory and current board.
 pub(super) fn active_projects(board: Schedule<'_>) -> Vec<&Scope> {
@@ -524,13 +519,13 @@ fn active_in_week<'a>(
 }
 
 fn strip(
-    board: Schedule<'_>,
+    app: &Workbench,
     projects: &[&Scope],
     monday: NaiveDate,
     cap: usize,
     cx: &mut Context<Workbench>,
 ) -> Option<Div> {
-    let desk = board.desk;
+    let board = app.schedule();
     let sunday = monday + TimeDelta::days(COLUMNS as i64 - 1);
     let mut tracks = column().flex_none().gap_0p5().py_0p5();
     let mut count = 0;
@@ -544,7 +539,8 @@ fn strip(
         let left = (range.start().max(monday) - monday).num_days() as f32;
         let right = (range.through().min(sunday) - monday).num_days() as f32 + 1.;
         let id = project.id;
-        let (accent, bg) = scope_color(desk, id);
+        let tone = app.scope_tone(id);
+        let (accent, bg) = (tone.ink, tone.fill);
         let before = if range.start() < monday { "‹  " } else { "" };
         let after = if range.through() > sunday {
             "  ›"
@@ -826,7 +822,7 @@ impl Workbench {
         } else {
             3
         };
-        if let Some(bars) = strip(self.schedule(), &projects, first, cap, cx) {
+        if let Some(bars) = strip(self, &projects, first, cap, cx) {
             grid = grid.child(
                 row()
                     .gap_0()
@@ -1009,11 +1005,8 @@ impl Workbench {
             && Some(row.item.id) == desk.focus
             && self.selected_segment(row).is_none_or(|b| b == event.source);
         let complete = !row.item.status.is_active();
-        let stripe = if complete {
-            colors().edge
-        } else {
-            overview::scope_tone(desk, row.item.home).line
-        };
+        let tone = self.scope_tone(row.item.home);
+        let stripe = if complete { colors().edge } else { tone.line };
         let (top, height) = event_bounds(event.start, event.visual_end(), self.hour_height());
         let (up, down) = event_padding(top, height, limits.0, limits.1);
         let width = column_width * lanes.fraction;
@@ -1046,7 +1039,11 @@ impl Workbench {
         } else if focus {
             rgb(colors().selected_tint)
         } else {
-            rgb(colors().event_fill)
+            rgb(if complete {
+                colors().event_fill
+            } else {
+                tone.fill
+            })
         };
         let target = self
             .event_button(row, date, EventKind::Week(event.source), cx)
@@ -1079,20 +1076,18 @@ impl Workbench {
                 } else if complete {
                     colors().border
                 } else {
-                    colors().event_rule
+                    tone.fill
                 }))
                 .overflow_hidden();
-            if !focus {
-                card = card.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(2.))
-                        .bg(rgb(stripe)),
-                );
-            }
+            card = card.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(2.))
+                    .bg(rgb(stripe)),
+            );
             let label = appointment_label(&row.item.title, date);
             let (padding, available) = card_spacing(width - gutter * 2.);
             let text_size = if offset && available < 70. && height < 30. {
@@ -1401,7 +1396,7 @@ impl Workbench {
             if !active {
                 title = title.line_through().text_color(rgb(colors().muted));
             }
-            let owner = overview::scope_tone(&self.shown, work.item.home);
+            let owner = self.scope_tone(work.item.home);
             let mut line = crate::components::row()
                 .gap(px(if narrow { 3. } else { 6. }))
                 .min_w_0()
@@ -1431,10 +1426,9 @@ impl Workbench {
                 line = line.child(
                     div()
                         .flex_none()
-                        .size(px(10.))
+                        .size(px(6.))
                         .rounded_full()
-                        .border_1()
-                        .border_color(rgb(owner.line)),
+                        .bg(rgb(owner.line)),
                 );
             } else {
                 line = line.child(icons::icon_at(Icon::Check, colors().muted, 12.));
@@ -1442,6 +1436,8 @@ impl Workbench {
             line = line.child(title.flex_1().min_w_0());
             let surface = if current {
                 colors().select
+            } else if active {
+                owner.fill
             } else {
                 colors().soft
             };
@@ -1542,7 +1538,7 @@ impl Workbench {
                     days.iter()
                         .map(|day| self.month_cell(day, today, &projects, layout, cx)),
                 );
-            if let Some(bars) = strip(self.schedule(), &projects, first, layout.tracks, cx) {
+            if let Some(bars) = strip(self, &projects, first, layout.tracks, cx) {
                 cells = cells.child(
                     bars.absolute()
                         .left_0()

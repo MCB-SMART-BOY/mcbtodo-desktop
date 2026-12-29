@@ -383,7 +383,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         use gpui_kit::component::{
-            IconName, Sizable as _,
+            Sizable as _,
             button::{Button, ButtonVariants as _},
             menu::{DropdownMenu as _, PopupMenuItem},
         };
@@ -393,7 +393,11 @@ impl Workbench {
                 .small()
                 .ghost()
                 .tab_stop(false)
-                .icon(IconName::Ellipsis)
+                .child(crate::icons::icon_at(
+                    crate::icons::Icon::More,
+                    colors().subtle,
+                    18.,
+                ))
                 .tooltip("更多视图与命令")
                 .dropdown_menu(move |mut menu, window, cx| {
                     menu = menu

@@ -368,7 +368,7 @@ impl Workbench {
                     .h(px(28.))
                     .px_1()
                     .text_size(px(13.))
-                    .child(icon(Icon::Calendar, scope_color(desk, id).0))
+                    .child(icon(Icon::Calendar, self.scope_tone(id).line))
                     .child(div().flex_1().truncate().child(s.name.clone()));
                 if s.project.is_some_and(|p| p.due == Some(date)) {
                     button = button.child(caption("当日截止").text_color(rgb(colors().amber)));
@@ -441,7 +441,7 @@ impl Workbench {
         let date = desk.view.date;
         let id = r.item.id;
         let (status, color) = inspect::status(r);
-        let tone = overview::scope_tone(desk, r.item.home);
+        let tone = self.scope_tone(r.item.home);
         let mut line = row()
             .id(format!("day-row-{id}-{:?}", source.map(|b| b.start)))
             .flex_none()
