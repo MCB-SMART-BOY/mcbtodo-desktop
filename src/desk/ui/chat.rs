@@ -1528,7 +1528,7 @@ impl Workbench {
             page = page.child(suggestions);
         }
         if !hide_composer {
-            page = page.child(self.composer(compact, short, height, w, cx));
+            page = page.child(self.composer(measure, short, height, w, cx));
         }
         if let Some(warning) = desk.conversation_warning() {
             let warning = if desk.agent_name() == "local"

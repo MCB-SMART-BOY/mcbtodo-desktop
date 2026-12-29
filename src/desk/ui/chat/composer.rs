@@ -120,12 +120,52 @@ fn restored(input: &str, local: bool) -> String {
     }
 }
 
-#[cfg(any(test, target_os = "linux"))]
+struct ComposerLayout {
+    split_route: bool,
+    editor_floor: f32,
+}
+
+impl ComposerLayout {
+    fn new(width: f32, short: bool, work_preview: bool) -> Self {
+        // The reading column can be narrow even in a wide window. Keep the
+        // recipient and submit action together, moving the tools up as a unit.
+        Self {
+            split_route: width < 512.,
+            editor_floor: if short {
+                30.
+            } else if work_preview {
+                76.
+            } else {
+                44.
+            },
+        }
+    }
+}
+
+fn submit_label(line: &str, local: bool, drafting: bool, sending: bool) -> &'static str {
+    if sending {
+        return "处理中";
+    }
+    match line.split_whitespace().next() {
+        Some("/btw") => "另问一句",
+        Some("/ask") => "发送",
+        Some(cmd) if cmd.starts_with('/') => {
+            if drafting && draft_edit(line) {
+                "起草"
+            } else {
+                "执行"
+            }
+        }
+        _ if local => "记录",
+        _ => "发送",
+    }
+}
+
 fn question_hint(attached: bool, structured: bool, draft: bool) -> &'static str {
     if attached && structured && draft {
         "本机会话 · 可为所附工作起草最多 3 项共享修改"
     } else {
-        "文字留在本机会话 · 不从回答起草共享计划"
+        "本机会话 · 不从回答起草共享计划"
     }
 }
 
@@ -324,7 +364,7 @@ impl Workbench {
         }
     }
 
-    fn recipient_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn recipient_menu(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = self.shown.agent_name();
         if !cfg!(target_os = "linux") {
             if current != "local" {
@@ -346,6 +386,7 @@ impl Workbench {
         let conversation = self.shown.conversation_id();
         Button::new("recipient")
             .ghost()
+            .px(px(5.))
             .accessibility_label(format!("选择接收方，当前为{label}"))
             .tooltip(format!("{label} · 选择本机记录或 Agent"))
             .child(icon(
@@ -359,7 +400,7 @@ impl Workbench {
             .child(
                 div()
                     .text_size(px(12.))
-                    .max_w(px(116.))
+                    .max_w(px(if compact { 90. } else { 116. }))
                     .truncate()
                     .child(label),
             )
@@ -432,11 +473,7 @@ impl Workbench {
         let agent = desk.agent_name();
         let slash = line.trim_start().starts_with('/');
         let mut bar = row().flex_1().min_w_0().gap(px(3.));
-        if line.is_empty()
-            && !self.sending
-            && self.chat_share.is_none()
-            && (!compact || agent == "local")
-        {
+        if line.is_empty() && !self.sending && self.chat_share.is_none() {
             bar = bar.child(
                 control("chat-commands")
                     .size(px(26.))
@@ -490,9 +527,37 @@ impl Workbench {
             } else {
                 ("本地命令".into(), colors().muted)
             };
-            return bar.child(caption(label).text_color(rgb(ink)).truncate());
+            return bar.child(
+                caption(label)
+                    .min_w_0()
+                    .truncate()
+                    .line_height(px(18.))
+                    .text_color(rgb(ink)),
+            );
         }
         if agent == "local" {
+            #[cfg(target_os = "linux")]
+            if desk.can_select_project_agent() {
+                bar = bar.child(
+                    control("select-project")
+                        .px(px(5.))
+                        .gap(px(4.))
+                        .aria_label("在本机项目中使用 Agent")
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "在本机项目中使用 Agent    Ctrl Shift O",
+                            )
+                            .build(w, cx)
+                        })
+                        .child(icon(Icon::Folder, colors().muted))
+                        .child(if compact {
+                            "本机项目"
+                        } else {
+                            "在本机项目中使用 Agent…"
+                        })
+                        .on_click(cx.listener(|app, _, w, cx| app.open_active_project(w, cx))),
+                );
+            }
             if !compact && let Some((name, model, _)) = desk.last_model() {
                 bar = bar.child(
                     caption(format!("上次使用 {} · {model}", agent_label(name)))
@@ -526,13 +591,16 @@ impl Workbench {
                     "移除工作附件"
                 };
                 attach = attach
+                    .aria_label(title)
                     .bg(rgb(colors().select))
                     .text_color(rgb(if stale { colors().amber } else { colors().info }))
                     .child(div().truncate().flex_shrink(1.).child(title))
                     .child(icon(Icon::Close, colors().info));
             } else {
                 attach = attach
-                    .child(icon(Icon::Plus, colors().info))
+                    .gap(px(4.))
+                    .aria_label("附上当前工作和日期")
+                    .child(icon(Icon::Checklist, colors().muted))
                     .tooltip(|w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("附上当前工作和日期")
                             .build(w, cx)
@@ -600,12 +668,13 @@ impl Workbench {
 
     pub(super) fn composer(
         &self,
-        compact: bool,
+        width: f32,
         short: bool,
         height: f32,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let compact = width < 560.;
         let key = state::Key::of(&self.shown);
         let version = self.input_version;
         if let Some(turn) = self.running_turn() {
@@ -617,7 +686,7 @@ impl Workbench {
             let aside = line.split_whitespace().next() == Some("/btw");
             let ready = !line.trim().is_empty() && self.can_take_input(cx);
             let mut action = control("enqueue-message")
-                .h(px(if compact { 36. } else { 24. }))
+                .h(px(if compact { 36. } else { 28. }))
                 .child(if aside {
                     "另问一句"
                 } else {
@@ -625,6 +694,7 @@ impl Workbench {
                 });
             if ready {
                 action = action
+                    .bg(rgb(colors().select))
                     .text_color(rgb(colors().accent))
                     .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
                         // A late click on the busy surface must not become an idle Send.
@@ -639,12 +709,13 @@ impl Workbench {
                         }
                     }));
             } else {
-                action = action.opacity(0.5);
+                action = action.cursor_default().text_color(rgb(colors().disabled));
             }
-            let status = if aside {
-                "旁问 · 独立发送文字"
-            } else {
-                "下一条草稿 · 待手动发送"
+            let status = match (aside, compact) {
+                (true, true) => "旁问 · 独立发送",
+                (true, false) => "旁问 · 独立发送文字 · Ctrl Enter",
+                (false, true) => "待手动发送",
+                (false, false) => "下一条草稿 · 待手动发送 · Ctrl Enter",
             };
             let quote = self.quote_strip(&line, cx);
             let waiting = self.waiting_strip(short, cx);
@@ -657,12 +728,7 @@ impl Workbench {
                 .min_w_0()
                 .gap_2()
                 .text_size(px(12.))
-                .child(
-                    caption(format!("{status} · Ctrl Enter"))
-                        .truncate()
-                        .flex_1()
-                        .min_w_0(),
-                );
+                .child(caption(status).truncate().flex_1().min_w_0());
             #[cfg(mcb_chat_history)]
             {
                 controls = controls.children(self.steer_button(&line, compact, cx));
@@ -718,25 +784,22 @@ impl Workbench {
             && !(ask && local)
             && (slash || !local || desk.conversation_warning().is_none())
             && (slash || local || !self.attachment_is_stale());
-        let label = if self.sending {
-            "处理中"
-        } else if line.split_whitespace().next() == Some("/btw") {
-            "另问一句"
-        } else if ask || (!slash && !local) {
-            "发送"
-        } else if desk.drafting() && draft_edit(&line) {
-            "起草"
-        } else if slash {
-            "执行"
-        } else {
-            "记录"
-        };
+        let label = submit_label(&line, local, desk.drafting(), self.sending);
+        let sharing = !local
+            && (Desk::shares_focus(&line)
+                || (!slash && self.chat_share.is_some() && !self.attachment_is_stale()));
+        let layout = ComposerLayout::new(width, short, sharing);
         let c = colors();
+        let foreground = if enabled { c.inverse } else { c.muted };
         let send = clickable("send")
-            .h(px(30.))
+            .h(px(if layout.split_route { 36. } else { 30. }))
+            .px(px(10.))
+            .gap(px(4.))
             .rounded(px(7.))
-            .bg(rgb(c.ink))
-            .text_color(rgb(c.inverse))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgb(if enabled { c.ink } else { c.select }))
+            .text_color(rgb(foreground))
             .aria_label(label)
             .tooltip(move |w, cx| {
                 let shortcut = if ctrl_enter {
@@ -750,13 +813,12 @@ impl Workbench {
                 ))
                 .build(w, cx)
             });
-        // Keep the actual operation visible for commands and plan edits.
-        let send = if slash || self.sending {
-            send.px(px(10.)).text_size(px(12.)).child(label)
-        } else {
-            send.w(px(30.))
-                .child(icons::icon_at(Icon::Send, c.inverse, 17.))
-        };
+        let send = send
+            .when(
+                !slash && !local && !self.sending && !layout.split_route,
+                |b| b.child(icons::icon_at(Icon::Send, foreground, 16.)),
+            )
+            .child(label);
         let send = if enabled {
             send.hover(|s| s.bg(rgb(colors().ink_hover)))
                 .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
@@ -770,7 +832,7 @@ impl Workbench {
                     }
                 }))
         } else {
-            send.opacity(0.35).cursor_default()
+            send.cursor_default()
         };
         let mut area = column()
             .flex_none()
@@ -882,12 +944,9 @@ impl Workbench {
             }))
             .rounded(px(11.))
             .px(px(12.))
-            .py(px(if short { 8. } else { 12. }))
-            .gap(px(6.));
-        if (!slash && !local && self.chat_share.is_some() && !self.attachment_is_stale()
-            || Desk::shares_focus(&line) && !local)
-            && let Some(work) = self.selected()
-        {
+            .py(px(if !short && sharing { 12. } else { 8. }))
+            .gap(px(if sharing { 6. } else { 4. }));
+        if sharing && let Some(work) = self.selected() {
             let due = work
                 .item
                 .due
@@ -949,7 +1008,7 @@ impl Workbench {
                 .appearance(false)
                 .aria_label("会话输入")
                 .w_full()
-                .min_h(px(if short { 30. } else { 76. }))
+                .min_h(px(layout.editor_floor))
                 .max_h(px(155.))
                 .px(px(3.))
                 .py(px(2.))
@@ -981,36 +1040,63 @@ impl Workbench {
                     .child(caption("可改文件").text_color(rgb(colors().amber)))
                     .on_click(cx.listener(|app, _, w, cx| app.open_active_project(w, cx))),
             );
-        } else if local && desk.can_select_project_agent() && !slash {
-            input = input.child(
-                row()
-                    .child(
-                        control("select-project")
-                            .child("在本机项目中使用 Agent…")
-                            .text_color(rgb(colors().accent))
-                            .on_click(cx.listener(|app, _, w, cx| app.open_active_project(w, cx))),
-                    )
-                    .child(caption("Ctrl+Shift+O").truncate()),
-            );
         }
-        if cfg!(target_os = "linux")
-            && desk.agent_project().is_none()
-            && MODEL_EDITORS.contains(&agent)
-            && (!slash || ask)
-        {
+        let question = cfg!(target_os = "linux") && !local && (!slash || ask);
+        let restricted =
+            question && desk.agent_project().is_none() && MODEL_EDITORS.contains(&agent);
+        let hint = (question && !self.sending).then(|| {
+            question_hint(
+                sharing,
+                desk.accepts_focus_edits(),
+                desk.agent_access().draft,
+            )
+        });
+        let mut tools = row().min_w_0().gap(px(3.)).text_size(px(12.)).child(
+            self.add_material_button("composer-materials", false, cx)
+                .gap(px(4.))
+                .child("材料"),
+        );
+        // Selected skills need room for their names and removal. Unselected
+        // tools share the same row as the material and work attachment controls.
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        let hint = if hint.is_some() && (sharing || !self.agents.chat.is_empty()) {
+            let mut skills = row()
+                .flex_none()
+                .min_w_0()
+                .gap_1()
+                .child(self.skill_button(false, cx));
+            if !layout.split_route && self.agents.chat.is_empty() {
+                skills = skills.children(hint.map(|s| caption(s).whitespace_normal()));
+            }
+            input = input.child(skills);
+            hint.filter(|_| layout.split_route || !self.agents.chat.is_empty())
+        } else {
+            if hint.is_some() {
+                tools = tools.child(self.skill_button(false, cx).flex_none());
+            }
+            hint
+        };
+        if restricted || hint.is_some() {
+            let mut notice = row().flex_none().gap(px(5.)).px_1();
+            let mut text = String::new();
+            if restricted {
+                notice = notice.child(icon(Icon::Lock, colors().muted));
+                text.push_str("受限模式 · Vault 与 CLI 另行授权。已授权内容可能发往模型。");
+            }
+            if let Some(note) = hint {
+                if restricted {
+                    text.push(' ');
+                }
+                text.push_str(note);
+            }
             input = input.child(
-                row()
-                    .flex_none()
-                    .gap_1p5()
-                    .px_1()
-                    .child(icon(Icon::Lock, colors().muted))
-                    .child(
-                        caption("受限模式 · Vault 与 CLI 另行授权。已授权内容可能发往模型。")
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .line_height(px(18.)),
-                    ),
+                notice.child(
+                    caption(text)
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(18.))
+                        .whitespace_normal(),
+                ),
             );
         }
         if !self.materials.is_empty() {
@@ -1026,42 +1112,31 @@ impl Workbench {
                 caption("沿用已有配置，发送内容可能联网、计费。").text_color(rgb(colors().amber)),
             );
         }
-        #[cfg(target_os = "linux")]
-        if !self.sending && !local && (!slash || ask) {
-            let tools = row().min_w_0().gap_1();
-            #[cfg(feature = "team")]
-            let tools = tools.child(self.skill_button(false, cx));
-            let attached = if ask {
-                Desk::shares_focus(&line)
+        let short_labels = compact && (!layout.split_route || local || width < 320.);
+        tools = tools.child(self.disclosure(&line, short_labels, cx));
+        let mut route = row()
+            .flex_none()
+            .min_w_0()
+            .justify_end()
+            .gap(px(3.))
+            .text_size(px(12.));
+        if layout.split_route {
+            input = input.child(tools.flex_none());
+        } else {
+            // A long model name shrinks before the fixed attachment actions.
+            let tools_width = if compact { 180. } else { 232. };
+            route = route.child(tools.flex_1().min_w(px(tools_width)));
+        }
+        if question && desk.agent_project().is_none() {
+            route = route.child(self.model_button(compact, cx).max_w(px(if compact {
+                160.
             } else {
-                self.chat_share.is_some()
-            };
-            let hint = question_hint(
-                attached,
-                desk.accepts_focus_edits(),
-                desk.agent_access().draft,
-            );
-            input = input.child(tools.child(caption(hint).min_w_0().truncate()));
+                255.
+            })));
         }
         area.child(
-            self.input_keys(input, cx).child(
-                row()
-                    .flex_none()
-                    .min_w_0()
-                    .gap(px(3.))
-                    .text_size(px(12.))
-                    .child(self.add_material_button("composer-materials", !compact && local, cx))
-                    .child(self.disclosure(&line, compact, cx))
-                    .children(
-                        (cfg!(target_os = "linux")
-                            && !local
-                            && desk.agent_project().is_none()
-                            && (!slash || ask))
-                            .then(|| self.model_button(compact, cx)),
-                    )
-                    .child(self.recipient_menu(cx))
-                    .child(send),
-            ),
+            self.input_keys(input, cx)
+                .child(route.child(self.recipient_menu(compact, cx)).child(send)),
         )
     }
 }
@@ -1076,6 +1151,40 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn composer_uses_the_actual_message_width_and_reserves_a_separate_narrow_route() {
+        let left = 254.;
+        let right = 278.;
+        let paper = 1440. - 224. - 9.;
+        for span in [paper - left, paper - left - right, 620.] {
+            let layout = ComposerLayout::new(reading_width(span), false, false);
+            assert!(!layout.split_route);
+            assert!((40.0..=48.).contains(&layout.editor_floor));
+        }
+        // A narrow center can occur in a desktop window with both sidebars.
+        for span in [390., 408., 480.] {
+            let layout = ComposerLayout::new(reading_width(span), true, false);
+            assert!(layout.split_route);
+            assert_eq!(layout.editor_floor, 30.);
+        }
+        assert_eq!(ComposerLayout::new(790., false, true).editor_floor, 76.);
+    }
+
+    #[test]
+    fn action_labels_distinguish_notes_commands_questions_and_busy_drafts() {
+        for (line, local, drafting, label) in [
+            ("文字", true, false, "记录"),
+            ("文字", false, false, "发送"),
+            ("/ask 文字", false, false, "发送"),
+            ("/edit 工作", true, true, "起草"),
+            ("/done", true, true, "执行"),
+            ("/btw 文字", false, false, "另问一句"),
+        ] {
+            assert_eq!(submit_label(line, local, drafting, false), label);
+            assert_eq!(submit_label(line, local, drafting, true), "处理中");
+        }
+    }
+
     #[test]
     fn question_preview_never_offers_a_draft_for_text_or_unattached_questions() {
         for attach in [true, false] {

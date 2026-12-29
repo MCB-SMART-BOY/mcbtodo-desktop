@@ -133,10 +133,17 @@ impl Workbench {
             .map(|s| skill_name(&s.name))
             .collect::<Vec<_>>()
             .join("、");
-        let mut strip = row().flex_1().min_w_0().gap_1().child(
+        let add = if jobs {
+            control("add-skills").child(icon(Icon::Plus, colors().accent))
+        } else {
             control("add-skills")
-                .child(icon(Icon::Plus, colors().accent))
-                .child("技能")
+                .px(px(5.))
+                .gap(px(4.))
+                .text_size(px(12.))
+                .child(icon(Icon::Layers, colors().muted))
+        };
+        let mut strip = row().flex_1().min_w_0().gap_1().child(
+            add.child("技能")
                 .on_click(cx.listener(move |app, _, w, cx| app.open_skills(jobs, w, cx))),
         );
         if !selected.is_empty() {
