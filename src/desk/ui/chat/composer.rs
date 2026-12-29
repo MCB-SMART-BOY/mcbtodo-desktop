@@ -122,6 +122,7 @@ fn restored(input: &str, local: bool) -> String {
 
 struct ComposerLayout {
     split_route: bool,
+    icon_only_work: bool,
     editor_floor: f32,
 }
 
@@ -130,7 +131,8 @@ impl ComposerLayout {
         // The reading column can be narrow even in a wide window. Keep the
         // recipient and submit action together, moving the tools up as a unit.
         Self {
-            split_route: width < 512.,
+            split_route: width < 528.,
+            icon_only_work: width < 276.,
             editor_floor: if short {
                 30.
             } else if work_preview {
@@ -165,8 +167,21 @@ fn question_hint(attached: bool, structured: bool, draft: bool) -> &'static str 
     if attached && structured && draft {
         "本机会话 · 可为所附工作起草最多 3 项共享修改"
     } else {
-        "本机会话 · 不从回答起草共享计划"
+        "本机会话 · 本轮不起草共享计划"
     }
+}
+
+fn question_notice(restricted: bool, hint: Option<&str>, narrow: bool) -> String {
+    if !restricted {
+        return hint.unwrap_or_default().to_owned();
+    }
+    let mut text = String::from("受限模式 · ");
+    if let Some(note) = hint {
+        text.push_str(note);
+        text.push(if narrow { '\n' } else { '。' });
+    }
+    text.push_str("Vault 与 CLI 另行授权。授权内容可发往模型。");
+    text
 }
 
 fn team_blocks(desk: &Desk, row: &Row) -> String {
@@ -1077,17 +1092,13 @@ impl Workbench {
             hint
         };
         if restricted || hint.is_some() {
-            let mut notice = row().flex_none().gap(px(5.)).px_1();
-            let mut text = String::new();
+            let mut notice = row()
+                .flex_none()
+                .gap(px(5.))
+                .when(!layout.split_route, |bar| bar.px_1());
+            let text = question_notice(restricted, hint, layout.split_route);
             if restricted {
                 notice = notice.child(icon(Icon::Lock, colors().muted));
-                text.push_str("受限模式 · Vault 与 CLI 另行授权。已授权内容可能发往模型。");
-            }
-            if let Some(note) = hint {
-                if restricted {
-                    text.push(' ');
-                }
-                text.push_str(note);
             }
             input = input.child(
                 notice.child(
@@ -1112,7 +1123,11 @@ impl Workbench {
                 caption("沿用已有配置，发送内容可能联网、计费。").text_color(rgb(colors().amber)),
             );
         }
-        let short_labels = compact && (!layout.split_route || local || width < 320.);
+        let short_labels = if local {
+            compact
+        } else {
+            layout.icon_only_work
+        };
         tools = tools.child(self.disclosure(&line, short_labels, cx));
         let mut route = row()
             .flex_none()
@@ -1124,7 +1139,7 @@ impl Workbench {
             input = input.child(tools.flex_none());
         } else {
             // A long model name shrinks before the fixed attachment actions.
-            let tools_width = if compact { 180. } else { 232. };
+            let tools_width = if short_labels { 180. } else { 232. };
             route = route.child(tools.flex_1().min_w(px(tools_width)));
         }
         if question && desk.agent_project().is_none() {
@@ -1168,6 +1183,22 @@ mod tests {
             assert_eq!(layout.editor_floor, 30.);
         }
         assert_eq!(ComposerLayout::new(790., false, true).editor_floor, 76.);
+    }
+
+    #[test]
+    fn narrow_composer_keeps_both_permission_boundaries_and_the_work_action() {
+        let hint = question_hint(false, false, false);
+        let text = question_notice(true, Some(hint), true);
+        let (scope, permissions) = text.split_once('\n').unwrap();
+        assert!(permissions.contains("Vault 与 CLI 另行授权"));
+        assert!(permissions.contains("授权内容可发往模型"));
+        assert!(scope.contains("受限模式"));
+        assert!(scope.contains("不起草共享计划"));
+        assert_eq!(question_notice(false, Some(hint), true), hint);
+        assert!(!question_notice(true, Some(hint), false).contains('\n'));
+        for width in [294., 311., 364., 532., 594.] {
+            assert!(!ComposerLayout::new(width, false, false).icon_only_work);
+        }
     }
 
     #[test]

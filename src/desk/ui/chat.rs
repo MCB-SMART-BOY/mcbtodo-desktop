@@ -66,6 +66,24 @@ fn reading_width(center: f32) -> f32 {
     }
 }
 
+const NEW_REPLY: &str = "有新内容 · 回到最新";
+const LATEST: &str = "回到最新";
+
+fn latest_in_dock(center: f32, unread: bool) -> Option<(f32, &'static str)> {
+    // Leave room on either side for both leading pane toggles.
+    let available = center
+        - if cfg!(target_os = "android") {
+            216.
+        } else {
+            168.
+        };
+    if unread && available >= 148. {
+        Some((148., NEW_REPLY))
+    } else {
+        (available >= 92.).then_some((92., if unread { "有新内容" } else { LATEST }))
+    }
+}
+
 // A narrow paper uses the same list in a keyboard picker. Opening that
 // picker must never change the user's docked layout or its scroll position.
 fn list_fits(paper: f32, context: f32) -> bool {
@@ -1375,7 +1393,7 @@ impl Workbench {
         };
         let center = width - list - docked;
         let compact = center < 600.;
-        let dock = pane::restore(
+        let mut dock = pane::restore(
             (list == 0.).then(|| self.reopen_rail(cx)).flatten(),
             (list == 0. && !picker).then(|| self.session_toggle(false, cx)),
             (!right && !self.parked()).then(|| self.context_toggle(false, cx)),
@@ -1416,6 +1434,47 @@ impl Workbench {
             self.chat_tabs(compact, &sessions, cx)
                 .unwrap_or_else(|| self.conversation_title(name, cx)),
         );
+        // Use existing chrome only. Adding or removing a transcript row here
+        // would change the scroll threshold that shows this button.
+        if !self.follow_latest && self.history.max_offset().y + self.history.offset().y > px(16.) {
+            let label = if self.unread_reply { NEW_REPLY } else { LATEST };
+            let jump = control("latest-message")
+                .aria_label(label)
+                .px_0()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .when(self.unread_reply, |b| b.bg(rgb(colors().select)))
+                .child(icon(Icon::Down, colors().info))
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)
+                })
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.chat_panels.motion.stop();
+                    app.follow_latest = true;
+                    app.unread_reply = false;
+                    cx.notify();
+                }));
+            if let Some((width, text)) = latest_in_dock(center, self.unread_reply)
+                && let Some(bar) = dock.take()
+            {
+                dock = Some(
+                    bar.relative().child(
+                        jump.absolute()
+                            .left(px((center - width) * 0.5))
+                            .top(px(4.))
+                            .w(px(width))
+                            .h(px(if cfg!(target_os = "android") {
+                                44.
+                            } else {
+                                32.
+                            }))
+                            .child(text),
+                    ),
+                );
+            } else {
+                head = head.child(jump.size(px(30.)));
+            }
+        }
         if self.chat_rename.is_none() {
             head = head.child(self.active_chat_menu(compact, cx));
             if !desk.messages.is_empty() {
@@ -1478,31 +1537,6 @@ impl Workbench {
             .min_h_0()
             .children(self.transcript_search(cx))
             .child(self.chat_thread(compact, short, cx));
-        if !self.follow_latest && self.history.max_offset().y + self.history.offset().y > px(16.) {
-            thread = thread.child(
-                control("latest-message")
-                    .absolute()
-                    .bottom(px(6.))
-                    .self_center()
-                    .rounded_full()
-                    .shadow(crate::components::paper_shadow())
-                    .border_1()
-                    .border_color(rgb(colors().border))
-                    .bg(rgb(colors().panel))
-                    .child(icon(Icon::Down, colors().info))
-                    .child(if self.unread_reply {
-                        "有新内容 · 回到最新"
-                    } else {
-                        "回到最新"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.chat_panels.motion.stop();
-                        app.follow_latest = true;
-                        app.unread_reply = false;
-                        cx.notify();
-                    })),
-            );
-        }
         let permissions = self.vault_receipt(height, cx);
         thread = thread.children(messages);
         let hide_composer = self.checking_vault_permission() || short && permissions.is_some();
@@ -1580,6 +1614,22 @@ mod tests {
         assert_eq!(super::reading_width(680.), 598.4);
         assert_eq!(super::reading_width(1120.), 790.);
         assert_eq!(super::reading_width(1560.), 790.);
+    }
+    #[test]
+    fn latest_uses_the_existing_dock_or_header_without_changing_message_height() {
+        // Even with the global rail and list hidden, leave both controls clear.
+        for width in [314., 331., 384., 605., 790.] {
+            for unread in [false, true] {
+                let (button, label) = super::latest_in_dock(width, unread).unwrap();
+                assert!((width - button) / 2. >= 84.);
+                assert!(label.contains("最新") || unread && label.contains("新内容"));
+            }
+        }
+        assert!(super::latest_in_dock(220., true).is_none());
+        assert_eq!(
+            super::latest_in_dock(384., true).unwrap().1,
+            "有新内容 · 回到最新"
+        );
     }
     #[test]
     fn only_dock_sessions_when_the_editor_and_existing_context_fit() {
