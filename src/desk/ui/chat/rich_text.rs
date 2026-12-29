@@ -57,35 +57,6 @@ impl MarkdownPlugin for Equation {
     }
 }
 
-/// Live chunks retain a stable prefix for GPUI's append parser. Only settled
-/// answers need the CJK soft-break probe; comparing the full input also handles
-/// rewrites at the service's history limit.
-#[derive(Default)]
-pub(super) struct Cache(std::collections::HashMap<usize, (SharedString, SharedString)>);
-impl Cache {
-    pub(super) fn prepare(&mut self, index: usize, text: &str, live: bool) -> SharedString {
-        if live {
-            return text.to_owned().into();
-        }
-        if let Some((source, display)) = self.0.get(&index)
-            && source.as_ref() == text
-        {
-            return display.clone();
-        }
-        let raw: SharedString = text.to_owned().into();
-        let display = if text.contains(['\n', '\r']) {
-            SharedString::from(display_source(text))
-        } else {
-            raw.clone()
-        };
-        self.0.insert(index, (raw, display.clone()));
-        display
-    }
-    pub(super) fn trim(&mut self, len: usize) {
-        self.0.retain(|&i, _| i < len);
-    }
-}
-
 pub(super) fn markdown() -> MarkdownExtensions {
     MarkdownExtensions::default()
         .raw_html(false)
@@ -96,7 +67,7 @@ pub(super) fn markdown() -> MarkdownExtensions {
 // GPUI reflows a Markdown soft break between CJK characters to zero
 // width. Locate literal prose breaks with the same parser, before that
 // normalization. Never append spaces to code, table rows or list syntax.
-fn display_source(source: &str) -> String {
+pub(super) fn display_source(source: &str) -> String {
     if !source.contains(['\n', '\r']) {
         return source.to_owned();
     }
@@ -321,24 +292,12 @@ mod tests {
 }
 
 #[test]
-fn settle_breaks_without_rewriting_a_stream_or_another_response() {
-    let mut cache = Cache::default();
-    let text = "第一项\n第二项";
-    assert_eq!(cache.prepare(0, text, true).as_str(), text);
-    assert!(cache.0.is_empty());
-    let first = cache.prepare(0, text, false);
-    assert_eq!(first.as_str(), "第一项  \n第二项");
-    let longer = text.repeat(256);
-    let saved = cache.prepare(0, &longer, false);
-    let repeated = cache.prepare(0, &longer, false);
-    assert_eq!(saved.as_str(), repeated.as_str());
-    assert!(std::ptr::eq(
-        saved.as_str().as_ptr(),
-        repeated.as_str().as_ptr()
-    ));
-    assert_eq!(cache.prepare(0, "替换", false).as_str(), "替换");
-    cache.trim(0);
-    assert!(cache.0.is_empty());
+fn settle_breaks_without_mutating_the_original() {
+    let source = "第一项\n第二项";
+    let settled = display_source(source);
+    assert_eq!(settled, "第一项  \n第二项");
+    assert_eq!(source, "第一项\n第二项");
+    assert_eq!(display_source("替换"), "替换");
 }
 
 #[test]
