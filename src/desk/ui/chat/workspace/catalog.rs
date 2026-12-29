@@ -345,7 +345,7 @@ impl Workbench {
         let c = colors();
         if let Some(status) = self.running_chat(id) {
             return Some(match status {
-                "待批准" => ("待确认", c.amber),
+                "待批准" => ("待审批", c.amber),
                 "回复中" => ("运行中", c.accent),
                 "正在停止" => (status, c.muted),
                 "需核对" => (status, c.amber),
@@ -396,7 +396,7 @@ impl Workbench {
             None if draft => "草稿".to_owned(),
             None => "本机会话".to_owned(),
         };
-        let summary = format!("{note} · {} 条消息", s.count);
+        let (lead, summary) = session_summary(active, &note, s.count);
         let mut tip = format!("{} · {summary}", s.title);
         if draft && state.is_some() {
             tip.push_str(" · 草稿");
@@ -417,7 +417,6 @@ impl Workbench {
         let popup = move |menu: PopupMenu, w: &mut Window, cx: &mut Context<PopupMenu>| {
             target.popup(menu, &owner, w, cx)
         };
-        let lead = if active { Icon::Check } else { Icon::Chat };
         let mut line = pane::entry_mark(
             format!("thread-{picker}-{id}"),
             icons::icon_at(
@@ -557,5 +556,36 @@ impl Workbench {
                 )
             });
         (view, count)
+    }
+}
+
+// The SDK archive count excludes the current turn until its receipt arrives.
+fn session_summary(active: bool, note: &str, archived: usize) -> (Icon, String) {
+    match note {
+        "待审批" | "运行中" | "正在停止" => (Icon::Clock, note.into()),
+        "需核对" => (Icon::Alert, note.into()),
+        _ => (
+            if active { Icon::Check } else { Icon::Chat },
+            format!("{note} · {archived} 条消息"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_turn_is_neither_checked_nor_counted_as_an_empty_archive() {
+        for active in [true, false] {
+            for status in ["待审批", "运行中", "正在停止"] {
+                let (icon, text) = session_summary(active, status, 0);
+                assert!(matches!(icon, Icon::Clock));
+                assert_eq!(text, status);
+            }
+        }
+        let (icon, text) = session_summary(true, "本机会话", 2);
+        assert!(matches!(icon, Icon::Check));
+        assert_eq!(text, "本机会话 · 2 条消息");
     }
 }
