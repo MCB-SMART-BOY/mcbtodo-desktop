@@ -144,6 +144,10 @@ impl Workspace {
 
 impl Workbench {
     pub(in crate::desk) fn clear_session_workspace(&mut self) {
+        #[cfg(mcb_chat_history)]
+        {
+            self.chat_panels.earlier = None;
+        }
         self.chat_panels.jump = None;
         self.chat_panels.recap = None;
         self.chat_panels.handoff = None;
@@ -157,6 +161,15 @@ impl Workbench {
         self.tool_overrides.clear();
     }
     pub(super) fn sync_session_workspace(&mut self) {
+        #[cfg(mcb_chat_history)]
+        if self
+            .chat_panels
+            .earlier
+            .as_ref()
+            .is_some_and(|r| !r.current(self))
+        {
+            self.chat_panels.earlier = None;
+        }
         if self
             .chat_panels
             .recap

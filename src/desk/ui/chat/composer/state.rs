@@ -9,7 +9,7 @@ use history::History;
 use queue::Waiting;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Key {
+pub(in crate::desk::ui::chat) struct Key {
     pub root: Id,
     pub epoch: Id,
     pub user: Id,

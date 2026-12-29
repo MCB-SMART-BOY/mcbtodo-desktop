@@ -12,7 +12,7 @@ mod history;
 mod pending;
 mod queue;
 mod quotes;
-mod state;
+pub(super) mod state;
 mod writing;
 
 use super::*;

@@ -66,6 +66,16 @@ impl Workbench {
             return true;
         }
         let aside = line.split_whitespace().next() == Some("/btw");
+        #[cfg(mcb_chat_history)]
+        if line.split_whitespace().next() == Some("/earlier") {
+            if !timed
+                && self.input.read(cx).value().as_str() == line
+                && self.chat_panels.composer.accepting.is_none()
+            {
+                self.earlier_command(line, w, cx);
+            }
+            return true;
+        }
         if line.trim() == "/compact"
             && self.input.read(cx).value().as_str() == line
             && !self.sending

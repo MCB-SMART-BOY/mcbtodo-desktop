@@ -13,6 +13,8 @@ use mcbtodo_client::desk::Conversation;
 pub(super) mod answers;
 mod approval;
 mod archive;
+#[cfg(mcb_chat_history)]
+mod earlier;
 mod handoff;
 use crate::components::pane::{self, Role};
 pub(super) mod composer;
@@ -77,6 +79,8 @@ pub(in crate::desk) struct ChatPanels {
     workspace: workspace::Workspace,
     handoff: Option<handoff::Preview>,
     recap: Option<recap::Review>,
+    #[cfg(mcb_chat_history)]
+    earlier: Option<earlier::Reader>,
     transcript: transcript::State,
     composer: composer::ComposerState,
     #[cfg(all(feature = "team", target_os = "linux"))]
@@ -128,6 +132,8 @@ const PROMPTS: &[(&str, &str)] = &[
     ("/btw ", "另问一句，不写入当前会话"),
     ("/attach", "引用本轮材料"),
     ("/compact", "预览并挑选前文，不改原记录"),
+    #[cfg(mcb_chat_history)]
+    ("/earlier", "查看或检索往期文字，可加关键词"),
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
     ("/focus ", "选择工作项"),
@@ -351,6 +357,10 @@ impl Workbench {
             return;
         }
         let temporary = self.chat_drawer(w).is_some();
+        #[cfg(mcb_chat_history)]
+        if !left {
+            self.chat_panels.earlier = None;
+        }
         self.chat_panels.toggle(left, width);
         if !left {
             self.save_inspector(cx);
@@ -437,6 +447,8 @@ impl Workbench {
     // pending title edit and composer alive in the original conversation.
     pub(super) fn close_chat_popovers(&mut self, window: &Window) -> bool {
         let recap = self.chat_panels.recap.take().is_some();
+        #[cfg(mcb_chat_history)]
+        let recap = self.chat_panels.earlier.take().is_some() || recap;
         let brief = self.chat_panels.handoff.take().is_some();
         let drawer = self.chat_drawer(window).is_some();
         self.chat_panels.drawer = None;
@@ -595,6 +607,15 @@ impl Workbench {
     }
 
     pub(super) fn session_composing(&self, cx: &App) -> bool {
+        #[cfg(mcb_chat_history)]
+        if self
+            .chat_panels
+            .earlier
+            .as_ref()
+            .is_some_and(|r| r.composing(cx))
+        {
+            return true;
+        }
         self.chat_panels
             .search
             .as_ref()
@@ -821,7 +842,21 @@ impl Workbench {
             .on_click(cx.listener(move |app, _, w, cx| app.inspect_visible_work(work, w, cx)))
     }
 
-    fn chat_context(&self, width: f32, floating: bool, cx: &mut Context<Self>) -> Div {
+    fn chat_context(
+        &self,
+        width: f32,
+        floating: bool,
+        _short: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        #[cfg(mcb_chat_history)]
+        if let Some(panel) = self.earlier_panel(_short, cx) {
+            return pane::frame(Role::Inspect, width).child(panel).child(
+                pane::footer()
+                    .justify_end()
+                    .child(self.context_toggle(true, cx)),
+            );
+        }
         let desk = &self.shown;
         // External recipients and commands keep their disclosure at the top.
         let local_note = desk.agent_name() == "local"
@@ -1089,14 +1124,13 @@ impl Workbench {
                     })),
             );
         }
+        let footer = pane::footer();
+        #[cfg(mcb_chat_history)]
+        let footer = footer.child(self.earlier_toggle(cx)).child(div().flex_1());
         pane::frame(Role::Inspect, width)
             .child(header)
             .child(rail)
-            .child(
-                pane::footer()
-                    .justify_end()
-                    .child(self.context_toggle(true, cx)),
-            )
+            .child(footer.justify_end().child(self.context_toggle(true, cx)))
     }
 
     fn context_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1455,7 +1489,7 @@ impl Workbench {
                 .children(dock),
         );
         if right && !drawer {
-            body = body.child(self.chat_context(context, false, cx));
+            body = body.child(self.chat_context(context, false, short, cx));
         }
         if drawer && right {
             let overlay = pane::overlay()
@@ -1464,7 +1498,7 @@ impl Workbench {
                         .on_click(cx.listener(|app, _, w, cx| app.toggle_chat_panel(false, w, cx))),
                 )
                 .child(
-                    self.chat_context(context, true, cx)
+                    self.chat_context(context, true, short, cx)
                         .occlude()
                         .shadow(flyout_shadow()),
                 );
