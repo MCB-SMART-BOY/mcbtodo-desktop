@@ -993,7 +993,28 @@ impl Workbench {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.room.editing() {
+        if self.room.editing() {
+            return;
+        }
+        if self.sending {
+            // Ctrl+L may focus the next draft after dispatch moved focus to the
+            // workbench. Never leave the page or steal an editor's IME session.
+            if page == Page::Chat
+                && self.page == page
+                && self.focus.is_focused(window)
+                && self.running_turn().is_some()
+                && self.can_route_chat()
+                && !self.parked()
+                && self.settings.is_none()
+                && self.close_focus.is_none()
+                && self.chat_drawer(window).is_none()
+                && self.model_picker.is_none()
+                && !self.checking_vault_permission()
+                && !self.input.read(cx).is_composing()
+            {
+                self.input.update(cx, |s, cx| s.focus(window, cx));
+                cx.notify();
+            }
             return;
         }
         if self.shown.confirm && matches!(page, Page::Board | Page::Scopes) {
