@@ -1,0 +1,331 @@
+# Modified for mcbtodo to package the Linux platform and renderer together.
+[package]
+name = "mcbtodo-gpui-linux"
+description = "GPUI Linux window backend with the mcbtodo Desktop live modal compositor"
+version = "0.14.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/MCB-SMART-BOY/mcbtodo-desktop"
+publish = ["crates-io"]
+include = ["src/**", "README.md", "LICENSE-APACHE"]
+
+[lib]
+path = "src/gpui_renderer_wgpu.rs"
+doctest = false
+
+[features]
+default = ["font-kit", "wayland", "x11"]
+bench-support = [
+    "gpui/bench-support",
+    "dep:image",
+]
+font-kit = ["dep:font-kit"]
+test-support = [
+    "gpui/test-support",
+    "dep:image",
+]
+
+wayland = [
+    "dep:accesskit_unix",
+    "ashpd/wayland",
+    "calloop-wayland-source",
+    "wayland-backend",
+    "wayland-client",
+    "wayland-cursor",
+    "wayland-protocols",
+    "wayland-protocols-plasma",
+    "wayland-protocols-wlr",
+    "filedescriptor",
+    "xkbcommon/wayland",
+    "open",
+    "gpui/wayland",
+    "uuid/v5",
+]
+x11 = [
+    "dep:accesskit_unix",
+    "ashpd",
+    "as-raw-xcb-connection",
+    "x11rb",
+    "xkbcommon/x11",
+    "xim",
+    "open",
+]
+
+
+[dependencies]
+gpui-base = { version = "1.2.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = { version = "1.2.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit-assets = { version = "1.2.0", default-features = false, features = ["gpui-pre", "bundled"] }
+
+[dependencies.anyhow]
+version = "1.0.86"
+
+[dependencies.bytemuck]
+version = "1"
+
+[dependencies.cosmic-text]
+version = "0.19.0"
+
+[dependencies.etagere]
+version = "0.3"
+
+[dependencies.font-kit]
+version = "=0.3.0"
+optional = true
+default-features = false
+package = "zed-font-kit"
+
+[dependencies.gpui]
+version = "=0.3.0"
+package = "gpui"
+
+[dependencies.gpui_util]
+version = "=0.3.0"
+package = "gpui_util"
+
+[dependencies.image]
+version = "0.25.1"
+features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+]
+optional = true
+default-features = false
+
+[dependencies.itertools]
+version = "0.16.0"
+
+[dependencies.log]
+version = "0.4"
+features = ["std"]
+default-features = false
+
+[dependencies.parking_lot]
+version = "0.12.1"
+
+[dependencies.render_parking_lot]
+package = "parking_lot"
+version = "0.13.0"
+
+[dependencies.profiling]
+version = "1"
+
+[dependencies.raw-window-handle]
+version = "0.6"
+
+[dependencies.render_smallvec]
+package = "smallvec"
+version = "2"
+
+[dependencies.swash]
+version = "0.2.6"
+
+[dependencies.ttf-parser]
+version = "0.25"
+
+[dependencies.unicode-bidi]
+version = "0.3.18"
+features = ["hardcoded-data"]
+default-features = false
+
+[dependencies.unicode-segmentation]
+version = "1.10"
+
+[target.'cfg(target_os = "linux")'.dependencies.wgpu]
+version = "31.0.1"
+features = [
+    "std",
+    "metal",
+    "gles",
+    "vulkan",
+    "wgsl",
+    "webgpu",
+]
+default-features = false
+
+[target.'cfg(target_os = "linux")'.dependencies.accesskit]
+version = "0.24.0"
+features = ["enumn"]
+
+[target.'cfg(target_os = "linux")'.dependencies.accesskit_unix]
+version = "0.22"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.as-raw-xcb-connection]
+version = "1"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.ashpd]
+version = "0.13"
+features = [
+    "async-io",
+    "inhibit",
+    "open_uri",
+    "file_chooser",
+    "settings",
+]
+optional = true
+default-features = false
+
+[target.'cfg(target_os = "linux")'.dependencies.calloop]
+version = "0.14.3"
+
+[target.'cfg(target_os = "linux")'.dependencies.calloop-wayland-source]
+version = "0.4.1"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.filedescriptor]
+version = "0.8.2"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.futures]
+version = "0.3.34"
+
+[target.'cfg(target_os = "linux")'.dependencies.http_client]
+version = "=0.3.0"
+package = "gpui_http_client"
+
+[target.'cfg(target_os = "linux")'.dependencies.libc]
+version = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies.notify-rust]
+version = "4"
+
+[target.'cfg(target_os = "linux")'.dependencies.oo7]
+version = "0.7.3"
+features = [
+    "async-std",
+    "native_crypto",
+]
+default-features = false
+
+[target.'cfg(target_os = "linux")'.dependencies.open]
+version = "5.2.0"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.smallvec]
+version = "1.6"
+features = [
+    "union",
+    "const_new",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies.smol]
+version = "2.0"
+
+[target.'cfg(target_os = "linux")'.dependencies.strum]
+version = "0.28"
+features = ["derive"]
+
+[target.'cfg(target_os = "linux")'.dependencies.url]
+version = "2.2"
+
+[target.'cfg(target_os = "linux")'.dependencies.uuid]
+version = "1.1"
+features = ["serde"]
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-backend]
+version = "0.3.15"
+features = [
+    "client_system",
+    "dlopen",
+    "log",
+]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-client]
+version = "0.31.11"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-cursor]
+version = "0.31.11"
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-protocols]
+version = "0.32.9"
+features = [
+    "client",
+    "staging",
+    "unstable",
+]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-protocols-plasma]
+version = "0.3.9"
+features = ["client"]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-protocols-wlr]
+version = "0.3.9"
+features = ["client"]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.x11rb]
+version = "0.13.1"
+features = [
+    "allow-unsafe-code",
+    "xkb",
+    "randr",
+    "xinput",
+    "cursor",
+    "resource_manager",
+    "sync",
+    "dri3",
+]
+optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies.xim]
+version = "=0.3.0"
+features = [
+    "x11rb-xcb",
+    "x11rb-client",
+]
+optional = true
+package = "zed-xim"
+
+[target.'cfg(target_os = "linux")'.dependencies.xkbcommon]
+version = "0.8"
+optional = true
+default-features = false
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+image = { version = "0.25.1", default-features = false }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.clippy]
+dbg_macro = "deny"
+declare_interior_mutable_const = "deny"
+disallowed_methods = "deny"
+large_enum_variant = "allow"
+let_underscore_future = "allow"
+nonminimal_bool = "allow"
+redundant_clone = "deny"
+single_range_in_vec_init = "allow"
+todo = "deny"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[lints.clippy.style]
+level = "allow"
+priority = -1
+
+[lints.rust.unexpected_cfgs]
+level = "allow"
+priority = 0
