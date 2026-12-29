@@ -668,6 +668,22 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if self.routing_chat() {
+            return;
+        }
+        if source.changes_scope(&self.shown) && self.has_background_turns() {
+            self.error = Some("请先结束或核对后台会话，再切换工作范围。".into());
+            cx.notify();
+            return;
+        }
+        if self.has_other_chats()
+            && (matches!(&source, Source::Travel(_, to) if to.changes_chat(&self.shown))
+                || matches!(&source, Source::Chat(ComposerInput::Text(line)) if matches!(line.split_whitespace().next(), Some("/switch" | "/chat-new"))))
+        {
+            self.error = Some("请从会话列表切换，以保留原会话和待核对结果。".into());
+            cx.notify();
+            return;
+        }
         if self
             .last_turn
             .as_ref()
@@ -705,6 +721,11 @@ impl Workbench {
         if self.ai_search_busy() {
             self.error = Some("AI 搜索仍在处理。请等待本轮结束再操作。".into());
             cx.notify();
+            return;
+        }
+        if let Source::Button(ref action) = source
+            && self.route_chat(action, window, cx)
+        {
             return;
         }
         if self.sending || (source.is_edit() && !self.can_write()) {

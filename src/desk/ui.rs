@@ -280,6 +280,9 @@ impl Workbench {
         if self.close_focus.is_none() {
             return;
         }
+        if self.stop_background_replies(cx) {
+            return;
+        }
         if self.live.is_some() {
             // Keep the modal in front of the composer while the turn stops.
             // The user may still cancel the close without losing input.
@@ -296,7 +299,7 @@ impl Workbench {
         let stopping = self.live.as_ref().is_some_and(|reply| reply.stopping);
         let label = if stopping {
             "正在停止回复…"
-        } else if self.live.is_some() {
+        } else if self.live.is_some() || self.background_replies() {
             "先停止回复"
         } else {
             "放弃并关闭  Ctrl D"
