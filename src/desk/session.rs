@@ -8,6 +8,7 @@ mod settle;
 pub(in crate::desk) mod signals;
 pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
+pub(in crate::desk) use routes::watch;
 
 fn draft_matches(current: u64, submitted: u64, text: &str, sent: &str, composing: bool) -> bool {
     !composing && current == submitted && text == sent
@@ -694,6 +695,7 @@ impl Workbench {
                             TurnReceipt::complete(&sent, reply, &desk, turn, failed, plan_unknown);
                         app.turns.titles.remove(&desk.conversation_id());
                         app.turns.finished = Some(receipt.settled(&desk, !failed));
+                        app.turns.watches.settle(desk.conversation_id(), &receipt);
                         app.last_turn = Some(receipt);
                     } else if changed
                         && let Some(input) = sent.source.chat()
@@ -971,7 +973,14 @@ impl Workbench {
                 if !Observation::capture(&app.shown).same_scope(&desk) {
                     app.turns = Turns::default();
                 } else if reconnect || was_offline != app.offline.is_some() {
+                    app.turns.watches = Default::default();
                     app.turns.generation = app.turns.generation.wrapping_add(1);
+                }
+                if selecting_agent
+                    || (app.shown.conversation_id() == desk.conversation_id()
+                        && app.shown.agent_project() != desk.agent_project())
+                {
+                    app.turns.watches.retire(desk.conversation_id());
                 }
                 if selecting_agent {
                     app.turns

@@ -18,6 +18,7 @@ mod earlier;
 mod feedback;
 mod handoff;
 mod motion;
+mod peers;
 use crate::components::pane::{self, Role};
 use feedback::Line as FeedbackLine;
 pub(super) mod composer;
@@ -82,6 +83,7 @@ pub(in crate::desk) struct ChatPanels {
     workspace: workspace::Workspace,
     feedback: feedback::Feedback,
     motion: motion::Motion,
+    peer_excerpt: Option<crate::desk::session::watch::Ticket>,
     handoff: Option<handoff::Preview>,
     recap: Option<recap::Review>,
     #[cfg(mcb_chat_history)]
@@ -888,13 +890,14 @@ impl Workbench {
         {
             rail = rail.children(self.usage_details());
         }
-        rail = rail.children(self.transcript_detail(cx)).child(section(
-            if self.chat_share.is_some() {
+        rail = rail
+            .children(self.peer_panel(cx))
+            .children(self.transcript_detail(cx))
+            .child(section(if self.chat_share.is_some() {
                 "当前工作 · 已附上"
             } else {
                 "当前工作 · 可引用"
-            },
-        ));
+            }));
         if let Some(r) = self.selected() {
             let status = handoff::work_label(r);
             let ink = inspect::status(r).1;

@@ -4,9 +4,11 @@ use super::*;
 use activity::{Activity, MAX_ACTORS};
 use mcbtodo_client::desk::Conversation;
 use std::sync::atomic::Ordering;
+pub(in crate::desk) mod watch;
 
 #[derive(Default)]
 pub(in crate::desk) struct Turns {
+    pub(in crate::desk) watches: watch::Book,
     pub(in crate::desk) signals: signals::Inbox,
     parked: HashMap<Id, Channel>,
     switching: Option<Id>,
@@ -566,6 +568,7 @@ impl Workbench {
             .as_ref()
             .is_err_and(crate::workspace_client::plan_unknown);
         let receipt = TurnReceipt::complete(&sent, &live, &desk, state, result.is_err(), unknown);
+        self.turns.watches.settle(chat, &receipt);
         lane.status = Some(if receipt.settled(&desk, result.is_ok()).1 {
             Activity::Finished
         } else {
@@ -575,6 +578,7 @@ impl Workbench {
         self.turns.titles.remove(&chat);
         lane.receipt = Some(receipt);
         lane.desk = desk;
+        self.report_peer(chat, turn, cx);
         cx.notify();
     }
 }
