@@ -5,6 +5,26 @@ use mcbtodo_client::desk::Performer;
 
 pub(super) const ROUTE: &str = "建议接收 · ";
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Target {
+    program: String,
+    role: (Id, Id),
+    pub(super) service: mcbtodo_client::desk::ModelService,
+}
+
+#[cfg(target_os = "linux")]
+impl Target {
+    pub(super) fn select(self) -> AgentSelection {
+        AgentSelection::Service {
+            agent: self.program,
+            service: self.service.id,
+            endpoint: self.service.endpoint,
+            model: self.service.model,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Hint {
@@ -27,6 +47,42 @@ pub(super) fn safe(s: &str, multiline: bool) -> bool {
 }
 
 impl Hint {
+    // A hint can narrow a known device-local binding, never create one or
+    // supply an endpoint. Preserve ambiguous matches for human selection.
+    #[cfg(target_os = "linux")]
+    fn saved(
+        &self,
+        registered: &str,
+        rows: Vec<mcbtodo_client::desk::ModelService>,
+    ) -> Vec<Target> {
+        rows.into_iter()
+            .filter(|s| {
+                registered == self.program && self.model.as_deref() == Some(s.model.as_str())
+            })
+            .map(|service| Target {
+                program: registered.to_owned(),
+                service,
+                role: (self.id, self.revision),
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn registered<'a>(&self, app: &'a Workbench) -> Option<&'a str> {
+        self.model.as_ref()?;
+        app.agents
+            .recipients()
+            .filter(|p| matches!(p.protocol.as_str(), "codex" | "opencode" | "pi"))
+            .find(|p| p.name == self.program)
+            .map(|p| p.name.as_str())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn destinations(&self, app: &Workbench) -> Option<Vec<Target>> {
+        let name = self.registered(app)?;
+        Some(self.saved(name, app.shown.services(name).ok()?))
+    }
+
     pub(super) fn validate(&self, row: &Row) -> Result<()> {
         ensure!(
             self.coordinator
@@ -103,6 +159,52 @@ pub(super) fn accepts(route: &str, program: &str, model: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::accepts;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn targets_always_come_from_the_local_service_binding_and_exact_model() {
+        use super::*;
+        use mcbtodo_client::desk::ModelService;
+        let mut hint = Hint {
+            id: Id::new_v4(),
+            revision: Id::new_v4(),
+            name: "放映协调".into(),
+            program: "codex".into(),
+            coordinator: true,
+            guide: None,
+            model: Some("demo-alpha".into()),
+        };
+        let a = ModelService {
+            id: Id::new_v4(),
+            name: "放映室".into(),
+            model: "demo-alpha".into(),
+            endpoint: "http://127.0.0.1:1444/v1".into(),
+            default: false,
+        };
+        let b = ModelService {
+            id: Id::new_v4(),
+            name: "录音室".into(),
+            endpoint: "http://127.0.0.1:1445/v1".into(),
+            ..a.clone()
+        };
+        let c = ModelService {
+            model: "demo-alpha-2".into(),
+            ..a.clone()
+        };
+        let rows = vec![a.clone(), b.clone(), c];
+        let choices = hint.saved("codex", rows.clone());
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].service, a);
+        assert_eq!(choices[1].service, b);
+        assert!(hint.saved("opencode", rows.clone()).is_empty());
+        let mut next = a.clone();
+        next.id = Id::new_v4();
+        assert!(!hint.saved("codex", vec![next]).contains(&choices[0]));
+        let mut redirected = a;
+        redirected.endpoint = b.endpoint;
+        assert!(!hint.saved("codex", vec![redirected]).contains(&choices[0]));
+        hint.model = None;
+        assert!(hint.saved("codex", rows).is_empty());
+    }
     #[test]
     fn model_is_exact_when_specified_and_is_never_an_implicit_switch() {
         assert!(accepts("codex / a/b", "codex", Some("a/b")));

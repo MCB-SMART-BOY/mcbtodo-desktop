@@ -5,7 +5,10 @@ pub(in crate::desk::ui::chat) struct Preview {
     chat: Id,
     work: Id,
     data: std::result::Result<Brief, String>,
+    #[cfg(target_os = "linux")]
+    targets: Option<Vec<role::Target>>,
     hint: Option<&'static str>,
+    show_access: bool,
 }
 
 impl Preview {
@@ -15,10 +18,18 @@ impl Preview {
             chat: desk.conversation_id(),
             work: data.item,
             data: Ok(data),
+            #[cfg(target_os = "linux")]
+            targets: None,
             hint: None,
+            show_access: false,
         }
     }
     pub(super) fn replace(&mut self, desk: &Desk, raw: &str) {
+        self.show_access = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.targets = None;
+        }
         self.data = Brief::parse(desk, raw).map_err(|e| e.to_string());
         self.hint = Some("工作与轮次一致。请核对附加内容。");
     }
@@ -80,7 +91,11 @@ impl Workbench {
         r: &Row,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if self.read_denied || self.offline.is_some() || r.item.home != self.shown.scope {
+        if self.read_denied
+            || self.offline.is_some()
+            || r.item.home != self.shown.scope
+            || r.item.inbox
+        {
             return None;
         }
         let work = r.item.id;
@@ -114,6 +129,68 @@ impl Workbench {
     }
     pub(super) fn preview_brief(&self) -> Option<&Brief> {
         self.handoff_preview()?.material()
+    }
+
+    // Switching a recipient must keep the work and the handoff on screen.
+    // Commands, active turns and local projects retain the full disclosure.
+    pub(in crate::desk::ui::chat) fn brief_disclosure(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let preview = self.handoff_preview()?;
+        preview.material()?;
+        let desk = &self.shown;
+        if self.live.is_some()
+            || desk.agent_project().is_some()
+            || self.input.read(cx).value().trim_start().starts_with('/')
+        {
+            return None;
+        }
+        let open = preview.show_access;
+        let name = agent_label(desk.agent_name());
+        let label = match desk.active_model() {
+            Some((model, _)) => format!("{name} · {}", picker::display_name(model)),
+            None => name.to_owned(),
+        };
+        let header = control("brief-access")
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(caption("发送范围"))
+            .child(icon(
+                if open { Icon::Down } else { Icon::Right },
+                colors().muted,
+            ))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app.handoff_preview().is_some()
+                    && let Some(panel) = app.chat_panels.handoff.as_mut()
+                {
+                    panel.show_access = !open;
+                    cx.notify();
+                }
+            }));
+        let mut group = column().flex_none().min_w_0().child(header);
+        if open {
+            group = group.child(self.turn_preview(cx));
+        } else if desk.agent_name() != "local" {
+            let access = desk.agent_access();
+            let warning = access.blocked(self.chat_share.is_some());
+            group = group.child(
+                caption(warning.unwrap_or(if access.tools {
+                    "可能联网、计费及请求工具审批。"
+                } else {
+                    "可能联网、计费。工作台工具已关闭。"
+                }))
+                .whitespace_normal()
+                .text_color(rgb(if warning.is_some() {
+                    colors().amber
+                } else {
+                    colors().muted
+                })),
+            );
+        }
+        Some(group)
     }
     fn paste_brief(&mut self, cx: &mut Context<Self>) {
         if self.handoff_preview().is_none() {
@@ -199,6 +276,13 @@ impl Workbench {
             } else {
                 "当前程序或模型与建议不同，请先切换接收方。"
             }));
+            #[cfg(target_os = "linux")]
+            if !hint.matches(&self.shown)
+                && let Some(program) = hint.registered(self)
+                && self.offer_handoff_choice(cx)
+            {
+                panel = panel.child(self.handoff_options(program, preview.targets.as_deref(), cx));
+            }
         }
         if r.item.execution.runs.last().is_some_and(|last| {
             last.status != RunStatus::Running
@@ -286,6 +370,125 @@ impl Workbench {
                 )
                 .children(self.followup_work(r, cx)),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn offer_handoff_choice(&self, cx: &App) -> bool {
+        !self.sending
+            && !self.parked()
+            && !self.routing_chat()
+            && !self.shown.confirm
+            && self.shown.agent_project().is_none()
+            && self.settings.is_none()
+            && self.model_picker.is_none()
+            && self.form.is_none()
+            && !self.input.read(cx).is_composing()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn handoff_options(
+        &self,
+        program: &str,
+        targets: Option<&[role::Target]>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut group = column().gap_1().flex_none();
+        if let Some(targets) = targets {
+            group = group.child(
+                caption(if targets.is_empty() {
+                    "本机没有完全匹配的已存连接。请在输入框下方手动选择。"
+                } else if self.chat_share.is_some() {
+                    "切换将移除工作附件。保留文字，不会发送。"
+                } else {
+                    "仅切换当前会话，不发送，不改默认连接。"
+                })
+                .whitespace_normal(),
+            );
+            for (index, target) in targets.iter().cloned().enumerate() {
+                let service = &target.service;
+                let detail =
+                    if service.endpoint.strip_prefix("http://") == Some(service.name.as_str()) {
+                        format!(
+                            "{} · {}\n{}",
+                            agent_label(program),
+                            service.model,
+                            service.endpoint
+                        )
+                    } else {
+                        format!("{} · {}\n{}", service.name, service.model, service.endpoint)
+                    };
+                group = group.child(
+                    column()
+                        .gap(px(3.))
+                        .flex_none()
+                        .child(
+                            caption(detail)
+                                .whitespace_normal()
+                                .text_color(rgb(colors().text)),
+                        )
+                        .child(
+                            outline(("brief-use", index))
+                                .child(format!("切换到 {}", agent_label(program)))
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    app.use_brief_target(target.clone(), w, cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        let label = if targets.is_some() {
+            "收起接收方".to_string()
+        } else {
+            format!("核对 {} 连接", agent_label(program))
+        };
+        group.child(
+            control("brief-check-target")
+                .text_color(rgb(colors().info))
+                .child(label)
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if !app.offer_handoff_choice(cx) {
+                        return;
+                    }
+                    let options = app
+                        .preview_brief()
+                        .and_then(|data| data.role.as_ref())
+                        .and_then(|hint| hint.destinations(app));
+                    if let Some(brief) = app.chat_panels.handoff.as_mut() {
+                        if brief.targets.take().is_none() {
+                            brief.targets = Some(options.unwrap_or_default());
+                        }
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn use_brief_target(&mut self, target: role::Target, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.offer_handoff_choice(cx) {
+            return;
+        }
+        // Read again only on click. A service removed and recreated at the
+        // same URL or a new role revision must be reviewed again.
+        let current = self
+            .handoff_preview()
+            .filter(|p| {
+                p.targets
+                    .as_ref()
+                    .is_some_and(|rows| rows.contains(&target))
+            })
+            .and_then(|p| p.material()?.role.as_ref())
+            .filter(|hint| !hint.matches(&self.shown))
+            .and_then(|hint| hint.destinations(self));
+        if let Some(p) = self.chat_panels.handoff.as_mut() {
+            p.targets = None;
+        }
+        if !current.is_some_and(|rows| rows.contains(&target)) {
+            self.error = Some("交接单或本机连接已有变化，请重新核对接收方。".into());
+            cx.notify();
+            return;
+        }
+        self.submit(Source::Button(DeskAction::Agent(target.select())), w, cx);
     }
 
     // Insert only as literal material, after (never over) existing draft text.

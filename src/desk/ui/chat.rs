@@ -858,10 +858,16 @@ impl Workbench {
         let local_note = desk.agent_name() == "local"
             && self.live.is_none()
             && !self.input.read(cx).value().trim_start().starts_with('/');
+        let brief = self.brief_disclosure(cx);
+        let reviewing = brief.is_some();
         let mut rail = column()
             .gap(px(8.))
             .flex_1()
-            .id("chat-context")
+            .id(if reviewing {
+                "chat-handoff-context"
+            } else {
+                "chat-context"
+            })
             .overflow_y_scroll()
             .p(px(17.))
             .pb(px(48.))
@@ -884,7 +890,13 @@ impl Workbench {
             )
             .child(rule())
             .children(self.recap_panel(cx));
-        if !local_note {
+        if let Some(review) = brief {
+            rail = rail
+                .child(review)
+                .child(rule())
+                .children(self.selected().and_then(|r| self.handoff_panel(r, cx)))
+                .child(rule());
+        } else if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule());
         }
         #[cfg(mcb_chat_history)]
@@ -977,7 +989,9 @@ impl Workbench {
                     )
                     .children(self.handoff_toggle(r, cx)),
             );
-            rail = rail.children(self.handoff_panel(r, cx));
+            if !reviewing {
+                rail = rail.children(self.handoff_panel(r, cx));
+            }
         } else {
             rail = rail.child(caption("尚未选择工作")).child(
                 control("chat-select")
@@ -1088,7 +1102,7 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.open_model_picker(w, cx))),
             );
         }
-        if local_note {
+        if local_note && !reviewing {
             rail = rail.child(rule()).child(self.turn_preview(cx));
         }
         let pinned = self.chat_panels.context.pinned();

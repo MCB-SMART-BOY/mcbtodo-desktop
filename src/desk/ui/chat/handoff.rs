@@ -133,6 +133,7 @@ struct Brief {
 impl Brief {
     fn new(desk: &Desk, row: &Row) -> Result<Self> {
         let work = &row.item;
+        ensure!(!work.inbox, "请先把收件转为工作");
         ensure!(
             work.home == desk.scope && desk.focus == Some(work.id),
             "请在工作归属范围选择同一项工作"
@@ -199,7 +200,6 @@ impl Brief {
         let Some(row) = desk.view.rows.iter().find(|r| r.item.id == source.item) else {
             anyhow::bail!("当前范围看不到这项工作")
         };
-        ensure!(!row.item.inbox, "请先把收件转为工作");
         let mut expected = Self::new(desk, row)?;
         if source.evidence {
             expected.include_result(row)?;
@@ -249,7 +249,7 @@ impl Brief {
             self.title_line()
         };
         let mut lines = vec![title, self.stage.label().to_string()];
-        if let Some(role) = &self.role {
+        if !compact && let Some(role) = &self.role {
             role.lines(&mut lines);
         }
         if let Some(day) = self.due {
@@ -279,6 +279,9 @@ impl Brief {
             if let Some(body) = value.as_deref().filter(|s| !s.is_empty()) {
                 lines.push(format!("{label}\n{body}"));
             }
+        }
+        if compact && let Some(role) = &self.role {
+            role.lines(&mut lines);
         }
         for text in &self.facts {
             lines.push(format!("项目笔记 · 待核实\n{text}"));
@@ -410,6 +413,18 @@ mod tests {
             unscheduled: true,
         });
         desk
+    }
+
+    #[test]
+    fn inbox_content_cannot_be_handed_off_or_replayed_before_conversion() {
+        let mut desk = sample();
+        let packet = Brief::new(&desk, &desk.view.rows[0])
+            .unwrap()
+            .encode()
+            .unwrap();
+        Arc::make_mut(&mut desk.view).rows[0].item.inbox = true;
+        assert!(Brief::new(&desk, &desk.view.rows[0]).is_err());
+        assert!(Brief::parse(&desk, &packet).is_err());
     }
 
     #[test]
