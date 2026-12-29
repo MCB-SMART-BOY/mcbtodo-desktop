@@ -4567,6 +4567,7 @@ dependencies = [
  "iana-time-zone",
  "image",
  "ksni",
+ "markdown",
  "mcbtodo-client",
  "mcbtodo-gpui-linux",
  "rustix",
