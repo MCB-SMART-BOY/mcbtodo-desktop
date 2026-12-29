@@ -1044,7 +1044,6 @@ impl Workbench {
         self.nav.finding = false;
         if page == Page::Chat {
             self.input.update(cx, |s, cx| s.focus(window, cx));
-            self.follow_latest = true;
         } else if page == Page::Scopes {
             window.focus(&self.focus, cx);
             self.picker_scope = self.shown.scope;
@@ -1120,10 +1119,9 @@ impl Workbench {
 
     fn swap_drafts(&mut self, next: &Desk, window: &mut Window, cx: &mut Context<Self>) {
         self.last_turn = None;
-        self.unread_reply = false;
+        self.swap_reading(next);
         self.dismiss_chat_controls(window, cx);
         self.chat_share = None;
-        self.tool_overrides.clear();
         let input = self.input.read(cx).value().to_string();
         #[cfg(all(feature = "team", target_os = "linux"))]
         if next.scope != self.shown.scope {
@@ -1144,7 +1142,6 @@ impl Workbench {
             }
         });
         self.draft = draft;
-        self.follow_latest = true;
         if next.scope == self.shown.scope {
             return;
         }

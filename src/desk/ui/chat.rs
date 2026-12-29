@@ -18,6 +18,7 @@ mod picker;
 mod rich_text;
 mod turn;
 mod vault;
+mod workspace;
 pub(in crate::desk::ui) use composer::agent_label;
 use composer::prompt_text;
 pub(in crate::desk) use picker::ModelPicker;
@@ -52,7 +53,7 @@ pub(in crate::desk) struct ChatPanels {
     drawer: Option<bool>,
     permission: Option<vault::Panel>,
     expanded_write: Option<u64>,
-    pinned: std::collections::HashSet<(Id, Id)>,
+    workspace: workspace::Workspace,
     #[cfg(all(feature = "team", target_os = "linux"))]
     confirm_time: Option<Box<turn::Confirmation>>,
 }
@@ -482,7 +483,7 @@ impl Workbench {
         let mut sessions = self.shown.conversations();
         let rank = |s: &Conversation| {
             (
-                !self.chat_panels.pinned.contains(&(self.shown.scope, s.id)),
+                !self.chat_panels.workspace.pinned(self.shown.scope, s.id),
                 std::cmp::Reverse(s.updated),
                 s.id != self.shown.conversation_id(),
                 s.id,
@@ -562,7 +563,7 @@ impl Workbench {
         let id = session.id;
         let picker = picker_selected.is_some();
         let active = current == id;
-        let pinned = self.chat_panels.pinned.contains(&(scope, id));
+        let pinned = self.chat_panels.workspace.pinned(scope, id);
         let draft = self.drafts.0.contains_key(&(scope, id))
             || active && !self.input.read(cx).value().is_empty();
         let mut tip = session.title.clone();
@@ -611,16 +612,14 @@ impl Workbench {
                     gpui_kit::component::tooltip::Tooltip::new(if pinned {
                         "取消置顶"
                     } else {
-                        "在本窗口置顶"
+                        "在本机置顶"
                     })
                     .build(w, cx)
                 })
                 .on_click(cx.listener(move |app, _, _, cx| {
                     cx.stop_propagation();
                     if app.shown.scope == scope && app.shown.conversation_id() == current {
-                        if !app.chat_panels.pinned.remove(&(scope, id)) {
-                            app.chat_panels.pinned.insert((scope, id));
-                        }
+                        app.chat_panels.workspace.toggle_pin(scope, id);
                         if picker {
                             app.chat_panels.session_cursor = Some(id);
                         }
@@ -1656,6 +1655,7 @@ impl Workbench {
     }
 
     pub(super) fn sync_chat_options(&mut self, cx: &mut Context<Self>) {
+        self.sync_session_workspace();
         let options = self.preference_layers.sync(&self.shown);
         if options.ctrl_enter != self.chat_options.ctrl_enter {
             self.input
