@@ -4558,6 +4558,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "clap",
