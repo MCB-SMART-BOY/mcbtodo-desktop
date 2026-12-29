@@ -523,17 +523,21 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
     })
 }
 
-// At 1360×860 the optional context strip moves the whole composer. Anchor
-// the timing and receipt rows to the visible send button in Window::frame;
-// never try a second coordinate after a click that could start a real run.
-fn timed_question_row(win: &Window) -> Result<usize> {
+// At 1360×860 the optional context strip moves the composer, and a wrapped
+// date can move the delivery action. Locate the right edge of each button
+// across five rows of Window::frame. Never probe by clicking a second time.
+fn question_action_y(win: &Window, rows: std::ops::Range<usize>, edge: usize) -> Result<usize> {
     let frame = win.frame()?;
-    let painted = |y: usize| Window::painted(&frame[y * 240 + 219..y * 240 + 229]);
-    let button = (134..=150)
+    let button = rows
         .rev()
-        .find(|&y| (y - 2..=y + 2).all(painted))
-        .context("missing send button for the timed question")?;
-    Ok(button * 860 / 156 - 212)
+        .find(|&y| {
+            (y - 2..=y + 2).all(|row| {
+                let x = row * 240 + edge;
+                Window::painted(&frame[x - 2..=x + 2])
+            })
+        })
+        .context("missing action button for the timed question")?;
+    Ok(button * 860 / 156)
 }
 
 #[test]
@@ -574,7 +578,7 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         let runs = || -> Result<Value> {
             Ok(ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take())
         };
-        let timer = timed_question_row(&win)?;
+        let timer = question_action_y(&win, 134..148, 227)? - 212;
         win.click("552", &timer.to_string())?;
         ensure!(
             !inputs.exists() && list(&runs()?)?.is_empty(),
@@ -655,7 +659,8 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         win.click("1130", &(timer + 36).to_string())?;
         win.paste("已逐项核对交接清单")?;
         ensure!(runs()? == recorded, "typing a draft published it");
-        win.click("1285", "627")?;
+        let share = question_action_y(&win, 110..122, 235)?;
+        win.click("1285", &share.to_string())?;
         poll("one checked summary on the original run", || {
             let current = runs()?;
             let shared = &current[0];
@@ -883,7 +888,7 @@ fn timed_question_stops_a_confirmed_run_if_launch_cannot_send() -> Result<()> {
         win.key("Return")?;
         win.title("会话")?;
         win.paste("/ask --focus 私人问题")?;
-        let timer = timed_question_row(&win)?;
+        let timer = question_action_y(&win, 134..148, 227)? - 212;
         win.click("552", &timer.to_string())?;
         win.click("622", &timer.to_string())?;
         poll("definitely unsent run stopped without disclosure", || {
