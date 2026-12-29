@@ -20,7 +20,7 @@ impl Workbench {
             window,
             |app: &mut Self, input, event: &InputEvent, w, cx| {
                 // Edits and IME callbacks from a parked conversation cannot move to the new one.
-                if input != app.input {
+                if *input != app.input {
                     return;
                 }
                 match event {
@@ -28,6 +28,9 @@ impl Workbench {
                         shift: false,
                         secondary,
                     } if (*secondary || !app.chat_options.ctrl_enter && app.live.is_none())
+                        && app.page == Page::Chat
+                        && !app.parked()
+                        && app.chat_drawer(w).is_none()
                         && !input.read(cx).is_composing() =>
                     {
                         app.submit_chat(input.read(cx).value().to_string(), w, cx)
