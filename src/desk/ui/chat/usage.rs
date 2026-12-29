@@ -148,14 +148,9 @@ fn breakdown(info: &AgentTurnInfo, single: bool) -> Vec<(&'static str, String)> 
         }
         rows.push(("输入中已缓存", format!("{} tokens", t.last_cached)));
         rows.push(("输出", format!("{} tokens", t.last_output)));
-        rows.push((
-            "原生线程累计",
-            if t.total == t.last_total {
-                "与末次相同".into()
-            } else {
-                format!("{} tokens", t.total)
-            },
-        ));
+        if t.total != t.last_total {
+            rows.push(("模型会话累计", format!("{} tokens", t.total)));
+        }
     } else if !single {
         rows.push(("末次用量", "未报告".into()));
     }
@@ -370,7 +365,14 @@ impl Workbench {
             .child(
                 control(format!("usage-sample-{id}"))
                     .px_0()
-                    .h(px(38.))
+                    .gap(px(14.))
+                    .h(px(
+                        if self.viewport_width() <= crate::components::SMALL_WINDOW {
+                            44.
+                        } else {
+                            38.
+                        },
+                    ))
                     .w_full()
                     .child(section(title))
                     .child(caption(at).flex_1())
@@ -445,7 +447,7 @@ impl Workbench {
                 caption(if group == Group::Model {
                     "同范围、同项目 · 按所选模型"
                 } else {
-                    "同范围、同项目 · 按回报日期"
+                    "同范围、同项目 · 按记录日期"
                 })
                 .whitespace_normal(),
             );
@@ -464,9 +466,9 @@ impl Workbench {
             if let (Some(total), Some(latest)) = (summary.first(), entries.first()) {
                 body = body
                     .child(totals(total, single.then(|| model_label(&latest.model))))
-                    .child(rule());
+                    .child(rule().my(px(5.)));
                 if let Some(tokens) = latest.tokens {
-                    body = body.child(gauges::model(tokens)).child(rule());
+                    body = body.child(gauges::model(tokens)).child(rule().my(px(5.)));
                 }
                 if let Some(info) = self.current_report()
                     && is_current_report(
@@ -477,7 +479,7 @@ impl Workbench {
                     )
                     && let Some(account) = gauges::account(info, &self.shown)
                 {
-                    body = body.child(account).child(rule());
+                    body = body.child(account).child(rule().my(px(5.)));
                 }
             }
             for (index, entry) in entries
@@ -522,8 +524,7 @@ impl Workbench {
             }
             body = body.child(bar);
         }
-        body =
-            body.child(caption("用量取每轮末次回报，缺项不计。耗时可能重叠。").whitespace_normal());
+        body = body.child(caption("每轮取末次回报，缺项不计。耗时可重叠。").whitespace_normal());
         body = body
             .child(caption(format!("仅留本窗口最近 {LIMIT} 轮，关窗清空。")).whitespace_normal());
         if !summary.is_empty() {

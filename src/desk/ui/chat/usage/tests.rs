@@ -82,14 +82,14 @@ fn a_single_report_does_not_repeat_the_total_time_or_retries_in_details() {
     };
     let lines = breakdown(&info, true);
     let text = format!("{lines:?}");
-    for term in ["414", "4.9", "重试", "317"] {
+    for term in ["414", "4.9", "重试", "317", "累计"] {
         assert!(!text.contains(term), "{text}");
     }
     for term in ["101", "97", "170 毫秒", "2/3"] {
         assert!(text.contains(term), "{text}");
     }
     info.tokens.as_mut().unwrap().total = 951;
-    assert!(format!("{:?}", breakdown(&info, true)).contains("951"));
+    assert!(breakdown(&info, true).contains(&("模型会话累计", "951 tokens".into())));
     let many = format!("{:?}", breakdown(&info, false));
     for term in ["414", "4.9 秒", "重试", "951"] {
         assert!(many.contains(term), "{many}");
