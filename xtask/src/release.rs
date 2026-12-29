@@ -321,6 +321,8 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
     format!(
         r#"## 本次更新
 
+- 在日程与资料页，栏底按钮可分别收起和展开各栏。按 `Ctrl+K` 查找当前身份有权查看的内容。Linux 上还可勾选材料，在 AI 搜索里核对后提问。
+- 桌面启动时会尝试注册系统托盘图标。托盘可用时，可从菜单隐藏或找回窗口。
 - Linux 桌面可在你选择的项目中[使用本机 Agent](https://github.com/{REPO}/blob/{tag}/docs/agents.md)。先核对接收方、工作目录、工具和审批方式，再发送。停止运行后仍须检查实际产生的文件和外部操作。
 - 工作台会区分尚未发送、明确拒绝、待核对和已保存。回复中断时请核对原请求的回执，避免重复发起。计划更新或结果待核对时，重新打开计划并重新审阅。
 
@@ -445,6 +447,8 @@ mod tests {
         let notes = release_notes(&info, "0.12.0");
         assert!(notes.contains("无需转换"));
         assert!(notes.contains("重新审阅"));
+        assert!(notes.contains("Ctrl+K") && notes.contains("核对后提问"));
+        assert!(notes.contains("系统托盘"));
         assert!(notes.contains("核对原请求"));
         assert!(notes.contains(crate::guide::MIGRATION));
         assert!(notes.contains(crate::guide::PLATFORMS));

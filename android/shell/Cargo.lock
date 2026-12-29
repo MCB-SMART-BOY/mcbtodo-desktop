@@ -3902,6 +3902,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4460,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-android-desktop"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -4490,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-android-owner"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4522,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-application"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4542,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4563,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4574,11 +4583,11 @@ dependencies = [
  "embed-resource",
  "futures-lite",
  "gpui-kit",
- "gpui_renderer_wgpu",
  "iana-time-zone",
  "image",
  "ksni",
  "mcbtodo-client",
+ "mcbtodo-gpui-linux",
  "rustix",
  "serde",
  "serde_json",
@@ -4602,8 +4611,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcbtodo-gpui-linux"
+version = "0.14.0"
+dependencies = [
+ "accesskit 0.24.1",
+ "accesskit_unix 0.22.1",
+ "anyhow",
+ "as-raw-xcb-connection",
+ "ashpd 0.13.13",
+ "bytemuck",
+ "calloop",
+ "calloop-wayland-source",
+ "cosmic-text",
+ "etagere 0.3.1",
+ "filedescriptor",
+ "futures",
+ "gpui",
+ "gpui-base",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui_http_client",
+ "gpui_util",
+ "itertools 0.16.0",
+ "libc",
+ "log",
+ "notify-rust",
+ "oo7",
+ "open",
+ "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
+ "profiling",
+ "raw-window-handle",
+ "smallvec 1.16.7",
+ "smallvec 2.0.0",
+ "smol",
+ "strum",
+ "swash",
+ "ttf-parser",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "wayland-protocols-wlr",
+ "wgpu",
+ "x11rb",
+ "xkbcommon 0.8.0",
+ "zed-font-kit 0.3.0",
+ "zed-xim",
+]
+
+[[package]]
 name = "mcbtodo-mobile"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4676,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-storage-sqlite"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4697,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-vault"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "blake3",

@@ -9,9 +9,9 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-mcbtodo-android-owner = { version = "=0.12.0", path = "../../../mcbtodo/apps/android-owner" }
+mcbtodo-android-owner = { version = "=0.12.1", path = "../../../mcbtodo/apps/android-owner" }
 workbench = { package = "mcbtodo-desktop", path = "../.." }
-mcbtodo-client = { version = "=0.13.0", path = "../../../mcbtodo/crates/client", default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault", "vault-service"] }
+mcbtodo-client = { version = "=0.14.0", path = "../../../mcbtodo/crates/client", default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault", "vault-service"] }
 anyhow = "1"
 chrono-tz = "0.10"
 gpui = { version = "=0.3.0", features = ["test-support"] }

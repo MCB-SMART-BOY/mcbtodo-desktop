@@ -2,29 +2,31 @@
 
 [在手机上安装或更新](README.md) · [核对已下载的 APK](#签名后核对) · [修改共享界面](#开发构建) · [按正式版本构建](#从已发布的-sdk-构建) · [运行回归测试](TESTING.md)
 
-0.13.0 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请到 [Desktop 0.13.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0)顶部下载 Android 正式签名件。
+0.14.0 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请到 [Desktop 0.14.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.14.0)顶部下载 Android 正式签名件。
 
 ## 签名后核对
 
-在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-android-0.13.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)和[独立校验表 SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
+在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/mcbtodo-android-0.14.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/provenance-android.json)和[独立校验表 SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
 
 ```bash
 sha256sum -c SHA256SUMS-android
-apk=mcbtodo-android-0.13.0.apk
+apk=mcbtodo-android-0.14.0.apk
 apksigner verify --verbose --print-certs "$apk"
 aapt2 dump badging "$apk"
 zipalign -c -P 16 4 "$apk"
 ```
 
-| 检查项 | 0.13.0 正式件 |
+| 检查项 | 0.14.0 要求 |
 | --- | --- |
-| APK 文件 SHA-256 | `48faddab8d9f4c21667c33270262dec026a8e1191729d2b712e1a88f2da883d8` |
-| 唯一签名者证书 SHA-256 | `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`，和 0.12.0 相同，v2 和 v3 均通过 |
-| 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.13.0，版本码 6 |
+| APK 文件 SHA-256 | 必须与发行页附件摘要和 `SHA256SUMS-android` 中同名行一致 |
+| 唯一签名者证书 SHA-256 | `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`，和 0.13.0 相同，v2 和 v3 都应通过 |
+| 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.14.0，版本码 7 |
 | 设备与入口 | 最低 API 26，目标 API 37，arm64-v8a 和 x86_64，启动入口 `dev.gpui.mobile.GpuiActivity` |
-| 权限与对齐 | 只声明通知权限，APK 与两个原生库通过 16 KiB 对齐检查 |
+| 权限与对齐 | 只声明通知权限，APK 与两个原生库须通过 16 KiB 对齐检查 |
 
 文件摘要核对下载内容，证书指纹核对签名者。任一项不符请停止安装，保留原工作区。旧版迁出工具、实验包和测试键盘各有独立用途，请勿用它们替换正式应用。
+
+复验 [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) 时，选对应版本的 APK 和校验表。旧版版本码为 6，APK 的 SHA-256 是 `48faddab8d9f4c21667c33270262dec026a8e1191729d2b712e1a88f2da883d8`。
 
 ## 准备环境
 
@@ -65,24 +67,26 @@ cargo xtask build --check
 cargo xtask build
 ```
 
-- `check-shared-desktop` 检查两个 Android 入口是否都指向当前 Desktop，并核对 SDK 来源、版本、特性和 DAG 依赖。0.13.0 配对应返回 `{"version":"0.13.0","sdk":"0.13.0"}`。保留 `--sdk`，否则会要求两入口也使用注册表来源。
+- `check-shared-desktop` 检查两个 Android 入口是否都指向当前 Desktop，并核对 SDK 来源、版本、特性和 DAG 依赖。0.14.0 配对应返回 `{"version":"0.14.0","sdk":"0.14.0"}`。保留 `--sdk`，否则会要求两入口也使用注册表来源。
 - `build --check` 检查工具和输入。`build` 使用 `cargo build --locked --release` 生成两种 ABI 的库，检查 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限和 APK 对齐，输出 SHA-256。默认文件为 `android/target/mcbtodo-unsigned.apk`，设置 `CARGO_TARGET_DIR` 后在该目录下。也可在 `build` 后指定新的 APK 路径。
 - 在 `android/` 执行 `cargo xtask` 列出命令，`cargo xtask native` 仅编译两种 ABI 的库。Desktop 根目录也可用 `cargo xtask android --help`，转发命令的相对路径以 `android/` 为准。
 
 ## 从已发布的 SDK 构建
 
-[Android 0.13.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)记录两个 `android-v0.13.0` 标签的实际提交、七份暂存锁和公开包摘要。Desktop 发行用的 `v0.13.0` 另含桌面安装包测试配对和文档，复核 Android 时用下表中的标签。
+[Android 0.14.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/provenance-android.json)记录两个 `android-v0.14.0` 标签的提交、暂存锁和公开包摘要。应用和 SDK 都为 0.14.0，配套核心为 0.12.1，IPC 为 13。用标签检出后，对照来源证明核实两边完整提交号。
 
-| 同级目录 | 本版源码 | 用途 |
+下表只用于[复验 Android 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)。其桌面标签 `v0.13.0` 另含安装包测试配对和文档，不能拿来替换 Android 来源。
+
+| 同级目录 | 0.13.0 源码 | 用途 |
 | --- | --- | --- |
 | [mcbtodo-desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.13.0) | `7524be513113f1d71507c4844dd6b8876c13b3b0` | 共享工作台、Android 宿主和打包工具 0.13.0 |
 | [mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.13.0) | `2911f187bbdde840cf02b155c7966bff97a5bd40` | 核心 0.12.0、客户端 SDK 0.13.0、IPC 13 |
 
-若还没有源码，在空目录执行以下命令。分别核对 `rev-parse` 的结果。
+要复建 0.14.0，在空目录执行以下命令。分别核对 `rev-parse` 的结果。
 
 ```bash
-git clone --branch android-v0.13.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo.git
-git clone --branch android-v0.13.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
+git clone --branch android-v0.14.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo.git
+git clone --branch android-v0.14.0 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
 git -C mcbtodo rev-parse HEAD
 git -C mcbtodo-desktop rev-parse HEAD
 ```
@@ -101,7 +105,7 @@ cargo xtask registry-release ../../android-release
 
 ### 发布 Android 安装包
 
-本版三件文件与[核心仓首次发布的原件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)逐字节相同。发布新版时，把同批正式签名 APK、`SHA256SUMS-android` 和 `provenance-android.json` 一起放到 Desktop 同版发行页。保留原始来源记录和桌面端校验表。上传后从公开链接取回三件，按[签名后核对](#签名后核对)复验。
+把同批正式签名 APK、`SHA256SUMS-android` 和 `provenance-android.json` 一起放到 Desktop 同版发行页。核心仓的设备检查使用同仓临时草稿里的原件。先核对资产 ID 与 SHA-256，验收后只把同一批文件公开到 Desktop，保留原始来源记录和桌面端校验表。上传后从公开链接取回三件，按[签名后核对](#签名后核对)复验。旧版 0.13.0 仍保留[核心仓首次发布的原件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)。
 
 ### 怎样比对复建结果
 

@@ -74,19 +74,19 @@
 
 | 要做什么 | 操作 |
 | --- | --- |
-| 找 [Agent](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/mcp-daily.md) 或另一窗口的草稿 | P 打开最近计划，←/→ 切换。工作台每隔几秒检查新计划 |
+| 找 [Agent](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/mcp-daily.md) 或另一窗口的草稿 | P 打开最近计划，←/→ 切换。工作台每隔几秒检查新计划 |
 | 自己拟一份 | 从工作按 Z，输入起止时间并按 Enter。在计划里按 A 按标题或 UUID 追加时段 |
 | 改内容 | 空格或勾选框选择。E 修改时间、移动目标、标题或截止。简短时间沿用建议日期。移除时段或修改依赖只能选或跳过 |
 | 发布 | Enter 只复核选中行，PgUp/PgDn 翻看。重叠可保留，先排除阻止提交的问题。**Ctrl+Enter** 或最终确认按钮整批提交 |
 | 反悔 | P 找到已发布计划，U 核对反向差异，Ctrl+Enter 整批撤回。未选中的行不受影响 |
 
-勾选和调整会立即更新共享草稿。Esc 离开不会丢掉已保存的调整。确认期间另一客户端改了草稿或文档时，返回审阅面板按 R 重查，重新选择。收不到回执时先查计划状态和日历。详见[共享计划规则](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/day-plans.md)。
+勾选和调整会立即更新共享草稿。Esc 离开不会丢掉已保存的调整。确认期间另一客户端改了草稿或文档时，返回审阅面板按 R 重查，重新选择。收不到回执时先查计划状态和日历。详见[共享计划规则](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/day-plans.md)。
 
 <a id="resume-work-the-following-day"></a>
 
 ## 第二天继续
 
-按 V 或 F6 打开「继续」，每项工作只列一次，可能同时显示[已过期、昨日未完成、未排期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/resume.md)。h/l 换日，T 回到今天。跟随今天时过午夜自动换日，编辑中会等对话框关闭。手动选日后保持固定，按 T 恢复跟随。
+按 V 或 F6 打开「继续」，每项工作只列一次，可能同时显示[已过期、昨日未完成、未排期](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/resume.md)。h/l 换日，T 回到今天。跟随今天时过午夜自动换日，编辑中会等对话框关闭。手动选日后保持固定，按 T 恢复跟随。
 
 - M 移动昨天结束的最后一段，沿用当地开始钟点和持续时间。遇到重复或缺失的本地时刻需要手动输入。S 保留昨天另加一段，D 单独改截止。
 - E 改标题，N 取消选中时段，O 重开已完成或取消的工作。重开可能再次阻塞后继。
@@ -107,10 +107,10 @@
 | 切前置和后继，跟随选中的关系 | h/l 或左右键，Enter。有多个相邻项时 j/k 选择 |
 | 跳到第一项前置或后继 | 依次按 g、d 或 g、r |
 | 退一步、刷新、退出 | Esc 或 Ctrl+O、R 或 F5、Q |
-| 启动、暂停或继续[专注计时](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/focus-reports.md)，停止计时 | Ctrl+T、Ctrl+Alt+T |
+| 启动、暂停或继续[专注计时](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/focus-reports.md)，停止计时 | Ctrl+T、Ctrl+Alt+T |
 | 打开提醒收件、新建提醒、预览、确认写入 | Ctrl+R、A、Enter、Ctrl+Enter |
 
-图中箭头从前置指向后继。**修改作用于选中的工作。** 单击相邻卡片会改变选中项，原来的中心保持不动。按 Enter 将选中项设为中心，双击打开工作项。按 F4 可核对选中项的时间和直接关系。取消的前置仍会阻塞，实际解锁以[完成回执](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/complete-pipelines.md)为准。
+图中箭头从前置指向后继。**修改作用于选中的工作。** 单击相邻卡片会改变选中项，原来的中心保持不动。按 Enter 将选中项设为中心，双击打开工作项。按 F4 可核对选中项的时间和直接关系。取消的前置仍会阻塞，实际解锁以[完成回执](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/complete-pipelines.md)为准。
 
 <a id="data-and-limitations"></a>
 
@@ -118,6 +118,6 @@
 
 - 工作台先读一天，离开后再加载六周概览。「本期未排时间块」只针对当前窗口。关系图显示选中时段或窗口内第一段。日历事件、活动期和 Task 的发生项没有 WorkUnit 依赖图。
 - 日历按 UUID、类型和具体时段定位。原时段消失后，可能落在同日同类的其他时段。取消安排后工作清单会保留原 UUID。编辑前核对选中项。
-- 详情与[终端](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/tui-daily.md)共用客户端，可能和概览短暂不同步。每两秒检查计时器与变更标记。失去监听覆盖时按 R 重查。刷新失败会保留上次内容并显示错误。
-- 单项草稿只在内存中，自动刷新保留最初修订。确认过期时关闭表单并重查。遇到未知结果先按[恢复指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.0/docs/recovery-daily.md)核实。
+- 详情与[终端](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/tui-daily.md)共用客户端，可能和概览短暂不同步。每两秒检查计时器与变更标记。失去监听覆盖时按 R 重查。刷新失败会保留上次内容并显示错误。
+- 单项草稿只在内存中，自动刷新保留最初修订。确认过期时关闭表单并重查。遇到未知结果先按[恢复指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/recovery-daily.md)核实。
 - 桌面新草稿从时间块开始，其他类型的计划行可由 CLI 和 MCP 起草。这个 Markdown 窗口不提供批量完成。

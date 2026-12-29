@@ -10,6 +10,7 @@ const CRATES: &[&str] = &[
     "gpui-kit",
     "gpui-kit-assets",
     "gpui_renderer_wgpu",
+    "gpui_platform_linux",
     "option-ext",
     "ureq",
     "ureq-proto",

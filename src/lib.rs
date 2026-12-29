@@ -3,6 +3,12 @@
 //! The GUI is a thin presentation adapter over [`mcbtodo_client`]: every
 //! query and write travels the same daemon protocol as the TUI and CLI.
 
+// Use the same GPUI types on every platform. Linux also supplies our modal pass.
+#[cfg(target_os = "linux")]
+extern crate mcbtodo_gpui_linux as gpui;
+#[cfg(target_os = "linux")]
+extern crate mcbtodo_gpui_linux as gpui_kit;
+
 mod desk;
 mod markdown;
 mod plan_feedback;

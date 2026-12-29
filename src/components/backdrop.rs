@@ -10,7 +10,7 @@ pub(crate) fn layer(open: bool) -> Option<Div> {
             div().absolute().inset_0().child(
                 canvas(
                     |_, _, _| (),
-                    |bounds, _, window, _| gpui_renderer_wgpu::modal_boundary(window, bounds),
+                    |bounds, _, window, _| gpui_kit::modal_boundary(window, bounds),
                 )
                 .size_full(),
             )

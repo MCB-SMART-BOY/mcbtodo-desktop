@@ -1,7 +1,7 @@
 //! A single event loop hosts multiple independent views over one client service.
 #[cfg(not(target_os = "android"))]
 use anyhow::Result;
-use gpui_kit::{App, AppContext as _, Context, Render, Window, WindowOptions, open_window};
+use gpui_kit::{App, AppContext as _, Context, Render, Window, WindowOptions};
 #[cfg(not(target_os = "android"))]
 use gpui_kit::{WindowBounds, px, size};
 #[cfg(target_os = "linux")]
@@ -72,7 +72,7 @@ pub(crate) fn open<V: Render>(
     #[cfg(not(target_os = "android"))]
     let bounds = WindowBounds::centered(None, size(px(1200.), px(780.)), cx);
     cx.default_global::<Opening>().0 += 1;
-    let opening = open_window(
+    let opening = cx.open_window(
         WindowOptions {
             #[cfg(not(target_os = "android"))]
             window_bounds: Some(bounds),
@@ -85,10 +85,10 @@ pub(crate) fn open<V: Render>(
             icon: Some(Arc::clone(&WINDOW_ICON)),
             ..Default::default()
         },
-        cx,
         move |window, cx| {
             crate::appearance::observe(window, cx);
-            cx.new(|cx| build(window, cx))
+            let view = cx.new(|cx| build(window, cx));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
         },
     );
     // Keep the pending window alive even if the originating view closes.

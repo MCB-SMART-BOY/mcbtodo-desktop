@@ -3034,20 +3034,22 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e18c61ed6fc8c58788a14d847138a601f80e35298c7a51c03e5063624ab1a60"
 dependencies = [
  "anyhow",
  "bytemuck",
  "cosmic-text",
- "etagere 0.3.1",
+ "etagere 0.2.15",
  "gpui",
  "gpui_util",
- "itertools 0.16.0",
+ "itertools 0.14.0",
  "js-sys",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot 0.12.5",
  "profiling",
  "raw-window-handle",
- "smallvec 2.0.0",
+ "smallvec 1.16.7",
  "swash",
  "ttf-parser",
  "unicode-bidi",
@@ -4270,9 +4272,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c21b4542890a8bddc41d386fa61a057e3a2fe1a41bc3f19f76a441011f1e5d4"
+checksum = "a10ab369bba7881fe7f853e88d03a7ec5478f51017bb94999fddd2204120f35c"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4293,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4304,11 +4306,11 @@ dependencies = [
  "embed-resource",
  "futures-lite",
  "gpui-kit",
- "gpui_renderer_wgpu",
  "iana-time-zone",
  "image",
  "ksni",
  "mcbtodo-client",
+ "mcbtodo-gpui-linux",
  "rustix",
  "serde",
  "serde_json",
@@ -4333,6 +4335,61 @@ dependencies = [
  "serde",
  "thiserror 2.0.27",
  "uuid",
+]
+
+[[package]]
+name = "mcbtodo-gpui-linux"
+version = "0.14.0"
+dependencies = [
+ "accesskit 0.24.1",
+ "accesskit_unix 0.22.1",
+ "anyhow",
+ "as-raw-xcb-connection",
+ "ashpd 0.13.13",
+ "bytemuck",
+ "calloop",
+ "calloop-wayland-source",
+ "cosmic-text",
+ "etagere 0.3.1",
+ "filedescriptor",
+ "futures",
+ "gpui",
+ "gpui-base",
+ "gpui-component",
+ "gpui-kit-assets",
+ "gpui_http_client",
+ "gpui_util",
+ "itertools 0.16.0",
+ "libc",
+ "log",
+ "notify-rust",
+ "oo7",
+ "open",
+ "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
+ "profiling",
+ "raw-window-handle",
+ "smallvec 1.16.7",
+ "smallvec 2.0.0",
+ "smol",
+ "strum",
+ "swash",
+ "ttf-parser",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "wayland-protocols-wlr",
+ "wgpu",
+ "x11rb 0.13.2",
+ "xkbcommon 0.8.0",
+ "zed-font-kit 0.3.0",
+ "zed-xim",
 ]
 
 [[package]]

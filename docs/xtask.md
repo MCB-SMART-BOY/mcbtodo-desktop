@@ -6,9 +6,9 @@
 
 ## 本地 SDK 联调
 
-普通 `cargo build --locked` 使用 crates.io 的 SDK 0.13.0，本机项目自动查找程序。要复现[手选程序入口](agents.md#找不到终端里能运行的程序)的 Linux 界面，请用下方命令链接含该能力的本地 SDK。手册实拍使用核心仓库的本地提交 `6df80ba`，与已发布 SDK 的版本号相同。请以构建来源和设置页实际提供的操作为准。
+普通 `cargo build --locked` 使用 crates.io 的 SDK 0.14.0。Linux 的[手选程序入口](agents.md#找不到终端里能运行的程序)也使用这份 SDK。改动 SDK 本身时再用下方命令联调源码。
 
-请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.13.0、核心 0.12.0、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
+请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.14.0、核心 0.12.1、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
 
 ```sh
 cargo xtask local-sdk ../mcbtodo/crates/client --test
@@ -56,12 +56,12 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-收齐配套核心的四份发行归档（Linux 和 Windows 各两份）、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.0` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
+收齐配套核心的四份发行归档（Linux 和 Windows 各两份）、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.1` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
 
 ```sh
 build=$(mktemp -d) &&
   cargo build --locked --target-dir "$build" --bin mcbtodo-desktop &&
-  cargo xtask core-fixture "$CORE_DIST" --version 0.12.0 --commit "$CORE_COMMIT" \
+  cargo xtask core-fixture "$CORE_DIST" --version 0.12.1 --commit "$CORE_COMMIT" \
     --binary "$build/debug/mcbtodo-desktop" > "$build/core-release.json" &&
   diff -u tests/core-release.json "$build/core-release.json"
 ```
@@ -70,7 +70,7 @@ build=$(mktemp -d) &&
 
 ### Windows 安装包
 
-在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.13.0 --core-tag v0.12.0`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
+在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.14.0 --core-tag v0.12.1`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
 
 [安装器工作流](../.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
 
@@ -115,8 +115,8 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 
 ```sh
 cargo xtask release-install archive \
-  --core-version 0.12.0 --core-commit "$CORE_COMMIT" \
-  --desktop-version 0.13.0 --desktop-commit "$DESKTOP_COMMIT"
+  --core-version 0.12.1 --core-commit "$CORE_COMMIT" \
+  --desktop-version 0.14.0 --desktop-commit "$DESKTOP_COMMIT"
 ```
 
 每条路径都用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
@@ -129,7 +129,13 @@ cargo xtask release-install archive \
 
 `cargo xtask check-sdk` 和打包流程会用桌面根目录的完整 `Cargo.lock` 核对 [第三方声明](../THIRD-PARTY-NOTICES.md)，包括仅在其他平台使用的依赖。每个列出的 Rust 包须有唯一的锁定版本。开发和正式构建均核对 meros-dag 的注册表校验和。已发布依赖需有一条 `[包名 版本](https://crates.io/crates/包名/版本)` 链接。更新依赖时同步修改链接文字和地址。新增需要注明版本的 Rust 包时，将名称加入 [notices.rs](../xtask/src/notices.rs) 中的 `CRATES`。包移除或出现多版本时须重新核对归属和许可。图标等非 Rust 资源的版本仍需人工核对。
 
-Linux 的 [GPUI 渲染器](../vendor/gpui_renderer_wgpu/README.md) 使用仓内补丁。Linux 图中必须且只能出现一次位于 `vendor/gpui_renderer_wgpu` 的 `gpui_renderer_wgpu 0.3.0`。升级时核对上游版本、补丁、许可证和锁文件，重新检查弹窗背景与关闭后的重绘。
+Linux 的[窗口与渲染后端](../vendor/mcbtodo-gpui-linux/README.md)将上游 Linux 平台与桌面的两次模糊绘制放在同一包。源码、AUR 和 GitHub 构建使用 `vendor/mcbtodo-gpui-linux`。Cargo 打包时将同一依赖规范化为精确的注册表版本。Linux 解析图只允许一套后端。升级时核对上游来源、许可证和锁文件，再检查弹窗背景与关闭后的重绘。
+
+## 发布 Cargo 包
+
+先核对公开的 SDK 0.14.0 和配套核心 0.12.1，确认 `cargo xtask check-sdk` 通过。Linux 后端可从本版的独立提交打包。先确认该提交在 Desktop 发布提交的历史中，并用 `git diff --exit-code 后端提交 桌面提交 -- vendor/mcbtodo-gpui-linux` 核对目录一致。两次打包都使用干净检出。后端的[单元测试](../vendor/mcbtodo-gpui-linux/README.md#backend-tests)需指定包含固定版本字体的上游 GPUI Git 仓库。缺少字体时请按该页还原临时测试目录结构。打包和安装不使用这些字体。
+
+在后端提交运行 `cargo package --manifest-path vendor/mcbtodo-gpui-linux/Cargo.toml` 并验包。核准发布后端并确认 crates.io 可取，再从 Desktop 发布提交的根目录运行 `cargo package --locked`。检查两个归档的规范化清单、二进制资源、许可证和出处。每次发布前都先做 `cargo publish --dry-run`，后端需指定同一清单，桌面需加 `--locked`。核准后按后端、桌面的顺序分别发布。最后在空目录按 [Cargo 安装](install.md#用-cargo-安装)核对实际版本、启动、模糊与关闭。不要在用户的 Cargo 配置中设置补丁。
 
 ## 原生发行
 

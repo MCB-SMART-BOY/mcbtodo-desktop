@@ -37,12 +37,13 @@ fn stage(root: &Path, stage: &Path, client: &Path) -> Result<()> {
         "build.rs",
         "rust-toolchain.toml",
         "README.md",
+        "CRATES.md",
         "THIRD-PARTY-NOTICES.md",
         "src",
         "tests",
         "assets",
         "distro",
-        "vendor/gpui_renderer_wgpu",
+        "vendor/mcbtodo-gpui-linux",
     ] {
         copy_tree(&root.join(name), &stage.join(name))
             .with_context(|| format!("copying {name} to the local SDK build"))?;
@@ -50,7 +51,7 @@ fn stage(root: &Path, stage: &Path, client: &Path) -> Result<()> {
     fs::write(stage.join("Cargo.lock"), fs::read(root.join("Cargo.lock"))?)?;
     let mut manifest = fs::File::create_new(stage.join("Cargo.toml"))?;
     manifest.write_all(&fs::read(root.join("Cargo.toml"))?)?;
-    // Extend the renderer patch with one subtable. The SDK's own workspace
+    // Override only the SDK in this copy. The SDK's own workspace
     // already supplies its first-party path dependencies.
     writeln!(
         manifest,
@@ -182,12 +183,12 @@ mod tests {
             serde_json::to_value(client)?
         );
         assert_eq!(
-            patches["gpui_renderer_wgpu"]["path"],
-            "vendor/gpui_renderer_wgpu"
+            data["target"]["cfg(target_os = \"linux\")"]["dependencies"]["mcbtodo-gpui-linux"]["path"],
+            "vendor/mcbtodo-gpui-linux"
         );
         assert!(
             temp.path()
-                .join("vendor/gpui_renderer_wgpu/Cargo.toml")
+                .join("vendor/mcbtodo-gpui-linux/Cargo.toml")
                 .is_file()
         );
         crate::notices::check(temp.path())?;

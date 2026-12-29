@@ -15,7 +15,7 @@
   <img src="docs/images/film-festival/light/01-week.png" alt="微光影展周历。左侧选日程和工作，右侧查看字幕的截止日期和受影响的试放">
 </picture>
 
-**这是本地开发版。** [打开工作台看图](docs/gui-daily.md#工作台实拍) · [收放三栏](docs/gui-daily.md#把空间留给日程) · [全局搜索和 AI 搜索](docs/gui-daily.md#查找工作和整理收件) · [系统托盘](docs/gui-daily.md#从系统托盘找回窗口)。已发布的 Desktop 0.13.0 仍用原界面，可读[对应手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。
+**Desktop 0.14.0** [打开工作台看图](docs/gui-daily.md#工作台实拍) · [收放三栏](docs/gui-daily.md#把空间留给日程) · [全局搜索和 AI 搜索](docs/gui-daily.md#查找工作和整理收件) · [系统托盘](docs/gui-daily.md#从系统托盘找回窗口)。已发布的 Desktop 0.13.0 仍用原界面，可读[对应手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。
 
 ## 从第一项工作开始
 
@@ -35,9 +35,11 @@
 
 ## 下载与安装
 
-选择 [Desktop 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) 和 [mcbtodo 核心 0.12.0](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。
+选择 [Desktop 0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.14.0) 和 [mcbtodo 核心 0.12.1](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.1)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
 
-Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
+Desktop 0.14.0 和核心 0.12.1 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
+
+Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
 | 系统 | 最短路径 | 先确认 |
 | --- | --- | --- |
@@ -48,7 +50,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。下一版 `mcbtodo-de
 
 ### 如何升级
 
-从核心 0.11.0 换到 0.12.0，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
+从核心 0.12.0 换到 0.12.1，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
 
 ## 工作区与平台差异
 
@@ -62,9 +64,9 @@ Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与
 
 ## Android
 
-[下载 Android 0.13.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/mcbtodo-android-0.13.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/SHA256SUMS-android) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.13.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.14.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/mcbtodo-android-0.14.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/SHA256SUMS-android) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.14.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
-APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
+请先在发行页确认 APK、手机校验表和来源证明已齐。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 
 ## 独立构建与启动
 

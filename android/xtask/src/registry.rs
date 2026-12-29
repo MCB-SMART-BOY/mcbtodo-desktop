@@ -236,6 +236,7 @@ fn stage_pair(root: &Path, directory: &Path) -> Result<PathBuf> {
             "build.rs",
             "distro/mcbtodo.png",
             "THIRD-PARTY-NOTICES.md",
+            "CRATES.md",
             "LICENSE",
         ],
     )?;
@@ -347,7 +348,20 @@ impl Graph {
                 continue;
             }
             let package = self.unique(name)?;
-            let version = if name == "mcbtodo-client" { sdk } else { core };
+            // The five SDK libraries have independent versions. Bind them to
+            // the exact public package identities in Desktop's locked graph.
+            let version = match name {
+                "mcbtodo-client" => sdk,
+                "mcbtodo-application" | "mcbtodo-storage-sqlite" | "mcbtodo-vault" => core,
+                _ => {
+                    let base = linux.unique(name)?;
+                    ensure!(
+                        package.id == base.id,
+                        "Desktop and {project} disagree on {name}"
+                    );
+                    &base.version
+                }
+            };
             ensure!(
                 package.source.as_deref() == Some(REGISTRY) && package.version == version,
                 "{name} must come from crates.io at {version}"
@@ -683,6 +697,16 @@ name = "mcbtodo-android-owner"
         };
         let valid = |g: &Graph| g.verify(g, "android-owner", "1.0.0", "1.0.0").is_ok();
         assert!(valid(&graph));
+        let base = graph
+            .packages
+            .iter_mut()
+            .find(|p| p.name == "mcbtodo-domain")
+            .unwrap();
+        base.version = "0.9.0".into();
+        assert!(valid(&graph));
+        graph.packages[0].version = "0.9.0".into();
+        assert!(!valid(&graph));
+        graph.packages[0].version = "1.0.0".into();
         let mut dag = graph.packages.pop().unwrap();
         assert!(!valid(&graph));
         dag.source = None;

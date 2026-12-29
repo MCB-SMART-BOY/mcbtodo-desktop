@@ -17,9 +17,10 @@ reproduced below. The unmodified
 [option-ext 0.2.0](https://crates.io/crates/option-ext/0.2.0) source is
 available under [MPL 2.0](https://www.mozilla.org/MPL/2.0/).
 
-The Linux build includes a modified [gpui_renderer_wgpu 0.3.0](https://crates.io/crates/gpui_renderer_wgpu/0.3.0)
-([patch description](vendor/gpui_renderer_wgpu/README.md))
-under [Apache-2.0](vendor/gpui_renderer_wgpu/LICENSE-APACHE). It adds a two-pass
+The Linux build uses [gpui_platform_linux 0.3.0](https://crates.io/crates/gpui_platform_linux/0.3.0)
+and a modified [gpui_renderer_wgpu 0.3.0](https://crates.io/crates/gpui_renderer_wgpu/0.3.0)
+([patch description](vendor/mcbtodo-gpui-linux/README.md))
+under [Apache-2.0](vendor/mcbtodo-gpui-linux/LICENSE-APACHE). It adds a two-pass
 blur behind modal controls in the desktop window.
 
 ## Android workbench

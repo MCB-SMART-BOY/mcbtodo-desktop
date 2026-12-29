@@ -20,23 +20,6 @@ const UNSUPPORTED: &str = "当前客户端只支持自动查找。使用手选�
 
 type Check<T> = Result<T, &'static str>;
 
-// 0.13.0 compatibility. The paired SDK supplies the inherent methods.
-// A previous explicit choice must never silently become a PATH launch.
-#[allow(dead_code)]
-trait AutoOnly {
-    fn supports_project_program_selection(&self) -> bool {
-        false
-    }
-    fn review_agent_project_at(
-        &self,
-        _agent: &str,
-        _project: &Path,
-        _program: &Path,
-    ) -> anyhow::Result<AgentProject> {
-        anyhow::bail!(UNSUPPORTED)
-    }
-}
-impl AutoOnly for Desk {}
 pub(super) fn supported(desk: &Desk) -> bool {
     desk.supports_project_program_selection()
 }

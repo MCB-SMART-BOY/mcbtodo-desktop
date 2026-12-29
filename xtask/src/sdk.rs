@@ -21,6 +21,7 @@ const SDK_FEATURES: [&str; 6] = [
     "native-agent",
     "vault-service",
 ];
+const RENDERER: &str = "mcbtodo-gpui-linux";
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -244,15 +245,32 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
         .context("missing resolved Desktop features")?;
     check_desktop_features(&desktop_node.features)?;
     let external = graph.packages.iter().filter(|p| p.id != *root);
-    // Linux uses a local GPUI compositor patch. Resolve it relative to the
+    // Linux uses our versioned GPUI compositor. Resolve it relative to the
     // inspected Desktop manifest, including when testing an extracted tag.
     let renderer = app
         .manifest_path
         .parent()
         .context("missing Desktop directory")?
-        .join("vendor/gpui_renderer_wgpu/Cargo.toml");
+        .join("vendor/mcbtodo-gpui-linux/Cargo.toml");
     let mut renderer_seen = false;
     for package in external.clone() {
+        if package.name == RENDERER {
+            ensure!(
+                cfg!(target_os = "linux")
+                    && !renderer_seen
+                    && package.source.is_none()
+                    && package.manifest_path == renderer
+                    && package.version == "0.14.0"
+                    && app.dependencies.iter().any(|dep| dep.name == RENDERER
+                        && dep.req == format!("={}", package.version)
+                        && dep.kind.is_none()),
+                "expected crates.io packages or the pinned Linux renderer, found {} at {}",
+                package.name,
+                package.manifest_path.display()
+            );
+            renderer_seen = true;
+            continue;
+        }
         if let Some(client) = candidates
             && let Some(name) = package.name.strip_prefix("mcbtodo-")
         {
@@ -271,22 +289,17 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
             );
             continue;
         }
-        let local_renderer = cfg!(target_os = "linux")
-            && package.source.is_none()
-            && package.name == "gpui_renderer_wgpu"
-            && package.version == "0.3.0"
-            && package.manifest_path == renderer;
         ensure!(
-            if cfg!(target_os = "linux") && package.name == "gpui_renderer_wgpu" {
-                local_renderer && !renderer_seen
-            } else {
-                package.source.as_deref() == Some(REGISTRY)
-            },
-            "expected crates.io packages or the pinned Linux renderer, found {} at {}",
+            package.source.as_deref() == Some(REGISTRY)
+                && !(cfg!(target_os = "linux")
+                    && matches!(
+                        package.name.as_str(),
+                        "gpui_renderer_wgpu" | "gpui_platform_linux"
+                    )),
+            "expected crates.io packages without a second Linux renderer, found {} at {}",
             package.name,
             package.manifest_path.display()
         );
-        renderer_seen |= local_renderer;
     }
     ensure!(
         !cfg!(target_os = "linux") || renderer_seen,
@@ -296,7 +309,7 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
     let mut direct = app
         .dependencies
         .iter()
-        .filter(|d| d.name.starts_with("mcbtodo"));
+        .filter(|d| d.name.starts_with("mcbtodo") && d.name != RENDERER);
     let message = "desktop must use only the client SDK";
     let sdk = clients.next().context(message)?;
     let dep = direct.next().context(message)?;
@@ -336,7 +349,7 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
     );
 
     let mut libs: Vec<_> = external
-        .filter(|p| p.id != sdk.id && p.name.starts_with("mcbtodo"))
+        .filter(|p| p.id != sdk.id && p.name != RENDERER && p.name.starts_with("mcbtodo"))
         .collect();
     libs.sort_unstable_by_key(|p| &p.name);
     ensure!(
@@ -402,9 +415,15 @@ mod tests {
         let mut packages = vec![app, package("mcbtodo-client", "0.10.1")];
         packages.extend(LIBRARIES.map(|name| package(name, "0.9.1")));
         if cfg!(target_os = "linux") {
-            let mut renderer = package("gpui_renderer_wgpu", "0.3.0");
+            packages[0]["dependencies"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "name": RENDERER, "req": "=0.14.0", "kind": null, "uses_default_features": true
+                }));
+            let mut renderer = package(RENDERER, "0.14.0");
             renderer["source"] = Value::Null;
-            renderer["manifest_path"] = json!("checkout/vendor/gpui_renderer_wgpu/Cargo.toml");
+            renderer["manifest_path"] = json!("checkout/vendor/mcbtodo-gpui-linux/Cargo.toml");
             packages.push(renderer);
         }
         serde_json::from_value(json!({
@@ -494,14 +513,26 @@ mod tests {
     fn only_the_pinned_in_tree_linux_renderer_may_use_a_path_source() {
         let renderer = || Package {
             id: "renderer".into(),
-            name: "gpui_renderer_wgpu".into(),
-            version: "0.3.0".into(),
+            name: RENDERER.into(),
+            version: "0.14.0".into(),
             source: None,
-            manifest_path: "checkout/vendor/gpui_renderer_wgpu/Cargo.toml".into(),
+            manifest_path: "checkout/vendor/mcbtodo-gpui-linux/Cargo.toml".into(),
             metadata: Value::Null,
             dependencies: vec![],
         };
         if cfg!(target_os = "linux") {
+            reject("crates.io packages", |g| {
+                g.packages[0].dependencies[1].req = "*".into()
+            });
+            for name in ["gpui_renderer_wgpu", "gpui_platform_linux"] {
+                reject("crates.io packages", |g| {
+                    g.packages.push(Package {
+                        name: name.into(),
+                        source: Some(REGISTRY.into()),
+                        ..renderer()
+                    });
+                });
+            }
             reject("missing pinned Linux renderer", |g| {
                 g.packages.pop();
             });
@@ -516,7 +547,7 @@ mod tests {
                 ..renderer()
             },
             Package {
-                version: "0.3.1".into(),
+                version: "0.14.1".into(),
                 ..renderer()
             },
             Package {
@@ -524,7 +555,7 @@ mod tests {
                 ..renderer()
             },
             Package {
-                manifest_path: "other/vendor/gpui_renderer_wgpu/Cargo.toml".into(),
+                manifest_path: "other/vendor/mcbtodo-gpui-linux/Cargo.toml".into(),
                 ..renderer()
             },
             Package {
@@ -533,7 +564,7 @@ mod tests {
             },
         ] {
             reject("crates.io packages", |g| {
-                g.packages.retain(|p| p.name != "gpui_renderer_wgpu");
+                g.packages.retain(|p| p.name != RENDERER);
                 g.packages.push(candidate);
             });
         }
@@ -569,7 +600,9 @@ mod tests {
         let local = || -> Result<Metadata> {
             let mut graph = graph();
             for package in graph.packages.iter_mut().skip(1) {
-                if let Some(name) = package.name.strip_prefix("mcbtodo-") {
+                if package.name != RENDERER
+                    && let Some(name) = package.name.strip_prefix("mcbtodo-")
+                {
                     let dir = temp.path().join(name);
                     std::fs::create_dir_all(&dir)?;
                     package.source = None;

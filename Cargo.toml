@@ -1,23 +1,24 @@
 # Never inherit dependencies or build profiles from an enclosing Cargo workspace.
 [workspace]
 resolver = "3"
-exclude = ["xtask", "android", "vendor/gpui_renderer_wgpu", "vendor/mcbtodo-gpui-linux"]
+exclude = ["xtask", "android", "vendor/mcbtodo-gpui-linux"]
 
 [workspace.dependencies]
-mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.13.0" }
-
-[patch.crates-io]
-# Two on-device passes between GPUI content and modal controls.
-gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.14.0" }
 
 [package]
 name = "mcbtodo-desktop"
 description = "Native desktop for mcbtodo workspaces using the mcbtodo-client SDK"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 repository = "https://github.com/MCB-SMART-BOY/mcbtodo-desktop"
 license = "Apache-2.0"
-publish = false
+readme = "CRATES.md"
+publish = ["crates-io"]
+include = [
+    "/src/**", "/tests/**", "/build.rs", "distro/mcbtodo.png", "distro/windows/icon.rc",
+    "distro/windows/mcbtodo-desktop.ico", "/LICENSE", "/THIRD-PARTY-NOTICES.md", "/CRATES.md",
+]
 
 [features]
 default = ["team", "vault-sources"]
@@ -30,14 +31,13 @@ anyhow = "1"
 chrono = "0.4"
 clap = { version = "4.6", features = ["derive"] }
 chrono-tz = "0.10"
-gpui-kit = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 mcbtodo-client.workspace = true
 unicode-normalization = "0.1.25"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_renderer_wgpu = "=0.3.0"
+mcbtodo-gpui-linux = { path = "vendor/mcbtodo-gpui-linux", version = "=0.14.0" }
 ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
 zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 zruntime = { version = "0.3", features = ["runtime", "helper", "unblock"] }
@@ -55,6 +55,7 @@ async-channel = "2"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
+gpui-kit = "1.2"
 iana-time-zone = "0.1"
 
 [build-dependencies]
