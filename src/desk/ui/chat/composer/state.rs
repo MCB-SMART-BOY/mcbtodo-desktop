@@ -47,6 +47,8 @@ pub(super) struct Edit {
 pub(super) struct Thread {
     pub parked: Option<Entity<TextareaState>>,
     pub history: History,
+    pub recalled_from: Option<Recipient>,
+    pub saved_context: Option<DraftContext>,
     pub waiting: Waiting<Route, Id>,
     pub quote: Option<String>,
     pub expanded: bool,
@@ -59,6 +61,7 @@ pub(in crate::desk::ui::chat) struct ComposerState {
     pub(super) threads: HashMap<Key, Thread>,
     pub(super) selected: usize,
     pub(super) held: Option<bool>,
+    pub(super) completing_enter: bool,
     pub(super) accepting: Option<u64>,
 }
 
@@ -106,9 +109,12 @@ impl Workbench {
     pub(in crate::desk) fn forget_composer_context(&mut self) {
         let state = &mut self.chat_panels.composer;
         state.held = None;
+        state.completing_enter = false;
         state.selected = 0;
         for thread in state.threads.values_mut() {
             thread.history = Default::default();
+            thread.recalled_from = None;
+            thread.saved_context = None;
             thread.materials = Default::default();
             thread.parked = None;
             thread.quote = None;
@@ -145,9 +151,9 @@ impl Workbench {
         let incoming_materials = std::mem::take(&mut incoming.materials);
         let state = &mut self.chat_panels.composer;
         state.held = None;
+        state.completing_enter = false;
         state.selected = 0;
         let old = state.threads.entry(current).or_default();
-        old.history.reset();
         old.parked = Some(std::mem::replace(&mut self.input, restored));
         // Never restore an unfinished picker or a delayed resource lookup.
         if !self.materials.open {

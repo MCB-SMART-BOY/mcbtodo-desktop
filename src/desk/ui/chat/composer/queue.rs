@@ -109,6 +109,18 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
         true
     }
 
+    // The window was already polling and the submission hasn't reached the
+    // SDK. It must stay editable here, never enter the poll's deferred slot.
+    pub fn defer_to_user(&mut self, id: u64) {
+        if let Some(row) = self
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id && row.stage == Stage::Accepted(None))
+        {
+            row.stage = Stage::Waiting;
+        }
+    }
+
     pub fn started(&mut self, id: u64, turn: Option<I>) {
         if let Some(row) = self
             .rows
@@ -178,6 +190,23 @@ mod tests {
             assert!(q.take(1, true).is_none());
             assert_eq!(q.find(2).unwrap().stage, Stage::Waiting);
         }
+    }
+
+    #[test]
+    fn poll_collision_only_returns_unsent_intents_to_the_editor() {
+        let mut q = Waiting::default();
+        q.push("原文".into(), 7).unwrap();
+        assert!(q.admit(1));
+        q.defer_to_user(1);
+        assert_eq!(q.find(1).unwrap().stage, Stage::Waiting);
+        assert!(q.admit(1));
+        q.started(1, Some(8));
+        q.defer_to_user(1);
+        assert!(!q.admit(1));
+        q.settle(8, false);
+        q.defer_to_user(1);
+        assert!(!q.admit(1));
+        assert_eq!(q.find(1).unwrap().text, "原文");
     }
 
     #[test]

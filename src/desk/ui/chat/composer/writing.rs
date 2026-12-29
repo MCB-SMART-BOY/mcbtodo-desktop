@@ -1,5 +1,6 @@
 //! Native text editing. Only intercept gestures the editor cannot use itself.
 use super::*;
+use crate::desk::ui::materials::Recipient;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use history::Snapshot;
 
@@ -110,9 +111,13 @@ impl Workbench {
         let Some(thread) = state.threads.get_mut(&state::Key::of(&self.shown)) else {
             return;
         };
+        if thread.recalled_from.as_ref() != Some(&Recipient::current(&self.shown)) {
+            return;
+        }
         let caret = field.cursor();
+        let browsing = thread.history.browsing(caret);
         let edge = if up { 0 } else { line.len() };
-        let at_edge = thread.history.browsing(caret)
+        let at_edge = browsing
             || caret == edge
             || field
                 .range_to_bounds(&(caret..caret))
@@ -128,9 +133,16 @@ impl Workbench {
         };
         cx.stop_propagation();
         if let Some(next) = next {
+            if !browsing {
+                thread.saved_context = self.draft.take();
+            }
+            self.draft = if thread.history.browsing(next.selection.end) {
+                Some(DraftContext::new(&self.shown))
+            } else {
+                thread.saved_context.take()
+            };
             self.chat_panels.cancel_timing();
             self.input_version = self.input_version.wrapping_add(1);
-            self.draft = (!next.text.is_empty()).then(|| DraftContext::new(&self.shown));
             self.input.update(cx, |s, cx| {
                 s.set_value(next.text, w, cx);
                 s.set_selected_range_with_direction(next.selection, next.reversed, cx);
@@ -145,12 +157,20 @@ impl Workbench {
             .capture_action(
                 cx.listener(|app, _: &MoveDown, w, cx| app.navigate_input(false, w, cx)),
             )
-            .on_key_up(cx.listener(|app, _, _, _| app.chat_panels.composer.held = None))
+            .on_key_up(cx.listener(|app, key: &gpui_kit::KeyUpEvent, _, _| {
+                if key.keystroke.key == "enter" {
+                    app.chat_panels.composer.completing_enter = false;
+                }
+                if matches!(key.keystroke.key.as_str(), "up" | "down") {
+                    app.chat_panels.composer.held = None;
+                }
+            }))
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|app, _, _, _| {
                     app.writing_mut().history.reset();
                     app.chat_panels.composer.held = None;
+                    app.chat_panels.composer.completing_enter = false;
                 }),
             )
             .capture_action(cx.listener(|app, _: &IndentInline, w, cx| {
@@ -160,11 +180,13 @@ impl Workbench {
             }))
             .capture_action(cx.listener(|app, action: &Enter, w, cx| {
                 // Never run a candidate merely because it was highlighted.
-                if !action.secondary
-                    && !action.shift
-                    && !app.chat_options.ctrl_enter
-                    && app.complete_selected(w, cx)
+                if app.chat_panels.composer.completing_enter
+                    || (!action.secondary
+                        && !action.shift
+                        && !app.chat_options.ctrl_enter
+                        && app.complete_selected(w, cx))
                 {
+                    app.chat_panels.composer.completing_enter = true;
                     cx.stop_propagation();
                 }
             }))

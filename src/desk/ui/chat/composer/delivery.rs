@@ -56,11 +56,21 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.can_take_input(cx) || self.parked() || self.chat_drawer(w).is_some() {
+            return true;
+        }
+        let aside = line.split_whitespace().next() == Some("/btw");
+        if timed && aside {
+            self.error = Some("旁问不附工作，也不能启动计时。".into());
+            cx.notify();
+            return true;
+        }
         if timed || self.chat_panels.composer.accepting.is_some() {
             return false;
         }
-        let aside = line.split_whitespace().next() == Some("/btw");
-        if !self.can_take_input(cx) {
+        if aside && self.chat_panels.cancel_timing() {
+            self.error = Some("已退出计时确认，尚未发送。请核对问题。".into());
+            cx.notify();
             return true;
         }
         if !aside && self.live.is_none() {
@@ -77,7 +87,11 @@ impl Workbench {
         let result = if !self.unadorned() {
             Err("请先核对并移除材料、工作或技能。当前草稿未发出。")
         } else if aside {
-            let text = line.trim_start().trim_start_matches("/btw").trim();
+            let text = line
+                .trim_start()
+                .strip_prefix("/btw")
+                .unwrap_or_default()
+                .trim();
             if ordinary(text).is_err()
                 || self.shown.agent_approval().is_some()
                 || self.shown.confirm
@@ -178,10 +192,30 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // A queued question already has its own validated seal. Never rewrite
+        // the independent draft's observed recipient or its stale warning.
+        let draft = self.draft.take();
         self.chat_panels.composer.accepting = Some(id);
-        self.submit_chat_as(text, None, w, cx);
+        self.submit_chat_as(text.clone(), None, w, cx);
         self.chat_panels.composer.accepting = None;
+        self.draft = draft;
         let token = self.running_turn();
+        // safe_for_entry required an empty deferred slot, and GPUI hasn't
+        // yielded since. A matching slot can only be this unstarted send.
+        if token.is_none()
+            && self
+                .queued
+                .as_ref()
+                .and_then(|s| s.source.chat())
+                .is_some_and(|input| input.entered() == text)
+        {
+            self.queued = None;
+            self.sending = false;
+            self.writing_mut().waiting.defer_to_user(id);
+            self.notice = Some("工作区正在刷新。消息仍在待发列表，请稍后手动发送。".into());
+            cx.notify();
+            return;
+        }
         let thread = self.writing_mut();
         if thread
             .waiting
@@ -191,6 +225,9 @@ impl Workbench {
             thread.waiting.started(id, token);
             thread.edit = None;
             thread.expanded = false;
+            if token.is_some() {
+                self.remember_input(&text, text.len());
+            }
             self.input.update(cx, |s, cx| s.focus(w, cx));
         }
         cx.notify();
@@ -235,18 +272,24 @@ impl Workbench {
                 return false;
             }
             // The adjacent editor belongs to the next draft, even if its bytes match.
-            self.input_version = self.input_version.wrapping_add(1);
+            return true;
         }
         let line = sent.original.as_deref().unwrap_or_else(|| input.entered());
-        let cursor = if from_queue.is_some() {
-            line.len()
-        } else {
-            self.input.read(cx).cursor().min(line.len())
-        };
-        self.writing_mut()
-            .history
-            .record(Snapshot::caret(line.into(), cursor));
+        // Never import expanded materials or implicit disclosures.
+        if !input.shares_focus() {
+            self.remember_input(line, self.input.read(cx).cursor().min(line.len()));
+        }
         true
+    }
+
+    fn remember_input(&mut self, line: &str, cursor: usize) {
+        let recipient = Recipient::current(&self.shown);
+        let thread = self.writing_mut();
+        if thread.recalled_from.as_ref() != Some(&recipient) {
+            thread.history = Default::default();
+            thread.recalled_from = Some(recipient);
+        }
+        thread.history.record(Snapshot::caret(line.into(), cursor));
     }
 
     pub(in crate::desk) fn on_turn_settled(&mut self, _: &mut Window, cx: &mut Context<Self>) {
