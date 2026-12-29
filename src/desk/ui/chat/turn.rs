@@ -193,6 +193,10 @@ impl Workbench {
                     })),
             );
         }
+        #[cfg(mcb_chat_history)]
+        if !receipt.needs_check() {
+            card = card.children(self.usage_badge(key, cx));
+        }
         if receipt.prompt.is_some() && !receipt.state.can_recover(receipt.plan_unknown) {
             card = card.child(
                 control("copy-original-question")

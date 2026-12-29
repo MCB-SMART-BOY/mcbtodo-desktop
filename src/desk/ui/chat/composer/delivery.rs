@@ -345,6 +345,13 @@ impl Workbench {
             let once = thread.waiting.armed().is_some();
             let next = thread.waiting.continuation(turn, normal);
             if once {
+                #[cfg(mcb_chat_history)]
+                let next = next.filter(|_| {
+                    !self
+                        .shown
+                        .agent_turn_info()
+                        .is_some_and(|t| t.metrics.rerouted)
+                });
                 let target = next
                     .and_then(|id| self.writing()?.waiting.find(id))
                     .filter(|e| {

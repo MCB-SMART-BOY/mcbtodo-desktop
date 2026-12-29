@@ -6,6 +6,8 @@ mod queue;
 mod routes;
 mod settle;
 pub(in crate::desk) mod signals;
+#[cfg(mcb_chat_history)]
+pub(in crate::desk) mod usage;
 pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
 pub(in crate::desk) use routes::watch;
@@ -696,6 +698,8 @@ impl Workbench {
                         app.turns.titles.remove(&desk.conversation_id());
                         app.turns.finished = Some(receipt.settled(&desk, !failed));
                         app.turns.watches.settle(desk.conversation_id(), &receipt);
+                        #[cfg(mcb_chat_history)]
+                        app.turns.ledger.settle(&desk, &receipt);
                         app.last_turn = Some(receipt);
                     } else if changed
                         && let Some(input) = sent.source.chat()

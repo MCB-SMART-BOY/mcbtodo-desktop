@@ -51,6 +51,28 @@ pub(super) fn literal(
     (q.allow_text() && value.len() <= 4096 && !value.trim().is_empty()).then(|| value.into())
 }
 
+// Adapted from e-runtime/src/duration.rs (e-agent b5b6c93, MIT, Koiro,
+// see THIRD-PARTY-NOTICES.md). Round across unit boundaries before display.
+pub(in crate::desk::ui::chat) fn elapsed(ms: u64) -> String {
+    if ms < 1000 {
+        return format!("{ms} 毫秒");
+    }
+    if ms < 59950 {
+        let tenths = (ms + 50) / 100;
+        return if tenths.is_multiple_of(10) {
+            format!("{} 秒", tenths / 10)
+        } else {
+            format!("{}.{} 秒", tenths / 10, tenths % 10)
+        };
+    }
+    let s = ms / 1000 + u64::from(ms % 1000 >= 500);
+    if s < 3600 {
+        format!("{} 分 {} 秒", s / 60, s % 60)
+    } else {
+        format!("{} 时 {} 分 {} 秒", s / 3600, s / 60 % 60, s % 60)
+    }
+}
+
 fn limit_label(q: Quota) -> String {
     let duration = match q.minutes {
         Some(m) if m % 1440 == 0 => format!("{} 天", m / 1440),
@@ -71,8 +93,37 @@ fn limit_label(q: Quota) -> String {
     format!("{duration} · 已用 {}%{time}", q.used_percent)
 }
 
-pub(super) fn meter(info: &AgentTurnInfo) -> Vec<String> {
+pub(in crate::desk::ui::chat) fn meter(info: &AgentTurnInfo) -> Vec<String> {
     let mut lines = vec![];
+    let m = info.metrics;
+    if let Some(ms) = m.duration_ms {
+        lines.push(format!("整轮耗时 {}", elapsed(ms)));
+    }
+    if m.tools > 0 {
+        lines.push(if m.timed_tools > 0 {
+            format!(
+                "工具耗时之和 {}（{}/{} 项有记录）",
+                elapsed(m.tool_ms),
+                m.timed_tools,
+                m.tools
+            )
+        } else {
+            format!("工具已结束 {} 项 · 未报告耗时", m.tools)
+        });
+    }
+    if m.retries > 0 {
+        lines.push(if m.retrying {
+            format!("正在重试 · 第 {} 次", m.retries)
+        } else {
+            format!("曾收到 {} 次重试提示", m.retries)
+        });
+    }
+    if m.rerouted {
+        lines.push("程序已切换实际模型，请核对接收方。".into())
+    }
+    if m.compacted {
+        lines.push("程序已压缩上下文。".into())
+    }
     if let Some(t) = info.tokens {
         lines.push(format!("最近一次 {} tokens", t.last_total));
         lines.push(format!(
@@ -82,6 +133,16 @@ pub(super) fn meter(info: &AgentTurnInfo) -> Vec<String> {
         lines.push(format!("原生线程累计 {} tokens", t.total));
         if let Some(n) = t.window {
             lines.push(format!("模型窗口上限 {n} tokens"));
+            if n > 0 && t.last_input <= n {
+                // Codex includes cached tokens within its input count.
+                let tenths = (u128::from(t.last_input) * 1000 + u128::from(n / 2)) / u128::from(n);
+                let percent = if tenths.is_multiple_of(10) {
+                    format!("{}", tenths / 10)
+                } else {
+                    format!("{}.{}", tenths / 10, tenths % 10)
+                };
+                lines.push(format!("最近输入约占窗口 {percent}%"));
+            }
         }
     }
     lines.extend(
@@ -131,29 +192,6 @@ fn status_label(state: Supplement) -> &'static str {
 }
 
 impl Workbench {
-    pub(in crate::desk::ui::chat) fn usage_details(&self) -> Option<Div> {
-        if self.read_denied {
-            return None;
-        }
-        let info = self.shown.agent_turn_info()?;
-        let lines = meter(&info);
-        if lines.is_empty() {
-            return None;
-        }
-        Some(
-            column()
-                .flex_none()
-                .gap_1()
-                .child(section("本轮用量 · 程序回报"))
-                .children(
-                    lines
-                        .into_iter()
-                        .map(|text| caption(text).flex_none().line_height(px(19.))),
-                )
-                .child(rule()),
-        )
-    }
-
     fn may_steer(&self, line: &str, cx: &App) -> Option<u64> {
         let info = self.shown.agent_turn_info()?;
         if !info.can_steer

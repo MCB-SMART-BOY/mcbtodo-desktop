@@ -2,6 +2,34 @@ use super::dialogue::*;
 use mcbtodo_client::desk::{AgentQuestion, AgentTurnInfo, Quota, Supplement, TokenUsage};
 
 #[test]
+fn reported_durations_and_input_share_keep_missing_values_distinct_from_zero() {
+    let mut info = AgentTurnInfo::default();
+    info.metrics.retries = 2;
+    info.metrics.retrying = true;
+    info.metrics.compacted = true;
+    info.metrics.tools = 3;
+    info.metrics.timed_tools = 2;
+    info.metrics.tool_ms = 1521;
+    info.metrics.duration_ms = Some(59950);
+    let summary = meter(&info).join(" ");
+    for s in ["1 分 0 秒", "2/3", "1.5 秒", "重试", "已压缩"] {
+        assert!(summary.contains(s), "{summary}");
+    }
+    info.tokens = Some(TokenUsage {
+        last_input: 2048,
+        last_cached: 1824,
+        last_output: 512,
+        last_total: 2560,
+        total: 8000,
+        window: Some(8192),
+    });
+    let line = meter(&info).join(" ");
+    assert!(line.contains("25%") && !line.contains("剩余") && !line.contains("75%"));
+    info.tokens.as_mut().unwrap().window = Some(1024);
+    assert!(!meter(&info).join(" ").contains("200%"));
+}
+
+#[test]
 fn no_default_or_silent_mismatch_on_a_question() {
     let choice:AgentQuestion=serde_json::from_str(r#"{"header":"字幕","question":"语言？","id":"q","options":[{"label":"简体","description":""}]}"#).unwrap();
     assert_eq!(literal(&choice, None, None), None);

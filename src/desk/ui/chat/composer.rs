@@ -3,7 +3,7 @@
 mod checkpoint;
 mod delivery;
 #[cfg(mcb_chat_history)]
-mod dialogue;
+pub(super) mod dialogue;
 #[cfg(mcb_chat_history)]
 pub(in crate::desk) use dialogue::LiveInput;
 #[cfg(all(mcb_chat_history, test))]
@@ -569,6 +569,22 @@ impl Workbench {
             );
         }
         let Some(request) = self.shown.agent_approval() else {
+            #[cfg(mcb_chat_history)]
+            if let Some(info) = self.shown.agent_turn_info()
+                && info.metrics.retrying
+            {
+                let label = format!(
+                    "{} 正在重试 · 第 {} 次",
+                    agent_label(self.shown.agent_name()),
+                    info.metrics.retries
+                );
+                return panel.child(
+                    row()
+                        .child(icon(Icon::Clock, colors().amber))
+                        .child(div().flex_1().truncate().child(label))
+                        .child(stop_button(cx)),
+                );
+            }
             return panel.child(
                 row()
                     .child(icon(Icon::Clock, colors().info))

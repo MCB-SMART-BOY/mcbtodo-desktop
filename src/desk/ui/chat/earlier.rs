@@ -150,6 +150,7 @@ impl Workbench {
             }
         })
         .detach();
+        self.chat_panels.usage = None;
         self.chat_panels.earlier = Some(Reader {
             key: Key::of(&self.shown),
             job: Id::new_v4(),

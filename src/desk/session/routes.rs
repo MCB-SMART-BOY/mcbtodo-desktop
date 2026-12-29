@@ -8,6 +8,8 @@ pub(in crate::desk) mod watch;
 
 #[derive(Default)]
 pub(in crate::desk) struct Turns {
+    #[cfg(mcb_chat_history)]
+    pub(in crate::desk) ledger: usage::Ledger,
     pub(in crate::desk) watches: watch::Book,
     pub(in crate::desk) signals: signals::Inbox,
     parked: HashMap<Id, Channel>,
@@ -569,6 +571,8 @@ impl Workbench {
             .is_err_and(crate::workspace_client::plan_unknown);
         let receipt = TurnReceipt::complete(&sent, &live, &desk, state, result.is_err(), unknown);
         self.turns.watches.settle(chat, &receipt);
+        #[cfg(mcb_chat_history)]
+        self.turns.ledger.settle(&desk, &receipt);
         lane.status = Some(if receipt.settled(&desk, result.is_ok()).1 {
             Activity::Finished
         } else {

@@ -149,6 +149,7 @@ impl Workbench {
         #[cfg(mcb_chat_history)]
         {
             self.chat_panels.earlier = None;
+            self.chat_panels.usage = None;
         }
         self.chat_panels.jump = None;
         self.chat_panels.recap = None;
@@ -174,6 +175,7 @@ impl Workbench {
             .is_some_and(|r| !r.current(self))
         {
             self.chat_panels.earlier = None;
+            self.chat_panels.usage = None;
         }
         if self
             .chat_panels

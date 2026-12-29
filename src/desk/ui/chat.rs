@@ -19,6 +19,8 @@ mod feedback;
 mod handoff;
 mod motion;
 mod peers;
+#[cfg(mcb_chat_history)]
+mod usage;
 use crate::components::pane::{self, Role};
 use feedback::Line as FeedbackLine;
 pub(super) mod composer;
@@ -89,6 +91,8 @@ pub(in crate::desk) struct ChatPanels {
     recap: Option<recap::Review>,
     #[cfg(mcb_chat_history)]
     earlier: Option<earlier::Reader>,
+    #[cfg(mcb_chat_history)]
+    usage: Option<usage::Sheet>,
     transcript: transcript::State,
     composer: composer::ComposerState,
     #[cfg(all(feature = "team", target_os = "linux"))]
@@ -368,6 +372,7 @@ impl Workbench {
         #[cfg(mcb_chat_history)]
         if !left {
             self.chat_panels.earlier = None;
+            self.chat_panels.usage = None;
         }
         self.chat_panels.toggle(left, width);
         if !left {
@@ -445,6 +450,8 @@ impl Workbench {
         let recap = self.chat_panels.recap.take().is_some();
         #[cfg(mcb_chat_history)]
         let recap = self.chat_panels.earlier.take().is_some() || recap;
+        #[cfg(mcb_chat_history)]
+        let recap = self.chat_panels.usage.take().is_some() || recap;
         let brief = self.chat_panels.handoff.take().is_some();
         let drawer = self.chat_drawer(window).is_some();
         self.chat_panels.drawer = None;
@@ -846,7 +853,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         #[cfg(mcb_chat_history)]
-        if let Some(panel) = self.earlier_panel(_short, cx) {
+        if let Some(panel) = self
+            .earlier_panel(_short, cx)
+            .or_else(|| self.usage_panel(cx))
+        {
             return pane::frame(Role::Inspect, width).child(panel).child(
                 pane::footer()
                     .justify_end()
@@ -901,7 +911,7 @@ impl Workbench {
         }
         #[cfg(mcb_chat_history)]
         {
-            rail = rail.children(self.usage_details());
+            rail = rail.children(self.usage_details(cx));
         }
         rail = rail
             .children(self.peer_panel(cx))
