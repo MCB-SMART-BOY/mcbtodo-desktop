@@ -9,6 +9,11 @@ use mcbtodo_client::desk::AgentProgram;
 #[cfg(feature = "team")]
 use mcbtodo_client::desk::VaultSkill;
 
+/// Keep all program forms aligned as the inspector grows.
+pub(super) fn program_inset(width: f32) -> f32 {
+    ((width - 608.) / 2.).max(if width < 440. { 16. } else { 28. })
+}
+
 #[derive(Default)]
 pub(in crate::desk) struct AgentKit {
     pub(in crate::desk) programs: Vec<AgentProgram>,

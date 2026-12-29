@@ -103,14 +103,14 @@ impl Addition {
             serde_json::to_string(&profile.args).unwrap_or_default()
         };
         let fields = [
-            name.into(),
-            profile.program,
-            args,
-            profile.env.join(" "),
-            profile.model.unwrap_or_default(),
+            (name.into(), "例如 my-agent"),
+            (profile.program, "程序的完整路径"),
+            (args, "[]"),
+            (profile.env.join(" "), "例如 GEMINI_API_KEY"),
+            (profile.model.unwrap_or_default(), "由程序决定"),
         ]
-        .map(|value| {
-            let field = cx.new(|cx| InputState::new(w, cx));
+        .map(|(value, placeholder)| {
+            let field = cx.new(|cx| InputState::new(w, cx).placeholder(placeholder));
             field.update(cx, |s, cx| s.set_value(value, w, cx));
             field
         });
@@ -168,7 +168,9 @@ impl Workbench {
         self.agents.program_status = None;
         match profile {
             Ok(profile) => {
-                s.programs.addition = Some(Addition::new(name, profile, w, cx));
+                let addition = Addition::new(name, profile, w, cx);
+                addition.fields[0].update(cx, |s, cx| s.focus(w, cx));
+                s.programs.addition = Some(addition);
             }
             Err(_) => self.agents.program_status = Some(Err("无法读取模板，请重新检测。".into())),
         }
@@ -200,8 +202,12 @@ impl Workbench {
     }
 
     pub(super) fn add_program_inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut body = pane::scroll("new-program").px_3().py_3().gap_2();
-        let mut footer = pane::footer();
+        let inset = program_inset(width);
+        let mut body = pane::scroll("new-program")
+            .px(px(inset))
+            .py(px(22.))
+            .gap_2();
+        let mut actions = None;
         if let Some(a) = self
             .settings
             .as_ref()
@@ -211,7 +217,8 @@ impl Workbench {
                 column()
                     .flex_none()
                     .gap_1()
-                    .child(chat::section(label))
+                    .mb_1()
+                    .child(chat::section(label).mb(px(2.)))
                     .child(
                         Input::new(&a.fields[i])
                             .aria_label(label)
@@ -226,7 +233,12 @@ impl Workbench {
                 modes = modes.child(
                     control(mode)
                         .child(label)
-                        .when(mode == a.mode, |c| c.bg(rgb(colors().select)))
+                        .aria_selected(mode == a.mode)
+                        .when(mode == a.mode, |c| {
+                            c.bg(rgb(colors().hover))
+                                .text_color(rgb(colors().text))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(a) = app
                                 .settings
@@ -243,6 +255,7 @@ impl Workbench {
             body = body
                 .child(field(0, "程序名称"))
                 .child(field(1, "可执行文件绝对路径"))
+                .child(chat::section("接入方式"))
                 .child(modes)
                 .child(note(match a.mode.as_str() {
                     "tui" => "在独立终端使用个人登录与文件权限，不接收会话内容。",
@@ -281,37 +294,56 @@ impl Workbench {
             body = body.child(note(
                 "仅追加到本机 shell-agents.toml。不会修改程序原有配置。",
             ));
-            footer = footer
-                .child(
-                    control("reset-agent")
-                        .child("放弃填写")
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            if let Some(s) = &mut app.settings {
-                                s.programs.addition = None;
-                                app.agents.program_status = None;
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    primary_button("save-agent", "保存到本机")
-                        .on_click(cx.listener(|app, _, w, cx| app.add_profile(w, cx))),
-                );
+            actions = Some(
+                row()
+                    .flex_none()
+                    .mt_3()
+                    .justify_end()
+                    .child(
+                        control("reset-agent")
+                            .child("放弃填写")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                if let Some(s) = &mut app.settings {
+                                    s.programs.addition = None;
+                                    app.agents.program_status = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        primary_button("save-agent", "保存到本机")
+                            .on_click(cx.listener(|app, _, w, cx| app.add_profile(w, cx))),
+                    ),
+            );
         } else {
             body = body
                 .child(
-                    outline("custom-agent")
+                    control("custom-agent")
+                        .h(px(42.))
+                        .justify_start()
+                        .text_color(rgb(colors().text))
+                        .child(icon(Icon::Plus, colors().muted))
                         .child("手动添加本机程序")
+                        .child(div().flex_1())
+                        .child(icon(Icon::Right, colors().muted))
                         .on_click(cx.listener(|app, _, w, cx| app.begin_addition("", w, cx))),
                 )
-                .child(pane::group("从模板开始"))
-                .child(note("模板只预填参数，请确认已安装并核对路径。"));
+                .child(pane::rule())
+                .child(title("从模板开始").text_size(px(16.)).px_2())
+                .child(
+                    note("模板仅预填参数，请先安装程序并核对路径。")
+                        .px_2()
+                        .mb_2(),
+                );
             for name in AgentProgram::templates() {
                 body = body.child(
                     control(name)
                         .justify_start()
-                        .child(name)
+                        .h(px(32.))
+                        .text_color(rgb(colors().subtle))
+                        .child(program_name(name).to_string())
                         .child(div().flex_1())
+                        .aria_label(format!("{} 模板 ({name})", program_name(name)))
                         .child(icon(Icon::Right, colors().muted))
                         .on_click(
                             cx.listener(move |app, _, w, cx| app.begin_addition(name, w, cx)),
@@ -321,9 +353,9 @@ impl Workbench {
         }
         pane::frame(Role::Inspect, width)
             .child(pane::header("添加程序"))
-            .child(body.children(self.program_status()))
+            .child(body.children(self.program_status()).children(actions))
             .child(
-                footer
+                pane::footer()
                     .child(div().flex_1())
                     .child(self.program_toggle(true, cx)),
             )

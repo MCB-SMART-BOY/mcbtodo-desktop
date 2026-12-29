@@ -472,19 +472,16 @@ impl Workbench {
         };
         let p = &f.provider;
         if f.editor.dirty(cx) {
-            return "本机服务 · 未保存".into();
+            return "未保存".into();
         }
-        if let Some(error) = &p.program_error {
-            return error.clone();
-        }
-        if p.stale_default().is_some() {
+        if p.program_error.is_some() || p.stale_default().is_some() {
             return p.status().0.into();
         }
         if let Some(id) = p.preferred.as_deref() {
-            return format!("默认 · {}", short_model(id));
+            return short_model(id).to_owned();
         }
         if let Some(d) = p.services.iter().find(|r| r.default) {
-            return format!("默认 · {} / {}", d.name, d.model);
+            return d.model.clone();
         }
         p.status().0.into()
     }
@@ -703,9 +700,10 @@ impl Workbench {
             let hint = id.clone();
             let badge = if personal && form.provider.preferred.as_ref() == Some(id) {
                 Some("本机默认")
-            } else if personal && models.len() == 1 {
-                Some("唯一可选")
-            } else if personal && form.provider.account.default_index() == Some(index) {
+            } else if personal
+                && models.len() > 1
+                && form.provider.account.default_index() == Some(index)
+            {
                 Some("原程序默认")
             } else {
                 None
@@ -715,16 +713,20 @@ impl Workbench {
                 control(("select-model", index))
                     .h(px(34.))
                     .justify_start()
-                    .child(icon(
-                        if selected { Icon::Check } else { Icon::Right },
-                        if selected {
-                            colors().accent
-                        } else {
-                            colors().muted
-                        },
-                    ))
-                    .child(div().flex_1().truncate().child(model.to_owned()))
+                    .aria_label(id.clone())
+                    .aria_selected(selected)
+                    .text_size(px(13.))
+                    .text_color(rgb(if selected {
+                        colors().text
+                    } else {
+                        colors().subtle
+                    }))
+                    .when(selected, |line| {
+                        line.font_weight(FontWeight::MEDIUM).bg(rgb(colors().hover))
+                    })
+                    .child(div().min_w_0().flex_1().truncate().child(model.to_owned()))
                     .children(badge.map(caption))
+                    .children(selected.then(|| icon(Icon::Check, colors().text)))
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     })
@@ -736,6 +738,7 @@ impl Workbench {
                                 settings.choice = Some(index);
                                 settings.reset_status();
                             } else if let Some(value) = settings.choices.get(index) {
+                                settings.editor.manual = false;
                                 settings
                                     .editor
                                     .model
@@ -775,41 +778,61 @@ impl Workbench {
             .iter()
             .find(|p| p.name == name && p.protocol == name);
         let short = height < 660. || width < 390.;
-        let header = pane::header(agent_label(name)).child(
-            control("refresh-connections")
-                .child(icon(Icon::Redo, colors().accent))
-                .child("重读配置")
-                .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
-        );
-        let mut content = pane::scroll(format!("models-{name}")).px_3().py_2().gap_2();
+        let inset = agents::program_inset(width);
+        let header = pane::header(agent_label(name))
+            .when(
+                name != "pi" && self.shown.can_select_project_agent(),
+                |bar| {
+                    bar.child(
+                        control("program-project")
+                            .child(icon(Icon::Folder, colors().muted))
+                            .aria_label("本机项目与路径")
+                            .when(width > 375., |c| c.child("项目路径"))
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("本机项目与路径")
+                                    .build(w, cx)
+                            })
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.inspect_project_program(name, w, cx)
+                            })),
+                    )
+                },
+            )
+            .child(
+                control("refresh-connections")
+                    .child(icon(Icon::Refresh, colors().muted))
+                    .aria_label("重读配置")
+                    .when(width > 455., |c| c.child("重读配置"))
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("重读此程序的配置和模型")
+                            .build(w, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
+            );
+        let mut content = pane::scroll(format!("models-{name}"))
+            .px(px(inset))
+            .py(px(if short { 12. } else { 24. }))
+            .gap_2();
         if let Some(program) = program {
             let protocol = match name {
                 "codex" => "App Server",
                 "pi" => "单轮文字 · 不调用工具",
                 _ => "ACP",
             };
+            let path = program.program.display().to_string();
             content = content.child(
                 row()
                     .flex_none()
+                    .child(icon(Icon::Command, colors().muted))
                     .child(
-                        caption(format!("{protocol} · {}", program.program.display()))
+                        caption(format!("{path}  ·  {protocol}"))
                             .flex_1()
+                            .min_w_0()
                             .truncate(),
                     )
                     .children(
                         (self.shown.agent_project().is_none() && self.shown.agent_name() == name)
-                            .then(|| caption("本会话在用").text_color(rgb(colors().positive))),
-                    ),
-            );
-        }
-        if name != "pi" && self.shown.can_select_project_agent() {
-            content = content.child(
-                control("program-project")
-                    .justify_start()
-                    .child(icon(Icon::Folder, colors().muted))
-                    .child("本机项目与路径…")
-                    .on_click(
-                        cx.listener(move |a, _, w, cx| a.inspect_project_program(name, w, cx)),
+                            .then(|| caption("会话在用").text_color(rgb(colors().positive))),
                     ),
             );
         }
@@ -837,18 +860,25 @@ impl Workbench {
         } else {
             let mut modes = row()
                 .flex_none()
-                .bg(rgb(colors().panel))
-                .p_1()
-                .gap_1()
-                .rounded_lg();
+                .mt(px(8.))
+                .mb(px(8.))
+                .gap(px(14.))
+                .border_b_1()
+                .border_color(rgb(colors().border));
             for (personal, label) in [(true, "已有配置"), (false, "本机服务")] {
-                let mut item = control(label).flex_1().child(label);
-                if settings.personal == personal {
-                    item = item
-                        .bg(rgb(colors().select))
-                        .text_color(rgb(colors().text))
-                        .font_weight(FontWeight::SEMIBOLD);
-                }
+                let active = settings.personal == personal;
+                let item = control(label)
+                    .px_1()
+                    .h(px(38.))
+                    .rounded_none()
+                    .aria_selected(active)
+                    .child(label)
+                    .when(active, |s| {
+                        s.text_color(rgb(colors().text))
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_b_2()
+                            .border_color(rgb(colors().text))
+                    });
                 modes = modes.child(item.on_click(cx.listener(move |app, _, w, cx| {
                     app.switch_source(personal, w, cx);
                 })));
@@ -959,21 +989,21 @@ impl Workbench {
                     );
                 }
             } else {
-                content = content.child(self.local_fields(settings, cx));
+                content = content.child(self.local_fields(settings, width, cx));
             }
         }
         let footer = self.connection_footer(settings, short, cx);
-        let mut body = column().flex_1().min_h_0().overflow_hidden().child(header);
-        if short {
-            body = body.child(content.child(footer));
-        } else {
-            body = body.child(content).child(footer);
-        }
-        body.child(
-            pane::footer()
-                .child(div().flex_1())
-                .child(self.program_toggle(true, cx)),
-        )
+        column()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(header)
+            .child(content.child(footer.mt(px(if short { 8. } else { 16. }))))
+            .child(
+                pane::footer()
+                    .child(div().flex_1())
+                    .child(self.program_toggle(true, cx)),
+            )
     }
 }
 

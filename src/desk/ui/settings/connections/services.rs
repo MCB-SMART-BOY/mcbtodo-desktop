@@ -9,10 +9,13 @@ pub(super) struct Editor {
     pub(super) endpoint: Entity<InputState>,
     pub(super) model: Entity<InputState>,
     confirmation: Option<Confirmation>,
+    editing: bool,
+    pub(super) manual: bool,
 }
 
 enum Confirmation {
     Delete,
+    Restore,
     Shared,
     Replace(Option<ModelService>),
 }
@@ -107,6 +110,8 @@ impl Editor {
             endpoint,
             model,
             confirmation: None,
+            editing: false,
+            manual: false,
         }
     }
 
@@ -351,6 +356,8 @@ impl Workbench {
                 form.rebind(Provider::probe(&desk, name));
                 form.editor.original = Some(service);
                 form.editor.prefill = None;
+                form.editor.editing = false;
+                form.editor.manual = false;
                 form.status = Some("已保存到本机。当前会话未切换。".into());
                 form.problem = None;
                 self.refresh_connections(Some(name), w, cx);
@@ -452,6 +459,7 @@ impl Workbench {
         };
         match form.editor.confirmation.take() {
             Some(Confirmation::Shared) => return self.save_local_service(true, w, cx),
+            Some(Confirmation::Restore) => form.load(form.editor.original.clone(), w, cx),
             Some(Confirmation::Replace(next)) => form.load(next, w, cx),
             Some(Confirmation::Delete) => {
                 let Some(old) = &form.editor.original else {
