@@ -35,7 +35,9 @@ impl Views {
         let (_, state) = views.entry(key.index).or_insert_with(|| {
             (
                 key.clone(),
-                cx.new(|cx| TextViewState::markdown(source, cx)),
+                // Preprocess the settled answer once; the retained view
+                // owns its display text. No second source/display cache.
+                cx.new(|cx| TextViewState::markdown(&rich_text::display_source(source), cx)),
             )
         });
         let history = app.history.clone();
@@ -99,8 +101,14 @@ fn occurrences(text: &str, lower_query: &str, nth: usize) -> (usize, Option<Rang
         return (0, None);
     }
     let mut span = None;
+    let folded;
+    let text = if lower_query.bytes().any(|b| b.is_ascii_lowercase()) {
+        folded = text.to_ascii_lowercase();
+        folded.as_str()
+    } else {
+        text
+    };
     let n = text
-        .to_ascii_lowercase()
         .match_indices(lower_query)
         .enumerate()
         .inspect(|(i, (at, _))| {
@@ -172,33 +180,37 @@ impl Workbench {
         let needle = f.field.read(cx).value().trim().to_ascii_lowercase();
         let views = state.views.0.borrow();
         let rows = state.rows.borrow();
-        let get = |i: usize| {
+        let locate = |i: usize, nth: usize| {
             let m = self.shown.messages.get(i)?;
             let view = views
                 .get(&i)
                 .filter(|(k, _)| k.matches(self))
                 .map(|(_, v)| v.clone());
-            let text = if let Some(v) = &view {
-                v.read(cx).rendered_text().as_str().to_owned()
+            let rendered = view.as_ref().map(|v| v.read(cx).rendered_text());
+            let text = if let Some(rendered) = &rendered {
+                rendered.as_str()
             } else if self.chat_details {
-                m.text.clone()
+                &m.text
             } else if m.user {
-                request_text(&m.text).to_owned()
+                request_text(&m.text)
             } else {
-                reply_text(m.actor.as_deref(), &m.text).to_owned()
+                reply_text(m.actor.as_deref(), &m.text)
             };
-            Some((text, view))
+            let (count, hit) = occurrences(text, &needle, nth);
+            Some((
+                count,
+                hit.map(|range| (excerpt(text, range.start), view, range)),
+            ))
         };
         let mut counts = Vec::new();
         let mut count = 0;
         if !needle.is_empty() {
             for &(i, row) in rows.iter() {
-                if let Some((text, _)) = get(i) {
-                    let n = occurrences(&text, &needle, 0).0;
-                    if n > 0 {
-                        counts.push((i, row, count));
-                        count += n;
-                    }
+                if let Some((n, _)) = locate(i, usize::MAX)
+                    && n > 0
+                {
+                    counts.push((i, row, count));
+                    count += n;
                 }
             }
         }
@@ -212,9 +224,8 @@ impl Workbench {
             .rev()
             .find(|&(_, _, n)| n <= cursor)
             .and_then(|(i, row, start)| {
-                let (text, view) = get(i)?;
-                let range = occurrences(&text, &needle, cursor - start).1?;
-                Some((i, row, excerpt(&text, range.start), view, range))
+                let (excerpt, view, range) = locate(i, cursor - start)?.1?;
+                Some((i, row, excerpt, view, range))
             });
         drop(views);
         drop(rows);

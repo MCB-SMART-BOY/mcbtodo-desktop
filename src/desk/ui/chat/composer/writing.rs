@@ -45,6 +45,7 @@ impl Workbench {
                             return;
                         }
                         if input.read(cx).value().is_empty() {
+                            app.writing_mut().quote = None;
                             app.draft = None;
                         } else if app.draft.is_none() {
                             app.draft = Some(DraftContext::new(&app.shown));
@@ -242,32 +243,44 @@ impl Workbench {
             .writing()?
             .quote
             .as_ref()
-            .filter(|q| line.contains(q.as_str()))?
+            .filter(|q| history::unique_quote(line, q).is_some())?
             .clone();
         let key = state::Key::of(&self.shown);
+        let version = self.input_version;
         Some(
             row()
                 .min_w_0()
                 .gap_2()
                 .child(
-                    caption(format!("引用  {}", quote.trim().trim_start_matches("> ")))
-                        .truncate()
-                        .flex_1()
-                        .min_w_0(),
+                    caption(format!(
+                        "引用  {}",
+                        quote
+                            .trim()
+                            .trim_start_matches("> ")
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                    ))
+                    .truncate()
+                    .flex_1()
+                    .min_w_0(),
                 )
                 .child(
                     control("remove-quote")
                         .child("移除引用")
                         .on_click(cx.listener(move |app, _, w, cx| {
                             if key != state::Key::of(&app.shown)
+                                || app.input_version != version
                                 || app.input.read(cx).is_composing()
                             {
                                 return;
                             }
                             let body = app.input.read(cx).value();
-                            let Some(at) = body.rfind(&quote) else { return };
+                            let Some(at) = history::unique_quote(&body, &quote) else {
+                                return;
+                            };
                             app.input.update(cx, |field, cx| {
-                                field.set_selected_range(at..at + quote.len(), cx);
+                                field.set_selected_range(at, cx);
                                 field.replace("", w, cx);
                                 field.focus(w, cx);
                             });

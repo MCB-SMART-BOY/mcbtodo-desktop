@@ -122,9 +122,26 @@ impl History {
     }
 }
 
+// Only offer a destructive shortcut for a uniquely identified, unedited
+// block. Repeated quotations remain editable in the native text area.
+pub(super) fn unique_quote(body: &str, block: &str) -> Option<Range<usize>> {
+    let start = body.find(block)?;
+    (body.rfind(block) == Some(start)).then_some(start..start + block.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_or_duplicated_quotes_never_remove_other_text() {
+        let block = "> 原答\n> 第二行\n";
+        let original = format!("问题\n{block}尾注");
+        let quoted = unique_quote(&original, block).unwrap();
+        assert_eq!(&original[quoted], block);
+        assert_eq!(unique_quote(&format!("{original}{block}"), block), None);
+        assert_eq!(unique_quote(&original.replace("原答", "修改"), block), None);
+    }
 
     #[test]
     fn history_visual_edge_repeat_and_restore_unsent() {

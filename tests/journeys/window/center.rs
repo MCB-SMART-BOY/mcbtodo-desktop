@@ -523,6 +523,19 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
     })
 }
 
+// At 1360×860 the optional context strip moves the whole composer. Anchor
+// the timing and receipt rows to the visible send button in Window::frame;
+// never try a second coordinate after a click that could start a real run.
+fn timed_question_row(win: &Window) -> Result<usize> {
+    let frame = win.frame()?;
+    let painted = |y: usize| Window::painted(&frame[y * 240 + 219..y * 240 + 229]);
+    let button = (134..=150)
+        .rev()
+        .find(|&y| (y - 2..=y + 2).all(painted))
+        .context("missing send button for the timed question")?;
+    Ok(button * 860 / 156 - 212)
+}
+
 #[test]
 #[ignore = "requires mcbtodo and private Xvfb"]
 fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
@@ -561,28 +574,21 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         let runs = || -> Result<Value> {
             Ok(ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take())
         };
-        win.click("552", "591")?;
+        let timer = timed_question_row(&win)?;
+        win.click("552", &timer.to_string())?;
         ensure!(
             !inputs.exists() && list(&runs()?)?.is_empty(),
             "timing started before confirmation"
         );
-        win.click("622", "591")?;
+        win.click("622", &timer.to_string())?;
         poll("one local fixture invocation", || Ok(inputs.exists()))?;
         ensure!(
             runs()?[0]["status"] == "running",
             "dispatch before confirmed start"
         );
-        // An empty editor may show only a caret. The paste and final
-        // clipboard assertion, rather than the focus click, prove the edit.
-        win.xdo(&[
-            "mousemove",
-            "--window",
-            &win.window,
-            "702",
-            "811",
-            "click",
-            "1",
-        ])?;
+        // Focus the live draft using the public shortcut. If already focused,
+        // a bare caret may not give a visible transition. Verify the edit below.
+        win.xdo(&["key", "ctrl+l"])?;
         win.paste("/ask --focus 核对原稿")?;
         // Closing during generation must preserve the next draft and leave
         // the original dispatch active when the user chooses to keep editing.
@@ -646,10 +652,10 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         win.key("Escape")?;
         win.xdo(&["key", "--delay", "40", "ctrl+a", "BackSpace"])?;
         ensure!(recorded[0]["agent_delivery"] == "receipt_only");
-        win.click("845", "626")?;
+        win.click("1130", &(timer + 36).to_string())?;
         win.paste("已逐项核对交接清单")?;
         ensure!(runs()? == recorded, "typing a draft published it");
-        win.click("1285", "650")?;
+        win.click("1285", "627")?;
         poll("one checked summary on the original run", || {
             let current = runs()?;
             let shared = &current[0];
@@ -877,8 +883,9 @@ fn timed_question_stops_a_confirmed_run_if_launch_cannot_send() -> Result<()> {
         win.key("Return")?;
         win.title("会话")?;
         win.paste("/ask --focus 私人问题")?;
-        win.click("552", "591")?;
-        win.click("622", "591")?;
+        let timer = timed_question_row(&win)?;
+        win.click("552", &timer.to_string())?;
+        win.click("622", &timer.to_string())?;
         poll("definitely unsent run stopped without disclosure", || {
             let runs = ws.json(&["show", id])?["rows"][0]["item"]["execution"]["runs"].take();
             Ok(list(&runs)?.len() == 1
