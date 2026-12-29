@@ -266,7 +266,7 @@ impl Workbench {
             let choice = action_button(format!("choice-{id}-{allow}"), label, allow)
                 .rounded(px(6.))
                 .px_4()
-                .h(px(if narrow { 44. } else { 33. }))
+                .h(px(if narrow { 44. } else { 32. }))
                 .on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
                         if event.click_count() > 1 {
@@ -457,6 +457,8 @@ impl Workbench {
                                 }
                             })),
                     );
+                } else {
+                    hint = hint.child(caption("在上方滚动核对完整参数").text_size(px(12.)));
                 }
             }
         }

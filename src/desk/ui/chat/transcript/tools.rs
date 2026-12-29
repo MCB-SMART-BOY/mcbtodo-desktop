@@ -46,9 +46,9 @@ impl Workbench {
                     .h(px(if self.viewport_width() < 600. {
                         44.
                     } else {
-                        29.
+                        35.
                     }))
-                    .px_1()
+                    .px_2()
                     .gap_1p5()
                     .child(icon(Icon::Command, colors().muted))
                     .child(caption(format!("已完成 {count} 个步骤")))
@@ -96,10 +96,10 @@ impl Workbench {
             .h(px(if self.viewport_width() < 600. {
                 44.
             } else {
-                32.
+                35.
             }))
             .w_full()
-            .px_1()
+            .px_2()
             .gap_2()
             .justify_start()
             .child(icon(symbol, color))
@@ -108,10 +108,11 @@ impl Workbench {
                     .min_w_0()
                     .flex_shrink(1.)
                     .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(colors().subtle)),
             )
             .child(caption(summary).flex_1().min_w_0().truncate())
-            .child(caption(label).flex_none().text_color(rgb(color)));
+            .child(chip(label, rgb(color)));
         if !self.chat_details && !tool.detail.is_empty() {
             header = header
                 .child(icon(
@@ -134,7 +135,12 @@ impl Workbench {
         } else {
             header = header.cursor_default();
         }
-        let mut section = column().flex_none().min_w_0().child(header);
+        let mut section = column()
+            .flex_none()
+            .bg(rgb(colors().panel))
+            .rounded_lg()
+            .px_1()
+            .child(header);
         if open && !tool.detail.is_empty() {
             section = section.child(output(format!("tool-output-{i}-{index}"), tool));
         }
@@ -198,10 +204,9 @@ fn output(key: String, tool: &Tool) -> Stateful<Div> {
         .id(key)
         .flex_none()
         .overflow_scroll()
-        .max_h(px(218.))
-        .rounded_md()
-        .bg(rgb(colors().soft))
-        .p_2()
+        .max_h(px(196.))
+        .px_2()
+        .pb_2()
         .gap_1()
         .text_size(px(13.))
         .line_height(px(20.))

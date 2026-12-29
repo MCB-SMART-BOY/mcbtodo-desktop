@@ -81,13 +81,16 @@ impl Workbench {
     }
 
     fn reply_actions(&self, key: Arc<Anchor>, rich: bool, cx: &mut Context<Self>) -> Div {
+        let small = self.viewport_width() < 700. || cfg!(target_os = "android");
+        let height = px(if small { 44. } else { 25. });
         let mut actions = row().flex_none().gap_1();
         let selection = self.picked_reply(&key).map(str::to_owned);
         let copy = key.clone();
         let selected = selection.clone();
         actions = actions.child(
             control(("copy", key.index))
-                .h(px(30.))
+                .h(height)
+                .min_w(height)
                 .px_1()
                 .child(icon(Icon::Duplicate, colors().muted))
                 .tooltip(|w, cx| {
@@ -125,11 +128,8 @@ impl Workbench {
                         },
                         key.index,
                     ))
-                    .h(px(if self.viewport_width() < 600. {
-                        44.
-                    } else {
-                        30.
-                    }))
+                    .h(height)
+                    .min_w(height)
                     .px_1p5()
                     .gap_1()
                     .child(icon(icon_id, colors().muted))
@@ -149,6 +149,11 @@ impl Workbench {
                     )),
                 );
             }
+        }
+        if !small && selection.is_none() {
+            actions = actions
+                .invisible()
+                .group_hover("chat-message", |s| s.visible());
         }
         actions
     }
@@ -239,8 +244,8 @@ impl Workbench {
         } else {
             div()
                 .min_w_0()
-                .text_size(px(15.))
-                .line_height(px(25.))
+                .text_size(px(14.))
+                .line_height(px(26.6))
                 .child(text.into_owned())
                 .into_any_element()
         };
@@ -263,7 +268,6 @@ impl Workbench {
             ))
             .child(
                 caption(who)
-                    .text_size(px(14.))
                     .text_color(rgb(colors().text))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
@@ -273,7 +277,7 @@ impl Workbench {
                 caption(picker::display_name(model).to_owned())
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.)),
+                    .text_size(px(11.)),
             );
         }
         if let Some(id) = message.plan
@@ -287,7 +291,7 @@ impl Workbench {
         if live && !user && self.live.as_ref().is_none_or(|l| l.approval.is_none()) {
             head = head.child(caption("正在回复…"));
         }
-        let mut block = column().flex_none().min_w_0().gap(px(8.));
+        let mut block = column().flex_none().min_w_0().gap(px(10.));
         if self
             .chat_panels
             .transcript
@@ -307,11 +311,18 @@ impl Workbench {
                 .rounded(px(12.))
                 .rounded_br(px(3.));
             // Keep sender details for explicit disclosures and raw history.
-            if self.chat_details || message.plan.is_some() || Desk::shares_focus(&message.text) {
+            if self.chat_details
+                || message.plan.is_some()
+                || Desk::shares_focus(&message.text)
+                || live
+            {
                 block = block.child(head);
             }
         } else {
-            block = block.group("chat-message").w_full().child(head);
+            block = block
+                .group("chat-message")
+                .w_full()
+                .child(head.child(div().flex_1()).children(actions.take()));
         }
         block = block.children(self.tool_blocks(i, &message.tools, cx));
         if !body.is_empty() {
@@ -354,14 +365,10 @@ impl Workbench {
                 .w_full()
                 .justify_end()
                 .gap(px(4.))
-                .children(
-                    actions
-                        .take()
-                        .map(|a| a.invisible().group_hover("chat-message", |s| s.visible())),
-                )
+                .children(actions)
                 .child(block)
         } else {
-            block.children(actions)
+            block
         }
     }
 
@@ -395,7 +402,34 @@ impl Workbench {
             .flex_1()
             .gap(px(if short { 12. } else { 20. }))
             .pt(px(if short { 10. } else { 24. }))
-            .pb(px(if short { 8. } else { 20. }));
+            .pb(px(if short { 8. } else { 20. }))
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(
+                        row()
+                            .min_w_0()
+                            .h(px(23.))
+                            .gap(px(5.))
+                            .px(px(7.))
+                            .bg(rgb(colors().hover))
+                            .rounded(px(5.))
+                            .child(icon(Icon::Folder, colors().muted))
+                            .child(
+                                caption(desk.scope_label())
+                                    .truncate()
+                                    .min_w_0()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(colors().subtle)),
+                            ),
+                    )
+                    .child(
+                        caption(agent_label(desk.agent_name()))
+                            .flex_none()
+                            .text_size(px(11.)),
+                    ),
+            );
         self.chat_panels
             .transcript
             .cache
@@ -403,7 +437,8 @@ impl Workbench {
             .trim(desk.messages.len());
         self.chat_panels.transcript.views.retain(self);
         let mut rows = Vec::new();
-        let mut row_index = 0;
+        // Scope and provider occupy the first child of the history.
+        let mut row_index = 1;
         if desk.messages.is_empty() && !desk.confirm && !self.sending && self.model_picker.is_none()
         {
             let local = desk.agent_name() == "local";

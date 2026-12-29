@@ -207,8 +207,8 @@ pub(super) fn reader(view: TextView) -> TextView {
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .text_size(px(15.))
-        .line_height(px(27.))
+        .text_size(px(14.))
+        .line_height(px(26.6))
 }
 
 #[cfg(test)]
