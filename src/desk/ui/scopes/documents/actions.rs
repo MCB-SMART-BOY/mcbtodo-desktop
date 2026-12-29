@@ -82,19 +82,23 @@ impl Workbench {
         } else {
             sheet = sheet.child(head);
         }
-        sheet
-            .child(caption("Markdown 源码　·　Ctrl S 保存").flex_none().mb_3())
-            .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
-                    Textarea::new(&edit.field)
-                        .disabled(!self.can_write())
-                        .appearance(false)
-                        .aria_label("编辑正文")
-                        .text_size(px(14.))
-                        .line_height(px(28.))
-                        .h(gpui_kit::relative(1.)),
-                ),
+        if matches!(&edit.source,directory::EditSource::Document{media,..} if media=="text/markdown")
+        {
+            sheet.child(self.markdown_editor(
+                edit,
+                width - 2. * reading_inset(width),
+                "编辑正文",
+                cx,
+            ))
+        } else {
+            sheet.child(
+                Textarea::new(&edit.field)
+                    .disabled(!self.can_write())
+                    .appearance(false)
+                    .aria_label("编辑正文")
+                    .h(gpui_kit::relative(1.)),
             )
+        }
     }
 
     pub(in crate::desk::ui::scopes) fn note_dialog(

@@ -7,9 +7,12 @@ use mcbtodo_client::desk::environment::Environment;
 use mcbtodo_client::model::workspace::{Cursor, RelationKind, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod boundary;
+mod compose;
 mod directory;
 mod documents;
 mod journal;
+mod live;
+mod prose;
 use mcbtodo_client::desk::journal::{Page as Sheet, Period, Scale};
 pub(super) mod sets;
 #[cfg(all(target_os = "linux", feature = "vault-sources"))]
@@ -64,6 +67,8 @@ struct Editor {
     scope: Id,
     op: Operation,
     field: Entity<TextareaState>,
+    live: live::Live,
+    source_mode: bool,
     initial: String,
     document: DocumentEdit,
     discard: bool,
