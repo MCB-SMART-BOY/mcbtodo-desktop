@@ -47,7 +47,7 @@ fn columns(header: &str, rule: &str) -> Option<Columns> {
 pub(super) fn structure(lines: &[&str], fences: &mut [Fence]) {
     use Fence::*;
     let mut i = 0;
-    while i + 1 < lines.len() {
+    while i < lines.len() {
         if matches!(fences[i], Opening(_)) && lines[i].trim_start().starts_with('$') {
             let mut last = i + 1;
             while last < fences.len() && fences[last] == Code {
@@ -68,6 +68,26 @@ pub(super) fn structure(lines: &[&str], fences: &mut [Fence]) {
             continue;
         }
         if fences[i] == None
+            && let Some(tag) = prose::callout(lines[i])
+        {
+            let (_, bg, fg) = prose::render::callout_style(tag);
+            let start = i;
+            while i < lines.len() && fences[i] == None && lines[i].trim_start().starts_with('>') {
+                let last = lines
+                    .get(i + 1)
+                    .is_none_or(|s| !s.trim_start().starts_with('>'));
+                fences[i] = Callout {
+                    bg,
+                    fg,
+                    first: i == start,
+                    last,
+                };
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < lines.len()
+            && fences[i] == None
             && fences[i + 1] == None
             && let Some(mut cols) = columns(lines[i], lines[i + 1])
         {

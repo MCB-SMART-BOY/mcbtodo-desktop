@@ -18,6 +18,7 @@ pub(super) struct View {
     snapshot: Rope,
     rows: BTreeMap<usize, Line>,
     fences: Vec<Fence>,
+    notes: BTreeSet<String>,
     active: Vec<Range<usize>>,
     caret: Option<usize>,
     goal: Option<(usize, Pixels)>,
@@ -92,6 +93,7 @@ impl View {
                     active,
                     fence,
                     self.bounds.size.width,
+                    &self.notes,
                     w,
                     cx,
                 ),
@@ -110,9 +112,22 @@ impl View {
         cx: &mut App,
     ) {
         let changed = self.fences.is_empty() || self.snapshot != *s.text();
-        if changed {
+        if changed || self.color != colors().text {
             self.snapshot = s.text().clone();
-            self.fences = projection::fences(&self.snapshot.to_string());
+            let raw = self.snapshot.to_string();
+            self.fences = projection::fences(&raw);
+            let notes = raw
+                .lines()
+                .zip(&self.fences)
+                .filter_map(|(line, f)| {
+                    let (id, _) = line.trim_start().strip_prefix("[^")?.split_once("]:")?;
+                    (*f == Fence::None).then(|| id.to_lowercase())
+                })
+                .collect();
+            if self.notes != notes {
+                self.notes = notes;
+                self.rows.retain(|_, r| !r.source.contains("[^"));
+            }
             self.goal = None;
         }
         let focus = s.focus_handle(cx).is_focused(w);
