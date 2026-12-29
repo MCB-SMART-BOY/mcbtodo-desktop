@@ -1,5 +1,7 @@
 //! Editing commands make a single native undo step in the same UTF-8 buffer.
 use super::*;
+use crate::icons::icon_at;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     ClipboardEntry,
@@ -67,6 +69,17 @@ fn choices(mut names: Vec<String>, filter: &str) -> Vec<String> {
     }
     values.sort_by_key(|name| !name.to_lowercase().starts_with(&filter));
     values
+}
+
+fn tool(id: &'static str, kind: Icon, hint: String) -> Stateful<Div> {
+    control(id)
+        .flex_none()
+        .size(px(28.))
+        .px_0()
+        .rounded(px(5.))
+        .aria_label(hint.clone())
+        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+        .child(icon_at(kind, colors().subtle, 16.))
 }
 
 impl Workbench {
@@ -186,7 +199,7 @@ impl Workbench {
         let range = field.selected_range();
         match op {
             Format::Page(page) => {
-                edit.tool_page = page;
+                edit.tool_page = Some((!range.is_empty(), page));
                 edit.field.update(cx, |s, cx| s.focus(w, cx));
             }
             Format::Toggle => {
@@ -233,57 +246,106 @@ impl Workbench {
             .overflow_x_scroll()
             .gap(px(2.));
         let all = [
-            ("粗体", Wrap("**", "**")),
-            ("斜体", Wrap("*", "*")),
-            ("高亮", Wrap("==", "==")),
-            ("双链", Wrap("[[", "]]")),
-            ("附件", Wrap("![[", "]]")),
-            ("图片", Picture),
-            ("清单", Wrap("- [ ] ", "")),
-            ("划线", Wrap("~~", "~~")),
-            ("公式", Wrap("$", "$")),
-            ("独立式", Wrap("$$\n", "\n$$")),
-            ("代码块", Wrap("\x60\x60\x60\n", "\n\x60\x60\x60")),
+            ("粗体", Icon::Bold, Wrap("**", "**")),
+            ("斜体", Icon::Italic, Wrap("*", "*")),
+            ("高亮", Icon::Marker, Wrap("==", "==")),
+            ("删除线", Icon::Strike, Wrap("~~", "~~")),
+            ("双链", Icon::Link, Wrap("[[", "]]")),
+            ("清单", Icon::Checklist, Wrap("- [ ] ", "")),
+            ("附件", Icon::Paperclip, Wrap("![[", "]]")),
+            ("图片", Icon::Picture, Picture),
+            ("行内公式", Icon::InlineMath, Wrap("$", "$")),
+            ("独立公式", Icon::Equation, Wrap("$$\n", "\n$$")),
+            (
+                "代码块",
+                Icon::Code,
+                Wrap("\x60\x60\x60\n", "\n\x60\x60\x60"),
+            ),
             (
                 "表格",
+                Icon::Table,
                 Wrap("| 名称 | 内容 |\n| --- | --- |\n| ", " |  |\n"),
             ),
         ];
-        let slots = if width >= 475. {
+        let slots = if width >= 365. {
             6
-        } else if width >= 335. {
-            3
         } else if width >= 260. {
+            3
+        } else if width >= 215. {
             2
         } else {
             1
         };
         let pages = all.len().div_ceil(slots);
-        let page = edit.tool_page % pages;
-        let next = (page + 1) % pages;
-        let start = page * slots;
-        for (i, (label, op)) in all.into_iter().skip(start).take(slots).enumerate() {
+        let selected = !edit.field.read(cx).selected_range().is_empty();
+        let page = edit
+            .tool_page
+            .filter(|(selection, _)| *selection == selected)
+            .map_or(usize::from(selected), |(_, page)| page.min(pages));
+        let next = (page + 1) % (pages + 1);
+        let primary = [all[4], all[6], all[7], all[11]];
+        let visible = if page == 0 {
+            &primary[..slots.min(primary.len())]
+        } else {
+            &all[(page - 1) * slots..page * slots]
+        };
+        let mut triggers = [None; 6];
+        let opener = if page == 0 {
+            "展开格式工具"
+        } else {
+            "收起格式工具"
+        };
+        tools = tools.child(
+            tool(
+                "note-format",
+                Icon::TextFormat,
+                format!("{opener}    Ctrl+."),
+            )
+            .when(page != 0, |b| b.bg(rgb(colors().hover)))
+            .on_click(
+                cx.listener(move |a, _, w, cx| a.format_note(Page(usize::from(page == 0)), w, cx)),
+            ),
+        );
+        for (i, &(label, glyph, op)) in visible.iter().enumerate() {
+            if i == 0 || i == 4 {
+                tools = tools.child(
+                    div()
+                        .flex_none()
+                        .mx(px(4.))
+                        .w(px(1.))
+                        .h(px(13.))
+                        .bg(rgb(colors().rule)),
+                );
+            }
+            triggers[i] = Some(op);
+            let hint = match glyph {
+                Icon::Bold => "粗体    Ctrl+B".to_owned(),
+                Icon::Italic => "斜体    Ctrl+I".to_owned(),
+                Icon::Marker => "高亮    Ctrl+Shift+M".to_owned(),
+                Icon::Picture => "从剪贴板插入 PNG 图片".to_owned(),
+                Icon::Paperclip => "添加库内附件".to_owned(),
+                _ => format!("{label}    Alt+{}", i + 1),
+            };
             tools = tools.child(
-                control(label)
-                    .flex_none()
-                    .px(px(6.))
-                    .aria_label(format!("{label} · Alt+{}", i + 1))
-                    .text_size(px(12.))
-                    .child(label)
+                tool(label, glyph, hint)
                     .on_click(cx.listener(move |a, _, w, cx| a.format_note(op, w, cx))),
             );
         }
-        tools = tools.child(
-            control("note-more")
-                .px(px(6.))
-                .flex_none()
-                .aria_label(format!(
-                    "切换格式工具 · Ctrl+. · 第 {} 组，共 {pages} 组",
-                    page + 1
-                ))
-                .child(if next == 0 { "常用" } else { "更多" })
+        if page != 0 {
+            let hint = if next == 0 {
+                "返回常用工具".to_string()
+            } else {
+                format!("更多格式 · 第 {next}/{pages} 组")
+            };
+            tools = tools.child(
+                tool(
+                    "note-more",
+                    if next == 0 { Icon::Left } else { Icon::More },
+                    format!("{hint}    Ctrl+."),
+                )
                 .on_click(cx.listener(move |a, _, w, cx| a.format_note(Page(next), w, cx))),
-        );
+            );
+        }
         let editor = if edit.source_mode {
             column().flex_1().overflow_hidden().child(
                 Textarea::new(&edit.field)
@@ -311,9 +373,10 @@ impl Workbench {
                     && !m.platform
                     && let Ok(number) = e.keystroke.key.parse::<usize>()
                     && (1..=slots).contains(&number)
+                    && let Some(op) = triggers[number - 1]
                 {
                     cx.stop_propagation();
-                    a.format_note(all[start + number - 1].1, w, cx);
+                    a.format_note(op, w, cx);
                     return;
                 }
                 if !(m.control || m.platform) || m.alt {
@@ -334,30 +397,42 @@ impl Workbench {
                 row()
                     .flex_none()
                     .min_w_0()
-                    .border_b_1()
-                    .border_color(rgb(colors().border))
+                    .gap(px(4.))
+                    .mb(px(8.))
                     .child(tools)
-                    .children([("实时", false), ("源码", true)].map(|(label, source)| {
-                        control(label)
-                            .flex_none()
-                            .aria_label(format!("{label} · Ctrl+E"))
-                            .when(edit.source_mode == source, |b| {
-                                b.bg(rgb(colors().select)).text_color(rgb(colors().accent))
-                            })
-                            .child(label)
-                            .on_click(cx.listener(move |a, _, w, cx| {
-                                if a.room
-                                    .editor
-                                    .as_ref()
-                                    .is_some_and(|e| e.source_mode != source)
-                                {
-                                    a.format_note(Toggle, w, cx);
-                                }
-                            }))
-                    })),
+                    .child(segments().border_0().gap_0().p(px(2.)).children(
+                        [("实时", false), ("源码", true)].map(|(label, source)| {
+                            segment(label, edit.source_mode == source, 40.)
+                                .h(px(23.))
+                                .text_size(px(12.))
+                                .aria_label(format!("{label} · Ctrl+E"))
+                                .tooltip(move |w, cx| {
+                                    Tooltip::new(format!("切换到{label}    Ctrl+E")).build(w, cx)
+                                })
+                                .when(edit.source_mode == source, |b| {
+                                    b.bg(rgb(colors().panel)).text_color(rgb(colors().text))
+                                })
+                                .on_click(cx.listener(move |a, _, w, cx| {
+                                    if a.room
+                                        .editor
+                                        .as_ref()
+                                        .is_some_and(|e| e.source_mode != source)
+                                    {
+                                        a.format_note(Toggle, w, cx);
+                                    }
+                                }))
+                        }),
+                    )),
             );
         if let Some(menu) = self.completions(edit, cx) {
-            let mut list = row().flex_none().min_w_0().gap(px(4.)).py_1();
+            let mut list = row()
+                .flex_none()
+                .min_w_0()
+                .gap(px(3.))
+                .p(px(3.))
+                .my_1()
+                .rounded(px(7.))
+                .bg(rgb(colors().soft));
             let count = menu.values.len();
             let size = if width < 420. { 1 } else { 3 };
             let first = (menu.selected / size) * size;
@@ -366,8 +441,28 @@ impl Workbench {
                     control(("note-complete", i))
                         .flex_1()
                         .min_w_0()
+                        .h(px(28.))
+                        .px(px(7.))
+                        .gap(px(6.))
+                        .justify_start()
+                        .text_size(px(13.))
                         .when(i == menu.selected, |b| {
-                            b.bg(rgb(colors().select)).text_color(rgb(colors().accent))
+                            b.bg(rgb(colors().panel))
+                                .text_color(rgb(colors().text))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .child(icon_at(
+                            if name.contains('#') {
+                                Icon::Link
+                            } else {
+                                Icon::File
+                            },
+                            colors().muted,
+                            14.,
+                        ))
+                        .tooltip({
+                            let name = name.clone();
+                            move |w, cx| Tooltip::new(name.clone()).build(w, cx)
                         })
                         .child(div().min_w_0().truncate().child(name.clone()))
                         .on_click(cx.listener(move |a, _, w, cx| {
@@ -375,7 +470,12 @@ impl Workbench {
                         })),
                 );
             }
-            let list = list.child(caption(format!("↑ ↓  {} / {count}   ↵", menu.selected + 1)));
+            let list = list.child(
+                caption(format!("{} / {count}   ↵", menu.selected + 1))
+                    .flex_none()
+                    .text_size(px(11.))
+                    .mx_1(),
+            );
             // Dock against the nearest edge of the input. A candidate must not cover
             // composition text, steal the field focus or keep the caret off-screen.
             let field = edit.field.read(cx);
