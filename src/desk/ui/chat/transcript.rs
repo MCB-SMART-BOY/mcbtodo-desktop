@@ -9,7 +9,6 @@ use gpui_kit::base::text::TextViewSelection;
 use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct State {
-    cache: RefCell<rich_text::Cache>,
     find: Option<find::Find>,
     views: find::Views,
     selection: Option<(Arc<Anchor>, String)>,
@@ -28,18 +27,38 @@ struct Anchor {
     raw: bool,
     text: String,
     actor: Option<String>,
+    model: Option<String>,
+    plan: Option<Id>,
+    refused_write: bool,
     user: bool,
 }
+fn refused_write(m: &Message) -> bool {
+    !m.user
+        && m.tools
+            .iter()
+            .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
+}
 impl Anchor {
+    fn same_message(&self, m: &Message) -> bool {
+        self.text == m.text
+            && self.actor == m.actor
+            && self.user == m.user
+            && self.model == m.model
+            && self.plan == m.plan
+            && self.refused_write == refused_write(m)
+    }
+
     fn matches(&self, app: &Workbench) -> bool {
         app.page == Page::Chat
             && !app.read_denied
             && self.scope == app.shown.scope
             && self.conversation == app.shown.conversation_id()
             && self.raw == app.chat_details
-            && app.shown.messages.get(self.index).is_some_and(|m| {
-                self.text == m.text && self.actor == m.actor && self.user == m.user
-            })
+            && app
+                .shown
+                .messages
+                .get(self.index)
+                .is_some_and(|m| self.same_message(m))
     }
     fn body(&self) -> &str {
         if self.raw {
@@ -179,10 +198,7 @@ impl Workbench {
             && !user
             && !live
             && body == "本轮未完成 · 已拒绝写入"
-            && message
-                .tools
-                .iter()
-                .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
+            && refused_write(message)
         {
             std::borrow::Cow::Borrowed("已拒绝这次写入，相应的变更未提交。")
         } else if !self.chat_details
@@ -206,25 +222,23 @@ impl Workbench {
                 raw: self.chat_details,
                 text: message.text.clone(),
                 actor: message.actor.clone(),
+                model: message.model.clone(),
+                plan: message.plan,
+                refused_write: refused_write(message),
                 user,
             })
         });
         let content = if rich {
-            let source = self
-                .chat_panels
-                .transcript
-                .cache
-                .borrow_mut()
-                .prepare(i, &text, live);
             let mut view = if let Some(key) = &anchor {
                 self.chat_panels
                     .transcript
                     .views
-                    .reader(key, &source, self, cx)
+                    .reader(key, &text, self, cx)
             } else {
                 rich_text::prepared(
                     format!("reply-body-{}-{i}-{live}", self.shown.conversation_id()),
-                    source,
+                    // Keep the growing prefix intact for GPUI's append parser.
+                    text.into_owned().into(),
                 )
             };
             if let Some(key) = anchor.clone() {
@@ -430,11 +444,6 @@ impl Workbench {
                             .text_size(px(11.)),
                     ),
             );
-        self.chat_panels
-            .transcript
-            .cache
-            .borrow_mut()
-            .trim(desk.messages.len());
         self.chat_panels.transcript.views.retain(self);
         let mut rows = Vec::new();
         // Scope and provider occupy the first child of the history.
@@ -585,4 +594,42 @@ impl Workbench {
         }
         thread
     }
+}
+
+#[test]
+fn identical_words_do_not_reuse_a_different_receipt_or_model() {
+    let mut m = Message {
+        user: false,
+        text: "内容相同".into(),
+        actor: Some("codex".into()),
+        model: None,
+        plan: None,
+        tools: vec![],
+    };
+    let anchor = Anchor {
+        conversation: Id::new_v4(),
+        scope: Id::new_v4(),
+        index: 0,
+        raw: false,
+        user: false,
+        text: m.text.clone(),
+        actor: m.actor.clone(),
+        model: None,
+        plan: None,
+        refused_write: false,
+    };
+    assert!(anchor.same_message(&m));
+    m.model = Some("other".into());
+    assert!(!anchor.same_message(&m));
+    m.model = None;
+    m.plan = Some(Id::new_v4());
+    assert!(!anchor.same_message(&m));
+    m.plan = None;
+    m.tools.push(Tool {
+        id: "test".into(),
+        name: "mcbtodo · 变更确认".into(),
+        status: "denied".into(),
+        detail: String::new(),
+    });
+    assert!(!anchor.same_message(&m));
 }
