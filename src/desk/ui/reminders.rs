@@ -91,18 +91,50 @@ impl Workbench {
     }
 
     pub(super) fn reminder_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let watches = self.panels.reminders.watches(&self.shown);
+        self.reminder_bell(None, cx)
+    }
+
+    pub(super) fn segment_reminder_button(
+        &self,
+        id: Id,
+        block: TimeBlock,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.reminder_bell(Some(Slot { id, block }), cx)
+    }
+
+    fn reminder_bell(&self, target: Option<Slot>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let seen = Observation::capture(&self.shown);
+        let watches = self
+            .panels
+            .reminders
+            .watches(&self.shown)
+            .iter()
+            .filter(|w| target.is_none_or(|s| w.slot == s));
         let available = self.reminders_available();
-        let due = watches.iter().filter(|w| w.due).count();
+        let armed = watches.clone().next().is_some();
+        let due = watches.filter(|w| w.due).count();
+        let id = if target.is_some() {
+            "segment-reminder"
+        } else {
+            "schedule-reminders"
+        };
         let hint = if !available {
             "请先结束编辑或多选，再查看提醒".to_owned()
+        } else if target.is_some() {
+            if armed {
+                "查看本段提醒"
+            } else {
+                "提醒我 · 仅本窗口"
+            }
+            .to_owned()
         } else if due > 0 {
             format!("日程提醒 · {due} 项已到时间")
         } else {
             "日程提醒 · 仅本窗口".to_owned()
         };
-        control("schedule-reminders")
-            .debug_selector(|| "schedule-reminders".into())
+        control(id)
+            .debug_selector(move || id.into())
             .aria_label(hint.clone())
             .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
             .relative()
@@ -122,7 +154,7 @@ impl Workbench {
                     colors().subtle
                 },
             ))
-            .when(available && !watches.is_empty(), |r| {
+            .when(available && armed, |r| {
                 r.child(
                     div()
                         .absolute()
@@ -137,8 +169,19 @@ impl Workbench {
                         })),
                 )
             })
-            .on_click(cx.listener(|a, _, w, cx| {
-                cx.stop_propagation();
+            .on_click(cx.listener(move |a, _, w, cx| {
+                if let Some(slot) = target {
+                    // The detail card owns this click. Never fall back to
+                    // another segment if its snapshot has been replaced.
+                    if !seen.is_current(&a.shown)
+                        || slot.row(&a.shown).is_none()
+                        || a.nav.preview(slot.id)
+                    {
+                        return;
+                    }
+                } else {
+                    cx.stop_propagation();
+                }
                 if a.close_reminders(cx)
                     || !a.reminders_available()
                     || !a.shell_ready(cx)
@@ -148,7 +191,7 @@ impl Workbench {
                 {
                     return;
                 }
-                let slot = a.reminder_selection();
+                let slot = target.or_else(|| a.reminder_selection());
                 a.panels.reminders.open(&a.shown, slot);
                 w.focus(&a.focus, cx);
                 cx.notify();
