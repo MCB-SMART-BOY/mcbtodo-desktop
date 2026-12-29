@@ -1053,7 +1053,10 @@ impl Workbench {
                 if !event.keystroke.modifiers.modified()
                     && !event.is_held
                     && !(app.page == Page::Scopes && app.room.editing())
-                    && !app.sending
+                    && (!app.sending
+                        || (app.page == Page::Chat
+                            && event.keystroke.key == "f4"
+                            && app.running_turn().is_some()))
                     && app.form.is_none()
                     && !app.nav.finding
                 {
