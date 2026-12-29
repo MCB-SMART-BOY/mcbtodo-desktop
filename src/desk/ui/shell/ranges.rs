@@ -1,7 +1,19 @@
 //! Filtering is a board operation. Only the separate directory command navigates.
 use super::*;
 use crate::desk::schedule::{Choice, Selection};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use std::collections::HashSet;
+
+mod month;
+
+const HEADER: f32 = 34.;
+pub(super) const WORK_HEADER: f32 = 37.;
+const GAP: f32 = 14.;
+const ROW: f32 = if cfg!(target_os = "android") {
+    44.
+} else {
+    29.
+};
 
 impl Workbench {
     fn visible_branches(&self) -> Vec<usize> {
@@ -44,6 +56,12 @@ impl Workbench {
         }
         self.nav.ranges.keys = true;
         self.panels.drawer_target = self.range_rows().first().map(|r| r.0);
+        if self.panels.drawer_target.is_some() {
+            self.nav
+                .ranges
+                .scroll
+                .scroll_to_item(0, ScrollStrategy::Nearest);
+        }
         self.completing = None;
         cx.notify();
     }
@@ -122,6 +140,7 @@ impl Workbench {
         let owner = cx.weak_entity();
         let r = &self.nav.ranges;
         let children = r.descendants;
+        let month = r.show_month;
         let include = !r.empty() && r.selection != Selection::All;
         div().flex_none().child(
             Button::new("range-actions")
@@ -155,6 +174,7 @@ impl Workbench {
                             let _ = view.update(cx, |app, cx| app.choose_range(choice, cx));
                         }));
                     }
+                    let calendar = owner.clone();
                     let view = owner.clone();
                     menu.separator()
                         .item(PopupMenuItem::new("管理目录…").on_click(move |_, w, cx| {
@@ -166,6 +186,14 @@ impl Workbench {
                                 )
                             });
                         }))
+                        .item(PopupMenuItem::new("小月历").checked(month).on_click(
+                            move |_, _, cx| {
+                                let _ = calendar.update(cx, |app, cx| {
+                                    app.nav.ranges.show_month = !month;
+                                    cx.notify();
+                                });
+                            },
+                        ))
                         .separator()
                         .label("Alt 点按名称只看一项")
                 }),
@@ -182,22 +210,55 @@ impl Workbench {
             .iter()
             .filter_map(|s| s.home)
             .collect::<HashSet<_>>();
-        let height = if cfg!(target_os = "android") {
-            44.
+        let status = ranges.empty() || ranges.waiting();
+        let work = if self.nav.mode == Mode::Items {
+            vec![]
         } else {
-            29.
+            self.schedule_indices()
         };
-        let mut max = rows.len() as f32 * height + 34.;
-        let mut panel = column().gap_0().child(
-            row()
-                .flex_none()
-                .h(px(34.))
-                .justify_between()
-                .child(pane::group("工作范围"))
-                .child(self.range_actions(cx)),
-        );
-        if ranges.empty() || ranges.waiting() {
-            max += 34.;
+        let actor = cfg!(feature = "team") && self.nav.mode == Mode::Week;
+        let heading = !work.is_empty() || actor;
+        let weeks = if ranges.show_month {
+            month::weeks(self.shown.view.date)
+        } else {
+            0
+        };
+        let viewport = ranges.viewport.clone();
+        let height = f32::from(viewport.bounds().size.height);
+        let room = height
+            - HEADER
+            - month::height(weeks)
+            - if status { HEADER } else { 0. }
+            - if heading { WORK_HEADER } else { 0. }
+            - if work.is_empty() { 0. } else { GAP };
+        let (branches_visible, items_visible) = allocate(room, rows.len(), work.len());
+        // The week grid uses the same post-layout measurement. On the first
+        // paint and after resizing, the true height is known only in prepaint.
+        let probe = gpui_kit::canvas(
+            |_, _, _| (),
+            move |_, _, w, _| {
+                let now = f32::from(viewport.bounds().size.height);
+                if now > 0. && now != height {
+                    w.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+
+        let mut panel = pane::scroll("schedule-sidebar")
+            .track_scroll(&ranges.viewport)
+            .gap_0()
+            .when(weeks > 0, |d| d.child(self.mini_month(weeks, cx)))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(HEADER))
+                    .justify_between()
+                    .child(pane::group("工作范围"))
+                    .child(self.range_actions(cx)),
+            );
+        if status {
             let hint = if ranges.empty() {
                 "已全部隐藏"
             } else if self.room.inventory_error.is_some() {
@@ -208,7 +269,7 @@ impl Workbench {
             panel = panel.child(
                 row()
                     .flex_none()
-                    .h(px(34.))
+                    .h(px(HEADER))
                     .justify_between()
                     .pl(px(9.))
                     .child(caption(hint))
@@ -224,6 +285,7 @@ impl Workbench {
                     }),
             );
         }
+        let count = rows.len();
         let tree =
             uniform_list(
                 "range-tree",
@@ -245,7 +307,7 @@ impl Workbench {
                                 19.
                             };
                             let mut line = row()
-                                .h(px(height))
+                                .h(px(ROW))
                                 .w_full()
                                 .gap_0()
                                 .pl(px(depths[j].min(5) as f32 * 11.));
@@ -255,7 +317,7 @@ impl Workbench {
                                     control(("expand-range", j))
                                         .w(px(arrow))
                                         .px_0()
-                                        .h(px(height))
+                                        .h(px(ROW))
                                         .justify_center()
                                         .aria_label(format!(
                                             "{} {}",
@@ -278,10 +340,12 @@ impl Workbench {
                             let path = scope_caption(&app.shown, id);
                             let button = control(("pick-range", j))
                                 .flex_1()
-                                .h(px(height))
+                                .h(px(ROW))
                                 .min_w_0()
                                 .justify_start()
-                                .px(px(4.))
+                                .pl(px(4.))
+                                // Reserve the thumb and a text gap even when the tree fits.
+                                .pr(px(16.))
                                 .gap(px(8.))
                                 .aria_selected(checked)
                                 .aria_label(path.clone())
@@ -296,7 +360,8 @@ impl Workbench {
                                         .child(s.name.clone()),
                                 )
                                 .tooltip(move |w, cx| {
-                                    Tooltip::new(format!("{path} · Alt 点按只看此项")).build(w, cx)
+                                    calendar::hover_note(&format!("{path}\nAlt 点按只看此项"))
+                                        .build(w, cx)
                                 })
                                 .on_click(cx.listener(
                                     move |app, event: &gpui_kit::ClickEvent, _, cx| {
@@ -322,7 +387,22 @@ impl Workbench {
             .track_scroll(&ranges.scroll)
             .min_h_0()
             .flex_1();
-        panel.flex_1().min_h_0().max_h(px(max)).child(tree)
+        if branches_visible > 0 {
+            panel = panel.child(list_frame(
+                branches_visible,
+                ROW,
+                count,
+                &ranges.scroll,
+                tree,
+            ));
+        }
+        if heading {
+            panel = panel.child(
+                self.schedule_list(work, items_visible, cx)
+                    .when(items_visible > 0, |list| list.mt(px(GAP))),
+            );
+        }
+        column().relative().flex_1().child(panel).child(probe)
     }
 }
 
@@ -340,4 +420,70 @@ fn tick(selected: bool, color: u32) -> Div {
             d.bg(rgb(color))
                 .child(crate::icons::icon_at(Icon::Check, 0xffffff, 12.))
         })
+}
+
+pub(super) fn list_frame(
+    visible: usize,
+    row: f32,
+    count: usize,
+    scroll: &UniformListScrollHandle,
+    list: impl IntoElement,
+) -> Div {
+    column()
+        .relative()
+        .flex_none()
+        .h(px(visible as f32 * row))
+        .child(list)
+        .when(count > visible, |d| {
+            d.child(
+                Scrollbar::vertical(scroll)
+                    .mode(ScrollbarMode::Always)
+                    .styles(|s| s.thumb(|t| t.width(px(3.)).bg(rgb(colors().edge)))),
+            )
+        })
+}
+
+// Lend unused space to the other list. Round down to whole rows and keep
+// one reachable row per non-empty list even in an overflowing drawer.
+fn allocate(room: f32, scopes: usize, items: usize) -> (usize, usize) {
+    const ITEM: f32 = pane::SUMMARY_HEIGHT;
+    let minimum = scopes.min(1) as f32 * ROW + items.min(1) as f32 * ITEM;
+    let room = room.max(minimum);
+    let reserved = (room * 0.4 / ITEM).round().max(1.).min(items as f32) * ITEM;
+    let shown = scopes.min(((room - reserved) / ROW).floor().max(1.) as usize);
+    let work = items.min(((room - shown as f32 * ROW) / ITEM).floor() as usize);
+    (shown, work)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pane::SUMMARY_HEIGHT as ITEM;
+
+    #[test]
+    fn no_empty_slot_and_no_half_row() {
+        let room = 15. * ROW + ITEM;
+        assert_eq!(allocate(room, 90, 0), ((room / ROW) as usize, 0));
+        assert_eq!(allocate(room, 90, 1), (15, 1));
+        assert_eq!(allocate(room, 1, 90), (1, ((room - ROW) / ITEM) as usize));
+    }
+
+    #[test]
+    fn small_windows_preserve_each_nonempty_list_and_never_waste_another_full_row() {
+        for height in (-270..=1480).step_by(3) {
+            for scopes in [0, 1, 2, 70] {
+                for items in [0, 1, 4, 500] {
+                    let room = height as f32;
+                    let (s, i) = allocate(room, scopes, items);
+                    assert!((scopes.min(1)..=scopes).contains(&s));
+                    assert!((items.min(1)..=items).contains(&i));
+                    let minimum = scopes.min(1) as f32 * ROW + items.min(1) as f32 * ITEM;
+                    let used = s as f32 * ROW + i as f32 * ITEM;
+                    assert!(used <= room.max(minimum));
+                    assert!(s == scopes || room - used < ROW);
+                    assert!(i == items || room - used < ITEM);
+                }
+            }
+        }
+    }
 }

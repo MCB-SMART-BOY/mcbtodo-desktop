@@ -223,14 +223,18 @@ impl Workbench {
             )
         } else {
             let label = selected.map_or_else(|| "全部执行者".to_string(), |actor| actor.name(self));
-            Button::new("schedule-actor").w_full().child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .child(icon(Icon::Plan, colors().muted))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(icon(Icon::Down, colors().muted)),
-            )
+            Button::new("schedule-actor")
+                .w_full()
+                .compact()
+                .px_0()
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w_0()
+                        .child(icon(Icon::Plan, colors().muted))
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(icon(Icon::Down, colors().muted)),
+                )
         }
         .ghost()
         .tab_stop(false)

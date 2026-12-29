@@ -41,6 +41,8 @@ pub(super) struct Ranges {
     pub colors: HashMap<Id, usize>,
     pub collapsed: HashSet<Id>,
     pub scroll: UniformListScrollHandle,
+    pub viewport: ScrollHandle,
+    pub show_month: bool,
     projection: Option<Projection>,
 }
 
