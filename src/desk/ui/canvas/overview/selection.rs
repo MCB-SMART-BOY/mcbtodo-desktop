@@ -97,7 +97,7 @@ impl Workbench {
                     div()
                         .text_size(px(17.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(row.item.title.clone()),
+                        .child(crate::reading::inline(&row.item.title)),
                 )
                 .child(pane::fact(
                     "归属",
@@ -124,7 +124,7 @@ impl Workbench {
                 for &other in links {
                     if let Some(r) = lookup.get(&other) {
                         body = body.child(
-                            pane::entry(
+                            pane::entry_inline(
                                 format!("map-{name}-{other}"),
                                 Icon::Graph,
                                 &r.item.title,
@@ -246,7 +246,7 @@ impl Workbench {
                             r.dependents.len()
                         );
                         Some(
-                            pane::entry(
+                            pane::entry_inline(
                                 format!("map-row-{id}"),
                                 Icon::Graph,
                                 &r.item.title,

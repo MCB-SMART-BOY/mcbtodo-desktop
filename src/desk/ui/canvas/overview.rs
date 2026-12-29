@@ -300,10 +300,13 @@ impl Workbench {
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(format!(
-                                "{}  ·  {}",
-                                agenda::scope_name(&self.shown, detail.item.home),
-                                detail.item.title
+                            .child(crate::reading::decorated(
+                                &format!(
+                                    "{}  ·  ",
+                                    agenda::scope_name(&self.shown, detail.item.home)
+                                ),
+                                &detail.item.title,
+                                "",
                             )),
                     ),
             )
@@ -378,7 +381,7 @@ impl Workbench {
                         c.text
                     }))
                     .truncate()
-                    .child(r.item.title.clone()),
+                    .child(crate::reading::inline(&r.item.title)),
             );
         }
         // Hit-test against the same snapshot that was used to draw the dots.

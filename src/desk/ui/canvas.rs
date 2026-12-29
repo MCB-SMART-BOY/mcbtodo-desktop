@@ -672,7 +672,9 @@ impl Workbench {
             let next = trial.is_none().then_some(id);
             let tip = format!(
                 "仅预览「{}」进入 {} 待办 · {}。不改动日程或依赖",
-                r.item.title, self.shown.view.date, self.shown.zone
+                crate::reading::plain(&r.item.title),
+                self.shown.view.date,
+                self.shown.zone
             );
             bar = bar.child(
                 control("graph-trial")
@@ -849,7 +851,10 @@ impl Workbench {
             c.border
         };
         let block = r.item.block;
-        let tip = format!("{}  ·  {status}  ·  {time}\n#{id}", r.item.title);
+        let tip = format!(
+            "{}  ·  {status}  ·  {time}\n#{id}",
+            crate::reading::plain(&r.item.title)
+        );
         let time = if !trial_here && let Some(block) = block {
             block
                 .start

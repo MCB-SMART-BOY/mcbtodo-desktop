@@ -197,7 +197,8 @@ impl Chart {
             return labels;
         }
         for (i, node) in self.nodes.iter().enumerate() {
-            let text = &rows[node.row].item.title;
+            // Measure the visible label, never the link destination or markup.
+            let text = crate::reading::plain(&rows[node.row].item.title);
             let w = (text
                 .chars()
                 .take(22)
@@ -438,6 +439,21 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].x == w[1].x && w[1].y - w[0].y > 10.)
         );
+    }
+
+    #[test]
+    fn markup_does_not_move_a_label_or_change_the_underlying_title() {
+        let mut desk = crate::desk::tests::desk();
+        let mut rows = fixture(1, &[]);
+        rows[0].item.title = "核对字幕".into();
+        Arc::make_mut(&mut desk.view).rows = rows;
+        let chart = Chart::new(&desk, 480., 200.);
+        let plain = chart.labels(&desk.view.rows, 480., 200., 1.);
+        assert_eq!(plain.len(), 1);
+        let source = "**核对**[字幕](https://example.org/path/to/notes)";
+        Arc::make_mut(&mut desk.view).rows[0].item.title = source.into();
+        assert_eq!(chart.labels(&desk.view.rows, 480., 200., 1.), plain);
+        assert_eq!(desk.view.rows[0].item.title, source);
     }
 
     #[test]
