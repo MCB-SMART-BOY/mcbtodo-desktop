@@ -92,6 +92,8 @@ pub(super) struct Library {
     other: BTreeMap<Id, Shelf>,
     pub(super) drafts: BTreeMap<(Id, Id), Editor>,
     reader: Option<ListState>,
+    spotlight: Option<usize>,
+    recent_jump: Option<usize>,
     place: Option<ReadingPlace>,
     strip: ScrollHandle,
     tree_scroll: UniformListScrollHandle,
@@ -137,6 +139,8 @@ impl Library {
         self.menu = None;
         self.current_index = Outline::default();
         self.reader = None;
+        self.spotlight = None;
+        self.recent_jump = None;
     }
     pub(super) fn reconcile(&mut self, env: &Environment, scope: Id) {
         self.entry_dates = journal::entry_dates(env, scope);
@@ -181,6 +185,8 @@ impl Library {
             .map(|p| p.offset)
             .unwrap_or_default();
         self.current_index = index;
+        self.recent_jump = None;
+        self.spotlight = None;
         // The header replaces a leading H1. Each other row covers one complete
         // Markdown block, so arbitrary file line numbers never divide a table or fence.
         let count = self.current_index.blocks.len() + self.current_index.plain.len() + 2
@@ -216,11 +222,30 @@ impl Library {
                     .partition_point(|b| b.line <= index);
                 end.saturating_sub(self.skip_title())
             };
+            self.recent_jump = Some(item_ix);
             reader.scroll_to(ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
             });
         }
+    }
+    pub(super) fn reading_byte(&self) -> Option<usize> {
+        let list = self.reader.as_ref()?;
+        let slot = self
+            .recent_jump
+            .filter(|ix| {
+                list.bounds_for_item(*ix)
+                    .is_some_and(|bounds| bounds.intersects(&list.viewport_bounds()))
+            })
+            .unwrap_or_else(|| list.logical_scroll_top().item_ix);
+        if slot == 0 {
+            return Some(0);
+        }
+        let block = self
+            .current_index
+            .blocks
+            .get(slot - 1 + self.skip_title())?;
+        Some(block.bytes.start)
     }
     fn close_map(&mut self) {
         self.map = None;
@@ -745,6 +770,28 @@ impl Workbench {
         )
     }
 
+    fn locate_passage(&mut self, line: usize, cx: &mut Context<Self>) {
+        let lib = &mut self.room.library;
+        lib.go_to_line(line);
+        lib.spotlight = lib.recent_jump;
+        lib.link_ticket = lib.link_ticket.wrapping_add(1);
+        let ticket = lib.link_ticket;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2200))
+                .await;
+            let _ = this.update(cx, |a, cx| {
+                let lib = &mut a.room.library;
+                if lib.link_ticket == ticket {
+                    lib.spotlight = None;
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn document_actions(&self, env: &Environment, id: Id, home: Id, cx: &mut Context<Self>) -> Div {
         let lib = &self.room.library;
         let mut actions = row()
@@ -831,7 +878,10 @@ impl Workbench {
         };
         let lib = &self.room.library;
         let editable = edit.is_some();
-        let row_base = column().w_full().flex_none().px(px(reading_inset(center)));
+        let mut row_base = column().w_full().flex_none().px(px(reading_inset(center)));
+        if lib.spotlight == Some(slot) {
+            row_base = row_base.bg(rgb(colors().selected_tint));
+        }
         let scale = reading_scale(center);
         if let Some(n) = slot.checked_sub(1) {
             if let Some(block) = lib.current_index.blocks.get(n + lib.skip_title()) {

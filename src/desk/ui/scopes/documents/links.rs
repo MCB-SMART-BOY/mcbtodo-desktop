@@ -248,7 +248,7 @@ impl Workbench {
             }
             if lib.current_index.headings.len() > OUTLINE_LIMIT {
                 info = info.child(caption(format!(
-                    "仅列前 {OUTLINE_LIMIT} 个标题，全文可翻页查看。"
+                    "仅列前 {OUTLINE_LIMIT} 个标题，正文可连续滚动。"
                 )));
             }
             let headings = lib
@@ -276,7 +276,7 @@ impl Workbench {
                                 }
                                 let lib = &mut a.room.library;
                                 lib.inspector.overlay = false;
-                                lib.go_to_line(index);
+                                a.locate_passage(index, cx);
                                 cx.notify();
                             }
                         })),
@@ -558,11 +558,12 @@ impl Workbench {
         let anchor = anchor.trim().to_owned();
         let ticket = self.room.load;
         self.room.library.link_ticket = self.room.library.link_ticket.wrapping_add(1);
+        self.room.library.spotlight = None;
         let serial = self.room.library.link_ticket;
         if self.room.document == Some(id) && mention.is_none() {
             if let Some(line) = self.room.library.current_index.resolve(&anchor) {
                 self.remember();
-                self.room.library.go_to_line(line);
+                self.locate_passage(line, cx);
                 self.error = None;
             } else if !anchor.is_empty() {
                 self.error = Some("标题或段落不存在或有重名，仍在原处。".into());
@@ -619,7 +620,7 @@ impl Workbench {
                         if a.room.document == Some(id) {
                             a.room.library.install(id, rev, index);
                             a.room.opened = Some((id, rev, text));
-                            a.room.library.go_to_line(line);
+                            a.locate_passage(line, cx);
                         }
                     }
                     Some((_, _, None)) => {

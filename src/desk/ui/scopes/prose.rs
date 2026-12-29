@@ -3,8 +3,8 @@
 use super::*;
 use ::markdown::{ParseOptions, mdast::Node};
 use std::{ops::Range, sync::Arc};
-mod formula;
-mod render;
+pub(super) mod formula;
+pub(super) mod render;
 pub(super) use render::{Origin, image_markup};
 
 pub(super) fn parse(text: &str) -> Option<Node> {
@@ -32,7 +32,15 @@ pub(super) struct Outline {
 
 impl Outline {
     pub(super) fn mention_line(&self, title: &str) -> Option<usize> {
-        self.blocks.iter().find(|block|block.tokens.iter().any(|(_,t)|matches!(t,Token::Jump{target,..} if target.split('#').next().map(str::trim)==Some(title)))).map(|b|b.line)
+        self.blocks.iter().find_map(|block| {
+            let found = block.tokens.iter().any(|(_, token)| match token {
+                Token::Jump { target, .. } => {
+                    target.split('#').next().map(str::trim) == Some(title)
+                }
+                _ => false,
+            });
+            found.then_some(block.line)
+        })
     }
     fn anchor(&mut self, key: String, line: usize) {
         self.anchors
@@ -91,7 +99,7 @@ fn link(raw: &str, embed: bool) -> Option<Token> {
 }
 
 fn paragraph_id(text: &str) -> Option<&str> {
-    let last = text.trim_end().split_whitespace().last()?;
+    let last = text.split_whitespace().last()?;
     let key = last.strip_prefix('^')?;
     (!key.is_empty()
         && key.len() <= 96
@@ -213,7 +221,13 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
                 span,
                 Token::Jump {
                     target: format!("#:note:{}", note.identifier),
-                    label: format!("〔{}〕", note.identifier),
+                    label: note
+                        .identifier
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|v| (1..=20).contains(v) && v.to_string() == note.identifier)
+                        .and_then(|n| char::from_u32(0x245f + n as u32))
+                        .map_or_else(|| format!("〔{}〕", note.identifier), |c| c.to_string()),
                     embed: false,
                 },
             ));
@@ -229,11 +243,6 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
                         embed: false,
                     },
                 ));
-            }
-        }
-        Node::Paragraph(_) => {
-            if let Some(id) = paragraph_id(raw) {
-                model.anchor(id.to_owned(), block.line);
             }
         }
         Node::Text(_) => {
@@ -268,6 +277,17 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
     if let Some(children) = node.children() {
         for child in children {
             inspect(child, source, model, block);
+        }
+        if matches!(node, Node::Paragraph(_))
+            && matches!(children.last(), Some(Node::Text(_)))
+            && let Some(id) = paragraph_id(raw)
+        {
+            let end = offset + raw.trim_end().len();
+            model.anchor(id.to_owned(), block.line);
+            // Only remove a recognised trailing block marker from the presentation.
+            block
+                .tokens
+                .push((end - id.len()..end, Token::Literal(String::new())));
         }
     }
 }

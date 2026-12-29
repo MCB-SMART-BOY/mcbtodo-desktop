@@ -22,7 +22,7 @@ fn valid_png(bytes: &[u8]) -> bool {
     w > 0 && h > 0 && w.saturating_mul(h) <= 2_097_152
 }
 
-fn image(uri: &SharedUri) -> ImageSource {
+pub(in crate::desk::ui::scopes) fn image(uri: &SharedUri) -> ImageSource {
     if let Some(encoded) = uri.as_ref().strip_prefix(PNG)
         && encoded.len() <= 256 * 1024
         && let Ok(bytes) = STANDARD.decode(encoded)
