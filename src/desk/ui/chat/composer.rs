@@ -1,5 +1,12 @@
 //! The recipient and any attached work are visible before sending.
 //! A turn and a tool request are separate decisions.
+mod delivery;
+mod history;
+mod pending;
+mod queue;
+mod state;
+mod writing;
+
 use super::*;
 use gpui_kit::{
     Anchor,
@@ -8,6 +15,7 @@ use gpui_kit::{
         menu::{DropdownMenu as _, PopupMenuItem},
     },
 };
+pub(super) use state::ComposerState;
 
 // Native, multi-turn clients with both project and personal configurations.
 // Conversation recipients come from device discovery, independently.
@@ -437,6 +445,8 @@ impl Workbench {
         if slash {
             let (label, ink) = if unavailable_question(line, agent == "local") {
                 ("此平台不支持提问".into(), colors().muted)
+            } else if line.split_whitespace().next() == Some("/btw") {
+                ("另问一句 · 独立文字通道".into(), colors().info)
             } else if agent == "local" && line.split_whitespace().next() == Some("/ask") {
                 ("请先选择 Agent".into(), colors().info)
             } else if line.split_whitespace().next() == Some("/agent-tui") {
@@ -570,22 +580,70 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         if self.live.is_some() {
-            let progress = self.progress((height - 94.).max(160.), cx);
+            let line = self.input.read(cx).value();
+            let aside = line.split_whitespace().next() == Some("/btw");
+            let ready = !line.trim().is_empty() && self.can_take_input(cx);
+            let mut action = control("enqueue-message")
+                .h(px(if compact { 44. } else { 32. }))
+                .child(if aside {
+                    "另问一句"
+                } else {
+                    "加入待发"
+                });
+            if ready {
+                action = action
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(|app, _, w, cx| {
+                        // A late click on the busy surface must not become an idle Send.
+                        if app.live.is_some() && app.can_take_input(cx) {
+                            let text = app.input.read(cx).value().to_string();
+                            app.submit_chat(text, w, cx);
+                        }
+                    }));
+            } else {
+                action = action.opacity(0.5);
+            }
             let next = column()
                 .flex_none()
-                .rounded_md()
-                .bg(rgb(colors().panel))
+                .min_w_0()
+                .rounded(px(11.))
+                .bg(rgb(colors().soft))
+                .border_1()
+                .border_color(rgb(colors().border))
                 .px_3()
                 .py_1()
-                .child(caption("下一条草稿 · 仅编辑，本轮结束后手动发送").text_size(px(12.)))
+                .children(self.quote_strip(&line, cx))
                 .child(
                     Textarea::new(&self.input)
                         .appearance(false)
                         .aria_label("下一条草稿")
                         .w_full()
-                        .h(px(if short { 32. } else { 46. })),
+                        .min_h(px(34.))
+                        .max_h(px(if short { 46. } else { 86. })),
+                )
+                .child(
+                    row()
+                        .min_w_0()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .child(
+                            caption(format!(
+                                "{} · Ctrl Enter",
+                                agent_label(self.shown.agent_name())
+                            ))
+                            .truncate()
+                            .flex_1()
+                            .min_w_0(),
+                        )
+                        .child(action),
                 );
-            return column().gap_1().flex_none().child(progress).child(next);
+            let progress = self.progress((height - 160.).max(160.), cx);
+            return column()
+                .gap_1()
+                .flex_none()
+                .child(progress)
+                .children(self.waiting_strip(short, cx))
+                .child(self.input_keys(next, cx));
         }
         let desk = &self.shown;
         let line = self.input.read(cx).value();
@@ -615,6 +673,8 @@ impl Workbench {
             && (slash || local || !self.attachment_is_stale());
         let label = if self.sending {
             "处理中"
+        } else if line.split_whitespace().next() == Some("/btw") {
+            "另问一句"
         } else if ask || (!slash && !local) {
             "发送"
         } else if desk.drafting() && draft_edit(&line) {
@@ -659,7 +719,10 @@ impl Workbench {
         } else {
             send.opacity(0.35).cursor_default()
         };
-        let mut area = column().flex_none().gap_2();
+        let mut area = column()
+            .flex_none()
+            .gap_1()
+            .children(self.waiting_strip(short, cx));
         if !self.sending
             && let Some(receipt) = &self.last_turn
             && receipt.state.can_recover(receipt.plan_unknown)
@@ -720,15 +783,6 @@ impl Workbench {
                     }
                 },
             ))
-            .capture_action(cx.listener(|app, _: &IndentInline, w, cx| {
-                let line = app.input.read(cx).value();
-                if !app.sending
-                    && let Some((command, _)) = completions(&line).next()
-                {
-                    cx.stop_propagation();
-                    app.complete(command, w, cx);
-                }
-            }))
             .bg(rgb(c.soft))
             .shadow(vec![
                 gpui_kit::BoxShadow::new(
@@ -795,12 +849,24 @@ impl Workbench {
                     ),
             );
         }
+        if let Some(reference) = self.quote_strip(&line, cx) {
+            input = input.child(reference);
+        }
+        if line.len() > 4096 {
+            input = input.child(
+                caption(format!(
+                    "{} 个 UTF-8 字节 · 请分段核对，原文未截断",
+                    line.len()
+                ))
+                .text_color(rgb(c.amber)),
+            );
+        }
         input = input.child(
             Textarea::new(&self.input)
                 .appearance(false)
                 .aria_label("会话输入")
                 .w_full()
-                .min_h(px(if short { 30. } else { 76. }))
+                .min_h(px(if short { 32. } else { 47. }))
                 .max_h(px(155.))
                 .px(px(3.))
                 .py(px(2.))
@@ -895,7 +961,7 @@ impl Workbench {
             input = input.child(tools.child(caption(hint).min_w_0().truncate()));
         }
         area.child(
-            input.child(
+            self.input_keys(input, cx).child(
                 row()
                     .flex_none()
                     .min_w_0()
