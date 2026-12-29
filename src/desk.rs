@@ -756,10 +756,29 @@ impl Workbench {
         let focus = cx.focus_handle();
         let field = cx.new(|cx| InputState::new(window, cx));
         let end = cx.new(|cx| InputState::new(window, cx));
-        if opening.chat {
+        if opening.chat && window.is_window_active() {
             input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             window.focus(&focus, cx);
+            if opening.chat {
+                // An inactive X11 window has no input context yet. Setting a
+                // caret position before XIM_OPEN can abort the IME handshake.
+                // Give up initial focus if the user already chose elsewhere.
+                let mut pending = true;
+                cx.observe_window_activation(window, move |app: &mut Self, w, cx| {
+                    if pending && w.is_window_active() {
+                        pending = false;
+                        if app.page == Page::Chat
+                            && !app.parked()
+                            && app.chat_drawer(w).is_none()
+                            && app.focus.is_focused(w)
+                        {
+                            app.input.update(cx, |s, cx| s.focus(w, cx));
+                        }
+                    }
+                })
+                .detach();
+            }
         }
         for entry in [&field, &end] {
             cx.subscribe_in(
