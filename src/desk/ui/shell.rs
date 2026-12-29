@@ -657,7 +657,7 @@ impl Workbench {
                 .child(icon(
                     glyph,
                     if active {
-                        colors().accent
+                        colors().text
                     } else {
                         colors().muted
                     },
@@ -751,13 +751,13 @@ impl Workbench {
             .px(px(if compact { 4. } else { 9. }))
             .py(px(9.))
             .child(self.nav_group("工作", NAVIGATION, compact, cx))
-            .child(pane::rule())
+            // Keep infrequent actions above the pinned identity. When the
+            // window gets short, only this gap contracts before scrolling.
+            .child(div().flex_1().min_h(px(20.)))
             .child(self.nav_group("协作", COLLABORATION, compact, cx))
-            .child(pane::rule())
-            .child(self.nav_group("偏好", &[DrawerLink::Settings], compact, cx));
-        let mut rail = pane::frame(pane::Role::Global, width)
-            .when(!compact, |d| d.child(pane::header("工作台")))
-            .child(content);
+            .child(div().h(px(8.)).flex_none())
+            .child(self.nav_item(DrawerLink::Settings, compact, cx));
+        let mut rail = pane::frame(pane::Role::Global, width).child(content);
         #[cfg(all(feature = "team", target_os = "linux"))]
         let (avatar, name) = self.rail_profile();
         #[cfg(not(all(feature = "team", target_os = "linux")))]
@@ -1038,7 +1038,9 @@ impl Workbench {
         } else if schedule {
             content = content.child(self.range_filter(cx));
             if self.nav.mode != Mode::Items {
-                content = content.child(pane::rule()).child(self.schedule_list(cx));
+                content = content
+                    .child(div().flex_none().h(px(14.)))
+                    .child(self.schedule_list(cx));
             }
         } else {
             let target = DrawerTarget::Link(DrawerLink::Directory);

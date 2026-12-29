@@ -141,7 +141,7 @@ pub(crate) fn search_button(
         .h(px(29.))
         .px(px(10.))
         .gap_2()
-        .rounded(px(7.))
+        .rounded(px(6.))
         .bg(rgb(c.panel))
         .border_1()
         .border_color(rgb(c.border))
@@ -273,7 +273,6 @@ pub(crate) fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
         .h(px(32.))
         .flex_none()
         .justify_center()
-        // Prototype `button`: 6px radius.
         .rounded(px(6.))
         .cursor_pointer()
         .active(|s| s.border_color(rgb(colors().edge)))
@@ -328,8 +327,6 @@ pub(crate) fn primary(button: Stateful<Div>) -> Stateful<Div> {
 }
 
 pub(crate) fn control(id: impl Into<ElementId>) -> Stateful<Div> {
-    // Prototype `button`: 6px 9px padding, sub colour, hover lifts to the
-    // hover tone with text colour.
     clickable(id)
         .px(px(9.))
         .gap(px(7.))
@@ -343,12 +340,10 @@ pub(crate) fn outline(id: impl Into<ElementId>) -> Stateful<Div> {
 pub(crate) fn segments() -> Div {
     row()
         .flex_none()
-        .rounded(px(7.))
-        .p(px(2.))
+        .rounded(px(6.))
         .bg(rgb(colors().soft))
         .gap_0p5()
-        .border_1()
-        .border_color(rgb(colors().border))
+        .p(px(3.))
 }
 pub(crate) fn segment(label: &'static str, active: bool, width: f32) -> Stateful<Div> {
     let button = control(label);
@@ -365,7 +360,7 @@ pub(crate) fn segment(label: &'static str, active: bool, width: f32) -> Stateful
         .text_size(px(12.))
         .text_color(rgb(colors().subtle))
         .when(active, |b| {
-            b.bg(rgb(colors().hover))
+            b.bg(rgb(colors().select))
                 .text_color(rgb(colors().text))
                 .font_weight(FontWeight::MEDIUM)
         })

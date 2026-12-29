@@ -188,18 +188,12 @@ impl Workbench {
         } else {
             format!("{count} 项工作 · {hint}")
         };
-        let main = pane::entry(
-            "range-open",
-            Icon::Folder,
-            title,
-            Some(summary),
-            ranges.filtered(),
-        )
-        .child(icon(
-            if ranges.open { Icon::Down } else { Icon::Right },
-            colors().muted,
-        ))
-        .tooltip(|w, cx| Tooltip::new("筛选工作范围  Ctrl+Shift+F").build(w, cx));
+        let main = pane::entry("range-open", Icon::Folder, title, Some(summary), false)
+            .child(icon(
+                if ranges.open { Icon::Down } else { Icon::Right },
+                colors().muted,
+            ))
+            .tooltip(|w, cx| Tooltip::new("筛选工作范围  Ctrl+Shift+F").build(w, cx));
         let panel = column()
             .gap_0()
             .child(
@@ -238,7 +232,7 @@ impl Workbench {
                 .text_size(px(12.))
                 .aria_selected(active)
                 .when(active, |b| {
-                    b.bg(rgb(colors().hover)).text_color(rgb(colors().accent))
+                    b.bg(rgb(colors().hover)).text_color(rgb(colors().text))
                 })
                 .when(children, |b| b.child(tick(active, false)))
                 .child(name);
@@ -328,7 +322,10 @@ impl Workbench {
                             .flex_1()
                             .aria_selected(selected)
                             .aria_label(path.clone())
-                            .when(selected || included, |b| b.text_color(rgb(colors().accent)))
+                            .when(selected || included, |b| {
+                                b.font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(colors().text))
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -365,7 +362,7 @@ impl Workbench {
 
 fn tick(selected: bool, included: bool) -> Div {
     div()
-        .size(px(16.))
+        .size(px(14.))
         .flex()
         .items_center()
         .justify_center()
@@ -377,8 +374,8 @@ fn tick(selected: bool, included: bool) -> Div {
             colors().border
         }))
         .when(selected, |d| {
-            d.bg(rgb(colors().accent))
-                .child(icon(Icon::Check, colors().inverse))
+            d.bg(rgb(colors().ink))
+                .child(crate::icons::icon_at(Icon::Check, colors().inverse, 12.))
         })
         .when(included, |d| {
             d.child(div().h(px(2.)).w(px(8.)).bg(rgb(colors().accent)))

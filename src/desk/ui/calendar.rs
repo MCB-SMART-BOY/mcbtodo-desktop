@@ -1043,9 +1043,9 @@ impl Workbench {
         let fill = if tiny {
             rgb(if focus { colors().focus } else { stripe })
         } else if focus {
-            rgb(colors().select)
+            rgb(colors().selected_tint)
         } else {
-            rgb(colors().soft)
+            rgb(colors().event_fill)
         };
         let target = self
             .event_button(row, date, EventKind::Week(event.source), cx)
@@ -1067,7 +1067,7 @@ impl Workbench {
             card = card
                 .relative()
                 .border(px(if focus {
-                    1.5
+                    1.
                 } else if short {
                     0.
                 } else {

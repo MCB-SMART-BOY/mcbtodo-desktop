@@ -24,7 +24,7 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("64", "147")?; // Inbox in the sidebar
+        win.click("64", "103")?; // Inbox in the sidebar
         // The wide reader initially shows the only note. Collapse it first.
         // V must not enter the work list's multi-select, and Down on the
         // last note must not change the target. Enter reopens the inspector.

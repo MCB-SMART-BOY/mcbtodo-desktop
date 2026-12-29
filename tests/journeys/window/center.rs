@@ -292,7 +292,7 @@ fn review_pair(inline: bool) -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("68", "460")?;
+        win.click("68", "726")?;
         win.xdo(&["key", "slash"])?;
         if inline {
             win.paste(&format!("工作 {second}\n执行 {run}"))?;
@@ -735,7 +735,7 @@ fn recovery_requires_fresh_confirmation_when_device_evidence_changes() -> Result
         // contrast along each scanline so that edge cannot count as text.
         poll("task center navigation at the resized height", || {
             let frame = win.frame()?;
-            let row = 460 * 156 / 860;
+            let row = 726 * 156 / 860;
             Ok(frame.as_chunks::<240>().0[row - 1..=row + 1]
                 .iter()
                 .any(|line| {
@@ -745,7 +745,7 @@ fn recovery_requires_fresh_confirmation_when_device_evidence_changes() -> Result
                     hi.saturating_sub(lo) > 22
                 }))
         })?;
-        win.click("68", "460")?;
+        win.click("68", "726")?;
         // Synchronize on the control text, below the changing elapsed time.
         // The only evidence of a write is an independent service readback.
         let wait_for_control = |y: usize| {
@@ -901,7 +901,7 @@ fn long_question_updates_the_task_center_before_the_reply_arrives() -> Result<()
         win.paste("/ask 继续生成")?;
         win.key("Return")?;
         poll("delayed question", || Ok(dir.join("inputs").exists()))?;
-        win.click("68", "460")?;
+        win.click("68", "726")?;
         let before = win.frame()?;
         let run = Id::new_v4();
         desk.update_runs(vec![RunUpdate::Start {

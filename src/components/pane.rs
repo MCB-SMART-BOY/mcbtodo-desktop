@@ -101,7 +101,7 @@ pub(crate) fn frame(role: Role, width: f32) -> Div {
         .overflow_hidden()
         .border_color(rgb(c.border));
     match role {
-        Role::Global => pane.bg(rgb(c.bg)),
+        Role::Global => pane.bg(rgb(c.bg)).border_r_1(),
         Role::List => pane.border_r_1().bg(rgb(c.panel)),
         Role::Inspect => pane.border_l_1().bg(rgb(c.panel)),
     }
@@ -194,8 +194,6 @@ pub(crate) fn footer() -> Div {
         .px(px(11.))
         .py(px(6.))
         .gap(px(7.))
-        .border_t_1()
-        .border_color(rgb(colors().border))
 }
 
 pub(crate) fn group(label: impl Into<String>) -> Div {
@@ -248,7 +246,11 @@ pub(crate) fn entry(
         .px(px(10.))
         .gap(px(9.))
         .text_color(rgb(if selected { c.text } else { c.subtle }))
-        .child(icon(glyph, if selected { c.accent } else { c.muted }).flex_none())
+        .child(crate::icons::icon_at(
+            glyph,
+            if selected { c.text } else { c.muted },
+            15.,
+        ))
         .child(text);
     if selected {
         line.bg(rgb(c.select))

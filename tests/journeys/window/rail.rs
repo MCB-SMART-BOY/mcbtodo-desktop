@@ -194,7 +194,7 @@ fn inbox_navigation_and_cancelled_close_keep_the_unsent_note() -> Result<()> {
         let win = Window::open(ws, binary, &["--timezone", "UTC"])?;
         win.title("工作台")?;
         win.viewport("1360", "860")?;
-        win.click("64", "147")?;
+        win.click("64", "103")?;
         // The reader already selects the first item. Exercise both directions
         // and make sure Enter can reopen the collapsed details on another note.
         win.key("Down")?;
@@ -453,7 +453,7 @@ fn folded_columns_can_reopen_independently_without_losing_inbox_text() -> Result
         // the path which used to lose the reader after folding its list.
         win.viewport("390", "700")?;
         win.click("32", "675")?;
-        win.click("70", "145")?;
+        win.click("70", "103")?;
         win.viewport("1066", "740")?;
         let check_reader = || -> Result<()> {
             let _previous = win.set_clipboard("尚未复制")?;
@@ -483,11 +483,11 @@ fn global_lookup_returns_to_the_active_page_without_dispatching_a_command() -> R
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         for (y, page) in [
-            ("293", "我的一周"),
-            ("560", "设置"),
-            ("456", "任务中心"),
-            ("421", "会话"),
-            ("221", "手账"),
+            ("251", "我的一周"),
+            ("769", "设置"),
+            ("726", "任务中心"),
+            ("688", "会话"),
+            ("177", "手账"),
         ] {
             win.click("67", y)?;
             win.title(page)?;
