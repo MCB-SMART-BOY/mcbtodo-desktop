@@ -323,6 +323,9 @@ impl Workbench {
     }
 
     fn switch_blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.pending_composer_count() != 0 {
+            return Some("请先在原会话核对待发消息，撤回到草稿后再切换账号。");
+        }
         if self.sending
             || self.shown.confirm
             || self.checking.is_some()

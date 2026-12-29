@@ -752,19 +752,33 @@ impl Workbench {
         .detach();
         let mut preference_layers = crate::appearance::layers::ChatPreferences::default();
         let chat_options = preference_layers.sync(&desk);
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 4)
-                .submit_on_enter(!chat_options.ctrl_enter)
-                .placeholder("输入消息，/ 使用命令")
-        });
+        let input = Self::new_composer_input(chat_options.ctrl_enter, window, cx);
         let focus = cx.focus_handle();
         let field = cx.new(|cx| InputState::new(window, cx));
         let end = cx.new(|cx| InputState::new(window, cx));
-        if opening.chat {
+        if opening.chat && window.is_window_active() {
             input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             window.focus(&focus, cx);
+            if opening.chat {
+                // An inactive X11 window has no input context yet. Setting a
+                // caret position before XIM_OPEN can abort the IME handshake.
+                // Give up initial focus if the user already chose elsewhere.
+                let mut pending = true;
+                cx.observe_window_activation(window, move |app: &mut Self, w, cx| {
+                    if pending && w.is_window_active() {
+                        pending = false;
+                        if app.page == Page::Chat
+                            && !app.parked()
+                            && app.chat_drawer(w).is_none()
+                            && app.focus.is_focused(w)
+                        {
+                            app.input.update(cx, |s, cx| s.focus(w, cx));
+                        }
+                    }
+                })
+                .detach();
+            }
         }
         for entry in [&field, &end] {
             cx.subscribe_in(
@@ -785,36 +799,6 @@ impl Workbench {
             )
             .detach();
         }
-        cx.subscribe_in(
-            &input,
-            window,
-            |app: &mut Self, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary,
-                } if (*secondary || !app.chat_options.ctrl_enter)
-                    && !input.read(cx).is_composing() =>
-                {
-                    app.submit_chat(input.read(cx).value().to_string(), window, cx)
-                }
-                InputEvent::Change => {
-                    app.input_version = app.input_version.wrapping_add(1);
-                    app.chat_panels.cancel_timing();
-                    if !input.read(cx).is_composing() && app.intercept_material_command(window, cx)
-                    {
-                        return;
-                    }
-                    if input.read(cx).value().is_empty() {
-                        app.draft = None;
-                    } else if app.draft.is_none() {
-                        app.draft = Some(DraftContext::new(&app.shown));
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            },
-        )
-        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut minute = chrono::Utc::now().timestamp().div_euclid(60);
             loop {
@@ -1134,13 +1118,7 @@ impl Workbench {
             input,
             self.draft.take(),
         );
-        self.input.update(cx, |s, cx| {
-            let end = end_of_input(&text);
-            s.set_value(text, window, cx);
-            if self.page == Page::Chat {
-                s.set_cursor_position(end, window, cx);
-            }
-        });
+        self.swap_composer(next, text, window, cx);
         self.draft = draft;
         if next.scope == self.shown.scope {
             return;

@@ -568,6 +568,9 @@ impl Workbench {
         if self.agents.showing() {
             return;
         }
+        if self.intercept_composer(&text, timed.is_some(), window, cx) {
+            return;
+        }
         if self.sending
             || text.trim().is_empty()
             || self.checking_vault_permission()
@@ -730,6 +733,9 @@ impl Workbench {
         }
         self.chat_panels.cancel_timing();
         self.submitted_version = self.input_version;
+        if !self.admit_composer(&submission, cx) {
+            return;
+        }
         self.sending = true;
         self.checking = None;
         self.error = None;
