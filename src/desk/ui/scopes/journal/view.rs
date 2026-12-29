@@ -172,6 +172,7 @@ impl Workbench {
         page: Sheet,
         period: Period,
         editable: bool,
+        width: f32,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -206,15 +207,10 @@ impl Workbench {
             return block
                 .child(bar.child(div().flex_1()).child(self.edit_actions(edit, cx)))
                 .child(
-                    div().mt_2().child(
-                        Textarea::new(&edit.field)
-                            .appearance(false)
-                            .text_size(px(14.))
-                            .line_height(px(28.))
-                            .aria_label(page.label())
-                            .disabled(!self.can_write())
-                            .h(px(h)),
-                    ),
+                    column()
+                        .mt_2()
+                        .h(px(h.max(198.)))
+                        .child(self.markdown_editor(edit, width, page.label(), cx)),
                 );
         }
         if !note && leaf.text.as_ref().is_ok_and(|text| text.trim().is_empty()) {
@@ -810,10 +806,11 @@ impl Workbench {
             }
             mast = mast.child(tabs);
         }
+        let inner = width - 2. * reading_inset(width);
         let notes = if period.scale == Scale::Day {
-            self.daily_entries(period, editable, height, cx)
+            self.daily_entries(period, editable, inner, height, cx)
         } else {
-            self.sheet_section(Sheet::Note, period, editable, height, cx)
+            self.sheet_section(Sheet::Note, period, editable, inner, height, cx)
         };
         let mut paper = note_sheet(width)
             .id("journal-paper")
@@ -821,8 +818,8 @@ impl Workbench {
             .track_scroll(&book.scroll)
             .child(mast)
             .child(notes)
-            .child(self.sheet_section(Sheet::Plan, period, editable, height, cx))
-            .child(self.sheet_section(Sheet::Review, period, editable, height, cx));
+            .child(self.sheet_section(Sheet::Plan, period, editable, inner, height, cx))
+            .child(self.sheet_section(Sheet::Review, period, editable, inner, height, cx));
         if !self.room.editing() && self.form.is_none() {
             let work = reading.scheduled.len();
             let children = env.scopes.iter().any(|s| s.home == Some(self.shown.scope));

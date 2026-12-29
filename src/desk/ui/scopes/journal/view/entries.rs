@@ -70,6 +70,7 @@ impl Workbench {
         &self,
         period: Period,
         editable: bool,
+        width: f32,
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -103,18 +104,13 @@ impl Workbench {
                                 .child(self.edit_actions(edit, cx)),
                         )
                         .child(
-                            Textarea::new(&edit.field)
-                                .aria_label("手账正文")
-                                .appearance(false)
-                                .disabled(!self.can_write())
-                                .text_size(px(14.))
-                                .line_height(px(28.))
-                                .w_full()
-                                .h(px((height * 0.43).clamp(108., 360.))),
+                            column()
+                                .h(px((height * 0.56).clamp(204., 580.)))
+                                .child(self.markdown_editor(edit, width, "手账正文", cx)),
                         );
                 }
                 Operation::Write(_, Sheet::Note) => {
-                    return self.sheet_section(Sheet::Note, period, editable, height, cx);
+                    return self.sheet_section(Sheet::Note, period, editable, width, height, cx);
                 }
                 _ => {}
             }

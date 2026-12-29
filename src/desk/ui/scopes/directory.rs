@@ -236,6 +236,8 @@ impl Workbench {
             scope: self.shown.scope,
             op,
             field,
+            live: live::Live::default(),
+            source_mode: false,
             initial: value,
             document,
             discard: false,
@@ -612,7 +614,21 @@ impl Workbench {
                 .min_h_0()
                 .pb_4()
                 .child(note_title(width).flex_none().truncate().child(subtitle))
-                .child(viewport.child(field))
+                .child(viewport.child(
+                    if !stale
+                        && matches!(
+                            edit.op,
+                            Operation::Markdown
+                                | Operation::Note(_)
+                                | Operation::Write(..)
+                                | Operation::Entry(_)
+                        )
+                    {
+                        self.markdown_editor(edit, width - reading_inset(width) * 2., heading, cx)
+                    } else {
+                        column().h_full().child(field)
+                    },
+                ))
         }
         .gap_3()
         .child(self.edit_actions(edit, cx));
