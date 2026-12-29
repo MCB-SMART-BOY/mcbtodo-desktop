@@ -87,7 +87,8 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             poll("explicitly saved default", default_saved)?;
             connect_existing(&win, name)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
-            click_original_conversation(&win)?;
+            // Switch by recent identity, independent of grouping and pinned rows.
+            win.key("ctrl+alt+r")?;
             win.title("会话")?;
             poll("selected original conversation", || {
                 Ok(chat(&ws)?["id"] == original_chat["id"])
@@ -145,12 +146,6 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
         println!("{name}: desktop connected from the empty agenda and received first reply");
     }
     Ok(())
-}
-
-fn click_original_conversation(win: &Window) -> Result<()> {
-    // The chat page keeps the current thread first. Verify its neighbour
-    // by the archived ID and its complete message list in the caller.
-    win.click("323", "178")
 }
 
 fn connect_existing(win: &Window, name: &str) -> Result<()> {
@@ -385,7 +380,7 @@ fn a_project_only_receives_the_reviewed_work_and_stops_on_escape() -> Result<()>
         win.title("会话 · 需处理")?;
         ensure!(fs::read_to_string(home.join("launches"))? == "one\n");
         ensure!(ws.cli(&["workspace", "head"])? == before);
-        win.quit_with("ctrl+q")
+        close_unresolved(win)
     })
 }
 
@@ -466,6 +461,36 @@ fn project_rejects_a_changed_material_even_when_the_title_is_restored() -> Resul
     })
 }
 
+// A provider may have acted before a stop or rejection. An unresolved
+// receipt must block immediate exit, even with an empty editor.
+fn close_unresolved(win: Window<'_>) -> Result<()> {
+    win.key("ctrl+q")?;
+    win.title("会话 · 未保存输入")?;
+    win.quit_with("ctrl+d")
+}
+
+// Window::frame downsamples the 1360 × 860 window to 240 × 156. Look
+// for the filled ~100 × 32 primary control with light margins on each
+// side and the separate two-character decline label to its left.
+fn approval_pair(frame: &[u8], decline: bool) -> Option<(usize, usize)> {
+    let rows = frame.as_chunks::<240>().0;
+    for y in (96..146).rev() {
+        let band = &rows[y - 2..=y + 2];
+        for x in 138..220 {
+            if band.iter().all(|row| {
+                row[x - 10] > 215
+                    && row[x + 10] > 215
+                    && row[x - 8..=x + 8].iter().filter(|&&v| v < 210).count() >= 15
+            }) && band.iter().any(|row| Window::painted(&row[x - 19..x - 13]))
+            {
+                let center = if decline { x - 16 } else { x };
+                return Some((center * 1360 / 240, y * 860 / 156));
+            }
+        }
+    }
+    None
+}
+
 #[test]
 #[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
 fn project_approval_reaches_only_the_current_request() -> Result<()> {
@@ -482,37 +507,28 @@ fn project_approval_reaches_only_the_current_request() -> Result<()> {
             win.paste("approve-turn")?;
             win.key("Return")?;
             win.title("会话 · 处理中")?;
-            // Locate the painted primary decision button, not a fixed row.
-            // The height of the command card depends on font and path length.
-            let mut y = 0;
-            poll("visible single-use approval", || {
-                let frame = win.frame()?;
-                let rows = frame.as_chunks::<240>().0;
-                for center in (106..146).rev() {
-                    if rows[center - 2..=center + 2].iter().all(|row| {
-                        row[163..179].iter().filter(|&&b| b < 210).count() >= 12 && row[181] > 215
-                    }) {
-                        y = center * 860 / 156;
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
+            // The project path wraps, and the context pane can be pinned or
+            // hidden. Require both adjacent actions in the live light frame.
+            let mut point = None;
+            poll("visible single-use approval and decline", || {
+                point = approval_pair(&win.frame()?, expected == "decline");
+                Ok(point.is_some())
             })?;
+            let (x, y) = point.context("approval buttons disappeared")?;
             let receipt = home.join("decision");
+            win.title("会话 · 处理中")?;
             ensure!(!receipt.exists());
-            win.click(
-                if expected == "decline" { "884" } else { "969" },
-                &y.to_string(),
-            )?;
+            win.click(&x.to_string(), &y.to_string())?;
             poll("approval reached program", || Ok(receipt.exists()))?;
             let message: Value = serde_json::from_slice(&fs::read(receipt)?)?;
             ensure!(message["id"] == 7 && message["result"]["decision"] == expected);
-            win.title(if expected == "decline" {
-                "会话 · 需处理"
+            if expected == "decline" {
+                win.title("会话 · 需处理")?;
+                close_unresolved(win)
             } else {
-                "会话"
-            })?;
-            win.quit_with("ctrl+q")
+                win.title("会话")?;
+                win.quit_with("ctrl+q")
+            }
         })?;
     }
     Ok(())
