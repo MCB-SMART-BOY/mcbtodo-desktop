@@ -21,6 +21,7 @@ impl Workbench {
             return;
         }
         let text = entry.text.clone();
+        self.disarm_continuation();
         let field = cx.new(|cx| {
             let mut f = TextareaState::new(w, cx)
                 .auto_grow(1, 4)
@@ -279,6 +280,18 @@ impl Workbench {
         }
         let id = first.id;
         let check = matches!(first.stage, Stage::Check(_));
+        let armed = t.waiting.armed().is_some_and(|(_, entry)| entry == id);
+        let follow = self
+            .live
+            .as_ref()
+            .filter(|live| !live.stopping && !live.quit_when_done)
+            .filter(|_| {
+                !t.expanded
+                    && !check
+                    && first.route.seal.is_some()
+                    && first.route.recipient == Recipient::current(&self.shown)
+            })
+            .map(|live| live.id);
         let header = row()
             .min_w_0()
             .h(px(height))
@@ -292,6 +305,8 @@ impl Workbench {
                     .child(
                         caption(if check {
                             format!("待核对 · 共 {count} 条")
+                        } else if armed {
+                            "结束后发 1 条".to_owned()
                         } else {
                             format!("待手动发送 {count}")
                         })
@@ -327,6 +342,52 @@ impl Workbench {
                         }
                     })),
             )
+            .children(follow.map(|turn| {
+                let label = if armed {
+                    "改为手动"
+                } else {
+                    "结束后发"
+                };
+                let hint = if armed {
+                    "取消本次续发，消息保留在列表"
+                } else {
+                    "仅本轮正常结束时发送下一条。切换会话或编辑会取消续发。"
+                };
+                control("waiting-follow")
+                    .h_full()
+                    .child(label)
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, _, cx| {
+                        if ev.click_count() != 1
+                            || key != Key::of(&app.shown)
+                            || app.running_turn() != Some(turn)
+                            || !app.can_take_input(cx)
+                        {
+                            return;
+                        }
+                        if armed {
+                            app.disarm_continuation();
+                        } else if app.plain_question(cx)
+                            && app.shown.agent_approval().is_none()
+                            && app.writing().is_some_and(|t| {
+                                t.edit.is_none()
+                                    && t.waiting.find(id).is_some_and(|e| {
+                                        e.route.seal.is_some()
+                                            && e.route.recipient == Recipient::current(&app.shown)
+                                    })
+                            })
+                        {
+                            if !app.writing_mut().waiting.arm(id, turn) {
+                                return;
+                            }
+                        } else {
+                            app.notice = Some("当前接收方、附件或队列已变化，请手动发送。".into());
+                        }
+                        cx.notify();
+                    }))
+            }))
             .children((!check && !t.expanded).then(|| {
                 control("waiting-undo")
                     .h_full()

@@ -18,6 +18,7 @@ pub(super) struct Entry<S, I> {
 pub(super) struct Waiting<S, I> {
     pub rows: VecDeque<Entry<S, I>>,
     next: u64,
+    after: Option<(I, u64)>,
 }
 
 impl<S, I> Default for Waiting<S, I> {
@@ -25,6 +26,7 @@ impl<S, I> Default for Waiting<S, I> {
         Self {
             rows: VecDeque::new(),
             next: 0,
+            after: None,
         }
     }
 }
@@ -46,6 +48,39 @@ pub(super) fn ordinary(text: &str) -> Result<(), &'static str> {
 }
 
 impl<S, I: Copy + Eq> Waiting<S, I> {
+    pub fn armed(&self) -> Option<(I, u64)> {
+        self.after
+    }
+
+    /// Only the first item following this *specific* turn may be armed.
+    /// A successful continuation never arms its own successor.
+    pub fn arm(&mut self, id: u64, turn: I) -> bool {
+        let first = self
+            .rows
+            .iter()
+            .find(|r| r.stage != Stage::Accepted(Some(turn)));
+        if self.after.is_some() || first.is_none_or(|r| r.id != id || r.stage != Stage::Waiting) {
+            return false;
+        }
+        self.after = Some((turn, id));
+        true
+    }
+
+    pub fn disarm(&mut self) {
+        self.after = None;
+    }
+
+    pub fn continuation(&mut self, turn: I, normal: bool) -> Option<u64> {
+        let (expected, id) = self.after.take()?;
+        (normal
+            && turn == expected
+            && self
+                .rows
+                .front()
+                .is_some_and(|r| r.stage == Stage::Waiting && r.id == id))
+        .then_some(id)
+    }
+
     pub fn push(&mut self, text: String, route: S) -> Result<(), &'static str> {
         ordinary(&text)?;
         if self.rows.len() >= 20 {
@@ -79,6 +114,7 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
             .find(|r| r.id == id && r.stage == Stage::Waiting)
             .ok_or("该条已送交处理，不能覆盖。")?;
         row.text = text;
+        self.disarm();
         Ok(())
     }
 
@@ -90,6 +126,7 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
                     (false, Stage::Waiting) | (true, Stage::Check(_))
                 )
         })?;
+        self.disarm();
         self.rows.remove(i)
     }
 
@@ -116,6 +153,7 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
             return false;
         };
         entry.stage = Stage::Accepted(None);
+        self.disarm();
         true
     }
 
@@ -159,6 +197,48 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_reply_consent_is_single_use_and_bound_to_message_turn_and_order() {
+        let mut q = Waiting::<(), u8>::default();
+        q.push("first".into(), ()).unwrap();
+        q.push("second".into(), ()).unwrap();
+        assert!(!q.arm(2, 10));
+        assert!(q.arm(1, 10));
+        assert_eq!(q.armed(), Some((10, 1)));
+        assert_eq!(q.continuation(10, true), Some(1));
+        assert_eq!(q.continuation(10, true), None);
+        assert_eq!(q.find(1).unwrap().stage, Stage::Waiting);
+        assert!(q.arm(1, 11));
+        assert_eq!(q.continuation(10, true), None);
+        assert_eq!(q.continuation(11, true), None);
+        assert!(q.arm(1, 12));
+        assert_eq!(q.continuation(12, false), None);
+        assert_eq!(q.armed(), None);
+        assert!(q.arm(1, 13));
+        q.save(1, "changed".into()).unwrap();
+        assert_eq!(q.continuation(13, true), None);
+        assert!(q.arm(1, 14));
+        q.first(2);
+        assert_eq!(q.continuation(14, true), None);
+        assert!(q.arm(2, 15));
+        q.take(2, false);
+        assert_eq!(q.continuation(15, true), None);
+    }
+
+    #[test]
+    fn unknown_prior_attempt_cancels_any_intent_and_keeps_the_outbox() {
+        let mut q = Waiting::<(), u8>::default();
+        q.push("sent".into(), ()).unwrap();
+        q.push("wait".into(), ()).unwrap();
+        assert!(q.admit(1));
+        q.started(1, Some(9));
+        assert!(q.arm(2, 9));
+        q.settle(9, false);
+        assert_eq!(q.continuation(9, true), None);
+        assert_eq!(q.find(2).unwrap().text, "wait");
+        assert!(!q.arm(2, 10));
+    }
 
     #[test]
     fn same_text_has_distinct_owners_and_only_one_submission() {

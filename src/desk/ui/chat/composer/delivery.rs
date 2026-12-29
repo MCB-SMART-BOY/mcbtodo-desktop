@@ -1,5 +1,5 @@
 //! Waiting messages never enter the ordinary editor unless explicitly withdrawn.
-//! Only a click on a reviewed, current entry can send one question via submit_chat_as.
+//! Each send needs a click, either now or explicitly after one successful reply.
 use super::*;
 use crate::desk::ui::materials::Recipient;
 use history::Snapshot;
@@ -208,6 +208,10 @@ impl Workbench {
             cx.notify();
             return;
         }
+        self.launch_entry(id, text, w, cx);
+    }
+
+    fn launch_entry(&mut self, id: u64, text: String, w: &mut Window, cx: &mut Context<Self>) {
         // A queued question already has its own validated seal. Never rewrite
         // the independent draft's observed recipient or its stale warning.
         let draft = self.draft.take();
@@ -308,7 +312,18 @@ impl Workbench {
         thread.history.record(Snapshot::caret(line.into(), cursor));
     }
 
-    pub(in crate::desk) fn on_turn_settled(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desk) fn disarm_continuation(&mut self) {
+        if let Some(t) = self
+            .chat_panels
+            .composer
+            .threads
+            .get_mut(&Key::of(&self.shown))
+        {
+            t.waiting.disarm();
+        }
+    }
+
+    pub(in crate::desk) fn on_turn_settled(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some((turn, normal)) = self.finished_turn()
             && let Some(thread) = self
                 .chat_panels
@@ -317,6 +332,29 @@ impl Workbench {
                 .get_mut(&Key::of(&self.shown))
         {
             thread.waiting.settle(turn, normal);
+            let once = thread.waiting.armed().is_some();
+            let next = thread.waiting.continuation(turn, normal);
+            if once {
+                let target = next
+                    .and_then(|id| self.writing()?.waiting.find(id))
+                    .filter(|e| {
+                        self.safe_for_entry(&e.route, cx)
+                            && self.chat_drawer(w).is_none()
+                            && !self.parked()
+                            && self.writing().is_some_and(|t| t.edit.is_none())
+                            && !self.shown.drafting()
+                            && self.shown.conversation_warning().is_none()
+                            && ordinary(&e.text).is_ok()
+                    })
+                    .map(|e| (e.id, e.text.clone()));
+                if let Some((id, text)) = target {
+                    self.launch_entry(id, text, w, cx);
+                } else {
+                    self.notice = Some(
+                        "本轮未正常结束或发送条件已变。下一条仍在待发列表，请手动核对。".into(),
+                    );
+                }
+            }
             cx.notify();
         }
     }

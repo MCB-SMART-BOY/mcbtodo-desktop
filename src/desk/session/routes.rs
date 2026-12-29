@@ -339,6 +339,7 @@ impl Workbench {
             restore = Some(lane);
         }
         let old = self.shown.conversation_id();
+        self.disarm_continuation();
         let mut session = std::mem::take(&mut self.session);
         if self.live.is_none() {
             // Late idle polls must not install an older board after a return.
@@ -419,6 +420,12 @@ impl Workbench {
     ) {
         if let Some(live) = self.live.as_mut().filter(|l| l.id == turn) {
             if live.sample(&self.shown, window, cx) {
+                let pause = live.approval.is_some();
+                #[cfg(mcb_chat_history)]
+                let pause = pause || live.dialogue.waiting();
+                if pause {
+                    self.disarm_continuation();
+                }
                 self.unread_reply = !self.follow_latest;
                 cx.notify();
             }

@@ -1086,6 +1086,9 @@ impl Workbench {
                 // A second message can be typed while cancellation is in
                 // flight. Re-check the *current* editors after retirement.
                 if question && !app.read_denied {
+                    if close_requested {
+                        app.disarm_continuation();
+                    }
                     app.on_turn_settled(window, cx);
                 }
                 if close_requested && app.can_close(window, cx) {
