@@ -39,6 +39,10 @@ impl AgentKit {
 
 fn open_terminal(desk: &mut Desk, selected: &AgentProgram) -> anyhow::Result<()> {
     anyhow::ensure!(
+        desk.can_select_project_agent(),
+        "只有本机库主可打开个人终端。"
+    );
+    anyhow::ensure!(
         selected.protocol == "tui" && desk.agent_programs()?.contains(selected),
         "终端程序已变化，请重新检测后再核对。"
     );
@@ -119,7 +123,7 @@ impl Workbench {
         } else if chat::composer::MODEL_EDITORS.contains(&name.as_str()) {
             "配置模型"
         } else {
-            "选择"
+            "用于会话"
         };
         let selected = p.clone();
         control(format!("use-agent-{name}"))
@@ -139,6 +143,15 @@ impl Workbench {
                     || app.agents.loading.is_some()
                     || !app.agents.programs.contains(&selected)
                 {
+                    return;
+                }
+                if !app
+                    .shown
+                    .agent_programs()
+                    .is_ok_and(|p| p.contains(&selected))
+                {
+                    app.agents.program_status = Some(Err("程序已变化，请重新检测。".into()));
+                    cx.notify();
                     return;
                 }
                 if terminal {

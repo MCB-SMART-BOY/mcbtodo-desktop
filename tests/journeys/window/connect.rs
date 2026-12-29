@@ -24,6 +24,19 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
         win.click("790", "570")?;
         connect_existing(&win)?;
         let default_saved = || -> Result<bool> {
+            // Paired SDK keeps the program default in the per-user pool.
+            if let Some(dir) = ws.paths.config_path().parent().filter(|p| p.exists()) {
+                for e in fs::read_dir(dir)?.flatten() {
+                    let file = e.file_name();
+                    let file = file.to_string_lossy();
+                    if file.starts_with("model-services-") && file.ends_with(".json") {
+                        let pool: Value = serde_json::from_slice(&fs::read(e.path())?)?;
+                        if pool["existing"][name].is_string() {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
             Ok(fs::read_dir(ws.paths.state_dir())?.flatten().any(|e| {
                 let file = e.file_name();
                 let path = file.to_string_lossy();
@@ -70,7 +83,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             win.paste("27b")?;
             win.key("Return")?; // locate the model without sending or activating
             ensure!(!default_saved()?, "a settings search changed the default");
-            win.click("515", "818")?;
+            win.click("815", "762")?;
             poll("explicitly saved default", default_saved)?;
             connect_existing(&win)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
@@ -143,7 +156,7 @@ fn click_original_conversation(win: &Window) -> Result<()> {
 fn connect_existing(win: &Window) -> Result<()> {
     win.title("设置")?;
     // The only configured provider is selected. No separate model setup.
-    win.click("1280", "818")?;
+    win.click("1280", "762")?;
     win.title("会话")
 }
 

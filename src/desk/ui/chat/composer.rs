@@ -9,7 +9,7 @@ use gpui_kit::{
     },
 };
 
-// Only these clients can use the SDK's saved local/personal model editor.
+// Native, multi-turn clients with both project and personal configurations.
 // Conversation recipients come from device discovery, independently.
 pub(in crate::desk::ui) const MODEL_EDITORS: [&str; 2] = ["opencode", "codex"];
 const LOCAL_ONLY: &str = "此平台可使用本机记录和工作区命令。外部 Agent 仅能在 Linux 运行。";
@@ -269,14 +269,17 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         #[cfg(target_os = "linux")]
-        if MODEL_EDITORS.contains(&name) && self.shown.can_select_project_agent() {
-            self.open_project(name, w, cx);
-            return;
-        }
-        #[cfg(target_os = "linux")]
         if name != "local" && self.agents.protocol(name).is_none() {
             self.error = Some("接收方已变化，请重新检测并选择。".into());
             cx.notify();
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if name == "pi"
+            && self.agents.protocol(name) == Some("pi")
+            && self.shown.local_model(name).is_none()
+        {
+            self.configure_model(name, w, cx);
             return;
         }
         if !MODEL_EDITORS.contains(&name) {
@@ -347,45 +350,39 @@ impl Workbench {
                 };
                 let app = view.read(cx);
                 let selected = app.shown.agent_name();
-                let recipients = std::iter::once("local");
+                let recipients = std::iter::once(("local", false));
                 #[cfg(target_os = "linux")]
                 let recipients = recipients
+                    .chain(app.agents.recipients().map(|p| (p.name.as_str(), false)))
                     .chain(
-                        ["codex", "opencode"]
+                        MODEL_EDITORS
                             .into_iter()
-                            .filter(|_| app.shown.can_select_project_agent()),
-                    )
-                    .chain(
-                        app.agents
-                            .recipients()
-                            .map(|p| p.name.as_str())
-                            .filter(|name| {
-                                !app.shown.can_select_project_agent()
-                                    || !MODEL_EDITORS.contains(name)
-                            }),
+                            .filter(|_| app.shown.can_select_project_agent())
+                            .map(|n| (n, true)),
                     );
-                let project = app.shown.can_select_project_agent();
-                for name in recipients {
+                for (name, project) in recipients {
                     let target = owner.clone();
                     let name = name.to_owned();
                     menu = menu.item(
-                        PopupMenuItem::new(if project && MODEL_EDITORS.contains(&name.as_str()) {
+                        PopupMenuItem::new(if project {
                             format!("{} · 本机项目…", agent_label(&name))
+                        } else if MODEL_EDITORS.contains(&name.as_str()) {
+                            format!("{} · 会话", agent_label(&name))
                         } else {
                             agent_label(&name).to_owned()
                         })
-                        .checked(
-                            name == selected
-                                && (!project
-                                    || !MODEL_EDITORS.contains(&name.as_str())
-                                    || app.shown.agent_project().is_some()),
-                        )
+                        .checked(name == selected && project == app.shown.agent_project().is_some())
                         .on_click(move |_, w, cx| {
                             let _ = target.update(cx, |app, cx| {
                                 if app.page == Page::Chat
                                     && !app.sending
                                     && app.shown.conversation_id() == conversation
                                 {
+                                    #[cfg(target_os = "linux")]
+                                    if project {
+                                        app.open_project(&name, w, cx);
+                                        return;
+                                    }
                                     app.choose_recipient(&name, w, cx)
                                 }
                             });

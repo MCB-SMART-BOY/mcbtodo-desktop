@@ -2,7 +2,8 @@
 //! the current page and an optional program inspector.
 use super::*;
 
-use crate::components::DETAIL_WIDTH as INSPECT;
+const CATALOG_MIN: f32 = 252.;
+const DETAIL_MIN: f32 = 396.;
 use pane::LIST_SPLIT as SPLIT;
 
 #[derive(Default)]
@@ -31,14 +32,14 @@ impl Panels {
         );
         let available = width - list;
         let inspector = if !can_inspect
-            || !self.detail.unwrap_or(available >= INSPECT + 360.)
+            || !self.detail.unwrap_or(available >= CATALOG_MIN + DETAIL_MIN)
             || (solo && self.directory)
         {
             0.
-        } else if available < INSPECT + 360. {
+        } else if available < CATALOG_MIN + DETAIL_MIN {
             available
         } else {
-            INSPECT
+            (available - (available * 0.34).clamp(CATALOG_MIN, 360.)).max(DETAIL_MIN)
         };
         Layout {
             list,
@@ -56,6 +57,7 @@ struct Layout {
 impl Workbench {
     pub(in crate::desk::ui) fn inspect_program(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = &mut self.settings {
+            state.panels.directory = false;
             state.panels.detail = Some(true);
             w.focus(&self.focus, cx);
             cx.notify();
@@ -219,15 +221,6 @@ impl Workbench {
                     );
                 }
                 match s.tab {
-                    Tab::Models if s.connections.is_some() => {
-                        body = body.child(self.model_settings(
-                            s.connections.as_ref().unwrap(),
-                            heading,
-                            narrow,
-                            height < 750.,
-                            cx,
-                        ))
-                    }
                     #[cfg(target_os = "linux")]
                     Tab::Programs => body = body.child(self.program_catalog(heading, cx)),
                     tab => {
@@ -240,11 +233,16 @@ impl Workbench {
                             }
                             Tab::Recovery => vec![self.recovery_page(cx)],
                             Tab::Keys => vec![shortcuts(narrow, self.chat_options.ctrl_enter)],
-                            Tab::Models => {
-                                vec![column().child(caption("工作区重新连接后会自动检测模型。"))]
+                            #[cfg(not(target_os = "linux"))]
+                            Tab::Programs => {
+                                vec![
+                                    column()
+                                        .child(caption("本机记录可用。外部 Agent 需要 Linux。")),
+                                ]
                             }
                             #[cfg(target_os = "android")]
                             Tab::Phone => vec![self.phone_preferences(cx)],
+                            #[cfg(target_os = "linux")]
                             Tab::Programs => vec![],
                         };
                         body = body.child(heading).child(
@@ -278,7 +276,7 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         if layout.inspector > 0. {
-            paper = paper.child(self.program_inspector(layout.inspector, cx));
+            paper = paper.child(self.program_inspector(layout.inspector, height, cx));
         }
         paper
     }
@@ -322,6 +320,10 @@ impl Workbench {
 }
 
 impl Settings {
+    #[cfg(target_os = "linux")]
+    pub(in crate::desk::ui) fn show_program_list(&mut self) {
+        self.panels.detail = None;
+    }
     fn can_inspect(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -348,7 +350,8 @@ mod tests {
             ..Default::default()
         };
         let wide = p.layout(1207., 1440., true);
-        assert_eq!((wide.list, wide.body, wide.inspector), (254., 675., 278.));
+        assert_eq!(wide.list, 254.);
+        assert!(wide.body >= CATALOG_MIN && wide.inspector >= DETAIL_MIN);
         // Folding the outer rail returns space to the page, not the directory.
         let hidden = p.layout(1207., 1216., true);
         assert_eq!(hidden.list, pane::list_width(1216.));
@@ -357,7 +360,7 @@ mod tests {
         assert_eq!(p.layout(344., 350., true).inspector, 344.);
         p.detail = None;
         assert_eq!(p.layout(344., 350., true).body, 344.);
-        assert_eq!(p.layout(1207., 1440., true).inspector, INSPECT);
+        assert_eq!(p.layout(1207., 1440., true).inspector, wide.inspector);
         p.detail = Some(false);
         assert_eq!(p.layout(1207., 1440., true).inspector, 0.);
         assert_eq!(p.layout(344., 350., true).body, 344.);

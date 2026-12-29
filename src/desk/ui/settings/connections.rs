@@ -4,6 +4,46 @@ use super::*;
 use mcbtodo_client::desk::ModelService;
 mod services;
 
+// Registry 0.14.0 has only the per-agent methods. The paired SDK's inherent
+// methods take precedence. Never imitate sharing by copying addresses.
+#[allow(dead_code)]
+trait IndividualServices {
+    fn service_options(&self, agent: &str) -> anyhow::Result<Vec<(ModelService, Vec<String>)>>;
+    fn save_service_binding(
+        &self,
+        agent: &str,
+        prior: Option<&ModelService>,
+        next: &ModelService,
+        peers: &[String],
+    ) -> anyhow::Result<ModelService>;
+}
+impl IndividualServices for Desk {
+    fn service_options(&self, agent: &str) -> anyhow::Result<Vec<(ModelService, Vec<String>)>> {
+        Ok(self
+            .services(agent)?
+            .into_iter()
+            .map(|s| (s, vec![]))
+            .collect())
+    }
+    fn save_service_binding(
+        &self,
+        agent: &str,
+        prior: Option<&ModelService>,
+        next: &ModelService,
+        peers: &[String],
+    ) -> anyhow::Result<ModelService> {
+        anyhow::ensure!(peers.is_empty(), "共享服务需配套 SDK");
+        self.save_service(
+            agent,
+            prior,
+            &next.name,
+            &next.endpoint,
+            &next.model,
+            next.default,
+        )
+    }
+}
+
 /// A settings search result can navigate to a connection, never activate it.
 #[derive(Clone, PartialEq)]
 pub(super) struct Target {
@@ -20,7 +60,7 @@ enum SourceRow {
 
 pub(super) fn targets(desk: &Desk) -> Vec<Target> {
     let mut rows = Vec::new();
-    for agent in MODEL_EDITORS {
+    for agent in MODEL_EDITORS.into_iter().chain(["pi"]) {
         if let Ok(labels) = desk.existing_models(agent) {
             rows.extend(labels.into_iter().map(|label| {
                 let title = short_model(&label).to_owned();
@@ -109,18 +149,29 @@ struct Provider {
     local: Option<(String, String)>,
     preferred: Option<String>,
     services: Vec<ModelService>,
+    peers: std::collections::BTreeMap<Id, Vec<String>>,
 }
 
 impl Provider {
     fn probe(desk: &Desk, name: &'static str) -> Self {
-        let program_error = desk.native_program(name).err().map(|e| e.to_string());
-        let services = desk.services(name);
+        let program_error = if name == "pi" {
+            (!desk.agent_programs().is_ok_and(|programs| {
+                programs
+                    .iter()
+                    .any(|p| p.name == "pi" && p.protocol == "pi")
+            }))
+            .then(|| "未检测到可用的 Pi".into())
+        } else {
+            desk.native_program(name).err().map(|e| e.to_string())
+        };
+        let services = desk.service_options(name);
         let program_error = services
             .as_ref()
             .err()
             .map(|e| e.to_string())
             .or(program_error);
         let account = match &program_error {
+            None if name == "pi" => Existing::Unavailable("仅使用本机服务".into()),
             None => Existing::discover(
                 desk.existing_model(name).map_err(|e| e.to_string()),
                 desk.existing_models(name).unwrap_or_default(),
@@ -133,7 +184,18 @@ impl Provider {
             account,
             local: desk.local_model(name),
             preferred: desk.default_existing(name),
-            services: services.unwrap_or_default(),
+            peers: services
+                .as_ref()
+                .ok()
+                .into_iter()
+                .flatten()
+                .map(|(s, p)| (s.id, p.clone()))
+                .collect(),
+            services: services
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect(),
         }
     }
 
@@ -154,8 +216,10 @@ impl Provider {
             ("已找到配置", colors().positive)
         } else if self.local.is_some() {
             ("已设本机模型", colors().info)
+        } else if self.services.iter().any(|s| !s.model.is_empty()) {
+            ("已绑定本机服务", colors().info)
         } else if !self.services.is_empty() {
-            ("有本机服务", colors().info)
+            ("可绑定共享服务", colors().info)
         } else if matches!(self.account, Existing::Models { .. }) {
             ("请选择模型", colors().info)
         } else {
@@ -170,7 +234,7 @@ impl Provider {
             5
         } else if self.account.default_index().is_some() {
             4
-        } else if self.local.is_some() || !self.services.is_empty() {
+        } else if self.local.is_some() || self.services.iter().any(|s| !s.model.is_empty()) {
             3
         } else if matches!(self.account, Existing::Models { .. }) {
             2
@@ -180,11 +244,18 @@ impl Provider {
     }
 }
 
-fn preferred(providers: &[Provider; 2], requested: &str) -> usize {
+fn preferred(providers: &[Provider], requested: &str) -> usize {
     providers
         .iter()
         .position(|p| p.name == requested)
-        .unwrap_or_else(|| usize::from(providers[1].rank() > providers[0].rank()))
+        .unwrap_or_else(|| {
+            providers
+                .iter()
+                .enumerate()
+                .rev()
+                .max_by_key(|(_, p)| p.rank())
+                .map_or(0, |(i, _)| i)
+        })
 }
 
 impl ModelSettings {
@@ -214,7 +285,7 @@ impl Settings {
 }
 
 pub(in crate::desk) struct ModelSettings {
-    forms: [Connection; 2],
+    forms: Vec<Connection>,
     selected: usize,
 }
 
@@ -244,7 +315,10 @@ struct Connection {
 
 impl Workbench {
     pub(in crate::desk) fn open_agent_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.select_settings(Tab::Models, w, cx);
+        if self.select_settings(Tab::Programs, w, cx) {
+            #[cfg(target_os = "linux")]
+            self.inspect_current_program(w, cx);
+        }
     }
 
     pub(in crate::desk) fn load_connections_if_needed(
@@ -256,7 +330,7 @@ impl Workbench {
             || !self
                 .settings
                 .as_ref()
-                .is_some_and(|s| s.tab == Tab::Models && s.connections.is_none())
+                .is_some_and(|s| s.tab == Tab::Programs && s.connections.is_none())
         {
             return;
         }
@@ -264,11 +338,20 @@ impl Workbench {
             ("local", Some((name, _, _))) => name,
             (name, _) => name,
         };
-        let providers = MODEL_EDITORS.map(|name| Provider::probe(&self.shown, name));
+        let mut providers = MODEL_EDITORS
+            .into_iter()
+            .map(|name| Provider::probe(&self.shown, name))
+            .collect::<Vec<_>>();
+        let pi = Provider::probe(&self.shown, "pi");
+        if pi.program_error.is_none() {
+            providers.push(pi);
+        }
         let selected = preferred(&providers, current);
-        #[cfg(target_os = "linux")]
-        self.load_programs(cx);
-        let forms = providers.map(|provider| self.connection_form(provider, w, cx));
+
+        let forms = providers
+            .into_iter()
+            .map(|provider| self.connection_form(provider, w, cx))
+            .collect();
         if let Some(settings) = &mut self.settings {
             settings.connections = Some(ModelSettings { forms, selected });
             cx.notify();
@@ -291,12 +374,13 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if self.select_settings(Tab::Models, window, cx) {
+        if self.select_settings(Tab::Programs, window, cx) {
             self.select_model_provider(requested);
+            self.inspect_program(window, cx);
         }
     }
 
-    pub(super) fn select_model_provider(&mut self, requested: &str) -> bool {
+    pub(in crate::desk::ui) fn select_model_provider(&mut self, requested: &str) -> bool {
         if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut())
             && let Some(index) = panel
                 .forms
@@ -304,6 +388,13 @@ impl Workbench {
                 .position(|f| f.provider.name == requested)
         {
             panel.selected = index;
+            #[cfg(target_os = "linux")]
+            {
+                let name = panel.forms[index].provider.name;
+                if let Some(s) = &mut self.settings {
+                    s.programs.native(name);
+                }
+            }
             return true;
         }
         false
@@ -318,9 +409,11 @@ impl Workbench {
         if self.sending || self.offline.is_some() {
             return;
         }
-        if !self.select_settings(Tab::Models, w, cx) || !self.select_model_provider(target.agent) {
+        if !self.select_settings(Tab::Programs, w, cx) || !self.select_model_provider(target.agent)
+        {
             return;
         }
+        self.inspect_program(w, cx);
         self.switch_source(matches!(target.source, SourceRow::Existing(_)), w, cx);
         let Some(form) = self.connection_mut() else {
             return;
@@ -347,6 +440,54 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(in crate::desk::ui) fn inspect_preferred_model(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = self.preferred_program() {
+            self.select_model_provider(name);
+            self.inspect_program(w, cx);
+        }
+    }
+    pub(in crate::desk::ui) fn preferred_program(&self) -> Option<&'static str> {
+        let p = self.settings.as_ref()?.connections.as_ref()?;
+        Some(p.forms[p.selected].provider.name)
+    }
+    pub(in crate::desk::ui) fn model_editors(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.settings
+            .as_ref()
+            .and_then(|s| s.connections.as_ref())
+            .into_iter()
+            .flat_map(|p| p.forms.iter().map(|f| f.provider.name))
+    }
+    pub(in crate::desk::ui) fn native_summary(&self, name: &str, cx: &App) -> String {
+        let Some(f) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.connections.as_ref())
+            .and_then(|p| p.forms.iter().find(|f| f.provider.name == name))
+        else {
+            return "正在检测…".into();
+        };
+        let p = &f.provider;
+        if f.editor.dirty(cx) {
+            return "本机服务 · 未保存".into();
+        }
+        if let Some(error) = &p.program_error {
+            return error.clone();
+        }
+        if p.stale_default().is_some() {
+            return p.status().0.into();
+        }
+        if let Some(id) = p.preferred.as_deref() {
+            return format!("默认 · {}", short_model(id));
+        }
+        if let Some(d) = p.services.iter().find(|r| r.default) {
+            return format!("默认 · {} / {}", d.name, d.model);
+        }
+        p.status().0.into()
+    }
     pub(super) fn select_local_services(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.switch_source(false, w, cx);
     }
@@ -391,15 +532,15 @@ impl Workbench {
             None
         };
         let active = active.filter(|_| invalid.is_none());
-        let personal = active.map_or_else(
-            || {
-                provider.preferred.is_some()
-                    || provider.local.is_none()
-                        && (provider.services.is_empty()
-                            || matches!(&provider.account, Existing::Models { .. }))
-            },
-            |(_, personal)| personal,
-        );
+        let personal = provider.name != "pi"
+            && active.map_or_else(
+                || {
+                    provider.preferred.is_some()
+                        || provider.local.is_none()
+                            && matches!(&provider.account, Existing::Models { .. })
+                },
+                |(_, personal)| personal,
+            );
         let choice = provider.account.selected(
             active
                 .filter(|(_, existing)| *existing)
@@ -440,7 +581,45 @@ impl Workbench {
         }
     }
 
-    fn refresh_provider(&mut self, name: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+    // A shared edit can invalidate a sibling's selection even when its
+    // inspector is folded. Re-read it without replacing any typed draft.
+    pub(in crate::desk::ui) fn refresh_connections(
+        &mut self,
+        except: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) else {
+            return;
+        };
+        for form in &mut panel.forms {
+            let name = form.provider.name;
+            if Some(name) == except || form.editor.blocked(cx) {
+                continue;
+            }
+            let provider = Provider::probe(&self.shown, name);
+            form.reset_status();
+            form.editor.refresh(&provider, w, cx);
+            form.rebind(provider);
+        }
+        if !panel.forms.iter().any(|f| f.provider.name == "pi") {
+            let pi = Provider::probe(&self.shown, "pi");
+            if pi.program_error.is_none() {
+                let form = self.connection_form(pi, w, cx);
+                if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
+                    panel.forms.push(form);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::desk::ui) fn refresh_provider(
+        &mut self,
+        name: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sending {
             return;
         }
@@ -480,7 +659,7 @@ impl Workbench {
             if self
                 .settings
                 .as_ref()
-                .is_some_and(|s| s.tab == Tab::Programs)
+                .is_some_and(|s| s.tab == Tab::Programs && !s.programs.is_native())
             {
                 self.agents.program_status = Some(Err(error));
                 return;
@@ -574,113 +753,66 @@ impl Workbench {
         list
     }
 
-    pub(super) fn model_settings(
+    #[cfg(target_os = "linux")]
+    pub(in crate::desk::ui) fn native_details(
         &self,
-        panel: &ModelSettings,
-        header: Div,
-        narrow: bool,
-        short: bool,
+        name: &'static str,
+        width: f32,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        if !cfg!(target_os = "linux") {
-            return column().child(header).child(caption(
-                "外部 Agent 仅能在 Linux 运行。你仍可使用本机记录。",
-            ));
-        }
+        let Some(panel) = self.settings.as_ref().and_then(|s| s.connections.as_ref()) else {
+            return caption("请重新检测程序。");
+        };
         let settings = &panel.forms[panel.selected];
+        if settings.provider.name != name {
+            return caption("请重新选择程序。");
+        }
         let provider = &settings.provider;
-        let name = provider.name;
-        let header = header.child(
-            pane::rescan("refresh-connections")
+        let program = self
+            .agents
+            .programs
+            .iter()
+            .find(|p| p.name == name && p.protocol == name);
+        let short = height < 660. || width < 390.;
+        let header = pane::header(agent_label(name)).child(
+            control("refresh-connections")
+                .child(icon(Icon::Redo, colors().accent))
+                .child("重读配置")
                 .on_click(cx.listener(move |app, _, w, cx| app.refresh_provider(name, w, cx))),
         );
-        let mut content = pane::scroll(format!("models-{name}"))
-            .px_4()
-            .py(px(if short { 8. } else { 16. }))
-            .gap(px(if short { 8. } else { 16. }));
-        let mut clients = row()
-            .flex_none()
-            .when(narrow, |r| r.flex_col().items_stretch().gap_1());
-        for other in &panel.forms {
-            let p = &other.provider;
-            let name = p.name;
-            let selected = provider.name == name;
-            let (status, ink) = p.status();
-            let active = self.shown.agent_name() == name;
-            let (check, check_color) = if other.lookup.is_some() {
-                ("检测中…", colors().info)
-            } else if p.program_error.is_some() {
-                ("", colors().muted)
-            } else {
-                match other.checked {
-                    ConnectionCheck::Config => ("配置可读", colors().info),
-                    ConnectionCheck::Reachable => ("本机服务已连通", colors().positive),
-                    ConnectionCheck::Failed => ("检测失败", colors().red),
-                    ConnectionCheck::Unknown if other.personal => ("", colors().muted),
-                    ConnectionCheck::Unknown => ("未测试连接", colors().muted),
-                }
+        let mut content = pane::scroll(format!("models-{name}")).px_3().py_2().gap_2();
+        if let Some(program) = program {
+            let protocol = match name {
+                "codex" => "App Server",
+                "pi" => "单轮文字 · 不调用工具",
+                _ => "ACP",
             };
-            clients = clients.child(
-                column()
-                    .id(format!("connect-{name}"))
-                    .cursor_pointer()
-                    .when(!narrow, |v| v.flex_1())
-                    .min_w_0()
-                    .gap_1()
-                    .px_3()
-                    .py(px(if short { 6. } else { 12. }))
-                    .rounded_lg()
-                    .bg(rgb(if selected {
-                        colors().select
-                    } else {
-                        colors().panel
-                    }))
-                    .hover(move |s| {
-                        s.bg(rgb(if selected {
-                            colors().select
-                        } else {
-                            colors().hover
-                        }))
-                    })
+            content = content.child(
+                row()
+                    .flex_none()
                     .child(
-                        row()
-                            .child(title(agent_label(name)).text_size(px(15.)).flex_1())
-                            .children(
-                                other
-                                    .editor
-                                    .dirty(cx)
-                                    .then(|| caption("未保存").text_color(rgb(colors().amber))),
-                            )
-                            .children(
-                                selected.then(|| caption("已选").text_color(rgb(colors().accent))),
-                            ),
+                        caption(format!("{protocol} · {}", program.program.display()))
+                            .flex_1()
+                            .truncate(),
                     )
-                    .child(
-                        row()
-                            .min_w_0()
-                            .child(
-                                caption(if active {
-                                    format!("{status} · 本会话在用")
-                                } else {
-                                    status.to_owned()
-                                })
-                                .text_color(rgb(ink))
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                            )
-                            .children(
-                                (!check.is_empty()).then(|| {
-                                    caption(check).text_color(rgb(check_color)).truncate()
-                                }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        app.configure_model(name, w, cx);
-                    })),
+                    .children(
+                        (self.shown.agent_project().is_none() && self.shown.agent_name() == name)
+                            .then(|| caption("本会话在用").text_color(rgb(colors().positive))),
+                    ),
             );
         }
-        content = content.child(clients);
+        if name != "pi" && self.shown.can_select_project_agent() {
+            content = content.child(
+                control("program-project")
+                    .justify_start()
+                    .child(icon(Icon::Folder, colors().muted))
+                    .child("本机项目与路径…")
+                    .on_click(
+                        cx.listener(move |a, _, w, cx| a.inspect_project_program(name, w, cx)),
+                    ),
+            );
+        }
         if let Some(problem) = &provider.program_error {
             content = content
                 .child(
@@ -688,10 +820,7 @@ impl Workbench {
                         .text_color(rgb(colors().amber))
                         .line_height(px(21.)),
                 )
-                .child(
-                    caption("安装完成后选择「重新检测」。也可换用另一个程序，或返回本机记录。")
-                        .line_height(px(21.)),
-                );
+                .child(caption("安装后请在程序列表点击「重新检测」。").line_height(px(21.)));
             if problem.contains(&format!("/usr/bin/{name}")) {
                 let site = if name == "codex" {
                     "https://developers.openai.com/codex/cli/"
@@ -724,7 +853,9 @@ impl Workbench {
                     app.switch_source(personal, w, cx);
                 })));
             }
-            content = content.child(modes);
+            if name != "pi" {
+                content = content.child(modes);
+            }
             if settings.personal {
                 if let Some(label) = provider.stale_default() {
                     content = content.child(
@@ -782,35 +913,27 @@ impl Workbench {
                             settings,
                             cx,
                         ));
-                        if let Some(label) = provider
+                        if provider
                             .account
                             .label(settings.choice)
                             .filter(|id| query.is_empty() || id.to_lowercase().contains(&query))
+                            .is_some()
                         {
                             let destination = settings
                                 .existing_address()
                                 .unwrap_or_else(|| "原程序登录服务".into());
-                            let model = short_model(label);
+
                             view = view.child(
-                                column()
-                                    .flex_none()
-                                    .gap_1()
-                                    .child(section("所选连接"))
-                                    .child(
-                                        row()
-                                            .child(
-                                                column()
-                                                    .flex_1()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .line_height(px(22.))
-                                                            .child(model.to_owned()),
-                                                    )
-                                                    .child(caption(destination).truncate()),
-                                            )
-                                            .child(self.test_button(settings, cx)),
-                                    ),
+                                column().flex_none().gap_1().child(
+                                    row()
+                                        .child(
+                                            column()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(caption(destination).truncate()),
+                                        )
+                                        .child(self.test_button(settings, cx)),
+                                ),
                             );
                         } else {
                             view = view
@@ -825,7 +948,7 @@ impl Workbench {
                                 .text_color(rgb(colors().amber)),
                         )
                         .child(
-                            caption("准备好后点「重新检测」，也可选择「本机服务」。")
+                            caption("准备好后点「重读配置」，也可选择「本机服务」。")
                                 .line_height(px(21.)),
                         ),
                 };
@@ -841,12 +964,16 @@ impl Workbench {
         }
         let footer = self.connection_footer(settings, short, cx);
         let mut body = column().flex_1().min_h_0().overflow_hidden().child(header);
-        if narrow || short {
+        if short {
             body = body.child(content.child(footer));
         } else {
             body = body.child(content).child(footer);
         }
-        body
+        body.child(
+            pane::footer()
+                .child(div().flex_1())
+                .child(self.program_toggle(true, cx)),
+        )
     }
 }
 
@@ -866,6 +993,7 @@ mod tests {
             preferred: None,
             local: None,
             services: vec![],
+            peers: Default::default(),
         }
     }
 

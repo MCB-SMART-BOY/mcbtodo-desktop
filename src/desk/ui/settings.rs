@@ -22,7 +22,6 @@ pub(super) enum Tab {
     Schedule,
     Chat,
     Programs,
-    Models,
     Privacy,
     Members,
     Recovery,
@@ -42,8 +41,6 @@ impl Tab {
             &[
                 #[cfg(target_os = "linux")]
                 Self::Programs,
-                #[cfg(target_os = "linux")]
-                Self::Models,
                 Self::Privacy,
             ],
         ),
@@ -63,7 +60,6 @@ impl Tab {
             Self::Schedule => ("日程", Icon::Calendar),
             Self::Chat => ("会话偏好", Icon::Chat),
             Self::Programs => ("Agent 程序", Icon::Command),
-            Self::Models => ("受限连接", Icon::Model),
             Self::Privacy => ("发送与工具", Icon::Lock),
             Self::Members => ("成员与权限", Icon::Scope),
             Self::Recovery => ("记录与回执", Icon::History),
@@ -333,8 +329,15 @@ impl Workbench {
         if tab == Tab::Programs && self.offline.is_none() {
             self.refresh_program_catalog(w, cx);
         }
-        if tab == Tab::Models {
+        if tab == Tab::Programs {
             self.load_connections_if_needed(w, cx);
+            #[cfg(target_os = "linux")]
+            if let Some(name) = self.preferred_program()
+                && let Some(s) = &mut self.settings
+                && !s.programs.selected()
+            {
+                s.programs.native(name);
+            }
         }
         w.focus(&self.focus, cx);
         cx.notify();
@@ -356,10 +359,15 @@ impl Workbench {
                 .hours
                 .as_ref()
                 .is_some_and(|fields| fields.iter().any(|f| f.read(cx).is_composing())),
-            Tab::Models => s.connections.as_ref().is_some_and(|c| c.blocked(cx)),
+
             Tab::Members | Tab::Privacy => s.access.blocked(),
-            #[cfg(target_os = "linux")]
-            Tab::Programs => s.programs.composing(cx),
+            Tab::Programs => {
+                #[cfg(target_os = "linux")]
+                if s.programs.composing(cx) {
+                    return true;
+                }
+                s.connections.as_ref().is_some_and(|c| c.blocked(cx))
+            }
             _ => false,
         }
     }
