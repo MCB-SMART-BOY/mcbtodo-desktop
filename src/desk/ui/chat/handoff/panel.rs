@@ -9,6 +9,7 @@ pub(in crate::desk::ui::chat) struct Preview {
     targets: Option<Vec<role::Target>>,
     hint: Option<&'static str>,
     show_access: bool,
+    show_note: bool,
 }
 
 impl Preview {
@@ -22,10 +23,12 @@ impl Preview {
             targets: None,
             hint: None,
             show_access: false,
+            show_note: false,
         }
     }
     pub(super) fn replace(&mut self, desk: &Desk, raw: &str) {
         self.show_access = false;
+        self.show_note = false;
         #[cfg(target_os = "linux")]
         {
             self.targets = None;
@@ -53,6 +56,16 @@ impl Workbench {
         row: &Row,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        self.attempt_control(row, false, cx)
+    }
+
+    #[cfg(feature = "team")]
+    pub(super) fn attempt_control(
+        &self,
+        row: &Row,
+        detailed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let link = RunLink::from_row(row)?;
         let seen = Observation::capture(&self.shown);
         let chat = self.shown.conversation_id();
@@ -64,9 +77,13 @@ impl Workbench {
             .flex_none()
             .child(icons::icon_at(run_icon(link.status), color, 14.))
             .child(
-                caption(format!("第 {n} 次执行 · {}", team::status(link.status)))
-                    .text_color(rgb(color))
-                    .flex_1(),
+                caption(if detailed && link.status == RunStatus::PendingReview {
+                    format!("查看第 {n} 次交付")
+                } else {
+                    format!("第 {n} 次执行 · {}", team::status(link.status))
+                })
+                .text_color(rgb(color))
+                .flex_1(),
             )
             .child(icon(Icon::Right, colors().muted));
         Some(button.on_click(cx.listener(move |app, _, w, cx| {
@@ -157,7 +174,11 @@ impl Workbench {
             .min_w_0()
             .flex_none()
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .child(caption("发送范围"))
+            .child(caption(if desk.agent_name() == "local" {
+                "保存范围"
+            } else {
+                "发送范围"
+            }))
             .child(icon(
                 if open { Icon::Down } else { Icon::Right },
                 colors().muted,
@@ -248,41 +269,124 @@ impl Workbench {
                 );
             }
         };
-        let mut panel = column()
-            .flex_none()
-            .min_w_0()
-            .gap(px(6.))
-            .child(section("工作交接"))
-            .child(
-                caption(preview.hint.unwrap_or("只交接资料和编号，不转交权限。"))
+        let local = self.shown.agent_name() == "local";
+        let wrong = data
+            .role
+            .as_ref()
+            .is_some_and(|hint| !hint.matches(&self.shown));
+        let c = colors();
+        let mut panel = column().flex_none().min_w_0().gap(px(10.));
+        let mut summary = column().flex_none().min_w_0().gap(px(4.));
+        if self.viewport_width() <= FLOATING_CONTEXT_MAX
+            || !self.shown.messages.is_empty()
+            || !self.input.read(cx).value().is_empty()
+            || self.chat_share.is_some()
+            || self.shown.drafting()
+        {
+            summary = summary
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_normal()
+                        .child(data.title.clone()),
+                )
+                .child(caption(data.stage.label()).whitespace_normal());
+            #[cfg(feature = "team")]
+            {
+                summary = summary.children(self.chat_attempt(r, cx));
+            }
+        }
+        // Keep the actual recipient separate from the suggested one. An open
+        // project, command or running turn always gets the full disclosure.
+        let access = self
+            .brief_disclosure(cx)
+            .unwrap_or_else(|| self.turn_preview(cx));
+        panel = panel.child(summary).child(section("接收方")).child(access);
+        if let Some(hint) = &data.role
+            && wrong
+        {
+            panel = panel.child(
+                caption(format!("建议使用 {}", hint.label()))
+                    .text_color(rgb(c.subtle))
                     .whitespace_normal(),
-            )
-            .child(
-                column()
-                    .id("brief-scroll")
-                    .max_h(px(176.))
-                    .overflow_y_scroll()
-                    .bg(rgb(colors().soft))
-                    .rounded(px(6.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(data.preview()),
             );
-        if let Some(hint) = &data.role {
-            panel = panel.child(caption(if hint.matches(&self.shown) {
-                "当前接收方与建议一致。请核对角色说明，原权限不变。"
-            } else if self.shown.agent_name() == "local" {
-                "将作为本机记录。若要发送，请手动选择建议的程序和模型。"
-            } else {
-                "当前程序或模型与建议不同，请先切换接收方。"
-            }));
             #[cfg(target_os = "linux")]
-            if !hint.matches(&self.shown)
-                && let Some(program) = hint.registered(self)
+            if let Some(program) = hint.registered(self)
                 && self.offer_handoff_choice(cx)
             {
                 panel = panel.child(self.handoff_options(program, preview.targets.as_deref(), cx));
+            } else if !local {
+                panel =
+                    panel.child(caption("请先核对程序与模型，再加入草稿。").whitespace_normal());
             }
+            #[cfg(not(target_os = "linux"))]
+            if !local {
+                panel =
+                    panel.child(caption("请先核对程序与模型，再加入草稿。").whitespace_normal());
+            }
+        }
+        let mut included = vec!["进度".to_owned()];
+        if data.evidence {
+            included.push("成果及复核".into());
+        }
+        if data.role.is_some() {
+            included.push("角色".into());
+        }
+        if !data.facts.is_empty() {
+            included.push(format!("{} 条笔记", data.facts.len()));
+        }
+        let detail = preview.show_note;
+        let toggle = control("brief-show-text")
+            .px_0()
+            .h(px(28.))
+            .gap_1()
+            .text_color(rgb(c.info))
+            .child(if detail {
+                "收起交接单"
+            } else {
+                "查看交接单"
+            })
+            .child(icon(if detail { Icon::Down } else { Icon::Right }, c.muted))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app.handoff_preview().is_some()
+                    && let Some(p) = app.chat_panels.handoff.as_mut()
+                {
+                    p.show_note = !detail;
+                    cx.notify();
+                }
+            }));
+        panel = panel
+            .child(rule())
+            .child(
+                row()
+                    .flex_none()
+                    .child(section("交接内容"))
+                    .child(div().flex_1())
+                    .child(toggle),
+            )
+            .child(
+                caption(included.join("、"))
+                    .whitespace_normal()
+                    .text_color(rgb(c.subtle)),
+            );
+        if data.role.is_some() || !data.facts.is_empty() {
+            panel = panel.child(caption("请核实外来说明。权限不随交接转移。").whitespace_normal());
+        }
+        if detail {
+            panel = panel.child(
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_l_2()
+                    .border_color(rgb(c.edge))
+                    .child(data.preview()),
+            );
+        }
+        if let Some(line) = preview.hint {
+            panel = panel.child(caption(line).text_color(rgb(c.info)).whitespace_normal());
         }
         if r.item.execution.runs.last().is_some_and(|last| {
             last.status != RunStatus::Running
@@ -291,6 +395,9 @@ impl Workbench {
             panel = panel.child(
                 row().flex_none().child(
                     control("brief-report")
+                        .px_0()
+                        .h(px(26.))
+                        .text_color(rgb(c.info))
                         .child(if data.evidence {
                             "去掉成果与复核意见"
                         } else {
@@ -316,58 +423,49 @@ impl Workbench {
                 ),
             );
         }
+        if !wrong || local {
+            let insert = if wrong {
+                outline("brief-insert").child("加入本机草稿")
+            } else {
+                crate::components::primary_button("brief-insert", "加入草稿")
+            };
+            panel = panel.child(insert.w_full().on_click(cx.listener(|app, _, w, cx| {
+                if let Some(data) = app.preview_brief() {
+                    app.append_chat_note(&data.note(), w, cx);
+                }
+            })));
+        }
         Some(
             panel
                 .child(
                     row()
                         .flex_none()
-                        .child(
-                            control("brief-copy")
-                                .child("复制交接单")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    if let Some(data) = app.preview_brief() {
-                                        match data.encode() {
-                                            Ok(text) => {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    text,
-                                                ));
-                                                if let Some(preview) =
-                                                    app.chat_panels.handoff.as_mut()
-                                                {
-                                                    preview.hint = Some("已复制，含完整编号。");
-                                                }
+                        .child(control("brief-copy").px_0().child("复制交接单").on_click(
+                            cx.listener(|app, _, _, cx| {
+                                if let Some(data) = app.preview_brief() {
+                                    match data.encode() {
+                                        Ok(text) => {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                            if let Some(preview) = app.chat_panels.handoff.as_mut()
+                                            {
+                                                preview.hint = Some("已复制，含完整编号。");
                                             }
-                                            Err(error) => app.error = Some(error.to_string()),
                                         }
-                                        cx.notify();
+                                        Err(error) => app.error = Some(error.to_string()),
                                     }
-                                })),
-                        )
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(div().flex_1())
                         .child(
                             control("brief-import")
+                                .px_0()
                                 .child("粘贴核对")
                                 .on_click(cx.listener(|app, _, _, cx| app.paste_brief(cx))),
                         ),
                 )
-                .child(
-                    row()
-                        .flex_none()
-                        .child(
-                            outline("brief-insert")
-                                .child("加入草稿")
-                                .on_click(cx.listener(|app, _, w, cx| {
-                                    if let Some(data) = app.preview_brief() {
-                                        app.append_chat_note(&data.note(), w, cx);
-                                    }
-                                })),
-                        )
-                        .child(control("brief-close").child("收起").on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.chat_panels.handoff = None;
-                                cx.notify();
-                            },
-                        ))),
-                )
+                .child(rule())
                 .children(self.followup_work(r, cx)),
         )
     }
@@ -427,11 +525,15 @@ impl Workbench {
                                 .text_color(rgb(colors().text)),
                         )
                         .child(
-                            outline(("brief-use", index))
-                                .child(format!("切换到 {}", agent_label(program)))
-                                .on_click(cx.listener(move |app, _, w, cx| {
+                            crate::components::primary_button(
+                                ("brief-use", index),
+                                format!("切换到 {}", agent_label(program)),
+                            )
+                            .on_click(cx.listener(
+                                move |app, _, w, cx| {
                                     app.use_brief_target(target.clone(), w, cx);
-                                })),
+                                },
+                            )),
                         ),
                 );
             }
@@ -442,24 +544,26 @@ impl Workbench {
             format!("核对 {} 连接", agent_label(program))
         };
         group.child(
-            control("brief-check-target")
-                .text_color(rgb(colors().info))
-                .child(label)
-                .on_click(cx.listener(|app, _, _, cx| {
-                    if !app.offer_handoff_choice(cx) {
-                        return;
+            (if targets.is_some() {
+                control("brief-check-target").child(label)
+            } else {
+                crate::components::primary_button("brief-check-target", label)
+            })
+            .on_click(cx.listener(|app, _, _, cx| {
+                if !app.offer_handoff_choice(cx) {
+                    return;
+                }
+                let options = app
+                    .preview_brief()
+                    .and_then(|data| data.role.as_ref())
+                    .and_then(|hint| hint.destinations(app));
+                if let Some(brief) = app.chat_panels.handoff.as_mut() {
+                    if brief.targets.take().is_none() {
+                        brief.targets = Some(options.unwrap_or_default());
                     }
-                    let options = app
-                        .preview_brief()
-                        .and_then(|data| data.role.as_ref())
-                        .and_then(|hint| hint.destinations(app));
-                    if let Some(brief) = app.chat_panels.handoff.as_mut() {
-                        if brief.targets.take().is_none() {
-                            brief.targets = Some(options.unwrap_or_default());
-                        }
-                        cx.notify();
-                    }
-                })),
+                    cx.notify();
+                }
+            })),
         )
     }
 

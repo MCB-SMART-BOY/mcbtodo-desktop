@@ -119,6 +119,18 @@ impl Hint {
         Ok(())
     }
 
+    pub(super) fn label(&self) -> String {
+        let program = agent_label(&self.program);
+        self.model.as_ref().map_or_else(
+            || program.to_owned(),
+            |model| format!("{program} · {model}"),
+        )
+    }
+
+    pub(super) fn guidance(&self) -> Option<&str> {
+        self.guide.as_deref()
+    }
+
     fn route(&self) -> String {
         match &self.model {
             Some(model) => format!("{} / {model}", self.program),

@@ -4,6 +4,7 @@ use mcbtodo_client::desk::Tool;
 mod citations;
 mod fence;
 mod figure;
+mod receipt;
 pub(super) use citations::Origin;
 pub(in crate::desk::ui) use figure::NoteFigure;
 mod find;
@@ -15,6 +16,7 @@ use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct State {
     find: Option<find::Find>,
+    expanded_brief: Option<Arc<Anchor>>,
     views: find::Views,
     streaming: find::Streaming,
     selection: Option<(Arc<Anchor>, TextViewSelection)>,
@@ -351,6 +353,11 @@ impl Workbench {
                 });
             }
             view.into_any_element()
+        } else if let Some(summary) = anchor
+            .as_ref()
+            .and_then(|key| receipt::quote(self, key, cx))
+        {
+            summary.into_any_element()
         } else {
             div()
                 .min_w_0()
@@ -581,6 +588,9 @@ impl Workbench {
         let mut row_index = 1;
         if desk.messages.is_empty() && !desk.confirm && !self.sending && self.model_picker.is_none()
         {
+            if let Some(intro) = self.handoff_intro(compact || short, cx) {
+                return thread.child(intro);
+            }
             let local = desk.agent_name() == "local";
             let attached = self.chat_share.is_some() && !self.attachment_is_stale();
             let mut empty = column()

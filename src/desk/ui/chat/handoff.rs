@@ -9,6 +9,7 @@ use mcbtodo_client::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 mod impact;
+mod intro;
 mod panel;
 mod role;
 pub(super) use panel::Preview;
