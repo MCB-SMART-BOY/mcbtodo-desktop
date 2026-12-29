@@ -379,8 +379,13 @@ impl Form {
         let FormKind::AddAt(at) = self.kind else {
             return None;
         };
+        Some((self.created_work(previous, next)?, at))
+    }
+
+    pub(super) fn created_work(&self, previous: &Desk, next: &Desk) -> Option<Id> {
         let id = next.focus?;
-        if self.page != Page::Board
+        if !self.kind.adding()
+            || self.page != Page::Board
             || !self.context.seen.same_scope(previous)
             || !self.context.seen.same_scope(next)
             || previous.zone != next.zone
@@ -398,7 +403,7 @@ impl Form {
         {
             return None;
         }
-        Some((id, at))
+        Some(id)
     }
 
     pub(super) fn submission(

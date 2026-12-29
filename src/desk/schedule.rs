@@ -36,6 +36,7 @@ pub(super) struct Ranges {
     pub revision: usize,
     pub suspended: bool,
     pub selection: Selection,
+    created: Option<(Observation, Id)>,
     pub descendants: bool,
     pub open: bool,
     pub collapsed: HashSet<Id>,
@@ -124,17 +125,48 @@ impl Ranges {
     pub fn set(&mut self, selection: Selection, descendants: bool) {
         self.revision = self.revision.wrapping_add(1);
         self.selection = selection;
+        self.created = None;
         self.descendants = descendants;
         self.projection = None;
     }
 
-    pub fn include_created_home(&mut self, home: Id) {
-        if let Selection::Homes(ids) = &mut self.selection
-            && ids.insert(home)
+    pub fn note_created(&mut self, desk: &Desk, id: Id) {
+        if !self.filtered()
+            || self
+                .selection
+                .resolve(&desk.scopes, desk.scope, self.descendants)
+                .contains(&desk.scope)
         {
-            self.projection = None;
+            return;
+        }
+        self.created = Some((Observation::capture(desk), id));
+    }
+
+    pub fn hidden_creation(&self, desk: &Desk) -> Option<Id> {
+        let (seen, id) = self.created.as_ref()?;
+        (seen.is_current(desk)
+            && desk
+                .view
+                .rows
+                .iter()
+                .any(|r| r.item.id == *id && r.item.home == desk.scope && !r.item.inbox))
+        .then_some(*id)
+    }
+
+    pub fn include_created_home(&mut self, desk: &Desk) {
+        if !matches!(self.selection, Selection::Homes(_)) {
+            return;
+        }
+        let mut homes = self
+            .selection
+            .resolve(&desk.scopes, desk.scope, self.descendants);
+        if homes.insert(desk.scope) {
+            // Showing a newly created root item must not bring every sibling
+            // project into a view that previously followed just one branch.
+            self.set(Selection::Homes(homes), false);
         }
     }
+
     pub fn waiting(&self) -> bool {
         self.filtered() && self.projection.is_none()
     }
@@ -395,6 +427,23 @@ mod tests {
             }
             assert!(!ranges.filtered());
         }
+    }
+
+    #[test]
+    fn showing_a_new_root_item_does_not_pull_in_unrelated_projects() {
+        let desk = tree();
+        let mut ranges = Ranges::default();
+        ranges.set(Selection::Homes([id(2)].into()), true);
+        ranges.include_created_home(&desk);
+        assert_eq!(
+            ranges
+                .selection
+                .resolve(&desk.scopes, desk.scope, ranges.descendants),
+            [id(1), id(2), id(3)].into()
+        );
+        ranges.set(Selection::Homes([desk.scope].into()), true);
+        ranges.include_created_home(&desk);
+        assert!(ranges.descendants);
     }
 
     #[test]

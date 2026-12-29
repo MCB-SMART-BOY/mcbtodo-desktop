@@ -688,9 +688,16 @@ impl Workbench {
                 scope_caption(&self.shown, self.shown.scope),
             ));
         if self.nav.filtering() {
-            panel=panel.child(caption(if self.schedule().homes.is_some_and(|ids|!ids.contains(&self.shown.scope)){
-                "筛选不改变归属。创建成功后，会同时显示当前范围。如需在其他范围创建，请先切换工作范围。"
-            }else{"日程筛选不改变工作归属。"}));
+            let hidden = self
+                .schedule()
+                .homes
+                .is_some_and(|ids| !ids.contains(&self.shown.scope));
+            let hint = if hidden {
+                "工作将建在筛选范围外。创建后可点「显示这项工作」，或先取消并切换到目标范围。"
+            } else {
+                "日程筛选不改变工作归属。"
+            };
+            panel = panel.child(caption(hint));
         }
         if self.shown.scope != self.shown.view.cursor.root
             && self.shown.is_owner()

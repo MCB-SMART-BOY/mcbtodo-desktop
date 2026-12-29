@@ -538,27 +538,32 @@ impl Workbench {
                         .is_some_and(|p| desk.last_acknowledged_write() == Some(p.id()));
                 let follow_creation =
                     recovered && app.form.as_ref().is_some_and(|f| f.kind.adding());
-                let created_slot = (follow_creation
+                let creating = follow_creation
                     || (changed
-                        && submission.as_ref().is_some_and(|s| {
-                            matches!(s.source, Source::Form(DeskAction::Add(_)))
-                        })))
-                .then(|| app.form.as_ref()?.created_slot(&app.shown, &desk))
-                .flatten();
-                if app.page == Page::Board
-                    && (follow_creation
-                        || (changed
-                            && result.is_ok()
-                            && submission.as_ref().is_some_and(|s| {
-                                matches!(s.source, Source::Form(DeskAction::Add(_)))
-                            })))
+                        && result.is_ok()
+                        && submission
+                            .as_ref()
+                            .is_some_and(|s| matches!(s.source, Source::Form(DeskAction::Add(_)))));
+                let created_slot = creating
+                    .then(|| app.form.as_ref()?.created_slot(&app.shown, &desk))
+                    .flatten();
+                let hidden_work = if creating {
+                    app.form
+                        .as_ref()
+                        .and_then(|f| f.created_work(&app.shown, &desk))
+                } else if changed
+                    && result.is_ok()
+                    && submission.as_ref().is_some_and(|s| {
+                        matches!(s.source, Source::Form(DeskAction::Schedule { .. }))
+                    })
                 {
-                    app.nav.ranges.include_created_home(desk.scope);
-                    #[cfg(feature = "team")]
-                    {
-                        app.nav.week_executor = None;
-                    }
-                }
+                    app.nav
+                        .ranges
+                        .hidden_creation(&app.shown)
+                        .filter(|id| Some(*id) == desk.focus)
+                } else {
+                    None
+                };
                 if recovered {
                     app.finish_editor(window, cx);
                 }
@@ -999,6 +1004,22 @@ impl Workbench {
                 #[cfg(feature = "team")]
                 app.finish_job_jump(window, cx);
                 app.finish_lookup_jump(window, cx);
+                if let Some(id) = hidden_work
+                    && app.page == Page::Board
+                {
+                    app.nav.ranges.note_created(&app.shown, id);
+                    if app.nav.ranges.hidden_creation(&app.shown).is_some()
+                        && created_slot.is_none()
+                    {
+                        Arc::make_mut(&mut app.shown).focus = None;
+                        app.nav.compact_details = false;
+                        app.nav.calendar_details = navigation::CalendarDetails::Date;
+                        if let Some(edit) = app.recent_edit.as_mut() {
+                            edit.text = "已保存 · 在筛选范围外".into();
+                            app.notice = Some(edit.text.clone());
+                        }
+                    }
+                }
                 if let Some(slot) = created_slot {
                     app.offer_created_slot(slot, window, cx);
                 }

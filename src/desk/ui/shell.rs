@@ -1157,7 +1157,18 @@ impl Workbench {
                 .into_iter()
                 .find(|&task| self.enabled(task))
         });
-        let space = if action.is_some() { 94. } else { 26. };
+        let hidden = self
+            .recent_edit
+            .as_ref()
+            .filter(|e| {
+                e.text == *note
+                    && e.seq == self.shown.view.cursor.seq
+                    && self.page == Page::Board
+                    && self.nav.filtering()
+            })
+            .and_then(|_| self.nav.ranges.hidden_creation(&self.shown));
+        let space =
+            if action.is_some() { 94. } else { 26. } + if hidden.is_some() { 114. } else { 0. };
         let full = note.clone();
         let mut feedback = row()
             .id("feedback")
@@ -1178,6 +1189,36 @@ impl Workbench {
                     .child(note.clone())
                     .tooltip(move |w, cx| Tooltip::new(full.clone()).build(w, cx)),
             );
+        if let Some(id) = hidden {
+            feedback = feedback.child(
+                clickable("show-created")
+                    .text_color(rgb(colors().bg))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("显示这项工作")
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.sending
+                            || app.form.is_some()
+                            || app.nav.ranges.hidden_creation(&app.shown) != Some(id)
+                            || app.page != Page::Board
+                            || !app.shell_ready(cx)
+                        {
+                            return;
+                        }
+                        app.nav.ranges.include_created_home(&app.shown);
+                        #[cfg(feature = "team")]
+                        {
+                            app.nav.week_executor = None;
+                        }
+                        app.nav.query.clear();
+                        app.nav.filter = Filter::All;
+                        app.sync_schedule();
+                        app.select(id, cx);
+                        app.nav.hide_details = false;
+                        app.nav.compact_details = app.needs_detail_sheet(w);
+                        app.nav.reveal_cursor(&app.shown);
+                    })),
+            );
+        }
         if let Some(action) = action {
             let tip = action.label(&self.shown);
             let seq = self.shown.view.cursor.seq;
