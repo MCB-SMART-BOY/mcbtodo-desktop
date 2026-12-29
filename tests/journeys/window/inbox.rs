@@ -95,8 +95,27 @@ fn inbox_lookup_files_only_the_selected_original_id() -> Result<()> {
             "navigation wrote shared data"
         );
 
-        // The ID filter leaves just the selected row. File it without scheduling.
-        win.click("1090", "818")?;
+        // Both footer buttons act on the original ID left by the lookup.
+        // Opening the scheduling form must not file it until the user saves.
+        let file = |schedule: bool| win.click(if schedule { "1240" } else { "1090" }, "818");
+        file(true)?;
+        win.paste("08:17")?;
+        let _sentinel = win.set_clipboard("awaiting draft")?;
+        win.xdo(&["key", "--delay", "45", "ctrl+a", "ctrl+c"])?;
+        poll("unsaved start time", || win.clipboard_matches("08:17"))?;
+        ensure!(
+            ws.json(&["inbox"])?["cursor"] == captured["cursor"],
+            "opening the schedule filed the note"
+        );
+        win.key("Escape")?;
+        win.title("工作台")?;
+        ensure!(
+            ws.json(&["inbox"])?["cursor"] == captured["cursor"] && item(id)? == *second,
+            "cancelling changed the original note"
+        );
+
+        // File that same row directly, without scheduling.
+        file(false)?;
         poll("filed original ID", || Ok(item(id)?["inbox"] == false))?;
         win.title("工作台")?;
         let filed = item(id)?;
