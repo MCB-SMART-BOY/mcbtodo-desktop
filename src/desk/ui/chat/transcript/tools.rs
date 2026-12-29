@@ -180,11 +180,16 @@ impl Workbench {
             })?;
         let (label, ink, _) = tool_status(&tool.name, &tool.status);
         Some(
+            // The outer context rail scrolls. Let it measure the actual height
+            // of the preview; shrinking this column overlaps the work and
+            // plan rows below it when the rail already contains disclosures.
             column()
-                .min_w_0()
+                .flex_none()
+                .w_full()
                 .gap_1p5()
                 .child(
                     row()
+                        .flex_none()
                         .min_w_0()
                         .child(
                             caption(approval::tool_line(&tool.name, &tool.detail).0.to_owned())
