@@ -395,75 +395,6 @@ impl Workbench {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn document_outline_ignores_fenced_examples_and_deduplicates_mentions() {
-        let text = "# 总览\n## 阅读\n[[ 资料 ]]与[[资料]]\n~~~md\n## 示例\n[[隐藏]]\n- [ ] 例子\n~~~\n- [x] 结束\n";
-        let index = outline_of(text, true);
-        assert_eq!(index.headings.keys().copied().collect::<Vec<_>>(), [0, 1]);
-        assert_eq!(index.links, ["资料"]);
-        assert_eq!(index.checks, BTreeMap::from([(8, true)]));
-        assert!(outline_of(text, false).headings.is_empty());
-    }
-    #[test]
-    fn visible_links_preserve_prose_and_leave_ambiguous_names_and_code_alone() {
-        let id = Id::new_v4();
-        let titles = Titles::from([("海报", vec![id]), ("同名", vec![id, Id::new_v4()])]);
-        let o = outline_of(
-            "看[[海报]]与[[同名]]，再看[[海报]]。\n\n~~~\n[[未知]]\n~~~",
-            true,
-        );
-        assert_eq!(o.links, ["海报", "同名"]);
-        assert_eq!(unique(&titles, "海报"), Some(id));
-        assert_eq!(unique(&titles, "同名"), None);
-        assert_eq!(unique(&titles, "未知"), None);
-    }
-
-    #[test]
-    fn examples_stay_literal_until_a_valid_fence_closes() {
-        for marker in ["~", "`"] {
-            let f = marker.repeat(4);
-            let sample = format!(
-                "{f}md\n{0}\n- [ ] example\n{f}text\n[[example]]\n{f}{marker}  \n- [ ] real [[real]]",
-                marker.repeat(3)
-            );
-            let model = outline_of(&sample, true);
-            assert_eq!(model.checks, BTreeMap::from([(6, false)]));
-            assert_eq!(model.links, ["real"]);
-        }
-    }
-
-    #[test]
-    fn repeated_links_do_not_consume_the_unique_title_budget() {
-        let mut sample = (0..INDEX_LINKS)
-            .map(|i| format!("[[{i}]]\n"))
-            .collect::<String>();
-        sample.push_str("[[0]]");
-        let at_limit = outline_of(&sample, true);
-        assert_eq!(at_limit.links.len(), INDEX_LINKS);
-        assert!(at_limit.mentions.contains(&INDEX_LINKS));
-        assert!(!at_limit.partial);
-        sample.push_str("\n[[new]]\n[[0]]");
-        let past_limit = outline_of(&sample, true);
-        assert!(past_limit.partial);
-        assert_eq!(past_limit.links.len(), INDEX_LINKS);
-        assert!(!past_limit.mentions.contains(&(INDEX_LINKS + 1)));
-        assert!(past_limit.mentions.contains(&(INDEX_LINKS + 2)));
-    }
-
-    #[test]
-    fn toggling_a_line_preserves_every_other_byte() {
-        let text = "记录\r\n　- [ ] 确认\r\n- [ ] 确认";
-        let next = toggle(text, 1).unwrap();
-        assert_eq!(next, "记录\r\n　- [x] 确认\r\n- [ ] 确认");
-        assert_eq!(toggle(&next, 1).unwrap(), text);
-        assert!(toggle(text, 0).is_none());
-        assert!(toggle(text, 3).is_none());
-    }
-}
-
 fn unique(titles: &Titles, name: &str) -> Option<Id> {
     match titles.get(name)?.as_slice() {
         [id] => Some(*id),
@@ -713,5 +644,74 @@ impl Workbench {
             self.error = None;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn document_outline_ignores_fenced_examples_and_deduplicates_mentions() {
+        let text = "# 总览\n## 阅读\n[[ 资料 ]]与[[资料]]\n~~~md\n## 示例\n[[隐藏]]\n- [ ] 例子\n~~~\n- [x] 结束\n";
+        let index = outline_of(text, true);
+        assert_eq!(index.headings.keys().copied().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(index.links, ["资料"]);
+        assert_eq!(index.checks, BTreeMap::from([(8, true)]));
+        assert!(outline_of(text, false).headings.is_empty());
+    }
+    #[test]
+    fn visible_links_preserve_prose_and_leave_ambiguous_names_and_code_alone() {
+        let id = Id::new_v4();
+        let titles = Titles::from([("海报", vec![id]), ("同名", vec![id, Id::new_v4()])]);
+        let o = outline_of(
+            "看[[海报]]与[[同名]]，再看[[海报]]。\n\n~~~\n[[未知]]\n~~~",
+            true,
+        );
+        assert_eq!(o.links, ["海报", "同名"]);
+        assert_eq!(unique(&titles, "海报"), Some(id));
+        assert_eq!(unique(&titles, "同名"), None);
+        assert_eq!(unique(&titles, "未知"), None);
+    }
+
+    #[test]
+    fn examples_stay_literal_until_a_valid_fence_closes() {
+        for marker in ["~", "`"] {
+            let f = marker.repeat(4);
+            let sample = format!(
+                "{f}md\n{0}\n- [ ] example\n{f}text\n[[example]]\n{f}{marker}  \n- [ ] real [[real]]",
+                marker.repeat(3)
+            );
+            let model = outline_of(&sample, true);
+            assert_eq!(model.checks, BTreeMap::from([(6, false)]));
+            assert_eq!(model.links, ["real"]);
+        }
+    }
+
+    #[test]
+    fn repeated_links_do_not_consume_the_unique_title_budget() {
+        let mut sample = (0..INDEX_LINKS)
+            .map(|i| format!("[[{i}]]\n"))
+            .collect::<String>();
+        sample.push_str("[[0]]");
+        let at_limit = outline_of(&sample, true);
+        assert_eq!(at_limit.links.len(), INDEX_LINKS);
+        assert!(at_limit.mentions.contains(&INDEX_LINKS));
+        assert!(!at_limit.partial);
+        sample.push_str("\n[[new]]\n[[0]]");
+        let past_limit = outline_of(&sample, true);
+        assert!(past_limit.partial);
+        assert_eq!(past_limit.links.len(), INDEX_LINKS);
+        assert!(!past_limit.mentions.contains(&(INDEX_LINKS + 1)));
+        assert!(past_limit.mentions.contains(&(INDEX_LINKS + 2)));
+    }
+
+    #[test]
+    fn toggling_a_line_preserves_every_other_byte() {
+        let text = "记录\r\n　- [ ] 确认\r\n- [ ] 确认";
+        let next = toggle(text, 1).unwrap();
+        assert_eq!(next, "记录\r\n　- [x] 确认\r\n- [ ] 确认");
+        assert_eq!(toggle(&next, 1).unwrap(), text);
+        assert!(toggle(text, 0).is_none());
+        assert!(toggle(text, 3).is_none());
     }
 }
