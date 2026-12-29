@@ -4,14 +4,16 @@
 use super::*;
 use crate::components::{action_button, caption, colors, column, row};
 use gpui_kit::{
-    Div, InteractiveElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
-    px, rgb,
+    ClipboardItem, Div, InteractiveElement, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px, rgb,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_os = "linux")]
 const MAX_ACTIVE: usize = 3;
 const REFUSED: &str = "未发送旁问。请使用已保存的受限模型服务，并核对程序、模型和权限。";
 const CANCELLED: &str = "已停止旁问。已发出的内容无法撤回。";
+#[cfg(target_os = "linux")]
 const UNCERTAIN: &str = "旁问未取得可核对的回答，可能已发出。请核对连接，未自动重发。";
 
 pub(super) struct Aside {
@@ -32,6 +34,7 @@ impl Drop for Aside {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn selection(desk: &Desk) -> Option<AgentSelection> {
     if desk.agent_project().is_some() || desk.agent_access().blocked(true).is_some() {
         return None;
@@ -171,6 +174,8 @@ impl Workbench {
         let id = Id::new_v4();
         let stop = Arc::new(AtomicBool::new(false));
         let origin = Arc::clone(&self.shown);
+        let agent = self.turns.selection.get(&chat).copied();
+        let generation = self.turns.generation;
         let (model, _) = origin.active_model().unwrap_or_default();
         let rows = self.turns.asides.entry(chat).or_default();
         rows.push(Aside {
@@ -191,6 +196,12 @@ impl Workbench {
             let answer = match ready {
                 Ok(desk) => {
                     let admitted = this.update(cx, |app, _| {
+                        if generation != app.turns.generation
+                            || agent != app.turns.selection.get(&chat).copied()
+                            || app.offline.is_some()
+                        {
+                            return None;
+                        }
                         let row = app
                             .turns
                             .asides
@@ -251,14 +262,36 @@ impl Workbench {
         for item in rows {
             let id = item.id;
             let pending = item.result.is_none();
-            let text = match &item.result {
-                None => "正在回答…",
-                Some(Ok(reply)) => reply.as_str(),
-                Some(Err(problem)) => problem,
+            let body = match &item.result {
+                Some(Ok(reply)) => Self::aside_body(id, reply).into_any_element(),
+                Some(Err(problem)) => caption(*problem)
+                    .text_color(rgb(colors().amber))
+                    .into_any_element(),
+                None if item.stop.load(Ordering::Acquire) => {
+                    caption("正在停止…").into_any_element()
+                }
+                None => caption("正在回答…").into_any_element(),
             };
+            let copy = item.result.as_ref().and_then(|r| r.as_ref().ok()).map(|_| {
+                action_button(format!("copy-aside-{id}"), "复制", false).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if !app.read_denied
+                            && app.shown.conversation_id() == chat
+                            && let Some(Ok(text)) = app
+                                .turns
+                                .asides
+                                .get(&chat)
+                                .and_then(|rows| rows.iter().find(|r| r.id == id))
+                                .and_then(|r| r.result.as_ref())
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }
+                    },
+                ))
+            });
             let button = action_button(
                 format!("aside-{id}"),
-                if pending { "停止旁问" } else { "收起" },
+                if pending { "停止旁问" } else { "关闭" },
                 false,
             )
             .on_click(cx.listener(move |app, _, _, cx| {
@@ -296,15 +329,33 @@ impl Workbench {
                                     .flex_1()
                                     .min_w(px(0.)),
                             )
+                            .children(copy)
                             .child(button),
                     )
                     .child(
-                        div()
-                            .text_right()
-                            .text_color(rgb(colors().muted))
-                            .child(item.question.clone()),
+                        row().justify_end().child(
+                            div()
+                                .max_w(gpui_kit::relative(0.88))
+                                .text_right()
+                                .rounded_md()
+                                .px_2()
+                                .py_1()
+                                .bg(rgb(colors().panel))
+                                .child(item.question.clone()),
+                        ),
                     )
-                    .child(div().line_height(px(20.)).child(text.to_string())),
+                    .child(
+                        row().child(
+                            div()
+                                .min_w_0()
+                                .max_w(gpui_kit::relative(0.88))
+                                .rounded_md()
+                                .px_2()
+                                .py_1()
+                                .bg(rgb(colors().panel))
+                                .child(body),
+                        ),
+                    ),
             );
         }
         Some(div().min_h(px(0.)).child(panel))

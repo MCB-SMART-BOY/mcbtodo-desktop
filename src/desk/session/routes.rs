@@ -315,6 +315,11 @@ impl Workbench {
             // Late idle polls must not install an older board after a return.
             session = WindowSession::default();
         }
+        let status = self
+            .last_turn
+            .as_ref()
+            .filter(|r| r.needs_check())
+            .map(|_| Activity::Failed);
         self.turns.parked.insert(
             old,
             Channel {
@@ -323,11 +328,7 @@ impl Workbench {
                 live: self.live.take(),
                 receipt: self.last_turn.take(),
                 error: self.error.take(),
-                status: self
-                    .turns
-                    .finished
-                    .filter(|(_, ok)| !ok)
-                    .map(|_| Activity::Failed),
+                status,
             },
         );
         self.turns.finished = None;
