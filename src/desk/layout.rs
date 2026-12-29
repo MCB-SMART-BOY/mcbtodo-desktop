@@ -34,6 +34,7 @@ pub(super) enum ListKey {
 }
 
 pub(super) struct Panels {
+    pub reminders: ui::reminders::State,
     pub viewport: f32,
     pub sidebar: bool,
     pub hidden_lists: std::collections::HashSet<ListKey>,
@@ -75,6 +76,7 @@ impl Default for Panels {
             .and_then(|p| VISIBILITY.read(&p).ok().flatten());
         let (sidebar, compact) = sidebar_mode(sidebar_setting.as_deref());
         Self {
+            reminders: Default::default(),
             viewport: 0.,
             sidebar,
             hidden_lists: Default::default(),

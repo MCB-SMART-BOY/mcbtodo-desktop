@@ -72,6 +72,7 @@ pub(super) struct Reminders {
 impl gpui_kit::Global for Reminders {}
 
 pub(super) struct Alert {
+    pub(super) local: bool,
     seen: Observation,
     pub(super) text: String,
     until: DateTime<Utc>,
@@ -104,13 +105,24 @@ impl Reminders {
 
 impl Workbench {
     pub(super) fn notify_segments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_denied
-            || self.offline.is_some()
-            || self.shown.write_status() != WriteStatus::Ready
-        {
+        if self.read_denied {
+            self.panels.reminders = Default::default();
+            self.segment_alert = None;
+            return;
+        }
+        if self.offline.is_some() || self.shown.write_status() != WriteStatus::Ready {
             return;
         }
         let now = Utc::now();
+        if self.panels.reminders.advance(&self.shown, now) {
+            self.segment_alert = Some(Alert {
+                local: true,
+                seen: Observation::capture(&self.shown),
+                text: "本窗口的日程提醒已到，点铃铛查看。".into(),
+                until: now + chrono::Duration::seconds(15),
+            });
+            cx.notify();
+        }
         let alerts = cx.default_global::<Reminders>().due(&self.shown, now);
         let Some((id, block)) = alerts.first() else {
             return;
@@ -131,6 +143,7 @@ impl Workbench {
         window.request_attention();
         if let Some(row) = self.shown.view.rows.iter().find(|r| r.item.id == *id) {
             self.segment_alert = Some(Alert {
+                local: false,
                 seen: Observation::capture(&self.shown),
                 text: if alerts.len() == 1 {
                     format!("时段开始 · {when} · {}", row.item.title)
@@ -145,11 +158,11 @@ impl Workbench {
 }
 
 #[cfg(test)]
-mod test {
+pub(super) mod test {
     use super::*;
     use mcbtodo_client::model::{WorkItemStatus, workspace::WorkItem};
 
-    fn fixture() -> (Desk, TimeBlock, TimeBlock) {
+    pub(in crate::desk) fn fixture() -> (Desk, TimeBlock, TimeBlock) {
         let mut desk = crate::desk::tests::desk();
         let first = TimeBlock {
             start: "2026-11-01T01:00:00-04:00".parse().unwrap(),

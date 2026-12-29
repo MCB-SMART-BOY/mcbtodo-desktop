@@ -41,6 +41,7 @@ pub(super) mod inspect;
 pub(super) mod mail;
 mod overview;
 mod reschedule;
+pub(super) mod reminders;
 pub(super) mod scopes;
 mod shell;
 pub(super) mod weekly;
