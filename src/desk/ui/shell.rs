@@ -975,7 +975,7 @@ impl Workbench {
                             "{name}\n{}\n{label} · {id}",
                             scope_caption(&app.shown, r.item.home)
                         );
-                        let line = pane::entry_mark(
+                        let line = pane::entry_mark_inline(
                             ("schedule-work", i),
                             div()
                                 .size(px(8.))

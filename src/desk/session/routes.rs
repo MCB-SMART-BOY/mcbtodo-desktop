@@ -298,7 +298,7 @@ impl Workbench {
         {
             return false;
         }
-        if !self.can_route_chat() || self.input.read(cx).is_composing() {
+        if !self.can_route_chat() || self.chat_input_composing(cx) {
             self.error = Some("请先结束输入或核对当前操作，再切换会话。".into());
             cx.notify();
             return true;
@@ -325,7 +325,7 @@ impl Workbench {
                 match outcome {
                     Ok(next)
                         if app.can_route_chat()
-                            && !app.input.read(cx).is_composing()
+                            && !app.chat_input_composing(cx)
                             && Observation::capture(&app.shown).same_scope(&next)
                             && target.is_none_or(|id| id == next.conversation_id()) =>
                     {
@@ -393,7 +393,7 @@ impl Workbench {
         if let Some((version, line)) = command
             && draft_matches(
                 self.input_version,
-                version,
+                Some(version),
                 &self.input.read(cx).value(),
                 &line,
                 self.input.read(cx).is_composing(),

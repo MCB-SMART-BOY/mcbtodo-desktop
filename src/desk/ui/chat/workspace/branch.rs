@@ -86,7 +86,7 @@ impl Workbench {
         if !self.can_route_chat()
             || self.live.is_some()
             || self.page != Page::Chat
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || self.parked()
         {
             self.error = Some("请先核对当前编辑和正在进行的请求。".into());
@@ -130,7 +130,7 @@ impl Workbench {
         if !self.can_route_chat()
             || self.page != Page::Chat
             || self.parked()
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || text.trim().is_empty()
         {
             return;

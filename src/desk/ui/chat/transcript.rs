@@ -51,6 +51,22 @@ fn refused_write(m: &Message) -> bool {
             .iter()
             .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
 }
+
+/// Presentation and available actions are independent. In particular a
+/// rendered local note is never an Agent reply, a file offer or a command.
+fn formatted(message: &Message, raw: bool) -> bool {
+    if raw || message.plan.is_some() {
+        return false;
+    }
+    if !message.user {
+        return message.actor.is_some() || rich_text::has_markup(&message.text);
+    }
+    let line = message.text.trim_start();
+    if line.starts_with('/') && line.split_whitespace().next() != Some("/ask") {
+        return false;
+    }
+    rich_text::has_markup(request_text(line))
+}
 impl Anchor {
     fn same_message(&self, m: &Message) -> bool {
         self.text == m.text
@@ -307,14 +323,15 @@ impl Workbench {
         } else {
             std::borrow::Cow::Borrowed(body)
         };
-        let rich = !user && !self.chat_details && actor.is_some() && message.plan.is_none();
+        let rich = formatted(message, self.chat_details);
+        let agent_reply = rich && !user && actor.is_some();
         let anchor = (!live && !text.is_empty() && !self.read_denied).then(|| {
             if rich && let Some(key) = self.chat_panels.transcript.views.key(i, self) {
                 return key;
             }
             Arc::new(Anchor {
                 #[cfg(all(mcb_chat_history, target_os = "linux"))]
-                offers: if rich {
+                offers: if agent_reply {
                     materials::offers(body)
                 } else {
                     Arc::default()
@@ -331,13 +348,32 @@ impl Workbench {
                 user,
             })
         });
-        let content = if rich {
+        let summary = if live && user && !self.chat_details && !self.read_denied {
+            receipt::pending(&text)
+        } else {
+            anchor
+                .as_ref()
+                .and_then(|key| receipt::quote(self, key, cx))
+        };
+        // Longer pasted notes, tables and code need the same line measure as
+        // their source. A side column of hover actions wastes that space.
+        let actions_below = compact
+            || (user
+                && summary.is_none()
+                && (rich || self.chat_details)
+                && body.lines().nth(3).is_some());
+        let content = if let Some(summary) = summary {
+            summary.into_any_element()
+        } else if rich {
             let mut view = if let Some(key) = &anchor {
                 self.chat_panels
                     .transcript
                     .views
                     .reader(key, &text, self, cx)
-            } else if live && let Some(turn) = &self.live {
+            } else if agent_reply
+                && live
+                && let Some(turn) = &self.live
+            {
                 self.chat_panels
                     .transcript
                     .streaming
@@ -345,8 +381,11 @@ impl Workbench {
             } else {
                 rich_text::prepared(
                     format!("reply-body-{}-{i}-{live}", self.shown.conversation_id()),
-                    // Keep the growing prefix intact for GPUI's append parser.
-                    text.into_owned().into(),
+                    if user {
+                        rich_text::written_source(&text).into()
+                    } else {
+                        text.into_owned().into()
+                    },
                 )
             };
             if let Some(key) = anchor.clone() {
@@ -363,11 +402,6 @@ impl Workbench {
                 });
             }
             view.into_any_element()
-        } else if let Some(summary) = anchor
-            .as_ref()
-            .and_then(|key| receipt::quote(self, key, cx))
-        {
-            summary.into_any_element()
         } else {
             div()
                 .min_w_0()
@@ -377,7 +411,7 @@ impl Workbench {
                 .into_any_element()
         };
         let paused = !self.follow_latest
-            && rich
+            && agent_reply
             && (live || (self.live.is_none() && self.shown.messages.len() == i + 1));
         let parsing = paused
             && anchor
@@ -386,7 +420,7 @@ impl Workbench {
                 .is_some_and(|v| v.read(cx).is_parsing());
         #[cfg(all(mcb_chat_history, target_os = "linux"))]
         let delivery = anchor.as_ref().and_then(|key| self.delivery_strip(key, cx));
-        let mut actions = anchor.map(|key| self.reply_actions(key, rich, cx));
+        let mut actions = anchor.map(|key| self.reply_actions(key, agent_reply, cx));
         let ink = if user {
             colors().subtle
         } else {
@@ -441,7 +475,7 @@ impl Workbench {
         }
         if user {
             block = block
-                .max_w(gpui_kit::relative(if compact || actions.is_none() {
+                .max_w(gpui_kit::relative(if actions_below || actions.is_none() {
                     0.88
                 } else {
                     0.70
@@ -520,7 +554,7 @@ impl Workbench {
                 ),
             );
         }
-        if user && compact {
+        if user && actions_below {
             column()
                 .flex_none()
                 .group("chat-message")
@@ -747,6 +781,46 @@ impl Workbench {
         }
         thread
     }
+}
+
+#[test]
+fn markdown_is_available_on_both_sides_without_formatting_commands_or_raw_records() {
+    let mut message = Message {
+        user: true,
+        actor: None,
+        model: None,
+        plan: None,
+        tools: vec![],
+        text: "> **核对**\n请看 `42`".into(),
+    };
+    assert!(formatted(&message, false));
+    assert!(!formatted(&message, true));
+    for s in [
+        "/ask --focus > **核对**",
+        "/ask /notes **字面问题**",
+        "# 新话题",
+        "$x^2$",
+        "- [ ] 字幕",
+        "~~修订~~",
+    ] {
+        message.text = s.into();
+        assert!(formatted(&message, false), "{s}");
+    }
+    for s in [
+        " /focus **参数**",
+        "/asker *不是 ask*",
+        "/agent my_tool",
+        "普通一句话",
+    ] {
+        message.text = s.into();
+        assert!(!formatted(&message, false), "{s}");
+    }
+    message.user = false;
+    message.actor = Some("codex".to_owned());
+    assert!(formatted(&message, false));
+    assert!(!formatted(&message, true));
+    message.plan = Some(Id::new_v4());
+    assert!(!formatted(&message, false));
 }
 
 #[test]

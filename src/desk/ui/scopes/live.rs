@@ -13,6 +13,8 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 mod blocks;
 mod ime;
+#[cfg(test)]
+mod keys_tests;
 mod line;
 mod lists;
 mod objects;
@@ -22,8 +24,24 @@ mod view;
 type SharedView = Rc<RefCell<view::View>>;
 
 #[derive(Default)]
-pub(super) struct Live {
+pub(in crate::desk::ui) struct Live {
     view: SharedView,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Document,
+    Message { enter_breaks: bool },
+}
+
+impl Mode {
+    fn continue_list(self, action: &input::Enter) -> bool {
+        !action.secondary
+            && match self {
+                Self::Document => !action.shift,
+                Self::Message { enter_breaks } => enter_breaks || action.shift,
+            }
+    }
 }
 
 fn anchor(s: &TextareaState) -> usize {
@@ -117,15 +135,31 @@ fn drag(field: Entity<TextareaState>, view: SharedView, w: &mut Window) {
     });
 }
 
-impl Workbench {
-    fn list_command(&mut self, command: lists::Command, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = &self.room.editor else { return };
-        let s = e.field.read(cx);
-        if !self.can_write()
+// Every mounted surface routes keys to its own entity. In chat a queued
+// edit and the next draft may both be on screen.
+#[derive(Clone)]
+struct Keys {
+    field: Entity<TextareaState>,
+    view: SharedView,
+    mode: Mode,
+}
+
+impl Keys {
+    fn list_command(
+        &self,
+        app: &Workbench,
+        command: lists::Command,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let s = self.field.read(cx);
+        if (matches!(self.mode, Mode::Document) && !app.can_write())
+            || !s.focus_handle(cx).is_focused(w)
             || !s.is_editable()
             || s.selections().len() != 1
             || s.is_composing()
-            || e.live
+            || !self.view.borrow().current(s)
+            || self
                 .view
                 .borrow()
                 .literal(s.text().offset_to_point(s.cursor()).row)
@@ -133,7 +167,7 @@ impl Workbench {
             return;
         }
         if let Some(edit) = lists::edit(s.text(), s.selected_range(), command) {
-            e.field.update(cx, |s, cx| {
+            self.field.update(cx, |s, cx| {
                 let reversed = s.is_selection_reversed();
                 s.set_selected_range(edit.range, cx);
                 s.replace(edit.insert, w, cx);
@@ -145,40 +179,108 @@ impl Workbench {
         }
     }
 
-    fn vertical(
-        &mut self,
+    fn vertical<A: 'static>(
+        &self,
         down: bool,
         extend: bool,
         page: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(e) = &self.room.editor else { return };
-        let s = e.field.read(cx);
-        if !s.is_composing()
-            && s.selections().len() == 1
-            && let Some(at) = e.live.view.borrow_mut().vertical(s.cursor(), down, page)
-        {
-            let from = if extend { anchor(s) } else { at };
-            e.field.update(cx, |s, cx| select(s, from, at, w, cx));
-            cx.stop_propagation();
-            cx.notify();
+    ) -> impl Fn(&A, &mut Window, &mut App) + use<A> {
+        let keys = self.clone();
+        move |_, w, cx| {
+            let s = keys.field.read(cx);
+            if s.is_composing() || s.selections().len() != 1 || !keys.view.borrow().current(s) {
+                return;
+            }
+            let next = keys.view.borrow_mut().vertical(s.cursor(), down, page);
+            if let Some(at) = next {
+                let from = if extend { anchor(s) } else { at };
+                keys.field.update(cx, |s, cx| select(s, from, at, w, cx));
+                cx.stop_propagation();
+                w.refresh();
+            }
         }
     }
+}
 
+impl Workbench {
     pub(super) fn live_editor(&self, edit: &Editor, _: f32, cx: &mut Context<Self>) -> Div {
-        let field = edit.field.clone();
-        let view = edit.live.view.clone();
+        let writable = self.can_write();
+        let native = Textarea::new(&edit.field)
+            .appearance(false)
+            .disabled(!writable)
+            .aria_label("Markdown 正文")
+            .text_size(px(14.))
+            .line_height(px(28.))
+            .h(gpui_kit::relative(1.));
+        edit.live.surface(
+            &edit.field,
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(div().absolute().inset_0().opacity(0.).child(native)),
+            Mode::Document,
+            writable,
+            cx,
+        )
+    }
+}
+
+impl Live {
+    pub(in crate::desk::ui) fn at_edge(&self, field: &TextareaState, edge: usize) -> Option<bool> {
+        self.view.borrow().at_edge(field, edge)
+    }
+
+    pub(in crate::desk::ui) fn message(
+        &self,
+        field: &Entity<TextareaState>,
+        native: Textarea,
+        enter_breaks: bool,
+        cx: &mut Context<Workbench>,
+    ) -> Div {
+        // Keep native auto-grow and the existing empty placeholder. No
+        // mirrored text model, and no retained projection of a sent draft.
+        if field.read(cx).text().len() == 0 {
+            *self.view.borrow_mut() = view::View::default();
+            return column().child(native);
+        }
+        self.surface(
+            field,
+            column().child(column().opacity(0.).child(native)),
+            Mode::Message { enter_breaks },
+            true,
+            cx,
+        )
+    }
+
+    fn surface(
+        &self,
+        field: &Entity<TextareaState>,
+        root: Div,
+        mode: Mode,
+        writable: bool,
+        cx: &mut Context<Workbench>,
+    ) -> Div {
+        let field = field.clone();
+        let view = self.view.clone();
+        let keys = Keys {
+            field: field.clone(),
+            view: view.clone(),
+            mode,
+        };
+        let enter = keys.clone();
+        let indent = keys.clone();
+        let outdent = keys.clone();
         let clicks = view.clone();
         let click_field = field.clone();
         let scroll = view.clone();
-        let writable = self.can_write();
         let layout = view.clone();
         let input = field.clone();
         let canvas = gpui_kit::canvas(
             move |bounds, w, cx| {
                 let mut v = layout.borrow_mut();
-                input.update(cx, |s, cx| v.prepare(bounds, s, w, cx));
+                input.update(cx, |s, cx| {
+                    v.prepare(bounds, s, matches!(mode, Mode::Message { .. }), w, cx)
+                });
                 v.prepaint(w, cx)
             },
             move |bounds, mut nodes, w, cx| {
@@ -212,56 +314,26 @@ impl Workbench {
         )
         .size_full();
 
-        div()
-            .relative()
-            .flex_1()
+        root.relative()
             .w_full()
-            .min_h_0()
             .overflow_hidden()
-            .capture_action(cx.listener(|a, e: &input::Enter, w, cx| {
-                if !e.secondary && !e.shift {
-                    a.list_command(lists::Command::Enter, w, cx)
+            .capture_action(cx.listener(move |a, e: &input::Enter, w, cx| {
+                if mode.continue_list(e) {
+                    enter.list_command(a, lists::Command::Enter, w, cx)
                 }
             }))
-            .capture_action(cx.listener(|a, _: &input::IndentInline, w, cx| {
-                a.list_command(lists::Command::Indent, w, cx)
+            .capture_action(cx.listener(move |a, _: &input::IndentInline, w, cx| {
+                indent.list_command(a, lists::Command::Indent, w, cx)
             }))
-            .capture_action(cx.listener(|a, _: &input::OutdentInline, w, cx| {
-                a.list_command(lists::Command::Outdent, w, cx)
+            .capture_action(cx.listener(move |a, _: &input::OutdentInline, w, cx| {
+                outdent.list_command(a, lists::Command::Outdent, w, cx)
             }))
-            .capture_action(
-                cx.listener(|a, _: &input::MoveUp, w, cx| a.vertical(false, false, false, w, cx)),
-            )
-            .capture_action(
-                cx.listener(|a, _: &input::MoveDown, w, cx| a.vertical(true, false, false, w, cx)),
-            )
-            .capture_action(
-                cx.listener(|a, _: &SelectUp, w, cx| a.vertical(false, true, false, w, cx)),
-            )
-            .capture_action(
-                cx.listener(|a, _: &SelectDown, w, cx| a.vertical(true, true, false, w, cx)),
-            )
-            .capture_action(
-                cx.listener(|a, _: &input::MovePageUp, w, cx| {
-                    a.vertical(false, false, true, w, cx)
-                }),
-            )
-            .capture_action(
-                cx.listener(|a, _: &input::MovePageDown, w, cx| {
-                    a.vertical(true, false, true, w, cx)
-                }),
-            )
-            .child(
-                div().absolute().inset_0().opacity(0.).child(
-                    Textarea::new(&edit.field)
-                        .appearance(false)
-                        .disabled(!writable)
-                        .aria_label("Markdown 正文")
-                        .text_size(px(14.))
-                        .line_height(px(28.))
-                        .h(gpui_kit::relative(1.)),
-                ),
-            )
+            .capture_action::<input::MoveUp>(keys.vertical(false, false, false))
+            .capture_action::<input::MoveDown>(keys.vertical(true, false, false))
+            .capture_action::<SelectUp>(keys.vertical(false, true, false))
+            .capture_action::<SelectDown>(keys.vertical(true, true, false))
+            .capture_action::<input::MovePageUp>(keys.vertical(false, false, true))
+            .capture_action::<input::MovePageDown>(keys.vertical(true, false, true))
             .child(
                 div()
                     .absolute()
@@ -270,6 +342,30 @@ impl Workbench {
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, move |e, w, cx| {
                         press(&click_field, &clicks, e, w, cx)
+                    })
+                    .on_mouse_down(MouseButton::Right, move |e, w, cx| {
+                        // Resolve the hit against the visible text, then let
+                        // the native input own copy, cut and paste as usual.
+                        let Some(at) = keys.view.borrow().hit(e.position) else {
+                            return;
+                        };
+                        keys.field.update(cx, |s, cx| {
+                            if s.is_composing()
+                                || !s.is_editable()
+                                || !keys.view.borrow().current(s)
+                            {
+                                return;
+                            }
+                            s.focus(w, cx);
+                            if !s.selected_range().contains(&at) {
+                                select(s, at, at, w, cx);
+                            }
+                            w.dispatch_action(
+                                Box::new(gpui_kit::component::menu::ShowContextMenu),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        });
                     })
                     .on_scroll(move |e, w, cx| {
                         scroll.borrow_mut().pan(e.delta.pixel_delta(px(28.)).y);

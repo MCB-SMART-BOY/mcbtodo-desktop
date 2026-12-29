@@ -29,14 +29,14 @@ impl Brief {
         let key = Id::new_v5(&self.item, observed.to_string().as_bytes());
         format!(
             "{}{MARK}{}",
-            self.stage.label(),
+            self.stage_label(),
             &key.simple().to_string()[..KEY_LENGTH]
         )
     }
 }
 
 fn quote(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix("> ")
+    line.trim_start().strip_prefix('>').map(str::trim_start)
 }
 
 // Search the original bytes. Mask only the generated marker in the short
@@ -80,21 +80,47 @@ pub(in crate::desk::ui::chat) fn check_reference(
     text: &str,
     can_share: bool,
 ) -> std::result::Result<(), String> {
+    validate(desk, text, can_share).map(|_| ())
+}
+
+impl ComposerInput {
+    // An explicit /ask and a routed message must check the same text. The
+    // boolean tells the dispatch worker to re-read the live authority/cursor.
+    pub(in crate::desk) fn check_embedded_reference(
+        &self,
+        desk: &Desk,
+    ) -> std::result::Result<bool, String> {
+        if !self.asks() {
+            return Ok(false);
+        }
+        let prompt = match self {
+            Self::Text(line) => prompt_text(line),
+            Self::Question { entered, .. } => entered,
+        };
+        validate(desk, prompt, desk.agent_access().focus)
+    }
+}
+
+fn validate(desk: &Desk, text: &str, can_share: bool) -> std::result::Result<bool, String> {
+    let mut referenced = false;
     let mut lines = text.lines().peekable();
     while let Some(raw) = lines.next() {
         let Some(line) = quote(raw) else { continue };
         let brief = line.starts_with("工作交接 ·");
         let route = line.strip_prefix(role::ROUTE);
-        if route.is_none() && !brief && !line.starts_with("前文摘录 ·") {
+        if route.is_none() && !brief && !recap::excerpt_heading(line) {
             continue;
         }
+        referenced = true;
         if !can_share {
             return Err("当前接收方的材料权限已关闭。请核对权限，或移除摘录。".into());
         }
         if let Some(target) = route
             && !role::accepts(target, desk.agent_name(), desk.active_model().map(|m| m.0))
         {
-            return Err("请先选择交接单中建议的程序和模型，或在核对后移除接收方这一行。".into());
+            let reason = role::connection_hint(target, desk.agent_name(), desk.active_model())
+                .unwrap_or("请先选择交接单中建议的程序和模型。");
+            return Err(format!("{reason}也可在核对后移除接收方这一行。"));
         }
         if !brief {
             continue;
@@ -130,5 +156,28 @@ pub(in crate::desk::ui::chat) fn check_reference(
             lines.next();
         }
     }
-    Ok(())
+    Ok(referenced)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_cannot_hide_the_first_quoted_work_behind_a_command() {
+        let desk = crate::desk::tests::desk();
+        let missing = "> 工作交接 · 已撤回的范围   #12345678 · 修订 4\n> 不再可用";
+        for prefix in ["/ask ", " /ask\t", "/ask --focus ", "/ask --focus\n"] {
+            let question = ComposerInput::Text(format!("{prefix}{missing}"));
+            assert!(
+                question.check_embedded_reference(&desk).is_err(),
+                "{prefix}"
+            );
+        }
+        let note = ComposerInput::Text(missing.into());
+        assert_eq!(note.check_embedded_reference(&desk), Ok(false));
+        assert_eq!(validate(&desk, "> 前文摘录 · 仅作参考", true), Ok(true));
+        assert_eq!(validate(&desk, "> 普通引用", false), Ok(false));
+        assert_eq!(validate(&desk, "核对 **字幕**", false), Ok(false));
+    }
 }

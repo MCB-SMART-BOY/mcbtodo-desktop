@@ -2,12 +2,22 @@
 //! freshly checked object, never turn an old textual quote into a live link.
 use super::*;
 
-fn passage(kind: &'static str, body: &str, secondary: bool) -> Div {
+fn passage(id: &'static str, kind: &'static str, body: &str, secondary: bool) -> Div {
     let c = colors();
-    let text = if let Some((end, _)) = body.char_indices().nth(if secondary { 120 } else { 240 }) {
-        format!("{}…", &body[..end])
+    let limit = if secondary { 120 } else { 240 };
+    // Each passage has its own parser. An unclosed fence in the bounded
+    // introduction can never consume another passage or its source label.
+    let snippet;
+    let body = if let Some((end, _)) = body.char_indices().nth(limit) {
+        snippet = format!("{}…", &body[..end]);
+        snippet.as_str()
     } else {
-        body.to_string()
+        body
+    };
+    let content = if secondary {
+        crate::reading::compact(id, body)
+    } else {
+        crate::reading::body(id, body)
     };
     column()
         .min_w_0()
@@ -15,12 +25,12 @@ fn passage(kind: &'static str, body: &str, secondary: bool) -> Div {
         .gap(px(6.))
         .child(caption(kind))
         .child(
-            div()
-                .whitespace_normal()
+            content
+                .min_w_0()
+                .flex_none()
                 .text_size(px(if secondary { 13. } else { 15. }))
                 .line_height(px(if secondary { 22. } else { 26. }))
-                .text_color(rgb(if secondary { c.subtle } else { c.text }))
-                .child(text),
+                .text_color(rgb(if secondary { c.subtle } else { c.text })),
         )
 }
 
@@ -45,7 +55,7 @@ impl Workbench {
             .child(caption("工作交接"))
             .child(caption("·"))
             .child(
-                caption(brief.stage.label())
+                caption(brief.stage_label())
                     .min_w_0()
                     .text_color(rgb(match brief.stage {
                         Stage::Review | Stage::Blocked => c.amber,
@@ -68,19 +78,22 @@ impl Workbench {
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(px(31.))
                         .text_size(px(if compact { 20. } else { 23. }))
-                        .child(brief.title.clone()),
+                        .child(crate::reading::inline(&brief.title)),
                 ),
             );
-        for (label, value) in [("共享成果", &brief.result), ("复核意见", &brief.feedback)] {
+        for (id, label, value) in [
+            ("intro-result", "共享成果", &brief.result),
+            ("intro-feedback", "复核意见", &brief.feedback),
+        ] {
             if let Some(body) = value.as_deref().filter(|s| !s.trim().is_empty()) {
-                page = page.child(passage(label, body, false));
+                page = page.child(passage(id, label, body, false));
             }
         }
         if let Some(guide) = brief.role.as_ref().and_then(role::Hint::guidance) {
-            page = page.child(passage("角色说明 · 待核实", guide, true));
+            page = page.child(passage("intro-guide", "角色说明 · 待核实", guide, true));
         }
         if let Some(first) = brief.facts.first() {
-            page = page.child(passage("项目笔记 · 待核实", first, true));
+            page = page.child(passage("intro-fact", "项目笔记 · 待核实", first, true));
             if brief.facts.len() > 1 {
                 page = page.child(caption(format!(
                     "另有 {} 条笔记，可在交接原文里核对",

@@ -258,6 +258,20 @@ impl Gallery {
     fn ready_footer(&self, app: &Workbench, file: &FilePart, cx: &mut Context<Workbench>) -> Div {
         let token = self.token;
         let mut actions = row().flex_none().flex_wrap().justify_end().gap_2();
+        if file.is_markdown() {
+            let raw = app.materials.raw_preview == Some(token);
+            actions = actions.child(
+                control("delivery-read-mode")
+                    .h(px(36.))
+                    .child(if raw { "阅读排版" } else { "核对原文" })
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if a.looking(token) {
+                            a.materials.raw_preview = (!raw).then_some(token);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         if app.can_write() && !app.shown.confirm && !app.parked() {
             let data = file.data.clone();
             actions = actions.child(
@@ -346,6 +360,11 @@ impl Workbench {
                     .child(p.viewport(image.clone(), g.camera, cx))
                     .child(p.controls(g.camera, cx));
             } else if let Some((_, text)) = file.data.as_text() {
+                let content = if file.is_markdown() && self.materials.raw_preview != Some(g.token) {
+                    crate::reading::body("delivery-markdown", text)
+                } else {
+                    div().whitespace_normal().child(text.to_owned())
+                };
                 shell = shell.child(
                     div()
                         .id(format!("delivery-text-{}", g.token))
@@ -357,7 +376,7 @@ impl Workbench {
                         .text_size(px(14.))
                         .line_height(px(23.))
                         .bg(rgb(colors().soft))
-                        .child(div().whitespace_normal().child(text.to_string())),
+                        .child(content),
                 );
             }
             shell = shell.child(g.ready_footer(self, file, cx));

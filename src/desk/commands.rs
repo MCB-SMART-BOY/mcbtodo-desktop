@@ -5,6 +5,21 @@ use std::{
     sync::{LazyLock, Mutex, atomic::Ordering},
 };
 
+impl DraftContext {
+    const REVIEW_DESTINATION: &str = "草稿尚未发出。请核对当前 Agent 和附件，再次发送。";
+    const REVIEW_FOCUS: &str = "将分享的工作或 Agent 已变化，请清空后重新输入。";
+    const REVIEW_OPERATION: &str = "输入期间工作区或选择已变化。请核对当前工作与计划，再次发送。";
+
+    pub(super) fn dismiss_hint(error: &mut Option<String>) {
+        if matches!(
+            error.as_deref(),
+            Some(Self::REVIEW_DESTINATION | Self::REVIEW_FOCUS | Self::REVIEW_OPERATION)
+        ) {
+            *error = None;
+        }
+    }
+}
+
 // This is a window-to-window reservation inside this process only. It
 // prevents a second timed start here before the SDK checks its own lock.
 // Other processes remain subject to the SDK's independent chat lock.
@@ -382,13 +397,18 @@ impl Submission {
     ) -> anyhow::Result<bool> {
         #[cfg(not(feature = "inbox"))]
         let _ = import;
-        if self.original.is_some() && self.source.chat().is_some_and(ComposerInput::asks) {
+        if let Some(input) = self.source.chat().filter(|input| input.asks())
+            && (input
+                .check_embedded_reference(desk)
+                .map_err(anyhow::Error::msg)?
+                || self.original.is_some())
+        {
             anyhow::ensure!(
                 !desk.refresh_agent_access() && desk.agent_access().focus,
                 "材料共享权限已改变，请重新核对。"
             );
-            // The board can be older than the resident while the picker is
-            // open. Recheck before any Agent process or timed write starts.
+            // A picker or recovered handoff can outlive the resident's
+            // cursor. Recheck before any Agent process or timed write starts.
             anyhow::ensure!(
                 desk.environment_if_current()?.is_some(),
                 "材料版本待核对，未发送。"
@@ -611,7 +631,7 @@ impl Workbench {
         {
             return;
         }
-        if self.input.read(cx).is_composing() {
+        if self.chat_input_composing(cx) {
             return;
         }
         if self.chat_panels.cancel_timing() && timed.is_none() {
@@ -654,14 +674,14 @@ impl Workbench {
                         || d.project.as_ref() != self.shown.agent_project()
                 })
             {
-                self.error = Some("将分享的工作或 Agent 已变化，请清空后重新输入。".into());
+                self.error = Some(DraftContext::REVIEW_FOCUS.into());
             } else {
                 self.draft = Some(DraftContext::new(&self.shown));
                 self.error = Some(
                     if input.asks() {
-                        "草稿尚未发出。请核对当前 Agent 和附件，再次发送。"
+                        DraftContext::REVIEW_DESTINATION
                     } else {
-                        "输入期间工作区或选择已变化。请核对当前工作与计划，再次发送。"
+                        DraftContext::REVIEW_OPERATION
                     }
                     .into(),
                 );
@@ -790,7 +810,6 @@ impl Workbench {
             self.clear_vault_prompt();
         }
         self.chat_panels.cancel_timing();
-        self.submitted_version = self.input_version;
         if !self.admit_composer(&submission, cx) {
             return;
         }
@@ -1103,6 +1122,50 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_input_warning_takes_precedence_over_an_ordinary_reply() {
+        let mut last = TurnReceipt {
+            id: Id::new_v4(),
+            delivered: true,
+            state: TurnState {
+                progress: QuestionProgress::Received,
+                ..Default::default()
+            },
+            only_here: false,
+            plan_unknown: false,
+            copy_text: None,
+            prompt: None,
+        };
+        assert!(last.visible_with_feedback(false));
+        assert!(!last.visible_with_feedback(true));
+        last.only_here = true;
+        assert!(last.visible_with_feedback(true));
+        last.only_here = false;
+        last.state.progress = QuestionProgress::Unknown;
+        assert!(last.visible_with_feedback(true));
+        last.state.progress = QuestionProgress::NotSent;
+        assert!(last.visible_with_feedback(true));
+        last.state.progress = QuestionProgress::Received;
+        last.delivered = false;
+        assert!(last.visible_with_feedback(true));
+    }
+
+    #[test]
+    fn removing_a_changed_draft_only_clears_its_own_warning() {
+        for hint in [
+            DraftContext::REVIEW_DESTINATION,
+            DraftContext::REVIEW_FOCUS,
+            DraftContext::REVIEW_OPERATION,
+        ] {
+            let mut warning = Some(hint.to_owned());
+            DraftContext::dismiss_hint(&mut warning);
+            assert!(warning.is_none());
+        }
+        let mut other = Some("请核对交付回执".to_owned());
+        DraftContext::dismiss_hint(&mut other);
+        assert_eq!(other.as_deref(), Some("请核对交付回执"));
+    }
 
     #[test]
     fn unresolved_receipts_survive_new_questions_and_navigation_until_checked() {

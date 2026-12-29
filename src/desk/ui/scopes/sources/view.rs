@@ -9,7 +9,7 @@ fn bar() -> Div {
 }
 
 fn plain(text: &str) -> Div {
-    // Display untrusted resources and model output as text.
+    // Preserve exact source for dispatch, change confirmations and identities.
     div()
         .w_full()
         .flex_none()
@@ -314,8 +314,13 @@ impl Workbench {
                             .any(|i| i.id == r.item.id && i.home == self.shown.scope && !i.inbox)
                     }) {
                         tools = tools.child(self.source_button("w", "关联工作  W", false, cx));
-                        body = body
-                            .child(caption(format!("选中工作 · {}", work.item.title)).flex_none());
+                        body = body.child(
+                            caption(format!(
+                                "选中工作 · {}",
+                                crate::reading::plain(&work.item.title)
+                            ))
+                            .flex_none(),
+                        );
                     }
                     if saved(env, self.shown.scope).next().is_some() {
                         tools = tools.child(self.source_button("e", "替换引用  E", false, cx));
@@ -370,7 +375,7 @@ impl Workbench {
             Screen::Answer(answer) => {
                 body = body
                     .child(caption("本次回复 · 离开后不保留").flex_none())
-                    .child(plain(answer))
+                    .child(crate::reading::body("source-answer", answer).flex_none())
                     .child(caption("原始正文").flex_none());
             }
             Screen::Confirm(label, _) => {
@@ -385,7 +390,13 @@ impl Workbench {
             _ => {}
         }
         if let Some(item) = reading {
-            body = body.child(plain(&item.text));
+            // Preview and post-answer screens promise the exact submitted
+            // material. Give the regular reader formatted prose instead.
+            body = body.child(if matches!(state.screen, Screen::Read) {
+                crate::reading::body("source-reading-body", &item.text).flex_none()
+            } else {
+                plain(&item.text)
+            });
         }
         column().flex_1().child(tools).child(body)
     }

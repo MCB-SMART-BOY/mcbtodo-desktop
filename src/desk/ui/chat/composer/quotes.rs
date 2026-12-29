@@ -32,13 +32,13 @@ impl Quotes {
         literal: String,
         source: Option<Origin>,
     ) -> Result<(), &'static str> {
-        self.items.retain(|x| line.contains(&x.literal));
-        let shape = literal.trim_start_matches('\n');
-        if line.contains(shape)
+        self.items
+            .retain(|x| history::contains_quote(line, &x.literal));
+        if history::contains_quote(line, &literal)
             || self
                 .items
                 .iter()
-                .any(|x| shape.contains(x.literal.trim_start_matches('\n')))
+                .any(|x| history::contains_quote(&literal, &x.literal))
         {
             return Err("草稿已含这段引用，未重复插入。");
         }
@@ -167,7 +167,7 @@ impl Workbench {
                     .on_click(cx.listener(move |app, _, w, cx| {
                         if key != state::Key::of(&app.shown)
                             || app.input_version != version
-                            || app.input.read(cx).is_composing()
+                            || app.chat_input_composing(cx)
                         {
                             return;
                         }
@@ -204,6 +204,32 @@ mod tests {
         let r = list.range(1, &line).unwrap();
         line.replace_range(r, "");
         assert_eq!(line, "问题\n> 甲\n笔记");
+    }
+
+    #[test]
+    fn removal_keeps_the_line_break_before_an_added_annotation() {
+        let mut list = Quotes::default();
+        list.record("问题", "\n> 甲\n".into(), None).unwrap();
+        for (text, expected) in [
+            ("问题\n> 甲\n", "问题"),
+            ("问题\n> 甲\n附注", "问题\n附注"),
+            ("问题\n> 甲\n  附注", "问题\n  附注"),
+            ("问题\n> 甲\n> 乙\n", "问题\n> 乙\n"),
+        ] {
+            let mut line = text.to_owned();
+            line.replace_range(list.range(0, text).unwrap(), "");
+            assert_eq!(line, expected);
+        }
+    }
+
+    #[test]
+    fn inline_text_does_not_claim_a_whole_line_reference() {
+        let mut list = Quotes::default();
+        assert!(list.record("注释> 甲\n", "> 甲\n".into(), None).is_err());
+        list.record("", "> 甲\n".into(), None).unwrap();
+        assert!(list.available("注释> 甲\n").is_empty());
+        assert!(list.available("注释> 甲\n> 甲\n尾注").is_empty());
+        assert_eq!(list.available("注释\n> 甲\n尾注"), vec![0]);
     }
 
     #[test]

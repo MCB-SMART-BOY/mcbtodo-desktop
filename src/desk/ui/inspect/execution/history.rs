@@ -33,7 +33,44 @@ fn interval(start: DateTime<Utc>, end: Option<DateTime<Utc>>, zone: Tz, actual: 
     }
 }
 
+// Preserve access to the full record when the original exceeds the old
+// threshold, even when a formatted link shortens the visible excerpt.
+fn result_excerpt(result: &str) -> Option<String> {
+    result.chars().nth(78)?;
+    // Use a bounded prefix for each collapsed history row. Parse whole
+    // blocks so a line inside a code fence is never interpreted as emphasis.
+    let prefix = &result[..result.floor_char_boundary(1024)];
+    let text = if crate::reading::has_markup(prefix)
+        && let Some(::markdown::mdast::Node::Root(doc)) = crate::reading::parse(prefix)
+    {
+        let prose = doc
+            .children
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if prose.trim().is_empty() {
+            prefix.to_owned()
+        } else {
+            prose
+        }
+    } else {
+        prefix.to_owned()
+    }
+    .replace(['\r', '\n'], " ");
+    if let Some((cut, _)) = text.char_indices().nth(75)
+        && text.chars().nth(78).is_some()
+    {
+        return Some(format!("{}…", &text[..cut]));
+    }
+    Some(text)
+}
+
 fn line(label: &'static str, value: impl Into<String>) -> Div {
+    field(label, value.into())
+}
+
+fn field(label: &'static str, value: impl gpui_kit::IntoElement) -> Div {
     row()
         .flex_none()
         .items_start()
@@ -46,7 +83,7 @@ fn line(label: &'static str, value: impl Into<String>) -> Div {
                 .min_w_0()
                 .whitespace_normal()
                 .text_size(px(13.))
-                .child(value.into()),
+                .child(value),
         )
 }
 
@@ -124,26 +161,13 @@ fn record(item: Id, run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workb
         ));
     }
     if !run.result.is_empty() {
-        card = card.child(line(
-            if matches!(run.status, RunStatus::Stopped | RunStatus::Failed) {
-                "原因"
-            } else {
-                "共享记录"
-            },
-            if run.result.chars().count() > 78 {
-                format!(
-                    "{}…",
-                    run.result
-                        .chars()
-                        .take(75)
-                        .collect::<String>()
-                        .replace('\n', " ")
-                )
-            } else {
-                run.result.clone()
-            },
-        ));
-        if run.result.chars().count() > 78 {
+        let label = if matches!(run.status, RunStatus::Stopped | RunStatus::Failed) {
+            "原因"
+        } else {
+            "共享记录"
+        };
+        if let Some(excerpt) = result_excerpt(&run.result) {
+            card = card.child(line(label, excerpt));
             let id = run.id;
             card = card.child(
                 control(format!("read-{id}"))
@@ -158,6 +182,11 @@ fn record(item: Id, run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workb
                         cx.notify();
                     })),
             );
+        } else {
+            card = card.child(field(
+                label,
+                crate::reading::compact(("run-result", n), &run.result),
+            ));
         }
     }
     if agent && run.status == RunStatus::PendingReview {
@@ -190,7 +219,10 @@ fn record(item: Id, run: &Run, n: usize, app: &Workbench, cx: &mut Context<Workb
         }
     }
     if !run.feedback.is_empty() {
-        card = card.child(line("意见", run.feedback.clone()));
+        card = card.child(field(
+            "意见",
+            crate::reading::compact(("run-feedback", n), &run.feedback),
+        ));
     }
     card
 }
@@ -568,6 +600,25 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn result_excerpt_counts_visible_characters_and_keeps_the_full_record_reachable() {
+        let body = format!("**{}**", "字".repeat(76));
+        assert_eq!(result_excerpt(&body), Some("字".repeat(76)));
+        let longer = format!("[{}](https://example.invalid)", "字".repeat(79));
+        assert_eq!(
+            result_excerpt(&longer),
+            Some(format!("{}…", "字".repeat(75)))
+        );
+        assert_eq!(result_excerpt("**一**\n`二`"), None);
+        let code = format!("## 记录\n\n```sh\n**literal**\n```\n{}", "尾".repeat(80));
+        assert!(
+            result_excerpt(&code)
+                .unwrap()
+                .starts_with("记录 **literal** 尾")
+        );
+        assert_eq!(result_excerpt(&"字".repeat(78)), None);
+    }
+
     #[test]
     fn execution_times_show_seconds_subsecond_duration_and_day_boundaries() {
         let t: DateTime<Utc> = "2026-12-21T15:59:59Z".parse().unwrap();

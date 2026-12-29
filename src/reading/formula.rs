@@ -1,5 +1,9 @@
 //! Offline TeX to a native tree. No browser, command execution or font download.
-use super::*;
+use crate::{
+    appearance::colors,
+    components::{caption, column, row},
+};
+use gpui_kit::{Div, ParentElement as _, Styled as _, div, px, rgb};
 use pulldown_latex::{Parser, Storage};
 use roxmltree::{Document, Node};
 
@@ -131,7 +135,7 @@ fn draw(node: Node<'_, '_>, size: f32, depth: usize) -> Option<Div> {
     })
 }
 
-pub(in crate::desk::ui) fn render(source: &str, display: bool) -> Div {
+pub(crate) fn render(source: &str, display: bool) -> Div {
     let formula = mathml(source).and_then(|xml| {
         let doc = Document::parse(&xml).ok()?;
         draw(doc.root_element(), if display { 20. } else { 15. }, 0)

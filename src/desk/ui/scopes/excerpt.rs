@@ -47,7 +47,7 @@ impl Workbench {
             && self.nav.shift.is_none()
             && !self.room.editing()
             && self.room.decision.is_none()
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
             && !self.parked()
     }
 

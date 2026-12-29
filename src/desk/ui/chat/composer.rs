@@ -9,6 +9,8 @@ pub(in crate::desk) use dialogue::LiveInput;
 #[cfg(all(mcb_chat_history, test))]
 mod dialogue_tests;
 mod history;
+mod markdown;
+pub(in crate::desk) use markdown::bind_keys;
 mod pending;
 mod queue;
 mod quotes;
@@ -305,7 +307,7 @@ impl Workbench {
             return Err("本机记录暂时无法保存。请先复制原文，检查存储后重新打开窗口。".into());
         }
         if routed.asks() {
-            handoff::check_reference(&self.shown, line, self.shown.agent_access().focus)?;
+            routed.check_embedded_reference(&self.shown)?;
             if let Some(reason) = self.shown.agent_access().blocked(routed.shares_focus()) {
                 return Err(reason.into());
             }
@@ -528,7 +530,7 @@ impl Workbench {
                 (
                     format!(
                         "共享计划 · {}",
-                        desk.focus_title().unwrap_or("请先选择工作")
+                        crate::reading::plain(desk.focus_title().unwrap_or("请先选择工作"))
                     ),
                     colors().info,
                 )
@@ -759,11 +761,15 @@ impl Workbench {
                 .child(controls)
                 .children(quote)
                 .child(
-                    Textarea::new(&self.input)
-                        .appearance(false)
-                        .aria_label("下一条草稿")
-                        .w_full()
-                        .h(px(if short { 32. } else { 46. })),
+                    self.message_editor(
+                        None,
+                        Textarea::new(&self.input)
+                            .appearance(false)
+                            .aria_label("下一条草稿")
+                            .w_full()
+                            .h(px(if short { 32. } else { 46. })),
+                        cx,
+                    ),
                 );
             return column()
                 .gap_1()
@@ -901,7 +907,7 @@ impl Workbench {
                                 && app.materials.is_empty()
                                 && !app.read_denied
                                 && app.input.read(cx).value().is_empty()
-                                && !app.input.read(cx).is_composing()
+                                && !app.chat_input_composing(cx)
                             {
                                 #[cfg(all(mcb_chat_history, target_os = "linux"))]
                                 if !app.take_recovery(with_files) {
@@ -1019,17 +1025,21 @@ impl Workbench {
             );
         }
         input = input.child(
-            Textarea::new(&self.input)
-                .appearance(false)
-                .aria_label("会话输入")
-                .w_full()
-                .min_h(px(layout.editor_floor))
-                .max_h(px(155.))
-                .px(px(3.))
-                .py(px(2.))
-                .text_size(px(13.))
-                .line_height(px(21.45))
-                .bg(rgb(c.soft)),
+            self.message_editor(
+                None,
+                Textarea::new(&self.input)
+                    .appearance(false)
+                    .aria_label("会话输入")
+                    .w_full()
+                    .min_h(px(layout.editor_floor))
+                    .max_h(px(155.))
+                    .px(px(3.))
+                    .py(px(2.))
+                    .text_size(px(13.))
+                    .line_height(px(21.45))
+                    .bg(rgb(c.soft)),
+                cx,
+            ),
         );
         #[cfg(target_os = "linux")]
         if let Some(project) = desk.agent_project() {

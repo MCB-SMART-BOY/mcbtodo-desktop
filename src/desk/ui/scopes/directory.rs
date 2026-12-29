@@ -28,6 +28,20 @@ pub(super) fn revision_label(media: &str) -> &str {
 pub(super) fn short(id: Id) -> String {
     id.to_string()[..8].into()
 }
+
+// Compare only the rows the picker actually offers. A link and a bold label
+// can render as the same name even when their source strings differ.
+fn picker_namesakes<'a>(rows: impl IntoIterator<Item = (Id, &'a str, &'a str)>) -> BTreeSet<Id> {
+    let mut seen = BTreeMap::new();
+    let mut repeated = BTreeSet::new();
+    for (id, origin, text) in rows {
+        if let Some(previous) = seen.insert((origin, crate::reading::plain(text)), id) {
+            repeated.extend([previous, id]);
+        }
+    }
+    repeated
+}
+
 pub(super) fn label(env: &Environment, id: Id) -> String {
     if let Some(s) = env.scopes.iter().find(|s| s.id == id) {
         return s.name.clone();
@@ -668,7 +682,7 @@ impl Workbench {
         {
             pane = pane
                 .child(title("待保存的清单"))
-                .child(markdown(pending, false));
+                .child(revision_source(pending));
         }
         if let Operation::Extract(id, revision) = edit.op
             && let Some(env) = self.room.visible_env(&self.shown)
@@ -787,7 +801,7 @@ impl Workbench {
                         .any(|r| r.id == *id && r.revision == *rev)
                 })
             {
-                pane = pane.child(title("当前原文")).child(markdown(text, true));
+                pane = pane.child(title("当前原文")).child(revision_source(text));
             }
         }
         if !single_line && !stale {
@@ -913,7 +927,7 @@ impl Workbench {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(16.))
                     .line_height(px(24.))
-                    .child(label(env, id)),
+                    .child(crate::reading::inline(&label(env, id))),
             )
             .child(caption(format!("{kind}  /  #{}", short(id))).mb_3());
         for (key, val) in [
@@ -1014,7 +1028,7 @@ impl Workbench {
                 inspect::work_status(item.status).into()
             });
         }
-        let entry = pane::entry(
+        let entry = pane::entry_inline(
             format!("obj-{id}"),
             glyph,
             label(env, id),
@@ -1103,24 +1117,30 @@ impl Workbench {
         target: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let heading = if let Some(id) = target {
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(20.))
+                .truncate()
+                .child(crate::reading::decorated(
+                    "将「",
+                    &label(env, id),
+                    "」移入…",
+                ))
+        } else {
+            title("收录已有对象")
+        };
         let mut list = pane::scroll("picker").gap_1().child(
-            row()
-                .flex_none()
-                .child(
-                    title(if let Some(id) = target {
-                        format!("将「{}」移入…", label(env, id))
-                    } else {
-                        "收录已有对象".into()
-                    })
-                    .flex_1(),
-                )
-                .child(control("close-picker").child("取消").on_click(cx.listener(
-                    |a, _, _, cx| {
+            row().flex_none().child(heading.flex_1().min_w_0()).child(
+                control("close-picker")
+                    .child("取消")
+                    .on_click(cx.listener(|a, _, _, cx| {
                         a.room.picker = None;
                         cx.notify()
-                    },
-                ))),
+                    })),
+            ),
         );
+        let mut choices = Vec::new();
         for (id, home, kind) in env
             .scopes
             .iter()
@@ -1144,14 +1164,33 @@ impl Workbench {
                 ("收录", ResourceEdit::Collect { scope, item: id })
             };
             let path = home.map_or_else(|| "根".into(), |h| agenda::scope_name(&self.shown, h));
+            choices.push((id, format!("{kind} · {path}"), label(env, id), name, op));
+        }
+        let repeated = picker_namesakes(
+            choices
+                .iter()
+                .map(|(id, origin, text, ..)| (*id, origin.as_str(), text.as_str())),
+        );
+        for (id, origin, text, name, op) in choices {
             list = list.child(
                 row()
                     .h(px(39.))
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(colors().rule))
-                    .child(caption(format!("{kind} · {path}")).truncate().w(px(137.)))
-                    .child(div().flex_1().truncate().child(label(env, id)))
+                    .child(caption(origin).truncate().w(px(137.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(crate::reading::inline(&text)),
+                    )
+                    .children(
+                        repeated
+                            .contains(&id)
+                            .then(|| caption(format!("#{}", short(id))).flex_none()),
+                    )
                     .child(
                         self.action(format!("pick-{id}"), name, op, cx)
                             .text_color(rgb(colors().accent)),
@@ -1341,32 +1380,17 @@ impl Workbench {
     }
 }
 
-pub(super) fn markdown(text: &str, formatted: bool) -> Div {
-    let mut body = column()
+// Both sides of a stale edit are source snapshots. Keep the original
+// headings and checklist markers visible while resolving the conflict.
+fn revision_source(text: &str) -> Div {
+    div()
         .flex_none()
+        .min_w_0()
+        .whitespace_normal()
         .text_size(px(14.))
         .line_height(px(28.))
-        .text_color(rgb(colors().text));
-    for l in text.lines() {
-        let line = if formatted
-            && let Some((prefix, heading)) = l.split_once(' ')
-            && matches!(prefix, "#" | "##" | "###")
-        {
-            div()
-                .mt(px(27.))
-                .mb(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(22. - 2. * prefix.len() as f32))
-                .text_color(rgb(colors().text))
-                .child(heading.to_owned())
-        } else if l.trim().is_empty() {
-            div().h(px(10.))
-        } else {
-            div().child(l.to_owned())
-        };
-        body = body.child(line.flex_none());
-    }
-    body
+        .text_color(rgb(colors().text))
+        .child(text.to_owned())
 }
 
 fn can_extract(env: &Environment, scope: Id, id: Id, revision: Id) -> bool {
@@ -1382,15 +1406,17 @@ fn change_summary(
     env: &Environment,
     change: &ResourceEdit,
 ) -> Option<(&'static str, String, &'static str)> {
+    // Confirm the original names and IDs even when the preview renders markup.
+    let identified = |id| format!("{}  #{}", label(env, id), short(id));
     let result = match change {
         ResourceEdit::Move { id, home } => (
             "确认移动",
-            format!("{} → {}", label(env, *id), label(env, *home)),
+            format!("{} → {}", identified(*id), identified(*home)),
             "将改变对象的归属范围。请核对目标范围的读者和后续编辑位置。",
         ),
         ResourceEdit::Collect { scope, item } => (
             "确认收录",
-            format!("{} → {}", label(env, *item), label(env, *scope)),
+            format!("{} → {}", identified(*item), identified(*scope)),
             "加入集合，保留原归属和原内容。收录不增加授权。",
         ),
         ResourceEdit::Remove { scope, item } => (
@@ -1520,6 +1546,18 @@ fn collecting_removing_and_sharing_a_description_have_distinct_effects() {
         .contains("可能读到")
     );
     assert!(change_summary(&env, &ResourceEdit::Unlink { id }).is_none());
+}
+
+#[test]
+fn picker_disambiguates_only_same_visible_titles_in_the_same_location() {
+    let [a, b, c, d] = [1, 2, 3, 4].map(Id::from_u128);
+    let repeated = picker_namesakes([
+        (a, "工作 · 放映", "**字幕**"),
+        (b, "工作 · 放映", "[字幕](#原文)"),
+        (c, "工作 · 剪辑", "字幕"),
+        (d, "范围 · 放映", "字幕"),
+    ]);
+    assert_eq!(repeated, BTreeSet::from([a, b]));
 }
 
 #[cfg(test)]

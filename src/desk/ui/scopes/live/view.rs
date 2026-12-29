@@ -1,5 +1,5 @@
 use super::{
-    line::Line,
+    line::{Line, Typography},
     projection::{self, Fence},
     *,
 };
@@ -23,9 +23,27 @@ pub(super) struct View {
     caret: Option<usize>,
     goal: Option<(usize, Pixels)>,
     color: u32,
+    compact: bool,
 }
 
 impl View {
+    pub fn current(&self, field: &TextareaState) -> bool {
+        !self.fences.is_empty() && self.snapshot == *field.text()
+    }
+
+    pub fn at_edge(&self, field: &TextareaState, edge: usize) -> Option<bool> {
+        if !self.current(field) {
+            return None;
+        }
+        let caret = self.caret_bounds(field.cursor())?;
+        // Off-screen rows outside the shaping cache cannot share the
+        // caret's visual row. Never let an invisible soft wrap recall history.
+        Some(
+            self.caret_bounds(edge)
+                .is_some_and(|b| b.top() == caret.top()),
+        )
+    }
+
     pub fn pan(&mut self, delta: Pixels) {
         self.scroll += delta;
         self.scrolling = true;
@@ -93,7 +111,10 @@ impl View {
                     active,
                     fence,
                     self.bounds.size.width,
-                    &self.notes,
+                    Typography {
+                        notes: &self.notes,
+                        compact: self.compact,
+                    },
                     w,
                     cx,
                 ),
@@ -108,10 +129,11 @@ impl View {
         &mut self,
         bounds: Bounds<Pixels>,
         s: &TextareaState,
+        compact: bool,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let changed = self.fences.is_empty() || self.snapshot != *s.text();
+        let changed = !self.current(s);
         if changed || self.color != colors().text {
             self.snapshot = s.text().clone();
             let raw = self.snapshot.to_string();
@@ -133,9 +155,13 @@ impl View {
         let focus = s.focus_handle(cx).is_focused(w);
         let moved = self.caret != Some(s.cursor());
         let resized = bounds.size != self.bounds.size;
-        if bounds.size.width != self.bounds.size.width || self.color != colors().text {
+        if bounds.size.width != self.bounds.size.width
+            || self.color != colors().text
+            || self.compact != compact
+        {
             self.rows.clear();
             self.color = colors().text;
+            self.compact = compact;
         }
         self.bounds = bounds;
         let cursor = self.snapshot.offset_to_point(s.cursor()).row;

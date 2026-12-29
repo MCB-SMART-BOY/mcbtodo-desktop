@@ -432,11 +432,18 @@ pub(crate) fn progress_mark(mark: ProgressMark) -> Div {
 }
 
 pub(crate) fn title(label: impl Into<String>) -> Div {
+    title_style().child(label.into())
+}
+
+pub(crate) fn title_inline(text: &str) -> Div {
+    title_style().child(crate::reading::inline(text))
+}
+
+fn title_style() -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(20.))
         .truncate()
-        .child(label.into())
 }
 pub(crate) fn mono(label: impl Into<String>) -> Div {
     div()

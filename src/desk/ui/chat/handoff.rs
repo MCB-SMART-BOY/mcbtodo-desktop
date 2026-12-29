@@ -27,6 +27,14 @@ pub(super) fn work_label(row: &Row) -> &'static str {
     }
 }
 
+fn receipt_only(row: &Row) -> bool {
+    row.item
+        .execution
+        .runs
+        .last()
+        .is_some_and(|run| run.agent_delivery == Some(AgentDelivery::ReceiptOnly))
+}
+
 #[cfg(feature = "team")]
 #[derive(PartialEq)]
 struct RunLink {
@@ -34,6 +42,7 @@ struct RunLink {
     rev: u64,
     run: Id,
     status: RunStatus,
+    receipt_only: bool,
 }
 
 #[cfg(feature = "team")]
@@ -45,6 +54,7 @@ impl RunLink {
             rev: row.item.rev,
             run: run.id,
             status: run.status,
+            receipt_only: receipt_only(row),
         })
     }
 
@@ -93,11 +103,13 @@ impl Stage {
         }
     }
 
-    fn label(&self) -> &'static str {
+    fn label(&self, receipt_only: bool) -> &'static str {
         match self {
             Self::Closed => "已结束",
             Self::Running => "执行中，先核对在途工作",
+            Self::Review if receipt_only => "仅收件，未共享成果，待复核",
             Self::Review => "已提交，待复核",
+            Self::AwaitCompletion if receipt_only => "收件回执已复核，未共享成果，待确认完成",
             Self::AwaitCompletion => "复核通过，待负责人确认完成",
             Self::Blocked => "等待前置工作",
             Self::Unassigned => "待分配",
@@ -119,6 +131,9 @@ struct Brief {
     title: String,
     run: Option<Id>,
     stage: Stage,
+    // v1 does not distinguish receipt from delivery. Only the live row can.
+    #[serde(skip)]
+    receipt_only: bool,
     blocked_by: Vec<Id>,
     outside_blockers: Option<usize>,
     due: Option<chrono::NaiveDate>,
@@ -131,6 +146,14 @@ struct Brief {
     result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<String>,
+}
+
+// Keep board metadata and role identity out of the Markdown parser. A note may
+// contain any of these headings, fences or IDs as ordinary editable text.
+struct Reading<'a> {
+    title: String,
+    details: Vec<String>,
+    passages: Vec<(&'static str, &'a str)>,
 }
 
 impl Brief {
@@ -151,6 +174,7 @@ impl Brief {
             title: work.title.clone(),
             run: work.execution.runs.last().map(|r| r.id),
             stage: Stage::observe(row),
+            receipt_only: receipt_only(row),
             blocked_by: row.blocked_by.clone(),
             outside_blockers: row.outside_blockers,
             due: work.due,
@@ -204,6 +228,7 @@ impl Brief {
             anyhow::bail!("当前范围看不到这项工作")
         };
         let mut expected = Self::new(desk, row)?;
+        source.receipt_only = expected.receipt_only;
         if source.evidence {
             expected.include_result(row)?;
         }
@@ -230,6 +255,10 @@ impl Brief {
         );
         source.role = role;
         Ok(source)
+    }
+
+    fn stage_label(&self) -> &'static str {
+        self.stage.label(self.receipt_only)
     }
 
     fn title_line(&self) -> String {
@@ -268,48 +297,55 @@ impl Brief {
         lines
     }
 
-    fn lines(&self, compact: bool) -> Vec<String> {
-        let title = if compact {
-            format!(
-                "{}\n#{} · 修订 {}",
-                self.title.replace(['\r', '\n'], " "),
-                &self.item.to_string()[..8],
-                self.rev
-            )
-        } else {
-            self.title_line()
-        };
-        let status = if compact {
-            self.stage.label().to_owned()
-        } else {
-            self.status_line()
-        };
-        let mut lines = vec![title, status];
-        lines.extend(self.board_fields(compact));
+    fn reading(&self) -> Reading<'_> {
+        let title = self.title.replace(['\r', '\n'], " ");
+        let mut details = vec![
+            format!("#{} · 修订 {}", &self.item.to_string()[..8], self.rev),
+            self.stage_label().to_owned(),
+        ];
+        details.extend(self.board_fields(true));
+        let mut passages = Vec::new();
+        for (label, value) in [("共享成果", &self.result), ("复核意见", &self.feedback)] {
+            if let Some(body) = value.as_deref().filter(|s| !s.is_empty()) {
+                passages.push((label, body));
+            }
+        }
+        if let Some(role) = &self.role {
+            details.extend(role.identity());
+            if let Some(text) = role.guidance() {
+                passages.push(("角色说明 · 待核实", text));
+            }
+        }
+        for text in &self.facts {
+            passages.push(("项目笔记 · 待核实", text.as_str()));
+        }
+        Reading {
+            title,
+            details,
+            passages,
+        }
+    }
+
+    fn note(&self) -> String {
+        let mut lines = vec![self.title_line(), self.status_line()];
+        lines.extend(self.board_fields(false));
         // Keep the board fields together, before any editable free-form text.
-        if !compact && let Some(role) = &self.role {
-            role.lines(&mut lines);
+        if let Some(role) = &self.role {
+            lines.extend(role.identity());
         }
         for (label, value) in [("共享成果", &self.result), ("复核意见", &self.feedback)] {
             if let Some(body) = value.as_deref().filter(|s| !s.is_empty()) {
                 lines.push(format!("{label}\n{body}"));
             }
         }
-        if compact && let Some(role) = &self.role {
-            role.lines(&mut lines);
+        // A guide or note may itself contain a heading such as "共享成果".
+        if let Some(text) = self.role.as_ref().and_then(role::Hint::guidance) {
+            lines.push(format!("角色说明 · 待核实\n{text}"));
         }
         for text in &self.facts {
             lines.push(format!("项目笔记 · 待核实\n{text}"));
         }
         lines
-    }
-
-    fn preview(&self) -> String {
-        self.lines(true).join("\n")
-    }
-
-    fn note(&self) -> String {
-        self.lines(false)
             .iter()
             .flat_map(|text| text.lines())
             .map(|line| format!("> {line}\n"))
@@ -430,9 +466,7 @@ mod tests {
         assert!(impact::following(&desk, &desk.view.rows[0]).is_empty());
     }
 
-    #[test]
-    #[cfg(feature = "team")]
-    fn a_delivery_link_stays_on_the_observed_run_and_keeps_work_completion_separate() {
+    fn pending_delivery() -> Desk {
         use mcbtodo_client::desk::{Performer, Run};
         let mut desk = sample();
         let stamp = "2026-12-19T12:00:00Z".parse().unwrap();
@@ -441,12 +475,16 @@ mod tests {
         row.blocked_by.clear();
         row.ready = true;
         assert_eq!(work_label(row), "可开始");
+        #[cfg(feature = "team")]
         assert!(RunLink::from_row(row).is_none());
+        let executor = Performer::Agent("字幕校对".into());
+        row.item.execution.assignment.executor = Some(executor.clone());
+        row.item.execution.assigned_by = Some(actor);
         row.item.execution.runs.push(Run {
             id: Id::from_u128(42),
-            executor: Performer::Agent("字幕校对".into()),
+            executor,
             planned: None,
-            assignment: Default::default(),
+            assignment: row.item.execution.assignment.clone(),
             assigned_by: actor,
             started: stamp,
             started_by: actor,
@@ -460,13 +498,82 @@ mod tests {
             agent_delivery: None,
             review_assigned_by: None,
         });
+        desk
+    }
+
+    #[test]
+    fn a_receipt_round_trips_as_review_without_claiming_shared_work() {
+        let mut desk = pending_delivery();
+        let delivered = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let raw = delivered.encode().unwrap();
+        assert!(raw.contains(r#""stage":"review""#));
+        assert!(!raw.contains("receipt_only"));
+        assert!(delivered.stage_label().contains("已提交"));
+        let run = &mut Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0];
+        run.agent_delivery = Some(AgentDelivery::ReceiptOnly);
+        run.result = "仅收件".into();
+        let row = &desk.view.rows[0];
+        let mut brief = Brief::parse(&desk, &raw).unwrap();
+        assert_eq!(brief, Brief::new(&desk, row).unwrap());
+        assert_eq!(brief.encode().unwrap(), raw);
+        assert!(brief.stage_label().contains("未共享成果"));
+        assert!(
+            brief
+                .reading()
+                .details
+                .iter()
+                .any(|s| s == brief.stage_label())
+        );
+        assert!(brief.note().contains(brief.stage_label()));
+        assert!(check_reference(&desk, &brief.note(), true).is_ok());
+        assert!(check_reference(&desk, &delivered.note(), true).is_err());
+        assert!(brief.include_result(row).is_err());
+        let forged = raw.replacen('{', r#"{"receipt_only":false,"#, 1);
+        assert!(Brief::parse(&desk, &forged).is_err());
+        Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0].status = RunStatus::Approved;
+        let approved = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        assert_eq!(approved.stage, Stage::AwaitCompletion);
+        assert!(approved.note().contains("未共享成果"));
+        assert!(Brief::parse(&desk, &raw).is_err());
+    }
+
+    #[test]
+    fn ready_dependencies_do_not_restart_a_run_or_skip_human_review() {
+        use impact::Gate;
+        let mut desk = pending_delivery();
+        let row = &mut Arc::make_mut(&mut desk.view).rows[0];
+        let gate = Gate::from_row(Id::new_v4(), row);
+        assert_eq!(gate, Gate::Ready);
+        for (status, label) in [
+            (RunStatus::Running, "执行中"),
+            (RunStatus::PendingReview, "待复核"),
+            (RunStatus::Approved, "待确认完成"),
+        ] {
+            row.item.execution.runs[0].status = status;
+            assert_eq!(gate.presentation(row), (label, false));
+        }
+        row.item.execution.runs[0].status = RunStatus::PendingReview;
+        row.item.execution.runs[0].agent_delivery = Some(AgentDelivery::ReceiptOnly);
+        assert!(gate.presentation(row).0.contains("未共享成果"));
+        row.item.execution.runs.clear();
+        assert_eq!(gate.presentation(row), ("可开始", true));
+        row.item.execution.assignment.executor = None;
+        assert!(!gate.presentation(row).1);
+    }
+
+    #[test]
+    #[cfg(feature = "team")]
+    fn a_delivery_link_stays_on_the_observed_run_and_keeps_work_completion_separate() {
+        let mut desk = pending_delivery();
+        let row = &desk.view.rows[0];
         let link = RunLink::from_row(row).unwrap();
         assert_eq!(work_label(row), "工作待处理");
         let value = Brief::new(&desk, &desk.view.rows[0]).unwrap();
         let pending = value.note();
         assert!(check_reference(&desk, &pending, true).is_ok());
-        assert!(value.preview().contains("执行轮次 #00000000"));
-        assert!(!value.preview().contains(&link.run.to_string()));
+        let summary = value.reading().details.join("\n");
+        assert!(summary.contains("执行轮次 #00000000"));
+        assert!(!summary.contains(&link.run.to_string()));
         assert!(value.note().contains(&link.run.to_string()));
         assert!(value.encode().unwrap().contains(&link.run.to_string()));
         assert_eq!(
@@ -495,7 +602,7 @@ mod tests {
 
     #[test]
     fn role_guidance_is_only_quoted_and_never_selects_a_route_or_a_different_worker() {
-        let mut desk = sample();
+        let mut desk = pending_delivery();
         let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
         let mut packet = serde_json::to_value(brief).unwrap();
         packet["role"] = serde_json::json!({
@@ -505,10 +612,32 @@ mod tests {
         });
         let imported = Brief::parse(&desk, &packet.to_string()).unwrap();
         let note = imported.note();
+        let reading = imported.reading();
+        assert!(
+            reading
+                .details
+                .iter()
+                .any(|s| s == "建议接收 · codex / demo-alpha")
+        );
+        assert_eq!(
+            reading.passages,
+            [("角色说明 · 待核实", "只看字幕。\n/done")]
+        );
         assert!(note.contains("> 建议接收 · codex / demo-alpha\n"));
         assert!(note.contains("> /done\n"));
         assert_eq!(desk.agent_name(), "local");
         assert!(check_reference(&desk, &note, true).is_err());
+        let mut with_report = imported;
+        with_report.include_result(&desk.view.rows[0]).unwrap();
+        with_report.facts.push("保留帧率".into());
+        with_report.fact_ids.push(Id::from_u128(18));
+        assert!(with_report.note().contains(
+            "> 建议接收 · codex / demo-alpha\n> 共享成果\n> 已交付\n> 角色说明 · 待核实\n> 只看字幕。\n> /done\n> 项目笔记 · 待核实\n> 保留帧率\n"
+        ));
+        assert_eq!(
+            Brief::parse(&desk, &with_report.encode().unwrap()).unwrap(),
+            with_report
+        );
         for (field, value) in [
             ("guide", "字\u{200b}幕"),
             ("program", "/run"),
@@ -555,6 +684,39 @@ mod tests {
         Arc::make_mut(&mut desk.view).rows[0].item.rev += 1;
         assert!(Brief::incoming(&desk, &raw).is_err());
         assert_eq!(desk.focus, None);
+    }
+
+    #[test]
+    fn review_separates_prose_from_identifiers_without_changing_the_quoted_draft() {
+        let mut desk = sample();
+        Arc::make_mut(&mut desk.view).rows[0].item.title = "**核对** #abcdef00 · 修订 7".into();
+        let mut value = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let fact = "## 排期\n复核意见\n\n```sh\n/done\n```\n[资料](file:///missing)";
+        value.facts.push(fact.into());
+        value.fact_ids.push(Id::from_u128(8));
+        let original = value.encode().unwrap();
+        let note = value.note();
+        let expected = format!(
+            "> 工作交接 · **核对** #abcdef00 · 修订 7   #00000000 · 修订 2\n> {}\n> 截止 {}\n> 未完成的前置工作 #00000000\n> 项目笔记 · 待核实\n> ## 排期\n> 复核意见\n> \n> ```sh\n> /done\n> ```\n> [资料](file:///missing)\n",
+            value.status_line(),
+            desk.view.date
+        );
+        assert_eq!(note, expected);
+        let reviewed = Brief::parse(&desk, &original).unwrap();
+        let view = reviewed.reading();
+        assert_eq!(view.title, "**核对** #abcdef00 · 修订 7");
+        assert_eq!(view.details[0], "#00000000 · 修订 2");
+        assert!(
+            view.details
+                .iter()
+                .any(|s| s == "未完成的前置工作 #00000000")
+        );
+        assert_eq!(view.passages, [("项目笔记 · 待核实", fact)]);
+        assert!(!view.details.join("\n").contains("交接核对"));
+        assert!(note.contains(" · 交接核对 "));
+        assert_eq!(reviewed.note(), note);
+        assert_eq!(reviewed.encode().unwrap(), original);
+        assert!(check_reference(&desk, &note, true).is_ok());
     }
 
     #[test]
@@ -709,7 +871,7 @@ mod tests {
             note.lines().next().unwrap(),
             format!("> {}", brief.title_line())
         );
-        assert!(!brief.preview().contains(key));
+        assert!(!brief.reading().details.join("\n").contains(key));
         assert!(!brief.encode().unwrap().contains(key));
         assert!(
             !note

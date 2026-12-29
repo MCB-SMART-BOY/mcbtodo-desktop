@@ -149,7 +149,7 @@ impl Workbench {
             .gap_1p5()
             .min_h_0()
             .child(
-                title(r.item.title.clone())
+                crate::components::title_inline(&r.item.title)
                     .whitespace_normal()
                     .line_height(px(23.))
                     .text_size(px(17.)),
@@ -492,7 +492,7 @@ impl Workbench {
         let id = r.item.id;
         let hint = format!("{} · {}\n#{id}", r.item.title, status(r).0);
         row().flex_none().child(
-            pane::entry(
+            pane::entry_inline(
                 format!("{kind}{id}"),
                 Icon::Calendar,
                 &r.item.title,
@@ -585,7 +585,7 @@ impl Workbench {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(12.))
-                        .child(name.to_owned()),
+                        .child(crate::reading::inline(name)),
                 );
             if preview {
                 for (glyph, to) in [
@@ -669,7 +669,11 @@ impl Workbench {
             let mut detail = pane::scroll("range-preview")
                 .p_4()
                 .gap_3()
-                .child(div().text_size(px(19.)).child(item.title.clone()))
+                .child(
+                    div()
+                        .text_size(px(19.))
+                        .child(crate::reading::inline(&item.title)),
+                )
                 .child(pane::fact("工作范围", scope_caption(&self.shown, home)))
                 .child(pane::fact("状态", work_status(item.status)))
                 .child(pane::fact("编号", agenda::short_code(id)));
@@ -769,7 +773,7 @@ impl Workbench {
                             .text_size(px(18.))
                             .flex_none()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(r.item.title.clone()),
+                            .child(crate::reading::inline(&r.item.title)),
                     );
             }
             editor = editor.child(self.edit_form(form, width, cx));
@@ -874,7 +878,7 @@ impl Workbench {
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
-                                    .child(root.item.title.clone()),
+                                    .child(crate::reading::inline(&root.item.title)),
                             )
                             .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(move |app, _, w, cx| {
@@ -964,7 +968,7 @@ impl Workbench {
             .flex_none()
             .items_start()
             .child(icon(Icon::Calendar, colors().accent).mt_1().flex_none())
-            .child(heading.child(item.title.clone()));
+            .child(heading.child(crate::reading::inline(&item.title)));
         if writable {
             name = name.child(
                 control("rename")

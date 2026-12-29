@@ -967,10 +967,12 @@ impl Workbench {
             .map(|(_, name)| name.to_owned())
             .or_else(|| env.labels.get(&id).cloned())
             .unwrap_or_else(|| format!("资料 · {}", short(id)));
-        row_base
-            .pt(px(14. + scale * 16.))
-            .child(actions)
-            .child(note_title(center).mt(px(12.)).mb(px(14.)).child(heading))
+        row_base.pt(px(14. + scale * 16.)).child(actions).child(
+            note_title(center)
+                .mt(px(12.))
+                .mb(px(14.))
+                .child(crate::reading::inline(&heading)),
+        )
     }
     pub(super) fn reader_can_toggle(&self) -> bool {
         !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none()

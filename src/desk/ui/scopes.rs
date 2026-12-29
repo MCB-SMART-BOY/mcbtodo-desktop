@@ -12,7 +12,7 @@ mod directory;
 mod documents;
 mod excerpt;
 mod journal;
-mod live;
+pub(super) mod live;
 pub(in crate::desk::ui) mod prose;
 use mcbtodo_client::desk::journal::{Page as Sheet, Period, Scale};
 pub(super) mod sets;

@@ -52,7 +52,7 @@ pub(in crate::desk) fn consequences(rows: &[Row], item: &Row, returning: bool) -
     } else {
         lines.push(format!(
             "{} · 完成会解除依赖，复核仍由{}负责。",
-            item.item.title,
+            crate::reading::plain(&item.item.title),
             responsible(item, true)
         ));
     }
@@ -79,7 +79,7 @@ pub(in crate::desk) fn consequences(rows: &[Row], item: &Row, returning: bool) -
         };
         lines.push(format!(
             "{} · {status} · {}",
-            r.item.title,
+            crate::reading::plain(&r.item.title),
             responsible(r, false)
         ));
         count += 1;

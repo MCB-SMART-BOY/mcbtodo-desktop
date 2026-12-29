@@ -762,11 +762,17 @@ impl Workbench {
         } else if self.nav.multi {
             format!("已选 {} 项", self.nav.marked.len())
         } else if self.page == Page::Board {
-            self.shown.focus_title().unwrap_or_default().to_owned()
+            crate::reading::plain(self.shown.focus_title().unwrap_or_default())
         } else if self.page == Page::Scopes && self.room.is_journal() {
             self.selected()
                 .filter(|row| self.panels.journal_work == Some(row.item.id))
-                .map(|row| format!("#{:.8}  ·  {}", row.item.id.to_string(), row.item.title))
+                .map(|row| {
+                    format!(
+                        "#{:.8}  ·  {}",
+                        row.item.id.to_string(),
+                        crate::reading::plain(&row.item.title)
+                    )
+                })
                 .unwrap_or_else(|| "请先在手账中选择工作".into())
         } else {
             self.shown.scope_label().to_string()

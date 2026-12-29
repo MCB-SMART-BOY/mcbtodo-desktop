@@ -21,6 +21,7 @@ pub(super) mod canvas;
 mod editor;
 pub(super) use mcbtodo_client::desk::place_block;
 mod chat;
+pub(super) use chat::composer::bind_keys as bind_chat_writing;
 mod materials;
 #[cfg(mcb_chat_history)]
 pub(super) use chat::LiveInput;
@@ -544,7 +545,7 @@ impl Workbench {
             && !self.shown.confirm
             && self.form.is_none()
             && !self.room.composing(cx)
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
             && !self.session_composing(cx)
             && ![&self.field, &self.end, &self.search]
                 .iter()
@@ -741,46 +742,44 @@ impl Workbench {
                 })
             {
                 let who = team::actor(&run.executor, Some(run.assigned_by), self.shown.user_id());
-                let panel = dialog(width)
-                    .w(px((width - 60.).min(740.)))
-                    .p_5()
-                    .gap_3()
-                    .child(
-                        row()
-                            .child(
-                                caption(self.members.label(&self.shown, &who))
-                                    .text_color(rgb(colors().accent)),
-                            )
-                            .child(caption(format!("共享记录 · {}", team::status(run.status))))
-                            .child(div().flex_1())
-                            .child(button("close-reading", "关闭").on_click(cx.listener(
-                                |app, _, _, cx| {
-                                    app.team_panel.reading = None;
-                                    cx.notify();
-                                },
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(work.title.clone()),
-                    )
-                    .child(
-                        column()
-                            .id("result-scroll")
-                            .overflow_y_scroll()
-                            .max_h(px((height - 260.).max(100.)))
-                            .child(
-                                div()
-                                    .text_size(px(16.))
-                                    .line_height(px(28.))
-                                    .child(run.result.clone()),
-                            ),
-                    )
-                    .child(caption(
-                        "共享记录可能只有收件说明或节选。请核对实际交付内容。",
-                    ));
+                let panel =
+                    dialog(width)
+                        .w(px((width - 60.).min(740.)))
+                        .p_5()
+                        .gap_3()
+                        .child(
+                            row()
+                                .child(
+                                    caption(self.members.label(&self.shown, &who))
+                                        .text_color(rgb(colors().accent)),
+                                )
+                                .child(caption(format!("共享记录 · {}", team::status(run.status))))
+                                .child(div().flex_1())
+                                .child(button("close-reading", "关闭").on_click(cx.listener(
+                                    |app, _, _, cx| {
+                                        app.team_panel.reading = None;
+                                        cx.notify();
+                                    },
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(crate::reading::inline(&work.title)),
+                        )
+                        .child(
+                            column()
+                                .id("result-scroll")
+                                .overflow_y_scroll()
+                                .max_h(px((height - 260.).max(100.)))
+                                .child(div().text_size(px(16.)).line_height(px(28.)).child(
+                                    crate::reading::body("execution-record-full", &run.result),
+                                )),
+                        )
+                        .child(caption(
+                            "共享记录可能只有收件说明或节选。请核对实际交付内容。",
+                        ));
                 return self.reading_overlay(body, width, panel, cx, |a, _, cx| {
                     a.team_panel.reading = None;
                     cx.notify();
@@ -1302,6 +1301,10 @@ impl Workbench {
                 app.open_model_picker(w, cx);
             }))
             .capture_action(cx.listener(|app, _: &Compose, w, cx| {
+                if app.page == Page::Chat && app.chat_input_composing(cx) {
+                    cx.propagate();
+                    return;
+                }
                 cx.stop_propagation();
                 app.navigate(Page::Chat, w, cx);
             }))
@@ -1373,7 +1376,7 @@ impl Workbench {
                     && let Some(left) = app.chat_drawer(w)
                 {
                     app.toggle_chat_panel(left, w, cx);
-                } else if app.page == Page::Chat && app.input.read(cx).is_composing() {
+                } else if app.page == Page::Chat && app.chat_input_composing(cx) {
                     cx.propagate();
                 } else if app.page == Page::Chat && app.dismiss_chat_controls(w, cx) {
                 } else if app.page == Page::Chat && app.live.is_some() {

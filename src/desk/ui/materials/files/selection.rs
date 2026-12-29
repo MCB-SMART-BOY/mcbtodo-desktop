@@ -177,7 +177,7 @@ impl Workbench {
             && (self.shown.agent_name() == "local"
                 || self.sending
                 || !self.input.focus_handle(cx).is_focused(w)
-                || self.input.read(cx).is_composing())
+                || self.chat_input_composing(cx))
         {
             return false;
         }

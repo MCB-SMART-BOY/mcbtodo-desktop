@@ -21,12 +21,21 @@ impl Gate {
             _ => Self::More,
         }
     }
-    fn label(self) -> &'static str {
+    // The impact bucket describes prerequisites, not permission to start another run.
+    pub(super) fn presentation(self, row: &Row) -> (&'static str, bool) {
         match self {
-            Self::Ready => "可开始",
-            Self::Last => "只等这项",
-            Self::More => "仍有前置",
-            Self::Paused => "暂缓",
+            Self::Ready => match Stage::observe(row) {
+                Stage::Ready => ("可开始", true),
+                Stage::Unassigned => ("未设执行者", false),
+                Stage::Running => ("执行中", false),
+                Stage::Review if receipt_only(row) => ("仅收件，未共享成果", false),
+                Stage::Review => ("待复核", false),
+                Stage::AwaitCompletion => ("待确认完成", false),
+                stage => (stage.label(receipt_only(row)), false),
+            },
+            Self::Last => ("只等这项", false),
+            Self::More => ("仍有前置", false),
+            Self::Paused => ("暂缓", false),
         }
     }
 }
@@ -99,7 +108,8 @@ impl Workbench {
                         |due| format!("{} 截止", due.format("%m/%d")),
                     )
                 });
-            let color = if gate == Gate::Ready {
+            let (label, available) = gate.presentation(row);
+            let color = if available {
                 colors().positive
             } else {
                 colors().muted
@@ -115,9 +125,9 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(div().truncate().child(work.title.clone()))
+                            .child(div().truncate().child(crate::reading::inline(&work.title)))
                             .child(
-                                caption(format!("{} · {when}", gate.label()))
+                                caption(format!("{label} · {when}"))
                                     .truncate()
                                     .text_color(rgb(color)),
                             ),

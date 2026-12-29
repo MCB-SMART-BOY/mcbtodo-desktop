@@ -736,7 +736,11 @@ impl Workbench {
                     .child(div().truncate().child(if lens.trial.is_some() {
                         "撤销试排".into()
                     } else {
-                        format!("试排至 {} · {}", e.date.format("%m-%d"), label(e, id))
+                        format!(
+                            "试排至 {} · {}",
+                            e.date.format("%m-%d"),
+                            crate::reading::plain(&label(e, id))
+                        )
                     }))
                     .on_click(cx.listener(|a, _, w, cx| {
                         if a.room.sets.trial.take().is_some() {
@@ -827,7 +831,7 @@ impl Workbench {
             }
             side = side
                 .child(mono(format!("#{}", boundary::tag(id))).text_color(rgb(colors().accent)))
-                .child(title(label(e, id)))
+                .child(crate::components::title_inline(&label(e, id)))
                 .child(caption(moment(&self.shown, e, id)));
             if let Some(i) = e.items.iter().find(|i| i.id == id) {
                 side = side.child(pane::fact("项目层级", scope_caption(&self.shown, i.home)));
@@ -839,7 +843,7 @@ impl Workbench {
                     let target = r.target;
                     side = side.child(
                         control(format!("pre-{target}"))
-                            .child(format!("前置   {}", label(e, target)))
+                            .child(crate::reading::decorated("前置   ", &label(e, target), ""))
                             .on_click(cx.listener(move |a, _, _, cx| a.pick_member(target, cx))),
                     );
                 }
@@ -961,7 +965,7 @@ impl Workbench {
         );
         for &id in result {
             side = side.child(
-                pane::entry(
+                pane::entry_inline(
                     format!("result-{id}"),
                     Icon::Layers,
                     label(e, id),
@@ -1041,7 +1045,12 @@ impl Workbench {
                     .border_color(rgb(colors().border))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(colors().hover)))
-                    .child(div().truncate().flex_1().child(label(e, id)));
+                    .child(
+                        div()
+                            .truncate()
+                            .flex_1()
+                            .child(crate::reading::inline(&label(e, id))),
+                    );
                 if p.trial == Some(id) {
                     line = line
                         .child(caption("试排").text_color(rgb(colors().amber)))
@@ -1198,7 +1207,7 @@ impl Workbench {
                                     .line_clamp(if nested { 1 } else { 2 })
                                     .text_ellipsis()
                                     .overflow_hidden()
-                                    .child(label(e, id)),
+                                    .child(crate::reading::inline(&label(e, id))),
                             );
                         if nested {
                             card = card.child(caption(format!(

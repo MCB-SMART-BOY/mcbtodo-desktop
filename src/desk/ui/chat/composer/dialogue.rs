@@ -323,7 +323,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(extra.text.clone()),
+                    .child(crate::reading::preview(&extra.text)),
             );
         if !matches!(status, Supplement::Queued | Supplement::Sending) {
             strip = strip

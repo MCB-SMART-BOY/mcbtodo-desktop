@@ -412,7 +412,13 @@ impl Workbench {
                                             .text_color(rgb(colors().accent)),
                                     )
                                 })
-                                .child(div().flex_1().min_w_0().truncate().child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(crate::reading::inline(&name)),
+                                )
                                 .child(caption(format!("{prefix}引用 {out}   反链 {inc}")))
                                 .on_click(cx.listener(move |a, e: &gpui_kit::ClickEvent, w, cx| {
                                     a.click_document_node(None, doc, e.click_count(), w, cx);
@@ -476,7 +482,7 @@ impl Workbench {
                             .text_size(px(12. * z))
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(heading),
+                            .child(crate::reading::inline(&heading)),
                     )
                     .child(caption(kind).text_size(px(11. * z)))
                     .tooltip(move |w, cx| {

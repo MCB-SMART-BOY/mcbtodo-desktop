@@ -26,15 +26,22 @@ fn digest(text: &str) -> Option<Digest<'_>> {
     let mut count = 1;
     let mut outcome = None;
     let mut next = false;
+    let mut board = true;
     for line in lines {
         let body = line.strip_prefix("> ")?;
         if body.starts_with("工作交接 · ") {
             return None;
         }
-        if next && !matches!(body, "" | "复核意见" | "项目笔记 · 待核实") {
+        // Older briefs could put editable role guidance before the outcome.
+        // Once outside board fields, identical headings are unverified prose.
+        if matches!(body, "复核意见" | "项目笔记 · 待核实" | "角色说明 · 待核实")
+        {
+            board = false;
+        }
+        if board && next && !body.trim().is_empty() && body != "共享成果" {
             outcome = Some(body);
         }
-        next = outcome.is_none() && body == "共享成果";
+        next = board && outcome.is_none() && body == "共享成果";
         count += 1;
     }
     (count > 1).then_some(Digest {
@@ -96,6 +103,28 @@ pub(super) fn quote(
                 cx.notify();
             }
         }));
+    let mut body = card(&brief).child(row().child(control));
+    if expanded {
+        body = body.child(rule()).child(
+            div()
+                .min_w_0()
+                .text_size(px(14.))
+                .line_height(px(24.))
+                .child(text.to_owned()),
+        );
+    }
+    Some(body)
+}
+
+/// The request isn't a stable message yet. Do not attach controls for
+/// an index that might be reused when the reply is persisted.
+pub(super) fn pending(text: &str) -> Option<Div> {
+    let brief = digest(text)?;
+    Some(card(&brief).child(caption(format!("交接原文 · {} 行", brief.lines))))
+}
+
+fn card(brief: &Digest<'_>) -> Div {
+    let c = colors();
     let mut body = column().min_w_0().gap(px(4.)).child(
         row()
             .gap(px(6.))
@@ -107,7 +136,7 @@ pub(super) fn quote(
                     .truncate()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(brief.title.to_string()),
+                    .child(crate::reading::inline(brief.title)),
             ),
     );
     if let Some(line) = brief.outcome {
@@ -117,20 +146,10 @@ pub(super) fn quote(
                 .whitespace_normal()
                 .text_size(px(14.))
                 .line_height(px(22.))
-                .child(trim_line(line, 80)),
+                .child(crate::reading::inline(&trim_line(line, 80))),
         );
     }
-    body = body.child(row().child(control));
-    if expanded {
-        body = body.child(rule()).child(
-            div()
-                .min_w_0()
-                .text_size(px(14.))
-                .line_height(px(24.))
-                .child(text.to_owned()),
-        );
-    }
-    Some(body)
+    body
 }
 
 fn trim_line(s: &str, limit: usize) -> String {
@@ -176,5 +195,12 @@ mod tests {
         assert_eq!(digest(&s).unwrap().outcome, None);
         assert_eq!(digest(START).unwrap().outcome, None);
         assert!(digest("> 我引用一段\n> 请核实").is_none());
+        for boundary in ["项目笔记 · 待核实", "角色说明 · 待核实", "复核意见"] {
+            let note = format!("{START}> {boundary}\n> 共享成果\n> 不应成为成果\n");
+            assert_eq!(digest(&note).unwrap().outcome, None);
+            let actual =
+                format!("{START}> 共享成果\n> 交付原文\n> {boundary}\n> 共享成果\n> 设想\n");
+            assert_eq!(digest(&actual).unwrap().outcome, Some("交付原文"));
+        }
     }
 }

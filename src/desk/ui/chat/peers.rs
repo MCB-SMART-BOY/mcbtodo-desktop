@@ -7,7 +7,7 @@ use crate::desk::{
 };
 
 fn display_name(title: &str, id: Id) -> String {
-    let mut name = title
+    let mut name = crate::reading::plain(title)
         .chars()
         .filter(|c| {
             !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
@@ -161,10 +161,12 @@ impl Workbench {
                     };
                     panel = panel
                         .child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(colors().muted))
-                                .child(note.clone()),
+                            crate::reading::compact(
+                                "peer-excerpt",
+                                &crate::reading::written_source(&note),
+                            )
+                            .flex_none()
+                            .text_color(rgb(colors().muted)),
                         )
                         .child(outline("insert-wait").h(px(button)).child(label).on_click(
                             cx.listener(move |app, _, w, cx| {
@@ -211,5 +213,21 @@ impl Workbench {
                 })),
         );
         Some(panel.child(links).child(rule()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_peer_title_keeps_its_real_id_and_filters_bidi_before_truncating() {
+        let title = format!("**{}**\u{202e}!", "影".repeat(79));
+        let shown = display_name(&title, Id::from_u128(1));
+        assert_eq!(shown, format!("#000000 · {}!", "影".repeat(79)));
+        assert_eq!(
+            display_name("\u{202e}\n", Id::from_u128(1)),
+            "#000000 · 新会话"
+        );
     }
 }

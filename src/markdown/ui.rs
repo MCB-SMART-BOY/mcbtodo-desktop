@@ -133,7 +133,7 @@ impl WorkspaceApp {
                     .text_size(px(18.))
                     .line_height(px(26.))
                     .mb_3()
-                    .child(d.item.title.clone()),
+                    .child(crate::reading::inline(&d.item.title)),
             )
             .child(
                 field("工作状态")
@@ -201,7 +201,7 @@ impl WorkspaceApp {
                             div()
                                 .text_size(px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(row.title.clone()),
+                                .child(crate::reading::inline(&row.title)),
                         )
                     })
                     .child(pane::fact("编号", abbreviated(row.id)))
@@ -273,7 +273,12 @@ impl WorkspaceApp {
                             .px_1()
                             .min_h(px(30.))
                             .child(agenda::progress_mark(Some(item.status), item.blocked))
-                            .child(div().truncate().flex_1().child(item.title.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .flex_1()
+                                    .child(crate::reading::inline(&item.title)),
+                            )
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.open_unlocked(id, cx);
                                 app.set_inspector(true);
@@ -316,7 +321,7 @@ impl WorkspaceApp {
             let item = self.agenda_row(index);
             let (kind, color) = self.kind(item.kind);
             pane = pane
-                .child(title(item.title.clone()))
+                .child(title_inline(&item.title))
                 .child(
                     row()
                         .child(chip(kind, color))

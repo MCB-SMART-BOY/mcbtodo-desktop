@@ -10,6 +10,7 @@ pub(in crate::desk::ui::chat) struct Preview {
     hint: Option<&'static str>,
     show_access: bool,
     show_note: bool,
+    show_source: bool,
 }
 
 impl Preview {
@@ -24,11 +25,13 @@ impl Preview {
             hint: None,
             show_access: false,
             show_note: false,
+            show_source: false,
         }
     }
     pub(super) fn replace(&mut self, desk: &Desk, raw: &str) {
         self.show_access = false;
         self.show_note = false;
+        self.show_source = false;
         #[cfg(target_os = "linux")]
         {
             self.targets = None;
@@ -77,17 +80,21 @@ impl Workbench {
             .flex_none()
             .child(icons::icon_at(run_icon(link.status), color, 14.))
             .child(
-                caption(if detailed && link.status == RunStatus::PendingReview {
-                    format!("查看第 {n} 次交付")
-                } else {
-                    format!("第 {n} 次执行 · {}", team::status(link.status))
-                })
+                caption(
+                    if link.receipt_only && link.status == RunStatus::PendingReview {
+                        format!("查看第 {n} 次收件回执")
+                    } else if detailed && link.status == RunStatus::PendingReview {
+                        format!("查看第 {n} 次交付")
+                    } else {
+                        format!("第 {n} 次执行 · {}", team::status(link.status))
+                    },
+                )
                 .text_color(rgb(color))
                 .flex_1(),
             )
             .child(icon(Icon::Right, colors().muted));
         Some(button.on_click(cx.listener(move |app, _, w, cx| {
-            if app.page != Page::Chat || app.read_denied || app.input.read(cx).is_composing() {
+            if app.page != Page::Chat || app.read_denied || app.chat_input_composing(cx) {
                 return;
             }
             if let Some(key) = link.current(&app.shown)
@@ -289,9 +296,9 @@ impl Workbench {
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_normal()
-                        .child(data.title.clone()),
+                        .child(crate::reading::inline(&data.title)),
                 )
-                .child(caption(data.stage.label()).whitespace_normal());
+                .child(caption(data.stage_label()).whitespace_normal());
             #[cfg(feature = "team")]
             {
                 summary = summary.children(self.chat_attempt(r, cx));
@@ -307,7 +314,7 @@ impl Workbench {
             && wrong
         {
             panel = panel.child(
-                caption(format!("建议使用 {}", hint.label()))
+                caption(hint.suggestion(&self.shown))
                     .text_color(rgb(c.subtle))
                     .whitespace_normal(),
             );
@@ -374,16 +381,58 @@ impl Workbench {
             panel = panel.child(caption("请核实外来说明。权限不随交接转移。").whitespace_normal());
         }
         if detail {
-            panel = panel.child(
-                div()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .border_l_2()
-                    .border_color(rgb(c.edge))
-                    .child(data.preview()),
-            );
+            let source = preview.show_source;
+            let switch = control("brief-read-mode")
+                .px_0()
+                .text_color(rgb(c.info))
+                .child(if source {
+                    "阅读交接单"
+                } else {
+                    "核对草稿原文"
+                })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if app.handoff_preview().is_some()
+                        && let Some(p) = app.chat_panels.handoff.as_mut()
+                    {
+                        p.show_source = !source;
+                        cx.notify();
+                    }
+                }));
+            let mut paper = column()
+                .min_w_0()
+                .flex_none()
+                .gap_1()
+                .whitespace_normal()
+                .px(px(8.))
+                .py(px(6.))
+                .border_l_2()
+                .border_color(rgb(c.edge))
+                .child(row().flex_none().child(switch));
+            if source {
+                // The exact same quote, including full run ID and freshness
+                // marker, that the separate "add to draft" button inserts.
+                paper = paper.child(div().min_w_0().flex_none().child(data.note()));
+            } else {
+                let view = data.reading();
+                paper = paper
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(crate::reading::inline(&view.title)),
+                    )
+                    .child(
+                        caption(view.details.join("\n"))
+                            .whitespace_normal()
+                            .flex_none(),
+                    );
+                for (i, (label, body)) in view.passages.iter().enumerate() {
+                    paper = paper
+                        .child(caption(*label).mt_1().flex_none())
+                        .child(crate::reading::compact(("brief-passage", i), body).flex_none());
+                }
+            }
+            panel = panel.child(paper);
         }
         if let Some(line) = preview.hint {
             panel = panel.child(caption(line).text_color(rgb(c.info)).whitespace_normal());
@@ -480,7 +529,7 @@ impl Workbench {
             && self.settings.is_none()
             && self.model_picker.is_none()
             && self.form.is_none()
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
     }
 
     #[cfg(target_os = "linux")]
@@ -606,7 +655,7 @@ impl Workbench {
         if self.read_denied
             || self.offline.is_some()
             || self.page != Page::Chat
-            || field.is_composing()
+            || self.chat_input_composing(cx)
             || self.shown.confirm
             || self.routing_chat()
             || note.is_empty()
@@ -642,7 +691,7 @@ impl Workbench {
             field.insert(format!("{newline}{note}"), w, cx);
             field.focus(w, cx);
         });
-        self.flash(FeedbackLine::Info("已加入草稿，请核对接收方"), cx);
+        self.flash(FeedbackLine::DRAFT, cx);
         true
     }
 }

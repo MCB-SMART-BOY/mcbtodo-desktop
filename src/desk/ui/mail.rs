@@ -77,6 +77,7 @@ pub(in crate::desk) struct Mail {
     items: Vec<Entry>,
     selected: Option<Id>,
     list_open: Option<bool>,
+    read_formatted: bool,
     page: PageState,
     path: Entity<InputState>,
     text: Entity<TextareaState>,
@@ -107,6 +108,7 @@ impl Mail {
             items,
             selected: None,
             list_open: None,
+            read_formatted: false,
             page: PageState::Library,
             path: cx
                 .new(|cx| InputState::new(w, cx).placeholder("单一来源的委托 JSON 文件绝对路径")),
@@ -162,6 +164,7 @@ impl Mail {
                     || !self.subject.read(cx).value().is_empty())
     }
     fn clear(&mut self, w: &mut Window, cx: &mut Context<Workbench>) {
+        self.read_formatted = false;
         self.selected = None;
         self.confirm = None;
         write(&self.text, "", w, cx);

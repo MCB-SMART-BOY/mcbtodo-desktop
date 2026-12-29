@@ -103,7 +103,7 @@ impl WorkspaceApp {
                     .captured_at
                     .with_timezone(&self.timezone)
                     .format("%m-%d %H:%M");
-                return pane::entry(
+                return pane::entry_inline(
                     format!("capture-{id}"),
                     Icon::Book,
                     entry.title.clone(),
@@ -174,7 +174,7 @@ impl WorkspaceApp {
                     .text_size(px(12.))
                     .line_height(px(18.6))
                     .truncate()
-                    .child(label.clone()),
+                    .child(crate::reading::inline(label)),
             )
             .when(!day, |line| {
                 line.child(meta(detail).flex_none().max_w(gpui_kit::relative(0.36)))
@@ -222,7 +222,7 @@ impl WorkspaceApp {
                         div()
                             .text_size(px(17.))
                             .line_height(px(29.))
-                            .child(row.title.clone()),
+                            .child(crate::reading::inline(&row.title)),
                     ),
             )
         } else if self.inbox_task.is_some() {

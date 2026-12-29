@@ -47,7 +47,14 @@ impl WorkspaceApp {
             .child(
                 row()
                     .child(
-                        title(format!("{}. {}", i + 1, r.title))
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(crate::reading::decorated(
+                                &format!("{}. ", i + 1),
+                                &r.title,
+                                "",
+                            ))
                             .flex_1()
                             .text_size(px(15.)),
                     )
@@ -98,11 +105,15 @@ impl WorkspaceApp {
             .p_3()
             .rounded_md()
             .bg(rgb(colors().bg))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{}  ·  {}",
-                action_label(&change.edit),
-                change.title
-            )))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::reading::decorated(
+                        &format!("{}  ·  ", action_label(&change.edit)),
+                        &change.title,
+                        "",
+                    )),
+            )
             .child(
                 mono(change.id.to_string())
                     .text_color(self.palette.muted.gpui())
@@ -153,7 +164,7 @@ impl WorkspaceApp {
         if let Some(form) = &panel.form {
             body = body.child(title(form.heading).flex_none());
             if !form.title.is_empty() {
-                body = body.child(div().child(form.title.clone()));
+                body = body.child(div().child(crate::reading::inline(&form.title)));
             }
             if form.fields.len() >= 2 {
                 body = body.child(

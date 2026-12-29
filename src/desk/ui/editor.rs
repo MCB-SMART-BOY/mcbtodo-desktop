@@ -121,7 +121,13 @@ pub(super) fn overlap_note(
     let labels = visible.iter().filter(|r| hits.contains(&r.item.id));
     let names = labels
         .take(3)
-        .map(|r| format!("「{}」{}", r.item.title, agenda::short_code(r.item.id)))
+        .map(|r| {
+            format!(
+                "「{}」{}",
+                crate::reading::plain(&r.item.title),
+                agenda::short_code(r.item.id)
+            )
+        })
         .collect::<Vec<_>>();
     if names.is_empty() {
         return Some("另有安排，可并行".into());
@@ -1028,6 +1034,11 @@ mod tests {
             Some("另有安排，可并行")
         );
         assert_eq!(overlap_note(work, block, &[], &rows), None);
+        rows[0].item.title = "**会议**".into();
+        rows[1].item.title = "[会议](file:///missing)".into();
+        let marked = overlap_note(work, block, &busy, &rows[..2]).unwrap();
+        assert_eq!(marked, note);
+        assert_eq!(rows[0].item.title, "**会议**");
     }
 
     #[test]

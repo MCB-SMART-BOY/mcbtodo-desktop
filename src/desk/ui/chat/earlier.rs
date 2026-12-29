@@ -39,6 +39,48 @@ fn preview(text: &str, query: &str) -> String {
     transcript::excerpt(text, at)
 }
 
+// EarlierLine holds just the original text and speaker. Never reconstruct a
+// tool or an action from this archive. Keep command parameters, handoff
+// receipts and explicit attachment records as literal text.
+fn prose(line: &EarlierLine) -> Option<&str> {
+    let source = line.text.as_str();
+    if source.trim_start().starts_with('/')
+        && !(line.user && source.split_whitespace().next() == Some("/ask"))
+    {
+        return None;
+    }
+    let text = if line.user {
+        prompt_text(source)
+    } else {
+        source
+    };
+    if !crate::reading::has_markup(text)
+        || text.lines().any(|s| {
+            let s = s.trim_start();
+            s.starts_with("〔本轮附件 · ")
+                || s.strip_prefix('>').is_some_and(|quote| {
+                    let heading = quote.trim_start();
+                    heading.starts_with("工作交接 ·") || recap::excerpt_heading(heading)
+                })
+        })
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn summary(line: &EarlierLine, query: &str) -> String {
+    // A match can be inside the destination of a link or a markup delimiter.
+    // Always cut search excerpts at the original source offsets.
+    if query.trim().is_empty()
+        && line.text.len() <= 4096
+        && let Some(text) = prose(line)
+    {
+        return preview(&crate::reading::plain(text), "");
+    }
+    preview(&line.text, query)
+}
+
 fn slice(indices: &[usize], page: usize) -> &[usize] {
     let start = page.min(indices.len().saturating_sub(1) / PER_PAGE) * PER_PAGE;
     &indices[start..(start + PER_PAGE).min(indices.len())]
@@ -55,6 +97,7 @@ pub(super) struct Reader {
     filtered: Vec<usize>,
     page: usize,
     inspect: Option<usize>,
+    raw: bool,
 }
 
 impl Reader {
@@ -73,6 +116,7 @@ impl Reader {
         self.confirm = false;
         self.page = 0;
         self.inspect = None;
+        self.raw = false;
         self.filtered = self
             .data
             .as_ref()
@@ -102,7 +146,7 @@ impl Workbench {
         let Some(term) = line.trim().strip_prefix("/earlier") else {
             return;
         };
-        if self.input.read(cx).is_composing()
+        if self.chat_input_composing(cx)
             || self.session_composing(cx)
             || term.trim().len() > MAX_QUERY
         {
@@ -127,7 +171,7 @@ impl Workbench {
             || self.offline.is_some()
             || self.routing_chat()
             || self.session_composing(cx)
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
         {
             return;
         }
@@ -162,6 +206,7 @@ impl Workbench {
             filtered: Vec::new(),
             page: 0,
             inspect: None,
+            raw: false,
         });
         self.request_earlier(None, cx);
     }
@@ -283,18 +328,49 @@ impl Workbench {
         if let Some(index) = r.inspect
             && let Some(line) = h.lines().get(index)
         {
-            return Some(panel.child(self.earlier_detail(r.job, index, line, cx)));
+            return Some(panel.child(self.earlier_detail(r, index, line, cx)));
         }
         Some(panel.child(self.earlier_list(r, h, short, cx)))
     }
 
     fn earlier_detail(
         &self,
-        job: Id,
+        reader: &Reader,
         index: usize,
         line: &EarlierLine,
         cx: &mut Context<Self>,
     ) -> Div {
+        let job = reader.job;
+        let raw = reader.raw;
+        let formatted = prose(line);
+        let toggle = formatted.map(|_| {
+            control("earlier-read-mode")
+                .child(if raw { "阅读排版" } else { "核对原文" })
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.adjust_earlier(
+                        |r| {
+                            if r.job == job && r.inspect == Some(index) {
+                                r.raw = !raw;
+                            }
+                        },
+                        cx,
+                    )
+                }))
+        });
+        let body = if let Some(value) = formatted.filter(|_| !raw) {
+            let id = format!("past-message-{job}-{index}");
+            if line.user {
+                crate::reading::written(id, value)
+            } else {
+                crate::reading::compact(id, value)
+            }
+        } else {
+            div()
+                .text_size(px(13.))
+                .line_height(px(22.))
+                .whitespace_normal()
+                .child(line.text.clone())
+        };
         let text = Arc::new(line.text.clone());
         let copy = text.clone();
         column()
@@ -305,8 +381,10 @@ impl Workbench {
             .child(
                 row()
                     .flex_none()
+                    .flex_wrap()
                     .child(caption(if line.user { "我" } else { "回复" }))
                     .child(div().flex_1())
+                    .children(toggle)
                     .child(control("earlier-copy").child("复制").on_click(cx.listener(
                         move |app, _, _, cx| {
                             if app.chat_panels.earlier.as_ref().is_some_and(|r| {
@@ -337,13 +415,8 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(22.))
-                            .whitespace_normal()
-                            .child(line.text.clone()),
-                    ),
+                    .min_w_0()
+                    .child(body),
             )
     }
 
@@ -453,32 +526,36 @@ impl Workbench {
         }
         for &idx in selected {
             let entry = &h.lines()[idx];
-            let note = preview(&entry.text, &term);
+            let note = if self.chat_details {
+                preview(&entry.text, &term)
+            } else {
+                summary(entry, &term)
+            };
             let who = if entry.user { "我" } else { "回复" };
-            if short {
-                body = body.child(
-                    control(("earlier-open", idx))
-                        .justify_start()
-                        .px_1()
-                        .gap_1()
-                        .flex_none()
-                        .child(caption(who).flex_none())
-                        .child(div().flex_1().min_w_0().truncate().child(note))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.adjust_earlier(|r| r.inspect = Some(idx), cx)
-                        })),
-                );
-                continue;
-            }
-            body = body.child(
-                control(("earlier-open", idx))
-                    .flex_col()
+            let open = control(("earlier-open", idx))
+                .flex_none()
+                .gap_1()
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    let raw = app.chat_details;
+                    app.adjust_earlier(
+                        |r| {
+                            r.inspect = Some(idx);
+                            r.raw = raw;
+                        },
+                        cx,
+                    )
+                }));
+            body = body.child(if short {
+                open.justify_start()
+                    .px_1()
+                    .child(caption(who).flex_none())
+                    .child(div().flex_1().min_w_0().truncate().child(note))
+            } else {
+                open.flex_col()
                     .items_start()
                     .h_auto()
-                    .flex_none()
                     .py_2()
                     .px_2()
-                    .gap_1()
                     .child(caption(who))
                     .child(
                         div()
@@ -487,10 +564,7 @@ impl Workbench {
                             .whitespace_normal()
                             .child(note),
                     )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.adjust_earlier(|r| r.inspect = Some(idx), cx)
-                    })),
-            );
+            });
         }
         let pages = total.div_ceil(PER_PAGE);
         let mut list = column()
@@ -529,6 +603,50 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_keeps_the_searchable_source_for_copy_and_quotation() {
+        let source = "/ask **片尾** [原件](file:///missing)";
+        let lines = [EarlierLine {
+            user: true,
+            text: source.into(),
+        }];
+        let line = &lines[0];
+        assert_eq!(prose(line), Some("**片尾** [原件](file:///missing)"));
+        assert_eq!(summary(line, ""), "片尾 原件");
+        assert_eq!(matches(&lines, "file:///missing"), [0]);
+        assert!(summary(line, "missing").contains("file:///missing"));
+        assert_eq!(line.text, source);
+
+        let reply = EarlierLine {
+            user: false,
+            text: "## 片尾\n\n```sh\n/done\n```".into(),
+        };
+        assert_eq!(prose(&reply), Some(reply.text.as_str()));
+        let quote = EarlierLine {
+            user: true,
+            text: "> **片尾**\r\n请复核".into(),
+        };
+        assert_eq!(prose(&quote), Some(quote.text.as_str()));
+    }
+
+    #[test]
+    fn command_parameters_and_attached_evidence_stay_literal() {
+        for text in [
+            " /focus **字幕**",
+            "/asker _参数_",
+            "/done #42",
+            "> 工作交接 · **片尾**   #00000001 · 修订 1\n> 共享成果",
+            "请看 [片名](file:///missing)\n〔本轮附件 · 原件不随消息保存〕",
+        ] {
+            let line = EarlierLine {
+                user: true,
+                text: text.into(),
+            };
+            assert_eq!(prose(&line), None, "{text}");
+            assert_eq!(summary(&line, ""), preview(text, ""));
+        }
+    }
+
     #[test]
     fn matches_are_newest_first_and_paging_never_duplicate_or_drop_a_match() {
         let lines = (0..43)

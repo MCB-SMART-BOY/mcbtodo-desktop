@@ -31,9 +31,23 @@ impl Workbench {
             f.focus(w, cx);
             f
         });
+        // Repaint the live projection even when this separate editor crosses
+        // the empty / nonempty boundary. It must never drive draft history.
+        cx.subscribe(&field, move |app, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && key == Key::of(&app.shown)
+                && let Some(edit) = app.writing_mut().edit.as_mut()
+                && edit.field == field
+            {
+                edit.discard = None;
+                cx.notify();
+            }
+        })
+        .detach();
         self.writing_mut().edit = Some(Edit {
             id,
             field,
+            markdown: Default::default(),
             discard: None,
         });
         cx.notify();
@@ -243,12 +257,16 @@ impl Workbench {
                 .bg(rgb(colors().panel))
                 .child(caption(info).min_w_0().whitespace_normal())
                 .child(
-                    Textarea::new(&edit.field)
-                        .aria_label("编辑待发消息")
-                        .appearance(false)
-                        .min_h(px(44.))
-                        .max_h(px(86.))
-                        .w_full(),
+                    self.message_editor(
+                        Some(edit),
+                        Textarea::new(&edit.field)
+                            .aria_label("编辑待发消息")
+                            .appearance(false)
+                            .min_h(px(44.))
+                            .max_h(px(86.))
+                            .w_full(),
+                        cx,
+                    ),
                 )
                 .child(actions.justify_end()),
         )
@@ -322,7 +340,7 @@ impl Workbench {
                         } else if check {
                             "本轮结果需核对".into()
                         } else {
-                            first.text.clone()
+                            crate::reading::preview(&first.text)
                         })
                         .truncate()
                         .flex_1()
@@ -444,7 +462,12 @@ impl Workbench {
                         } else {
                             "编辑"
                         }))
-                        .child(caption(r.text.clone()).flex_1().min_w_0().truncate())
+                        .child(
+                            caption(crate::reading::preview(&r.text))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
                         .on_click(
                             cx.listener(move |app, _, w, cx| app.edit_waiting(key, id, w, cx)),
                         ),

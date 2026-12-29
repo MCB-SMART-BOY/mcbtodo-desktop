@@ -714,7 +714,7 @@ impl Workbench {
             }
             if let Some(item) = items.get(&id) {
                 info = info.child(
-                    pane::entry(
+                    pane::entry_inline(
                         ("period-work", index),
                         Icon::List,
                         item.title.clone(),
@@ -776,7 +776,7 @@ impl Workbench {
                     for record in &activity.recent {
                         let id = record.id;
                         info = info.child(
-                            pane::entry(
+                            pane::entry_inline(
                                 format!("recent-{id}"),
                                 Icon::History,
                                 label(env, id),

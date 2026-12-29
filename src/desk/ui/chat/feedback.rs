@@ -16,6 +16,8 @@ pub(super) enum Line {
     Info(&'static str),
 }
 impl Line {
+    pub(super) const DRAFT: Self = Self::Info("已加入草稿，请核对接收方");
+
     fn duration(self) -> Duration {
         Duration::from_secs(match self {
             Self::Done(_) => 3,
@@ -120,6 +122,12 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    // A just-admitted draft no longer needs its prompt. Drop it even if
+    // it was waiting behind an overlay, without hiding unrelated results.
+    pub(super) fn draft_admitted(&mut self) {
+        self.queue.cards.retain(|c| c.line != Line::DRAFT);
+    }
+
     pub(super) fn clear_if_away(&mut self, desk: &Desk, in_chat: bool) {
         if self.owner.as_ref().is_some_and(|(owner, chat)| {
             !in_chat || !owner.same_scope(desk) || *chat != desk.conversation_id()
@@ -244,6 +252,21 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_expires_the_draft_prompt_even_behind_a_drawer() {
+        let now = Instant::now();
+        for slots in 0..=2 {
+            let mut f = Feedback::default();
+            f.queue.push(Line::Done("已复制代码"), now);
+            f.queue.push(Line::DRAFT, now);
+            f.queue.layout(slots, now);
+            f.draft_admitted();
+            f.queue.layout(2, now);
+            assert_eq!(f.queue.cards.len(), 1);
+            assert_eq!(f.queue.cards[0].line, Line::Done("已复制代码"));
+        }
+    }
+
     #[test]
     fn repeat_while_hovering_keeps_one_card_and_resumes_only_after_leaving() {
         let t = Instant::now();

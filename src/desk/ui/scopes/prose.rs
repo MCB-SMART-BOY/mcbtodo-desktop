@@ -1,18 +1,12 @@
 //! Source positions and presentation share one GFM grammar. None of these
 //! projections are a serialization format: saving always uses the editor.
 use super::*;
-use ::markdown::{ParseOptions, mdast::Node};
+use crate::reading::dialect::{Token, tokens};
+pub(super) use crate::reading::{dialect::callout, formula, parse};
+use ::markdown::mdast::Node;
 use std::{ops::Range, sync::Arc};
-pub(in crate::desk::ui) mod formula;
 pub(super) mod render;
 pub(super) use render::{Origin, image_markup};
-
-pub(super) fn parse(text: &str) -> Option<Node> {
-    let mut options = ParseOptions::gfm();
-    options.constructs.math_text = true;
-    options.constructs.math_flow = true;
-    ::markdown::to_mdast(text, &options).ok()
-}
 
 pub(super) const INDEX_LINKS: usize = 96;
 const MAX_TITLE_BYTES: usize = 512;
@@ -70,36 +64,6 @@ pub(super) struct Block {
     callout: Option<String>,
     heading: bool,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Token {
-    Jump {
-        target: String,
-        label: String,
-        embed: bool,
-    },
-    Mark(String),
-    Math(String),
-    Literal(String),
-}
-
-fn link(raw: &str, embed: bool) -> Option<Token> {
-    let (name, alias) = raw.split_once('|').unwrap_or((raw, raw));
-    let name = name.trim();
-    if name.is_empty() || name.contains(['[', ']', '\n', '\r']) {
-        return None;
-    }
-    let label = if alias.trim().is_empty() {
-        name
-    } else {
-        alias.trim()
-    };
-    Some(Token::Jump {
-        target: name.into(),
-        label: label.into(),
-        embed,
-    })
-}
-
 pub(super) fn footnote(id: &str) -> String {
     id.parse::<usize>()
         .ok()
@@ -112,16 +76,6 @@ pub(super) fn footnote_return(id: &str) -> String {
     format!("↑ {}", footnote(id))
 }
 
-pub(super) fn callout(raw: &str) -> Option<&str> {
-    let (name, _) = raw
-        .trim_start()
-        .strip_prefix('>')?
-        .trim_start()
-        .strip_prefix("[!")?
-        .split_once(']')?;
-    (name.len() <= 30 && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-')).then_some(name)
-}
-
 pub(super) fn paragraph_id(text: &str) -> Option<&str> {
     let last = text.split_whitespace().last()?;
     let key = last.strip_prefix('^')?;
@@ -131,51 +85,6 @@ pub(super) fn paragraph_id(text: &str) -> Option<&str> {
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))
     .then_some(last)
-}
-
-fn tokens(line: &str) -> Vec<(Range<usize>, Token)> {
-    let mut found = Vec::new();
-    let mut cursor = 0;
-    while let Some(rest) = line.get(cursor..) {
-        let Some(at) = rest.find(['[', '=']) else {
-            break;
-        };
-        let begin = cursor + at;
-        cursor = begin + 1;
-        if line[..begin]
-            .bytes()
-            .rev()
-            .take_while(|b| *b == b'\\')
-            .count()
-            % 2
-            == 1
-        {
-            continue;
-        }
-        let raw = &line[begin..];
-        let pair = if raw.starts_with("[[") {
-            "]]"
-        } else if raw.starts_with("==") {
-            "=="
-        } else {
-            continue;
-        };
-        let Some((body, _)) = raw[2..].split_once(pair) else {
-            break;
-        };
-        let end = begin + body.len() + 4;
-        let embed = pair == "]]" && line[..begin].ends_with('!');
-        let token = if pair == "]]" {
-            link(body, embed)
-        } else {
-            (!body.is_empty()).then(|| Token::Mark(body.into()))
-        };
-        if let Some(t) = token {
-            found.push((begin - usize::from(embed)..end, t));
-            cursor = end;
-        }
-    }
-    found
 }
 
 fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {

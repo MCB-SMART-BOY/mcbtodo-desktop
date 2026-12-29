@@ -73,7 +73,7 @@ impl RowTarget {
             .min_w(px(218.))
             .max_w(px(260.))
             .action_context(app.focus.clone());
-        let title = item.item.title.clone();
+        let title = crate::reading::plain(&item.item.title);
         menu = menu.item(
             PopupMenuItem::element(move |_, _| caption(title.clone()).truncate().max_w(px(188.)))
                 .disabled(true),

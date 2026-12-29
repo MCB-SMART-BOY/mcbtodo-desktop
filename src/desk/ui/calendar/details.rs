@@ -548,7 +548,7 @@ impl Workbench {
             .line_clamp(3)
             .text_ellipsis()
             .max_h(px(51.))
-            .child(label.to_owned());
+            .child(crate::reading::inline(label));
         if !active {
             name = name.line_through().text_color(rgb(colors().muted));
         }
@@ -611,7 +611,7 @@ impl Workbench {
                 matches!(self.nav.calendar_details, CalendarDetails::Parallel { .. })
                     .then(|| icon(Icon::Right, colors().muted)),
             )
-            .tooltip(move |w, cx| hover_note(&tooltip).build(w, cx))
+            .tooltip(move |w, cx| hover_work(&tooltip).build(w, cx))
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
                 app.open_appointment(id, target, source, None, w, cx)

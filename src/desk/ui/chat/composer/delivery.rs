@@ -45,7 +45,7 @@ impl Workbench {
             && self.offline.is_none()
             && !self.read_denied
             && !self.checking_vault_permission()
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
             && self.model_picker.is_none()
     }
 
@@ -256,7 +256,15 @@ impl Workbench {
             thread.edit = None;
             thread.expanded = false;
             if token.is_some() {
-                self.remember_input(&text, text.len());
+                let from = Recipient::current(&self.shown);
+                let visible = self.input.read(cx).value();
+                let thread = self.writing_mut();
+                if thread.recalled_from.as_ref() == Some(&from) {
+                    let cursor = text.len();
+                    thread.history.record_queued(Snapshot::caret(text, cursor));
+                } else if !thread.history.browsing(&visible) {
+                    self.remember_input(&text, text.len());
+                }
             }
             self.input.update(cx, |s, cx| s.focus(w, cx));
         }
@@ -288,6 +296,12 @@ impl Workbench {
         sent: &Submission,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.submitted_version = self
+            .chat_panels
+            .composer
+            .accepting
+            .is_none()
+            .then_some(self.input_version);
         let Some(input) = sent.source.chat() else {
             return true;
         };
@@ -305,6 +319,7 @@ impl Workbench {
             return true;
         }
         let line = sent.original.as_deref().unwrap_or_else(|| input.entered());
+        self.chat_panels.feedback.draft_admitted();
         // Never import expanded materials or implicit disclosures.
         if !input.shares_focus() {
             self.remember_input(line, self.input.read(cx).cursor().min(line.len()));

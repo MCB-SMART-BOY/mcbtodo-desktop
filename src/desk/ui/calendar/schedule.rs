@@ -219,13 +219,14 @@ impl Render for Preview {
         let offset = self.offset - pointer;
         let mut view = div().size(px(1.)).relative();
         let mut tint = colors().accent;
-        let mut label = self.source.title.clone();
+        let mut label = None;
+        let mut prefix = String::new();
         let mut pos = pointer + point(px(14.), px(12.));
         if let Some(app) = self.app.upgrade() {
             let app = app.read(cx);
             if !self.source.current(app) {
                 tint = colors().red;
-                label = "日程已更新，请重新拖动".into();
+                label = Some("日程已更新，请重新拖动");
             } else if let Some(slot) = app.slot_at(pointer) {
                 self.scroll_edge(&app.week_scroll, app.hour_height(), w);
                 let desk = &app.shown;
@@ -252,7 +253,8 @@ impl Render for Preview {
                     } else {
                         agenda::time_label(desk, block)
                     };
-                    label = format!("{when}  ·  {}", hint.label(&self.source.title));
+                    prefix = format!("{when}  ·  ");
+                    label = Some(hint.label(&self.source.title));
                     if hint == PlacementHint::TimingRisk {
                         tint = colors().amber;
                     }
@@ -275,7 +277,7 @@ impl Render for Preview {
                     pos = point(slot.origin.x, slot.origin.y - px(34.));
                 } else {
                     tint = colors().red;
-                    label = "此时刻不存在或有歧义".into();
+                    label = Some("此时刻不存在或有歧义");
                 }
             }
         }
@@ -297,7 +299,11 @@ impl Render for Preview {
                 .text_color(rgb(colors().bg))
                 .text_size(px(13.))
                 .truncate()
-                .child(label),
+                .child(crate::reading::decorated(
+                    &prefix,
+                    label.unwrap_or(&self.source.title),
+                    "",
+                )),
         )
     }
 }
@@ -911,8 +917,12 @@ impl Workbench {
                             .border_1()
                             .border_color(rgb(colors().muted)),
                     )
-                    .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
-                    .child(div().truncate().child(item.item.title.clone())),
+                    .tooltip(move |w, cx| hover_work(&hint).build(w, cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(crate::reading::inline(&item.item.title)),
+                    ),
             );
         }
         if self.page == Page::Board && !self.nav.multi && self.form.is_none() && !self.shown.confirm

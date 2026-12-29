@@ -372,7 +372,7 @@ impl Workbench {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(13.))
-                                .child(r.item.title.clone()),
+                                .child(crate::reading::inline(&r.item.title)),
                         )
                         .child(
                             caption(format!("计划　{block}{due}"))
@@ -414,6 +414,8 @@ impl Workbench {
                                 }
                             }))),
                     )
+                    // Consent must show exactly what the next program receives,
+                    // including link destinations and literal command text.
                     .child(
                         div()
                             .text_size(px(14.))

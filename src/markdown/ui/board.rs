@@ -56,7 +56,7 @@ impl WorkspaceApp {
 
         let mut text = column().flex_1().gap(px(2.));
         let label = |name: &str| {
-            title(name.to_owned())
+            title_inline(name)
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
         };
@@ -257,9 +257,9 @@ impl WorkspaceApp {
                 item.status,
                 WorkUnitStatus::Completed | WorkUnitStatus::Cancelled
             );
-            let tip = format!("{} · {}", item.title, item.id);
+            let tip = format!("{} · {}", crate::reading::plain(&item.title), item.id);
             selection = selection.child(
-                title(item.title.clone())
+                title_inline(&item.title)
                     .id("board-selection")
                     .text_size(px(12.))
                     .flex_1()

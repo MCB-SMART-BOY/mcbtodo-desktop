@@ -26,7 +26,7 @@ use feedback::Line as FeedbackLine;
 pub(super) mod composer;
 mod picker;
 mod recap;
-mod rich_text;
+use crate::reading as rich_text;
 mod transcript;
 #[cfg(all(mcb_chat_history, target_os = "linux"))]
 pub(super) use transcript::Anchor;
@@ -47,6 +47,12 @@ impl Workbench {
 }
 
 const FLOATING_CONTEXT_MAX: f32 = 850.;
+
+// A reply temporarily reserves plain Enter for the next draft, including
+// when the user changes the effective send preference during streaming.
+fn submit_on_enter(ctrl_enter: bool, replying: bool) -> bool {
+    !ctrl_enter && !replying
+}
 
 fn context_width(viewport: f32, paper: f32) -> f32 {
     if viewport <= crate::components::SMALL_WINDOW {
@@ -431,7 +437,7 @@ impl Workbench {
             || self.model_picker.is_some()
             || self.lookup.is_some()
             || self.chat_panels.drawer == Some(true)
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
         {
             return;
         }
@@ -471,7 +477,7 @@ impl Workbench {
             && self.can_route_chat()
             && !self.read_denied
             && !self.session_composing(cx)
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
         {
             self.dismiss_chat_controls(w, cx);
             self.submit(Source::Button(DeskAction::NewChat(String::new())), w, cx);
@@ -529,7 +535,7 @@ impl Workbench {
     }
 
     fn edit_chat_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.parked() || self.input.read(cx).is_composing() {
+        if self.sending || self.parked() || self.chat_input_composing(cx) {
             return;
         }
         let Some(name) = self
@@ -590,7 +596,7 @@ impl Workbench {
                 )));
         }
         let header = row().flex_1().min_w_0().child(
-            title(name.to_owned())
+            crate::components::title_inline(name)
                 .text_size(px(15.))
                 .flex_shrink(1.)
                 .min_w_0(),
@@ -689,7 +695,7 @@ impl Workbench {
             || self.page != Page::Chat
             || self.read_denied
             || self.session_composing(cx)
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || !self.catalog().iter().any(|s| s.id == id)
         {
             return;
@@ -859,7 +865,7 @@ impl Workbench {
             .text_size(px(12.))
             .line_height(px(19.))
             .text_color(rgb(colors().subtle))
-            .child(r.item.title.clone());
+            .child(crate::reading::inline(&r.item.title));
         let link = row()
             .id("chat-work")
             .flex_none()
@@ -1099,8 +1105,8 @@ impl Workbench {
                     div().flex_1().truncate().child(match &r.edit {
                         Edit::Due {
                             date: Some(day), ..
-                        } => format!("{day} · {}", r.title),
-                        _ => r.title.clone(),
+                        } => crate::reading::decorated(&format!("{day} · "), &r.title, ""),
+                        _ => crate::reading::inline(&r.title),
                     }),
                 ));
             }
@@ -1224,10 +1230,13 @@ impl Workbench {
         {
             let work = desk.focus_title();
             let mut draft = row().flex_none().gap_1().child(
-                caption(format!("起草计划 · {}", work.unwrap_or("未选择工作")))
-                    .min_w_0()
-                    .truncate()
-                    .flex_1(),
+                caption(format!(
+                    "起草计划 · {}",
+                    crate::reading::plain(work.unwrap_or("未选择工作"))
+                ))
+                .min_w_0()
+                .truncate()
+                .flex_1(),
             );
             for &(label, cmd) in if work.is_some() {
                 &[("改标题", "/edit "), ("排期", "/time ")][..]
@@ -1360,8 +1369,9 @@ impl Workbench {
         self.open_checkpoint(cx);
         let options = self.preference_layers.sync(&self.shown);
         if options.ctrl_enter != self.chat_options.ctrl_enter {
+            let submit = submit_on_enter(options.ctrl_enter, self.live.is_some());
             self.input
-                .update(cx, |s, cx| s.set_submit_on_enter(!options.ctrl_enter, cx));
+                .update(cx, |s, cx| s.set_submit_on_enter(submit, cx));
         }
         if options.show_context != self.chat_options.show_context
             && self.chat_panels.context.pinned() != options.show_context
@@ -1607,6 +1617,15 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{completions, plan_source, reply_text, request_text, tool_status};
+
+    #[test]
+    fn changing_the_send_preference_mid_reply_keeps_plain_enter_for_newlines() {
+        for ctrl_enter in [true, false, true, false] {
+            assert!(!super::submit_on_enter(ctrl_enter, true));
+        }
+        assert!(super::submit_on_enter(false, false));
+        assert!(!super::submit_on_enter(true, false));
+    }
 
     #[test]
     fn centered_reading_preserves_insets_without_an_extra_rail() {

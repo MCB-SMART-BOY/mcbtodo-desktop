@@ -110,7 +110,12 @@ impl WorkspaceApp {
                                         } else {
                                             "打开"
                                         }))
-                                        .child(div().flex_1().truncate().child(item.title.clone()))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .truncate()
+                                                .child(crate::reading::inline(&item.title)),
+                                        )
                                         .child(app.muted(abbreviated(id)))
                                         .child(app.muted("›"))
                                         .on_click(cx.listener(move |app, _, _, cx| {
@@ -284,22 +289,30 @@ impl WorkspaceApp {
         let (heading, item, submit) = match &editor.form {
             Form::Add(Some((_, title))) => (
                 "新建后续工作项",
-                Some(format!("前置  ·  {title}")),
+                Some(crate::reading::decorated("前置  ·  ", title, "")),
                 "创建后续",
             ),
             Form::Add(None) => ("新建工作项", None, "创建"),
             Form::Capture => ("收集到收件箱", None, "收集"),
-            Form::File(t) => ("转为工作项", Some(t.title.clone()), "确认转入"),
+            Form::File(t) => (
+                "转为工作项",
+                Some(crate::reading::inline(&t.title)),
+                "确认转入",
+            ),
             Form::Pick { target, remove, .. } => (
                 if *remove {
                     "选择要取消的时间块"
                 } else {
                     "选择要移动的时间块"
                 },
-                Some(target.title.clone()),
+                Some(crate::reading::inline(&target.title)),
                 "下一步",
             ),
-            Form::Due(t) => ("设置截止日期", Some(t.title.clone()), "保存"),
+            Form::Due(t) => (
+                "设置截止日期",
+                Some(crate::reading::inline(&t.title)),
+                "保存",
+            ),
             Form::Schedule(t, old) => {
                 let heading = if review {
                     "确认排期"
@@ -310,7 +323,7 @@ impl WorkspaceApp {
                 };
                 (
                     heading,
-                    Some(t.title.clone()),
+                    Some(crate::reading::inline(&t.title)),
                     if editor
                         .preview
                         .as_ref()
@@ -324,17 +337,33 @@ impl WorkspaceApp {
                     },
                 )
             }
-            Form::Rename(t) => ("修改工作项标题", Some(t.title.clone()), "保存"),
-            Form::Undo(t) => ("撤回最近一次修改", Some(t.title.clone()), "确认撤回"),
-            Form::Reopen(t) => ("重新打开工作项", Some(t.title.clone()), "重新打开"),
-            Form::Unschedule(t, _) => ("取消时间块", Some(t.title.clone()), "移除时段"),
+            Form::Rename(t) => (
+                "修改工作项标题",
+                Some(crate::reading::inline(&t.title)),
+                "保存",
+            ),
+            Form::Undo(t) => (
+                "撤回最近一次修改",
+                Some(crate::reading::inline(&t.title)),
+                "确认撤回",
+            ),
+            Form::Reopen(t) => (
+                "重新打开工作项",
+                Some(crate::reading::inline(&t.title)),
+                "重新打开",
+            ),
+            Form::Unschedule(t, _) => (
+                "取消时间块",
+                Some(crate::reading::inline(&t.title)),
+                "移除时段",
+            ),
             Form::Dependency(t, add) => (
                 if *add {
                     "添加前置工作项"
                 } else {
                     "移除前置工作项"
                 },
-                Some(format!("当前工作项   {}", t.title)),
+                Some(crate::reading::decorated("当前工作项   ", &t.title, "")),
                 if !review {
                     "核对"
                 } else if *add {
@@ -343,7 +372,11 @@ impl WorkspaceApp {
                     "移除前置"
                 },
             ),
-            Form::Done(t) => ("完成工作项", Some(t.title.clone()), "确认完成"),
+            Form::Done(t) => (
+                "完成工作项",
+                Some(crate::reading::inline(&t.title)),
+                "确认完成",
+            ),
         };
         let mut panel = dialog_surface("draft").child(
             row()
@@ -439,7 +472,11 @@ impl WorkspaceApp {
             Form::Dependency(t, add) => {
                 if let Some(item) = &editor.prerequisite {
                     panel = panel
-                        .child(div().child(format!("{}  →  {}", item.title, t.title)))
+                        .child(div().child(format!(
+                            "{}  →  {}",
+                            crate::reading::plain(&item.title),
+                            crate::reading::plain(&t.title)
+                        )))
                         .child(self.muted(format!("前置   {}  /  {}", item.project, item.task)))
                         .child(mono(item.id.to_string()))
                         .child(self.muted(if *add {
@@ -619,7 +656,12 @@ impl WorkspaceApp {
                             .child(
                                 row()
                                     .child(chip(kind, tint))
-                                    .child(div().flex_1().truncate().child(conflict.title.clone()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .truncate()
+                                            .child(crate::reading::inline(&conflict.title)),
+                                    )
                                     .child(self.muted(abbreviated(conflict.id))),
                             )
                             .child(

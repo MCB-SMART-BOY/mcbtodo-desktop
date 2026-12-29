@@ -29,6 +29,12 @@ struct Cell {
     line: Line,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Typography<'a> {
+    pub notes: &'a BTreeSet<String>,
+    pub compact: bool,
+}
+
 fn rect(x: Pixels, y: Pixels, w: Pixels, h: Pixels) -> Bounds<Pixels> {
     Bounds::new(point(x, y), size(w, h))
 }
@@ -39,7 +45,7 @@ impl Line {
         active: Vec<Range<usize>>,
         fence: Fence,
         width: Pixels,
-        notes: &BTreeSet<String>,
+        typography: Typography<'_>,
         w: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -52,13 +58,20 @@ impl Line {
             ) {
             Projection::default()
         } else {
-            Projection::with_notes(&source, &active, fence, notes)
+            Projection::with_notes(&source, &active, fence, typography.notes)
         };
         let mut objects = Vec::new();
         use prose::render::{BODY, CELL, CODE, LEADING, heading};
         let header = matches!(fence, Fence::Cell { header: true });
         let cell = matches!(fence, Fence::Cell { .. });
         let (font_size, mut height): (f32, f32) = match fence {
+            // Drafts retain the small text size and leading of the original
+            // composer. A heading must still fit in a single short row.
+            _ if typography.compact && view.heading > 0 => {
+                let font = heading(view.heading).min(18.);
+                (font, font + 7.)
+            }
+            _ if typography.compact => (13., 21.45),
             Fence::Cell { .. } => (CELL, 23.),
             Fence::Opening(_) => (12., 24.),
             Fence::Closing if folded => (CODE, 10.),
@@ -224,7 +237,7 @@ impl Line {
             match fence {
                 Fence::Hidden => result.total = px(0.),
                 Fence::Rule => result.total = px(1.),
-                Fence::Grid(columns) => result.grid(columns, width, notes, w, cx),
+                Fence::Grid(columns) => result.grid(columns, width, typography, w, cx),
                 Fence::Equation { .. } => {
                     let tex = result.source.trim().trim_matches('$').trim();
                     let at = result.source.find(tex).unwrap_or(0);
@@ -244,7 +257,7 @@ impl Line {
         &mut self,
         cols: blocks::Columns,
         width: Pixels,
-        notes: &BTreeSet<String>,
+        typography: Typography<'_>,
         w: &mut Window,
         cx: &mut App,
     ) {
@@ -257,7 +270,7 @@ impl Line {
                 Vec::new(),
                 Fence::None,
                 width,
-                notes,
+                typography,
                 w,
                 cx,
             );
@@ -272,7 +285,7 @@ impl Line {
                     header: cols.header,
                 },
                 column,
-                notes,
+                typography,
                 w,
                 cx,
             );

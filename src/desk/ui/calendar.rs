@@ -199,6 +199,16 @@ fn compact_start(instant: DateTime<Utc>, zone: Tz) -> String {
 // The same note serves a full-width schedule, a 30-pixel lane and the
 // member chooser. Let the title wrap independently of its metadata.
 pub(super) fn hover_note(text: &str) -> gpui_kit::component::tooltip::Tooltip {
+    note_tooltip(text, false)
+}
+
+// Only a work note's first line is Markdown. Scope names, people, time
+// offsets and IDs in its metadata must remain literal.
+pub(super) fn hover_work(text: &str) -> gpui_kit::component::tooltip::Tooltip {
+    note_tooltip(text, true)
+}
+
+fn note_tooltip(text: &str, work: bool) -> gpui_kit::component::tooltip::Tooltip {
     let text = text.to_owned();
     gpui_kit::component::tooltip::Tooltip::element(move |w, _| {
         let width = (f32::from(w.viewport_size().width) - 64.).clamp(100., 360.);
@@ -210,11 +220,11 @@ pub(super) fn hover_note(text: &str) -> gpui_kit::component::tooltip::Tooltip {
             .py_1();
         if let Some((heading, detail)) = text.split_once('\n') {
             note.gap_1()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(heading.to_owned()),
-                )
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(if work {
+                    crate::reading::inline(heading)
+                } else {
+                    gpui_kit::StyledText::new(heading.to_owned())
+                }))
                 .child(div().text_size(px(12.)).child(detail.to_owned()))
         } else {
             note.child(text.clone())
@@ -278,14 +288,15 @@ impl More {
             last.end = last.end.max(event.visual_end());
             last.count += 1;
             if last.preview.len() < 2 {
-                last.preview.push(event.row.item.title.clone());
+                last.preview
+                    .push(crate::reading::plain(&event.row.item.title));
             }
         } else {
             groups.push(Self {
                 start: event.start,
                 end: event.visual_end(),
                 count: 1,
-                preview: vec![event.row.item.title.clone()],
+                preview: vec![crate::reading::plain(&event.row.item.title)],
             });
         }
     }
@@ -907,13 +918,15 @@ impl Workbench {
                             let hint = self.appointment_note(event);
                             col = col.child(
                                 self.event_button(event, date, EventKind::Due, cx)
-                                    .tooltip(move |w, cx| hover_note(&hint).build(w, cx))
+                                    .tooltip(move |w, cx| hover_work(&hint).build(w, cx))
                                     .text_color(rgb(colors().amber))
                                     .text_size(px(12.))
                                     .hover(|s| s.bg(rgb(colors().hover)))
-                                    .child(
-                                        div().truncate().child(format!("◇ {}", event.item.title)),
-                                    ),
+                                    .child(div().truncate().child(crate::reading::decorated(
+                                        "◇ ",
+                                        &event.item.title,
+                                        "",
+                                    ))),
                             );
                         }
                         col
@@ -1051,7 +1064,7 @@ impl Workbench {
             .size_full()
             .aria_label(tip.clone());
         let target = if self.form.is_none() && !cx.has_active_drag() {
-            target.tooltip(move |w, cx| hover_note(&tip).build(w, cx))
+            target.tooltip(move |w, cx| hover_work(&tip).build(w, cx))
         } else {
             target
         };
@@ -1105,18 +1118,15 @@ impl Workbench {
             };
             let lines = if offset && !timed { 1 } else { lines };
             let label = if !timed && lines == 1 && (available >= 66. || offset) {
-                if offset && available < 70. {
-                    format!(
-                        "{} {label}",
-                        start_label.strip_prefix('0').unwrap_or(&start_label)
-                    )
+                let prefix = if offset && available < 70. {
+                    format!("{} ", start_label.strip_prefix('0').unwrap_or(&start_label))
                 } else {
-                    format!("{start_label}  {label}")
-                }
+                    format!("{start_label}  ")
+                };
+                crate::reading::decorated(&prefix, label, "")
             } else {
-                label.to_owned()
+                time_grid::styled_card_title(label.to_owned(), available, text_size, lines)
             };
-            let label = time_grid::card_title(label, available, text_size, lines);
             let mut title = if lines > 1 {
                 div()
                     .whitespace_normal()
@@ -1375,17 +1385,19 @@ impl Workbench {
         {
             let deadline = work.item.due == Some(date);
             let label = appointment_label(&work.item.title, date);
-            let label = match source {
-                Some(block) if !work.item.extra_blocks.is_empty() => {
-                    format!("{} {label}", compact_start(block.start, self.shown.zone))
-                }
-                _ => label.to_owned(),
-            };
-            let label = if deadline {
-                format!("◇ {label} 截止")
+            let mut prefix = if deadline {
+                "◇ ".to_owned()
             } else {
-                label.to_owned()
+                String::new()
             };
+            if let Some(block) = source
+                && !work.item.extra_blocks.is_empty()
+            {
+                prefix.push_str(&compact_start(block.start, self.shown.zone));
+                prefix.push(' ');
+            }
+            let label =
+                crate::reading::decorated(&prefix, label, if deadline { " 截止" } else { "" });
             let mut tip = self.appointment_note(work);
             if deadline {
                 tip.push_str("\n点击查看工作，选择「截止」修改日期。");
@@ -1450,7 +1462,7 @@ impl Workbench {
                     cx,
                 )
                 .aria_label(tip.clone())
-                .tooltip(move |w, cx| hover_note(&tip).build(w, cx))
+                .tooltip(move |w, cx| hover_work(&tip).build(w, cx))
                 .mx(px(inset))
                 .mt(px(layout.gap))
                 .h(px(layout.item_height))
@@ -1598,6 +1610,16 @@ mod tests {
         );
         let (lines, _) = card_text(title, available, 42., font, font + 2.);
         assert!(lines >= 2 && lines as f32 * (font + 2.) < 42.);
+    }
+
+    #[test]
+    fn date_suffix_is_hidden_for_display_only_before_measuring_markdown() {
+        let title = "**读书** · 12/14";
+        let day = "2026-12-14".parse().unwrap();
+        let label = appointment_label(title, day);
+        assert_eq!(label, "**读书**");
+        assert_eq!(card_text(label, 50., 32., 12., 14.), (1, true));
+        assert_eq!(appointment_label(title, day.succ_opt().unwrap()), title);
     }
 
     #[test]

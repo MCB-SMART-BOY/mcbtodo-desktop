@@ -98,10 +98,7 @@ impl Workbench {
             let name = format!(
                 "{} · {}",
                 i + 1,
-                item.question
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
+                crate::reading::plain(item.question.lines().next().unwrap_or_default())
                     .chars()
                     .take(38)
                     .collect::<String>()
@@ -210,9 +207,9 @@ impl Workbench {
                 );
         let preview = (!note.is_empty()).then(|| {
             let body = if oversized {
-                "超过 4096 字节，请减少轮次或选择摘录。".to_string()
+                div().child("超过 4096 字节，请减少轮次或选择摘录。")
             } else {
-                note.clone()
+                crate::reading::compact("recap-preview", &crate::reading::written_source(&note))
             };
             column()
                 .id("recap-text")
@@ -224,7 +221,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .px_2()
                 .py_1()
-                .child(div().min_w_0().flex_none().child(body))
+                .child(body.min_w_0().flex_none())
         });
         let actions =
             row()

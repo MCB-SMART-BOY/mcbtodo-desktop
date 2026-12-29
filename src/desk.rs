@@ -103,6 +103,7 @@ actions!(
 #[cfg(all(target_os = "linux", feature = "inbox"))]
 actions!(daily_mail, [PrivateMail]);
 pub fn bind_keys(cx: &mut App) {
+    ui::bind_chat_writing(cx);
     #[cfg(target_os = "android")]
     views::bind_keys(cx);
     #[cfg(feature = "team")]
@@ -648,7 +649,9 @@ pub struct Workbench {
     recent_edit: Option<RecentEdit>,
     draft: Option<DraftContext>,
     input_version: u64,
-    submitted_version: u64,
+    // Queue submissions have an independent editor. Equal text alone must
+    // never let a queue entry retire the currently visible draft.
+    submitted_version: Option<u64>,
     last_turn: Option<TurnReceipt>,
     unread_reply: bool,
     input: Entity<TextareaState>,
@@ -939,7 +942,7 @@ impl Workbench {
             recent_edit: None,
             draft: None,
             input_version: 0,
-            submitted_version: 0,
+            submitted_version: None,
             last_turn: None,
             unread_reply: false,
             input,
@@ -1024,7 +1027,7 @@ impl Workbench {
                 && self.chat_drawer(window).is_none()
                 && self.model_picker.is_none()
                 && !self.checking_vault_permission()
-                && !self.input.read(cx).is_composing()
+                && !self.chat_input_composing(cx)
             {
                 self.input.update(cx, |s, cx| s.focus(window, cx));
                 cx.notify();

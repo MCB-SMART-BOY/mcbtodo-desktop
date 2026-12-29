@@ -68,6 +68,16 @@ pub(super) struct Material {
     pub(super) target: Target,
     pub(super) excerpt: String,
 }
+impl Material {
+    fn strip_label(&self) -> String {
+        format!(
+            "{} · {}",
+            self.target.source.label().0,
+            crate::reading::plain(&self.target.title)
+        )
+    }
+}
+
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
     #[cfg(all(mcb_chat_history, target_os = "linux"))]
@@ -82,6 +92,7 @@ pub(in crate::desk) struct Materials {
     warning: Option<String>,
     recipient: Option<Recipient>,
     preview: Option<Id>,
+    raw_preview: Option<Id>,
     filter: &'static str,
 }
 
@@ -316,7 +327,7 @@ impl Workbench {
         cx.notify();
     }
     fn discuss(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.read_denied || self.input.read(cx).is_composing() {
+        if self.sending || self.read_denied || self.chat_input_composing(cx) {
             return;
         }
         let Some(t) = self.targets().into_iter().find(|t| t.source.id() == id) else {
@@ -393,6 +404,7 @@ impl Workbench {
         }
         self.chat_panels.cancel_timing();
         self.materials.open = true;
+        self.materials.raw_preview = None;
         self.materials.filter = "";
         self.materials.preview = None;
         self.close_chat_popovers(w);
@@ -446,7 +458,7 @@ impl Workbench {
         }
         for m in &self.materials.items {
             let id = m.target.source.id();
-            let label = format!("{} · {}", m.target.source.label().0, m.target.title);
+            let label = m.strip_label();
             list = list.child(
                 row()
                     .gap_1()
@@ -479,6 +491,23 @@ impl Workbench {
         }
         div().flex_none().child(list)
     }
+    // Only change how the frozen excerpt is shown. Neither the selected
+    // revision nor its exact outgoing bytes depend on this switch.
+    fn material_read_mode(&self, id: Id, cx: &mut Context<Self>) -> Stateful<Div> {
+        let raw = self.materials.raw_preview == Some(id);
+        control("material-read-mode")
+            .px_1()
+            .flex_none()
+            .text_color(rgb(colors().info))
+            .child(if raw { "阅读排版" } else { "核对原文" })
+            .on_click(cx.listener(move |app, _, _, cx| {
+                if app.materials.open && app.materials.preview == Some(id) {
+                    app.materials.raw_preview = (!raw).then_some(id);
+                    cx.notify();
+                }
+            }))
+    }
+
     pub(super) fn context_sheet(
         &self,
         body: Div,
@@ -709,19 +738,38 @@ impl Workbench {
                 .iter()
                 .find(|m| Some(m.target.source.id()) == self.materials.preview)
             {
-                list = list
-                    .child(title(item.target.title.clone()))
-                    .child(
-                        caption(item.excerpt.clone())
-                            .whitespace_normal()
-                            .line_height(px(21.)),
-                    )
-                    .child(button("preview-back", "返回材料列表").on_click(cx.listener(
-                        |a, _, _, cx| {
-                            a.materials.preview = None;
-                            cx.notify();
-                        },
-                    )));
+                let id = item.target.source.id();
+                let marked = crate::reading::has_markup(&item.target.title)
+                    || crate::reading::has_markup(&item.excerpt);
+                if marked {
+                    list = list.child(row().flex_none().child(self.material_read_mode(id, cx)));
+                }
+                if marked && m.raw_preview != Some(id) {
+                    list = list
+                        .child(
+                            crate::components::title_inline(&item.target.title)
+                                .flex_none()
+                                .whitespace_normal(),
+                        )
+                        .child(
+                            crate::reading::compact("material-excerpt", &item.excerpt).flex_none(),
+                        );
+                } else {
+                    list = list
+                        .child(title(&item.target.title).flex_none().whitespace_normal())
+                        .child(
+                            caption(&item.excerpt)
+                                .flex_none()
+                                .whitespace_normal()
+                                .line_height(px(21.)),
+                        );
+                }
+                list = list.child(button("preview-back", "返回材料列表").on_click(cx.listener(
+                    |a, _, _, cx| {
+                        a.materials.preview = None;
+                        cx.notify();
+                    },
+                )));
             } else {
                 #[cfg(all(mcb_chat_history, target_os = "linux"))]
                 {
@@ -745,7 +793,13 @@ impl Workbench {
                             .flex_none()
                             .gap_2()
                             .child(icon(glyph, colors().subtle))
-                            .child(div().flex_1().min_w_0().truncate().child(t.title.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(crate::reading::inline(&t.title)),
+                            )
                             .when(selected, |b| {
                                 b.bg(rgb(colors().select)).child(caption("已添加"))
                             })
@@ -954,6 +1008,25 @@ mod tests {
         let hit = crate::search::Query::new("请问命中在哪里？").selection(&sample);
         assert!(hit.contains("命中🟩"));
         assert!(hit.chars().count() <= 202 && !hit.contains("未选"));
+    }
+
+    #[test]
+    fn material_review_keeps_original_markup_in_the_selected_excerpt_and_payload() {
+        let target = Target {
+            source: SearchSource::Note {
+                id: Id::from_u128(4),
+                revision: Id::from_u128(6),
+            },
+            title: "**审阅**".into(),
+        };
+        let mut materials = Materials::default();
+        let text = "### 版本\n- [文稿](file:///private)\n- `/done`";
+        materials.add(target, text, &crate::desk::tests::desk());
+        assert_eq!(materials.items[0].strip_label(), "资料 · 审阅");
+        assert_eq!(
+            compose("核对", &materials.items).unwrap(),
+            format!("核对\n\n【资料 · **审阅**】\n{text}")
+        );
     }
 
     #[test]

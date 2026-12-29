@@ -368,7 +368,7 @@ impl Workbench {
                 local_time(desk, alarm.at, now)
             };
             panel = panel.child(
-                pane::entry(
+                pane::entry_inline(
                     ("other-alarm", i),
                     Icon::Bell,
                     &r.item.title,
@@ -433,7 +433,7 @@ impl Workbench {
             .flex_none()
             .gap_2()
             .child(
-                title(item.title.clone())
+                crate::components::title_inline(&item.title)
                     .text_size(px(18.))
                     .whitespace_normal()
                     .line_height(px(25.)),

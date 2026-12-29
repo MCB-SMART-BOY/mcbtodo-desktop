@@ -155,7 +155,11 @@ impl Render for Preview {
                 .border_1()
                 .border_color(rgb(colors().focus))
                 .shadow(flyout_shadow())
-                .child(div().truncate().child(self.drag.title.clone()))
+                .child(
+                    div()
+                        .truncate()
+                        .child(crate::reading::inline(&self.drag.title)),
+                )
                 .children(label.map(|text| {
                     mono(text)
                         .text_size(px(11.))
@@ -380,7 +384,10 @@ impl WorkspaceApp {
                             let work = app.cache.graph().get(info.work)?;
                             let id = work.id;
                             let slot = Slot::Pending(id);
-                            let label = format!("{} · {id}  拖动到日历预览排期", work.title);
+                            let label = format!(
+                                "{} · {id}  拖动到日历预览排期",
+                                crate::reading::plain(&work.title)
+                            );
                             let tag = if info.namesake {
                                 Some(abbreviated(id))
                             } else if work.blocked {
@@ -394,7 +401,7 @@ impl WorkspaceApp {
                                     .and_then(|i| app.cache.outline().get(i))
                                     .map(|p| p.title.clone())
                             };
-                            let card = pane::entry(
+                            let card = pane::entry_inline(
                                 format!("pending-{id}"),
                                 Icon::List,
                                 work.title.clone(),

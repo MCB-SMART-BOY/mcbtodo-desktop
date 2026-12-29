@@ -100,7 +100,7 @@ impl Workbench {
                 "正在核对收件箱…"
             }));
         };
-        let full = item.title.clone();
+        let full = crate::reading::plain(&item.title);
         let heading = heading
             .child(
                 caption(format!("转入工作 · {}", scope_name(&self.shown, item.home)))
@@ -117,7 +117,7 @@ impl Workbench {
                     .text_ellipsis()
                     .max_h(px(44.))
                     .overflow_hidden()
-                    .child(item.title.clone())
+                    .child(crate::reading::inline(&item.title))
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
                     }),
@@ -603,7 +603,7 @@ impl Workbench {
             format!("{} · {path}", short_code(id))
         };
         let seen = Observation::capture(&self.shown);
-        pane::entry(
+        pane::entry_inline(
             format!("inbox-row-{id}"),
             self.receipt_icon(id),
             &item.title,
@@ -725,7 +725,7 @@ impl Workbench {
                     .text_size(px(22.))
                     .line_height(px(33.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.title.clone())
+                    .child(crate::reading::inline(&item.title))
                     .contain_text_selection(format!("inbox-reader-text-{id}")),
             )
             .child(
@@ -766,14 +766,11 @@ impl Workbench {
             .child(pane::rule());
         if let Some(source) = entries.first() {
             original = original.child(
-                div()
+                crate::reading::body(format!("inbox-prose-{id}"), &source.text)
                     .flex_none()
                     .mt_2()
                     .mb_4()
-                    .text_size(px(14.))
                     .line_height(px(25.))
-                    .whitespace_normal()
-                    .child(source.text.clone())
                     .contain_text_selection(format!("original-body-{id}")),
             );
         }
@@ -824,7 +821,7 @@ impl Workbench {
                                 .truncate()
                                 .child(source.author.clone()),
                         )
-                        .child(caption(label).flex_1().truncate())
+                        .child(caption(crate::reading::plain(label)).flex_1().truncate())
                         .when(source.reported, |r| {
                             r.child(
                                 caption("转述 · 未核实")
@@ -899,7 +896,7 @@ impl Workbench {
                     div()
                         .text_size(px(13.))
                         .whitespace_normal()
-                        .child(item.title.clone()),
+                        .child(crate::reading::inline(&item.title)),
                 )
             })
             .child(pane::fact("归属", scope_caption(&self.shown, item.home)));

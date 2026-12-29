@@ -84,7 +84,7 @@ impl WorkspaceApp {
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(notice.title.clone()),
+                                    .child(crate::reading::inline(&notice.title)),
                             )
                             .child(caption(format!(
                                 "计划 {}   ·   记录 {}",
@@ -151,7 +151,7 @@ impl WorkspaceApp {
                             .flex_none()
                             .text_size(px(15.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(request.title.clone()),
+                            .child(crate::reading::inline(&request.title)),
                     )
                     .child(
                         row()

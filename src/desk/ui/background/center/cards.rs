@@ -1,6 +1,25 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
+fn formatted_record(result: &str, feedback: &str, previous: Option<&str>) -> bool {
+    crate::reading::has_markup(result)
+        || crate::reading::has_markup(feedback)
+        || previous.is_some_and(crate::reading::has_markup)
+}
+
+fn review_note(id: &'static str, label: &'static str, text: &str, raw: bool) -> Div {
+    if raw || !crate::reading::has_markup(text) {
+        return pane::fact(label, text);
+    }
+    column()
+        .min_w_0()
+        .flex_none()
+        .gap_1()
+        .py_1()
+        .child(caption(label))
+        .child(crate::reading::compact(id, text).flex_none())
+}
+
 fn run_mark(state: RunStatus) -> Div {
     if state == RunStatus::Running {
         progress_mark(ProgressMark::Started)
@@ -139,7 +158,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(item.title.clone()),
+                    .child(crate::reading::inline(&item.title)),
             );
         if width >= 680. || !item.status.is_active() {
             line = line.child(caption(work).flex_none().text_size(px(11.)));
@@ -279,7 +298,7 @@ impl Workbench {
                     .line_height(px(25.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_normal()
-                    .child(work.title.clone()),
+                    .child(crate::reading::inline(&work.title)),
             )
             .child(
                 row()
@@ -447,34 +466,70 @@ impl Workbench {
                         ),
                 );
         }
-        if !run.result.is_empty() {
-            body = body
-                .child(pane::rule())
-                .child(title("共享记录").text_size(px(12.)).mb_2().flex_none())
-                .child(
-                    div()
-                        .whitespace_normal()
-                        .flex_none()
-                        .line_height(px(22.))
-                        .text_size(px(13.))
-                        .child(run.result.clone()),
-                );
-            if matches!(run.executor, Performer::Agent(_)) {
-                body=body.child(caption("共享内容可能只是收件说明或节选，未关联可核实的原回复。材料不足时可暂缓或退回补充。").flex_none().whitespace_normal().line_height(px(20.)));
-            }
-        }
-        if !run.feedback.is_empty() {
-            body = body.child(pane::fact("复核意见", run.feedback.clone()));
-        }
-        if let Some((idx, earlier)) = work
+        let previous = work
             .execution
             .runs
             .iter()
             .take(entry.number.saturating_sub(1))
             .enumerate()
             .rev()
-            .find(|(_, r)| r.status == RunStatus::Returned)
-        {
+            .find(|(_, r)| r.status == RunStatus::Returned);
+        let raw = panel.record_source;
+        if formatted_record(
+            &run.result,
+            &run.feedback,
+            previous
+                .filter(|_| panel.show_previous)
+                .map(|(_, r)| r.feedback.as_str()),
+        ) {
+            body = body.child(
+                control("center-read-mode")
+                    .flex_none()
+                    .px_0()
+                    .justify_start()
+                    .text_color(rgb(colors().accent))
+                    .child(if raw {
+                        "阅读排版"
+                    } else {
+                        "核对记录原文"
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(p) = app.background.center.as_mut()
+                            && p.expanded == Some(key)
+                        {
+                            p.record_source = !raw;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if !run.result.is_empty() {
+            let record = if raw {
+                div()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .whitespace_normal()
+                    .child(run.result.clone())
+            } else {
+                crate::reading::compact("center-record", &run.result)
+            };
+            body = body
+                .child(pane::rule())
+                .child(title("共享记录").text_size(px(12.)).mb_2().flex_none())
+                .child(record.line_height(px(22.)).flex_none());
+            if matches!(run.executor, Performer::Agent(_)) {
+                body=body.child(caption("共享内容可能只是收件说明或节选，未关联可核实的原回复。材料不足时可暂缓或退回补充。").flex_none().whitespace_normal().line_height(px(20.)));
+            }
+        }
+        if !run.feedback.is_empty() {
+            body = body.child(review_note(
+                "center-feedback",
+                "复核意见",
+                &run.feedback,
+                raw,
+            ));
+        }
+        if let Some((idx, earlier)) = previous {
             body = body.child(
                 control("previous-return")
                     .px_0()
@@ -503,7 +558,12 @@ impl Workbench {
                     })),
             );
             if panel.show_previous {
-                body = body.child(pane::fact("退回意见", earlier.feedback.clone()));
+                body = body.child(review_note(
+                    "center-returned",
+                    "退回意见",
+                    &earlier.feedback,
+                    raw,
+                ));
             }
         }
         let can_review =
@@ -764,6 +824,14 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_read_mode_is_available_for_a_visible_formatted_field() {
+        assert!(!formatted_record("已核对", "同意", None));
+        assert!(formatted_record("[结果](file:///missing)", "", None));
+        assert!(formatted_record("已核对", "**重试**", None));
+        assert!(formatted_record("", "", Some("`/retry`")));
+    }
+
     #[test]
     fn copied_ids_target_the_exact_pair_even_when_newlines_are_stripped() {
         let (work, run) = (Id::new_v4(), Id::new_v4());

@@ -558,8 +558,8 @@ impl Workbench {
                     .text_size(px(12.))
                     .line_height(px(18.6))
                     .when(!active, |b| b.text_color(rgb(colors().muted)))
-                    .child(r.item.title.clone())
-                    .tooltip(move |w, cx| calendar::hover_note(&full_title).build(w, cx)),
+                    .child(crate::reading::inline(&r.item.title))
+                    .tooltip(move |w, cx| calendar::hover_work(&full_title).build(w, cx)),
             );
         #[cfg(feature = "team")]
         if width >= 530.

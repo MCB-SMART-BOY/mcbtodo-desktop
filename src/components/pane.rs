@@ -300,6 +300,35 @@ pub(crate) fn entry(
     )
 }
 
+pub(crate) fn entry_inline(
+    id: impl Into<ElementId>,
+    glyph: Icon,
+    label: impl Into<String>,
+    subtitle: Option<String>,
+    selected: bool,
+) -> Stateful<Div> {
+    let c = colors();
+    entry_mark_inline(
+        id,
+        crate::icons::icon_at(glyph, if selected { c.text } else { c.muted }, 15.),
+        label,
+        subtitle,
+        selected,
+    )
+}
+
+pub(crate) fn entry_mark_inline(
+    id: impl Into<ElementId>,
+    mark: impl gpui_kit::IntoElement,
+    label: impl Into<String>,
+    subtitle: Option<String>,
+    selected: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let marked = crate::reading::inline(&label);
+    entry_contents(id, mark, label, marked, subtitle, selected)
+}
+
 pub(crate) fn entry_mark(
     id: impl Into<ElementId>,
     mark: impl gpui_kit::IntoElement,
@@ -308,6 +337,17 @@ pub(crate) fn entry_mark(
     selected: bool,
 ) -> Stateful<Div> {
     let label = label.into();
+    entry_contents(id, mark, label.clone(), label, subtitle, selected)
+}
+
+fn entry_contents(
+    id: impl Into<ElementId>,
+    mark: impl gpui_kit::IntoElement,
+    label: String,
+    content: impl gpui_kit::IntoElement,
+    subtitle: Option<String>,
+    selected: bool,
+) -> Stateful<Div> {
     let c = colors();
     let two = subtitle.is_some();
     let h = if two { SUMMARY_HEIGHT } else { ROW_HEIGHT };
@@ -319,7 +359,7 @@ pub(crate) fn entry_mark(
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                .child(label.clone()),
+                .child(content),
         )
         .children(subtitle.map(|sub| caption(sub).line_height(px(18.)).truncate()));
     let line = clickable(id)

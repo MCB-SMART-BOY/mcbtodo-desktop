@@ -889,7 +889,7 @@ impl Workbench {
                     .text_size(px(12. * z))
                     .line_height(px(19. * z))
                     .text_color(rgb(c.text))
-                    .child(r.item.title.clone()),
+                    .child(crate::reading::inline(&r.item.title)),
             )
             .children((!layout.vertical).then(|| {
                 caption(time)

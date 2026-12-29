@@ -100,7 +100,7 @@ impl Workbench {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(r.item.title.clone()),
+                                    .child(crate::reading::inline(&r.item.title)),
                             )
                             .child(icon(Icon::Right, colors().muted))
                             .on_click(cx.listener(move |a, _, w, cx| {
@@ -135,7 +135,11 @@ impl Workbench {
                             for work in desk.shown.view.rows.iter().filter(|r| !r.item.inbox) {
                                 let view = view.clone();
                                 let target = work.item.id;
-                                let label = format!("{}  {}", short_code(target), work.item.title);
+                                let label = format!(
+                                    "{}  {}",
+                                    short_code(target),
+                                    crate::reading::plain(&work.item.title)
+                                );
                                 menu = menu.item(PopupMenuItem::new(label).on_click(
                                     move |_, w, cx| {
                                         let _ = view.update(cx, |a, cx| {

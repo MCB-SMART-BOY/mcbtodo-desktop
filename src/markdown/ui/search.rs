@@ -46,8 +46,15 @@ impl Target {
 
 struct Row {
     target: Target,
-    title: String,
+    // A plan without a selected work shows its literal source instead.
+    title: Option<String>,
     detail: String,
+}
+
+impl Row {
+    fn name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.detail)
+    }
 }
 
 fn ranked(rows: &[Row], text: &str) -> Vec<usize> {
@@ -57,7 +64,7 @@ fn ranked(rows: &[Row], text: &str) -> Vec<usize> {
         .enumerate()
         .filter_map(|(index, row)| {
             let score = q
-                .markdown(row.target.id(), &row.title)
+                .markdown(row.target.id(), row.name())
                 .or_else(|| q.excerpt(&row.detail).map(|_| 6))?;
             Some((score, index))
         })
@@ -100,7 +107,7 @@ fn inventory(paths: &WorkspacePaths, day: NaiveDate, zone: Tz) -> (Vec<Row>, Str
             }
             Row {
                 target: Target::Work(Slot::Work(r.id)),
-                title: r.title.clone(),
+                title: Some(r.title.clone()),
                 detail: dates.join(" · "),
             }
         }));
@@ -111,7 +118,7 @@ fn inventory(paths: &WorkspacePaths, day: NaiveDate, zone: Tz) -> (Vec<Row>, Str
         Ok(entries) => rows.extend(entries.into_iter().filter(|i| i.project_id.is_none()).map(
             |i| Row {
                 target: Target::Inbox(i.id),
-                title: i.title,
+                title: Some(i.title),
                 detail: i.tags.join(" "),
             },
         )),
@@ -125,8 +132,7 @@ fn inventory(paths: &WorkspacePaths, day: NaiveDate, zone: Tz) -> (Vec<Row>, Str
                     .first_selected
                     .as_ref()
                     .map(|h| h.title.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| p.source.clone()),
+                    .filter(|s| !s.is_empty()),
                 detail: p.source,
             }
         })),
@@ -489,7 +495,7 @@ impl WorkspaceApp {
             );
         }
         for i in 0..q.result_count() {
-            let (target, name, note) = if let Some(&slot) = q.occurrences.get(i) {
+            let (target, name, note, rich) = if let Some(&slot) = q.occurrences.get(i) {
                 let when = slot.when().expect("only confirmed blocks are offered");
                 let start = when.start().with_timezone(&self.timezone);
                 let end = when.end().with_timezone(&self.timezone);
@@ -501,23 +507,30 @@ impl WorkspaceApp {
                         end.format("%Y-%m-%d %H:%M")
                     ),
                     "时间块",
+                    false,
                 )
             } else {
                 let row = &q.rows[q.hits[i]];
-                (row.target, row.title.clone(), row.detail.as_str())
+                (
+                    row.target,
+                    row.name().to_owned(),
+                    row.detail.as_str(),
+                    row.title.is_some(),
+                )
             };
             let (label, glyph) = target.kind();
             let subtitle = format!("{label} · {}  {note}", abbreviated(target.id()));
             let field = q.input.clone();
-            list = list.child(
+            let entry = if rich {
+                pane::entry_inline(("match", i), glyph, name, Some(subtitle), q.selected == i)
+            } else {
                 pane::entry(("match", i), glyph, name, Some(subtitle), q.selected == i)
-                    .flex_none()
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        if a.search.as_ref().is_some_and(|q| q.input == field) {
-                            a.finish_search(Some(target), w, cx)
-                        }
-                    })),
-            );
+            };
+            list = list.child(entry.flex_none().on_click(cx.listener(move |a, _, w, cx| {
+                if a.search.as_ref().is_some_and(|q| q.input == field) {
+                    a.finish_search(Some(target), w, cx)
+                }
+            })));
         }
         if q.occurrences.is_empty() && q.hits.len() > q.limit {
             list = list.child(
@@ -656,18 +669,39 @@ fn check_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_sources_are_literal_and_still_searchable_without_a_selected_title() {
+        let rows = [
+            Row {
+                target: Target::Plan(Id::from_u128(1)),
+                title: None,
+                detail: "check__draft__plan.md".into(),
+            },
+            Row {
+                target: Target::Plan(Id::from_u128(2)),
+                title: Some("**核对字幕**".into()),
+                detail: "other.md".into(),
+            },
+        ];
+        assert_eq!(rows[0].name(), "check__draft__plan.md");
+        assert_eq!(rows[1].name(), "**核对字幕**");
+        assert_eq!(ranked(&rows, "check__draft__plan.md"), [0]);
+        assert_eq!(ranked(&rows, "核对字幕"), [1]);
+    }
+
     #[test]
     fn a_late_exact_match_wins_and_a_long_list_has_no_invisible_tail() {
         let mut rows = (1..=86)
             .map(|i| Row {
                 target: Target::Work(Slot::Work(Id::from_u128(i))),
-                title: "片尾字幕校对".into(),
+                title: Some("片尾字幕校对".into()),
                 detail: String::new(),
             })
             .collect::<Vec<_>>();
         rows.push(Row {
             target: Target::Plan(Id::from_u128(87)),
-            title: "片尾字幕".into(),
+            title: Some("片尾字幕".into()),
             detail: String::new(),
         });
         let hits = ranked(&rows, "片尾字幕");

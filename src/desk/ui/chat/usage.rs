@@ -233,7 +233,7 @@ impl Workbench {
     fn open_usage(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.meter_allowed()
             || self.session_composing(cx)
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || self.chat_panels.earlier.is_some()
         {
             return;

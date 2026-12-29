@@ -87,3 +87,21 @@ fn unpublished_files_stay_with_the_same_chat_and_only_until_a_definite_receipt()
         }
     }
 }
+
+#[test]
+fn only_explicit_markdown_snapshots_have_a_formatted_preview() {
+    for name in ["计划.md", "README.MARKDOWN", "demo.Md"] {
+        assert!(view::markdown_file(name));
+    }
+    for name in [
+        "log",
+        "log.md.rs",
+        "agent.log",
+        "dial.srt",
+        "hello.py",
+        "data.txt",
+        "args.json",
+    ] {
+        assert!(!view::markdown_file(name));
+    }
+}

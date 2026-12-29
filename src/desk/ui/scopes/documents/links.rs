@@ -304,7 +304,7 @@ impl Workbench {
         for item in work.iter().take(self.link_limit(3, id, work.len())) {
             let work_id = item.id;
             info = info.child(
-                pane::entry(
+                pane::entry_inline(
                     format!("linked-work-{work_id}"),
                     Icon::List,
                     item.title.clone(),

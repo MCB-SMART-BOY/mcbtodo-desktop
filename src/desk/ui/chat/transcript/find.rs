@@ -45,7 +45,7 @@ impl Streaming {
         let animate = app.chat_panels.motion.animate;
         state.update(cx, |s, cx| {
             s.set_motion(motion::motion(animate));
-            s.set_text(text, cx);
+            s.set_text(&rich_text::stream_source(text), cx);
         });
         rich_text::reader(TextView::new(state)).motion(motion::motion(animate))
     }
@@ -97,9 +97,16 @@ impl Views {
     ) -> TextView {
         let mut views = self.0.borrow_mut();
         let (_, state) = views.entry(key.index).or_insert_with(|| {
-            let text = rich_text::display_source(source);
+            let text = if key.user {
+                rich_text::written_source(source)
+            } else {
+                rich_text::display_source(source)
+            };
             let streaming = &app.chat_panels.transcript.streaming;
-            let state = if let Some(view) = streaming.settle(app, key.index) {
+            let state = if !key.user
+                && key.actor.is_some()
+                && let Some(view) = streaming.settle(app, key.index)
+            {
                 view.update(cx, |s, cx| {
                     s.set_motion(motion::motion(false));
                     s.set_text(&text, cx);
@@ -205,10 +212,10 @@ impl Workbench {
             .on_click(cx.listener(|app, _, w, cx| app.find_in_chat(w, cx)))
     }
     pub(in crate::desk) fn find_in_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.chat_panels.transcript.clear_quote_mark(cx);
-        if self.page != Page::Chat || self.read_denied || self.input.read(cx).is_composing() {
+        if self.page != Page::Chat || self.read_denied || self.chat_input_composing(cx) {
             return;
         }
+        self.chat_panels.transcript.clear_quote_mark(cx);
         if let Some(f) = &self.chat_panels.transcript.find {
             f.field.update(cx, |s, cx| s.focus(w, cx));
             return;
@@ -253,7 +260,7 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.input.read(cx).is_composing()
+        if self.chat_input_composing(cx)
             || self
                 .chat_panels
                 .transcript

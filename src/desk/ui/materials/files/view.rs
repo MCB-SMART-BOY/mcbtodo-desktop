@@ -13,6 +13,21 @@ pub(super) fn thumbnail_box((x, y): (u32, u32), width: f32, height: f32) -> (f32
     ((x * scale).clamp(1., max_w), (y * scale).clamp(1., max_h))
 }
 
+pub(super) fn markdown_file(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+impl FilePart {
+    pub(super) fn is_markdown(&self) -> bool {
+        self.data
+            .as_text()
+            .is_some_and(|(name, _)| markdown_file(name))
+    }
+}
+
 impl Workbench {
     pub(in crate::desk::ui::materials) fn file_rows(
         &self,
@@ -142,14 +157,22 @@ impl Workbench {
                     ),
             );
         } else if let Some((_, body)) = f.data.as_text() {
-            preview = preview.child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(rgb(colors().text))
-                    .line_height(px(21.))
-                    .whitespace_normal()
-                    .child(body.to_owned()),
-            );
+            let markdown = f.is_markdown();
+            if markdown {
+                preview = preview.child(row().flex_none().child(self.material_read_mode(key, cx)));
+            }
+            if markdown && self.materials.raw_preview != Some(key) {
+                preview = preview.child(crate::reading::compact("file-markdown", body).flex_none());
+            } else {
+                preview = preview.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(colors().text))
+                        .line_height(px(21.))
+                        .whitespace_normal()
+                        .child(body.to_owned()),
+                );
+            }
         }
         if self.can_write() && !self.shown.confirm && !self.parked() {
             preview = preview.child(

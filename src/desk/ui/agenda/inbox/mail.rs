@@ -373,9 +373,17 @@ impl Workbench {
         let Some(message) = self.mail_item(id) else {
             return column().child(caption("请先重新核对所选收件。"));
         };
-        let mut content=column().flex_none().gap_2()
-            .child(text(&message.title).font_weight(FontWeight::SEMIBOLD))
-            .child(caption("选择一项工作，再编辑并核对变更。点保存前不会修改工作。按 Alt + ← 返回这条收件。").line_height(px(20.)));
+        let description =
+            "选择一项工作，再编辑并核对变更。点保存前不会修改工作。按 Alt + ← 返回这条收件。";
+        let mut content = column()
+            .flex_none()
+            .gap_2()
+            .child(
+                text_line()
+                    .child(crate::reading::inline(&message.title))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(caption(description).line_height(px(20.)));
         if self
             .mail
             .index
@@ -406,7 +414,11 @@ impl Workbench {
                     column()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(work.item.title.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(crate::reading::inline(&work.item.title)),
+                        )
                         .child(caption(short_code(target)).text_size(px(11.))),
                 );
             for (label, task) in [
@@ -700,16 +712,21 @@ impl Workbench {
     }
 }
 
-fn text(value: impl Into<String>) -> Div {
+fn text_line() -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(22.))
         .whitespace_normal()
         .flex_none()
-        .child(value.into())
+}
+
+fn text(value: impl Into<String>) -> Div {
+    text_line().child(value.into())
 }
 
 fn citations(entries: &[Evidence]) -> Div {
+    // This is the source check, separate from the formatted inbox reader.
+    // Keep every delimiter and URL here so a copied excerpt remains exact.
     let mut list = column().gap_3().flex_none();
     for (index, source) in entries.iter().enumerate() {
         let m = if source.reported {

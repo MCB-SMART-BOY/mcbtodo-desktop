@@ -42,7 +42,12 @@ impl Workbench {
                 .text_size(px(13.))
                 .text_color(rgb(if selected { c.text } else { c.subtle }))
                 .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                .child(div().truncate().min_w_0().child(title))
+                .child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .child(crate::reading::inline(&title)),
+                )
                 .children(state.map(|(label, ink)| caption(label).flex_none().text_color(rgb(ink))))
                 .tooltip(move |w, cx| Tooltip::new(info.clone()).build(w, cx))
                 .on_mouse_down(

@@ -15,6 +15,13 @@ fn eligible(text: &str) -> bool {
     text.len() <= 4096 && !text.trim_start().starts_with('/') && !text.contains('\0')
 }
 
+fn checkpoint_text<'a>(history: &'a history::History, visible: &'a str) -> &'a str {
+    // The timer can fire for the first time after a recall. Check the
+    // unsent draft itself, never the displayed question or command.
+    let text = history.draft_text(visible);
+    if eligible(text) { text } else { "" }
+}
+
 fn restored_notice(desk: &Desk, text: &str) -> String {
     // Recovery is local and restores only text. Warn immediately if the
     // original work can no longer be verified. Recheck on actual dispatch.
@@ -174,13 +181,16 @@ impl Workbench {
     }
 
     fn arm_draft(&mut self, cx: &mut Context<Self>) {
-        let line = self.input.read(cx).value();
-        if self.input.read(cx).is_composing() || !eligible(&line) {
+        let field = self.input.read(cx);
+        let visible = field.value();
+        let thread = self.writing_mut();
+        let line = thread.history.draft_text(&visible);
+        if field.is_composing() || !eligible(line) {
             self.error = Some("仅可保留普通文字，每份最多 4096 字节。".into());
             return;
         }
-        if let Some(slot) = self.writing_mut().recovery.slot.as_mut()
-            && slot.enable(&line).is_err()
+        if let Some(slot) = thread.recovery.slot.as_mut()
+            && slot.enable(line).is_err()
         {
             self.checkpoint_warning();
         }
@@ -192,7 +202,8 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn flush_checkpoint(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.writing() else {
+        let key = Key::of(&self.shown);
+        let Some(thread) = self.chat_panels.composer.threads.get_mut(&key) else {
             return;
         };
         if self.read_denied
@@ -203,16 +214,15 @@ impl Workbench {
             return;
         }
         let field = self.input.read(cx);
-        if field.is_composing() || thread.history.browsing(field.cursor()) {
+        if field.is_composing() {
             return;
         }
-        let text = field.value();
-        // Never leave a stale, previously ready question for a slash command.
-        let text = if eligible(&text) { text.as_str() } else { "" };
+        let visible = field.value();
+        let text = checkpoint_text(&thread.history, &visible);
         if thread.recovery.saved(text) {
             return;
         }
-        if let Some(slot) = self.writing_mut().recovery.slot.as_mut()
+        if let Some(slot) = thread.recovery.slot.as_mut()
             && slot.record(text).is_err()
         {
             self.checkpoint_warning();
@@ -230,7 +240,7 @@ impl Workbench {
             .composer
             .threads
             .get(&key)
-            .is_some_and(|t| t.recovery.saved(text))
+            .is_some_and(|t| t.recovery.saved(t.history.draft_text(text)))
     }
 
     fn restore_checkpoint(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -303,7 +313,8 @@ impl Workbench {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let recovery = &self.writing()?.recovery;
+        let thread = self.writing()?;
+        let recovery = &thread.recovery;
         let key = Key::of(&self.shown);
         let problem = recovery.conflict || recovery.slot.is_none();
         let enabled = recovery.slot.as_ref().is_some_and(Slot::enabled);
@@ -315,12 +326,15 @@ impl Workbench {
         } else {
             "保留草稿"
         };
+        let visible = self.input.read(cx).value();
         let detail = if problem {
             "无法同步，请先复制输入。"
         } else if pending {
             "上次的文字仍在。取回后才会继续保存。"
-        } else if enabled && !eligible(&self.input.read(cx).value()) {
+        } else if enabled && !eligible(thread.history.draft_text(&visible)) {
             "命令和过长输入只在当前窗口保留。"
+        } else if thread.history.browsing(&visible) {
+            "正在浏览历史。开启后保存翻阅前的普通草稿，修改文字后才保存新稿。"
         } else if enabled {
             "此会话的普通文字会定期保存在本机。"
         } else {
@@ -352,7 +366,11 @@ impl Workbench {
                                     {
                                         app.checkpoint_warning();
                                     }
-                                } else if !eligible(&app.input.read(cx).value()) {
+                                } else if app.writing().is_some_and(|thread| {
+                                    !eligible(
+                                        thread.history.draft_text(&app.input.read(cx).value()),
+                                    )
+                                }) {
                                     app.error =
                                         Some("仅可保留普通文字，每份最多 4096 字节。".into());
                                 } else if app
@@ -445,6 +463,34 @@ mod tests {
         again.disable().unwrap();
         let after = load(key);
         assert!(!after.enabled() && after.pending().is_none());
+    }
+
+    #[test]
+    fn checkpoint_tracks_the_unsent_text_even_before_the_first_timer_tick() {
+        use history::{History, Snapshot};
+        let dir = tempfile::tempdir().unwrap();
+        let key = Key::of(&crate::desk::tests::desk());
+        let load = || Slot::open(WorkspacePaths::from_home(dir.path().to_owned()), key).unwrap();
+        let mut slot = load();
+        slot.enable("").unwrap();
+        let mut history = History::default();
+        history.record(Snapshot::caret("/today".into(), 6));
+        let draft = Snapshot::caret("**原稿**".into(), 2);
+        assert_eq!(history.arrow(true, draft.clone(), false, true), Some(None));
+        let recalled = history
+            .arrow(true, draft.clone(), false, true)
+            .unwrap()
+            .unwrap();
+        history.disarm();
+        slot.record(checkpoint_text(&history, &recalled.text))
+            .unwrap();
+        assert_eq!(load().pending(), Some(draft.text.as_str()));
+        slot.record(checkpoint_text(&history, "")).unwrap();
+        assert!(load().pending().is_none());
+        history.reset();
+        slot.record(checkpoint_text(&history, "新稿")).unwrap();
+        assert_eq!(load().pending(), Some("新稿"));
+        assert_eq!(checkpoint_text(&history, &recalled.text), "");
     }
 
     #[test]

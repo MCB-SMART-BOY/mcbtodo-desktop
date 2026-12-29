@@ -205,7 +205,12 @@ impl Workbench {
             (false, false) => "只读",
         };
         let home = week.names.get(&r.home).map_or("范围", String::as_str);
-        let hint = format!("{} · {}\n{} · {id}", r.title, label(week, r.home), rights);
+        let hint = format!(
+            "{} · {}\n{} · {id}",
+            crate::reading::plain(&r.title),
+            label(week, r.home),
+            rights
+        );
         let info = column()
             .gap_1()
             .child(
@@ -218,7 +223,7 @@ impl Workbench {
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(r.title.clone()),
+                            .child(crate::reading::inline(&r.title)),
                     )
                     .child(caption(state).flex_none()),
             )
@@ -448,18 +453,24 @@ impl Workbench {
                     let r = &p.choices[id].work;
                     let old = r.due.map_or_else(|| "无".into(), |d| d.to_string());
                     body = body.child(
-                        caption(format!(
-                            "{} · 归属 {} · 截止 {old} → {due} · {}",
-                            r.title,
-                            label(week, r.home),
-                            agenda::short_code(*id)
-                        ))
-                        .id(format!("weekly-review-{id}"))
-                        .line_height(px(20.))
-                        .tooltip({
-                            let full = id.to_string();
-                            move |w, cx| calendar::hover_note(&full).build(w, cx)
-                        }),
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(colors().muted))
+                            .child(crate::reading::decorated(
+                                "",
+                                &r.title,
+                                &format!(
+                                    " · 归属 {} · 截止 {old} → {due} · {}",
+                                    label(week, r.home),
+                                    agenda::short_code(*id)
+                                ),
+                            ))
+                            .id(format!("weekly-review-{id}"))
+                            .line_height(px(20.))
+                            .tooltip({
+                                let full = id.to_string();
+                                move |w, cx| calendar::hover_note(&full).build(w, cx)
+                            }),
                     );
                 }
                 if edits.len() > 24 {

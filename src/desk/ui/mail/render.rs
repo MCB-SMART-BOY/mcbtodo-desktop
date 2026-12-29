@@ -15,7 +15,58 @@ fn act(
         .px_2()
         .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(action.clone(), w, cx)))
 }
-fn lines(text: &str, cx: &mut Context<Workbench>) -> Stateful<Div> {
+// Keep the original row indices for Pick(i). The optional reading view
+// is bounded by the same 512 nonempty lines, including any intervening
+// whitespace needed to preserve fences, paragraphs and list nesting.
+fn source_rows(text: &str) -> (Vec<(usize, &str)>, bool) {
+    let mut rows = text
+        .lines()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty());
+    let visible = rows.by_ref().take(512).collect();
+    (visible, rows.next().is_some())
+}
+
+fn source_text<'a>(text: &'a str, rows: &[(usize, &str)], more: bool) -> &'a str {
+    if more && let Some((last, _)) = rows.last() {
+        let end: usize = text
+            .split_inclusive('\n')
+            .take(*last + 1)
+            .map(str::len)
+            .sum();
+        &text[..end]
+    } else {
+        text
+    }
+}
+
+fn lines(text: &str, formatted: bool, cx: &mut Context<Workbench>) -> Div {
+    let mut panel = column().min_w_0().flex_none().gap_1();
+    let marked = crate::reading::has_markup(text);
+    let formatted = formatted && marked;
+    if marked {
+        panel = panel.child(
+            row().flex_none().child(
+                control("private-read-mode")
+                    .px_1()
+                    .text_color(rgb(colors().info))
+                    .child(if formatted {
+                        "返回原文选段"
+                    } else {
+                        "阅读排版"
+                    })
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if let Some(m) = a.private_mail.as_mut()
+                            && m.busy.is_none()
+                            && m.confirm.is_none()
+                        {
+                            m.read_formatted = !formatted;
+                            cx.notify();
+                        }
+                    })),
+            ),
+        );
+    }
     let mut list = column()
         .id("source-text")
         .max_h(px(185.))
@@ -24,30 +75,33 @@ fn lines(text: &str, cx: &mut Context<Workbench>) -> Stateful<Div> {
         .p_2()
         .rounded_md()
         .flex_none();
-    for (i, s) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, s)| !s.trim().is_empty())
-        .take(512)
-    {
+    let (rows, more) = source_rows(text);
+    if formatted {
         list = list.child(
-            div()
-                .id(("mail-line", i))
-                .flex_none()
-                .w_full()
-                .cursor_pointer()
-                .line_height(px(22.))
-                .p_1()
-                .rounded_sm()
-                .hover(|s| s.bg(rgb(colors().hover)))
-                .child(s.to_string())
-                .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(Pick(i), w, cx))),
+            crate::reading::body("private-source-preview", source_text(text, &rows, more))
+                .flex_none(),
         );
+    } else {
+        for (i, s) in rows {
+            list = list.child(
+                div()
+                    .id(("mail-line", i))
+                    .flex_none()
+                    .w_full()
+                    .cursor_pointer()
+                    .line_height(px(22.))
+                    .p_1()
+                    .rounded_sm()
+                    .hover(|s| s.bg(rgb(colors().hover)))
+                    .child(s.to_string())
+                    .on_click(cx.listener(move |app, _, w, cx| app.mail_intent(Pick(i), w, cx))),
+            );
+        }
     }
-    if text.lines().filter(|s| !s.trim().is_empty()).count() > 512 {
+    if more {
         list = list.child(caption("已显示前 512 个非空行，请到原来源核对完整内容。"));
     }
-    list
+    panel.child(list)
 }
 fn section_box() -> Div {
     column().p_4().gap_2().flex_none()
@@ -79,7 +133,7 @@ impl Mail {
                 e.decisions.len()
             );
             side = side.child(
-                pane::entry(
+                pane::entry_inline(
                     format!("private-entry-{id}"),
                     Icon::File,
                     &e.message.subject,
@@ -160,7 +214,7 @@ impl Mail {
             .child(caption(
                 "点击原文选段，可在下方缩短。只保留或发送你核对过的连续原文。",
             ))
-            .child(lines(body, cx))
+            .child(lines(body, self.read_formatted, cx))
             .child(self.box_text())
             .child(
                 row()
@@ -194,7 +248,7 @@ impl Mail {
         if let Some(text) = &live.answer {
             pane = pane
                 .child(caption("本次回答 · 关闭即清除"))
-                .child(div().child(text.clone()));
+                .child(crate::reading::body("private-reply", text).flex_none());
         }
         pane
     }
@@ -207,34 +261,36 @@ impl Mail {
     ) -> Div {
         let online = connected && desk.write_status() == WriteStatus::Ready;
         let msg = &entry.message;
-        let mut pane = section_box().child(title(&msg.subject)).child(
-            row()
-                .flex_wrap()
-                .gap_2()
-                .child(caption(format!(
-                    "{} · 修订 {} · {}",
-                    msg.source,
-                    msg.revision,
-                    mark(entry.status)
-                )))
-                .child(act("edit-excerpt", "记更正", Update, cx))
-                .child(act("private-later", "稍后", Mark(Status::Later), cx))
-                .child(act(
-                    "private-archive",
-                    if entry.status == Status::Archived {
-                        "恢复待处理"
-                    } else {
-                        "归档"
-                    },
-                    Mark(if entry.status == Status::Archived {
-                        Status::New
-                    } else {
-                        Status::Archived
-                    }),
-                    cx,
-                ))
-                .child(act("private-forget", "清除…", Forget, cx)),
-        );
+        let mut pane = section_box()
+            .child(crate::components::title_inline(&msg.subject))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(caption(format!(
+                        "{} · 修订 {} · {}",
+                        msg.source,
+                        msg.revision,
+                        mark(entry.status)
+                    )))
+                    .child(act("edit-excerpt", "记更正", Update, cx))
+                    .child(act("private-later", "稍后", Mark(Status::Later), cx))
+                    .child(act(
+                        "private-archive",
+                        if entry.status == Status::Archived {
+                            "恢复待处理"
+                        } else {
+                            "归档"
+                        },
+                        Mark(if entry.status == Status::Archived {
+                            Status::New
+                        } else {
+                            Status::Archived
+                        }),
+                        cx,
+                    ))
+                    .child(act("private-forget", "清除…", Forget, cx)),
+            );
         match &self.confirm {
             Some(Confirm::Share {
                 seen,
@@ -313,7 +369,7 @@ impl Mail {
             _ => {}
         }
         pane = pane
-            .child(lines(&msg.body, cx))
+            .child(lines(&msg.body, self.read_formatted, cx))
             .child(caption("选择处理依据 · 只在本机保存"))
             .child(self.box_text())
             .child(
@@ -393,7 +449,7 @@ impl Mail {
                         "当前无可核对的工作".into()
                     }
                 },
-                |r| format!("{} · {}", r.item.title, d.work),
+                |r| format!("{} · {}", crate::reading::plain(&r.item.title), d.work),
             );
             pane = pane
                 .child(
@@ -404,15 +460,16 @@ impl Mail {
                             r.child(act(("unlink-private", i), "取消关联", Unlink(i), cx))
                         }),
                 )
-                .child(div().child(d.excerpt.clone()));
+                .child(crate::reading::compact(("private-decision", i), &d.excerpt).flex_none());
         }
-        for old in entry.previous.iter().rev() {
+        for (i, old) in entry.previous.iter().rev().enumerate() {
             pane = pane
                 .child(caption(format!(
                     "原修订 {} · {}",
-                    old.revision, old.subject
+                    old.revision,
+                    crate::reading::plain(&old.subject)
                 )))
-                .child(div().child(old.body.clone()));
+                .child(crate::reading::body(("private-old", i), &old.body).flex_none());
         }
         pane
     }
@@ -560,5 +617,31 @@ impl Workbench {
                 }
             }))
             .child(paper)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_reader_keeps_original_indices_and_bounds_both_modes() {
+        let text = "\n**标题**\r\n\r\n`/done`\n";
+        let (visible, more) = source_rows(text);
+        assert_eq!(visible, [(1, "**标题**"), (3, "`/done`")]);
+        assert!(!more);
+        let full = format!("{}\n越界一行", "内容\n\n".repeat(512));
+        let (visible, more) = source_rows(&full);
+        assert_eq!(visible.len(), 512);
+        assert_eq!(visible.last(), Some(&(1022, "内容")));
+        assert!(more);
+        let bounded = source_text(&full, &visible, more);
+        assert_eq!(
+            bounded.lines().filter(|s| !s.trim().is_empty()).count(),
+            512
+        );
+        assert!(!bounded.contains("越界"));
+        let (rows, more) = source_rows(text);
+        assert_eq!(source_text(text, &rows, more), text);
     }
 }

@@ -20,6 +20,7 @@ pub(super) struct Center {
     folded: bool,
     details: bool,
     show_previous: bool,
+    record_source: bool,
     feedback: Entity<TextareaState>,
     review_at: Option<(RunKey, u64)>,
     confirming: Option<(bool, Observation, String)>,
@@ -67,6 +68,7 @@ impl Center {
         self.details = false;
         self.confirming = None;
         self.show_previous = false;
+        self.record_source = false;
         self.message = None;
         self.submitting = false;
     }
@@ -269,6 +271,7 @@ impl Workbench {
             folded: false,
             details: false,
             show_previous: false,
+            record_source: false,
             review_at: target,
             confirming: None,
             submitting: false,

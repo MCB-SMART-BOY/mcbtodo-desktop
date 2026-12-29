@@ -348,7 +348,7 @@ impl Workbench {
                     matches!(evidence, Evidence::Unavailable),
                     format!(
                         "{} · 第 {} 次执行\n{label} · 核对于 {}",
-                        r.item.title,
+                        crate::reading::plain(&r.item.title),
                         r.item.execution.runs.len(),
                         snapshot
                             .at

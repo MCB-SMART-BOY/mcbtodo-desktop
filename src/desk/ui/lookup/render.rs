@@ -248,7 +248,7 @@ impl Workbench {
                 h.note,
                 target.id().map(|id| format!("\n#{id}")).unwrap_or_default()
             );
-            let entry = pane::entry(
+            let entry = pane::entry_inline(
                 ("search-result", index),
                 kind,
                 h.title.clone(),

@@ -32,6 +32,16 @@ fn loaded_project_previews_keep_the_relative_location_only_in_the_inspector() {
 }
 
 #[test]
+fn delivery_markdown_uses_the_loaded_file_and_keeps_the_original_snapshot() {
+    let source = "## 片尾\n[链接](file:///missing)\n\n`/review`";
+    let file = FilePart::new(TurnAttachment::text("报告.md", source).unwrap());
+    assert!(file.is_markdown());
+    assert_eq!(file.data.as_text(), Some(("报告.md", source)));
+    let log = FilePart::new(TurnAttachment::text("报告.log", source).unwrap());
+    assert!(!log.is_markdown());
+}
+
+#[test]
 fn offers_ignore_fences_quotes_of_code_web_and_ambiguous_paths() {
     let source = "
 [字幕](字幕文件/终审片尾.srt) ![](预览.png)

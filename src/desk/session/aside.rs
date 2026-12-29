@@ -344,7 +344,11 @@ impl Workbench {
                                 .px_2()
                                 .py_1()
                                 .bg(rgb(colors().panel))
-                                .child(item.question.clone()),
+                                .min_w_0()
+                                .child(crate::reading::written(
+                                    format!("aside-question-{id}"),
+                                    &item.question,
+                                )),
                         ),
                     )
                     .child(

@@ -423,7 +423,7 @@ impl Workbench {
         let popup = move |menu: PopupMenu, w: &mut Window, cx: &mut Context<PopupMenu>| {
             target.popup(menu, &owner, w, cx)
         };
-        let mut line = pane::entry_mark(
+        let mut line = pane::entry_mark_inline(
             format!("thread-{picker}-{id}"),
             icons::icon_at(
                 lead,

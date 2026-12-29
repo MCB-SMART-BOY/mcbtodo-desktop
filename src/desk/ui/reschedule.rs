@@ -277,7 +277,7 @@ impl Workbench {
                 .min_h(px(44.))
                 .py_1()
                 .flex_wrap();
-            let label = format!("{} · {}", i + 1, r.item.title);
+            let label = format!("{} · {}", i + 1, crate::reading::plain(&r.item.title));
             if narrow {
                 line = line.child(div().w_full().min_w_0().truncate().child(label.clone()));
             }

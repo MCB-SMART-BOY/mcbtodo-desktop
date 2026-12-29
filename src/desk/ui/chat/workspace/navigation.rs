@@ -44,7 +44,7 @@ impl Workbench {
             || self.routing_chat()
             || (id == self.shown.conversation_id() && !self.can_route_chat())
             || self.read_denied
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || self.session_composing(cx)
             || (hide && !self.can_hide_chat(id, cx))
         {
@@ -84,7 +84,7 @@ impl Workbench {
             && self.chat_rename.is_none()
             && self.chat_drawer(w).is_none()
             && !self.panels.drawer
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
     }
 
     pub(in crate::desk::ui) fn cycle_chat(
@@ -126,7 +126,7 @@ impl Workbench {
                 .find(|s| s.id == current)
                 .map_or("当前会话".into(), |s| s.title);
             center = center
-                .child(title)
+                .child(crate::reading::inline(&title))
                 .children(
                     self.chat_badge(current)
                         .map(|(v, c)| caption(v).text_color(rgb(c))),

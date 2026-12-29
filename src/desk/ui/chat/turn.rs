@@ -3,6 +3,21 @@
 use super::*;
 
 impl TurnReceipt {
+    /// A prior success is secondary to a warning on the current draft.
+    /// Never hide uncertain outcomes or an action the user may still need.
+    pub(in crate::desk) fn visible_with_feedback(&self, warning: bool) -> bool {
+        #[cfg(feature = "team")]
+        if self.state.timing.is_some() {
+            return true;
+        }
+        !warning
+            || !self.delivered
+            || self.needs_check()
+            || self.state.progress != QuestionProgress::Received
+            || self.copy_text.is_some()
+            || self.prompt.is_some()
+    }
+
     pub(in crate::desk) fn needs_check(&self) -> bool {
         let uncertain = self.state.progress == QuestionProgress::Unknown;
         #[cfg(feature = "team")]
@@ -35,6 +50,7 @@ impl TurnReceipt {
             self.state.cancel.load(Ordering::Acquire),
         ) {
             (QuestionProgress::Received, true) => "已请求停止，仍收到程序返回",
+            (QuestionProgress::Received, false) if self.delivered => "上一轮已回复",
             (QuestionProgress::Received, false) => "已收到程序返回",
             (QuestionProgress::NotSent, _) => "未发送提问",
             (QuestionProgress::Unknown, true) => "已请求停止 · 程序终态待核对",
@@ -45,7 +61,10 @@ impl TurnReceipt {
 
 impl Workbench {
     pub(super) fn turn_receipt(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let receipt = self.last_turn.as_ref()?;
+        let receipt = self
+            .last_turn
+            .as_ref()
+            .filter(|r| r.visible_with_feedback(self.error.is_some() || self.offline.is_some()))?;
         let key = receipt.id;
         let mut status = vec![receipt.reply_status()];
         if receipt.plan_unknown {
@@ -477,7 +496,7 @@ mod timing {
                             if ev.click_count() > 1
                                 || app.sending
                                 || app.shown.focus != Some(item)
-                                || app.input.read(cx).is_composing()
+                                || app.chat_input_composing(cx)
                             {
                                 return;
                             }

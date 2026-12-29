@@ -420,7 +420,7 @@ impl Workbench {
                                     .text_color(rgb(ink))
                                     .text_size(px(12.))
                                     .line_height(px(17.))
-                                    .child(s.name.to_owned()),
+                                    .child(crate::reading::inline(s.name)),
                             )
                             .children((h >= 32.).then(|| {
                                 caption(range)

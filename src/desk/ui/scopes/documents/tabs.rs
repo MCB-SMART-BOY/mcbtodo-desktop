@@ -223,17 +223,18 @@ impl Workbench {
                             ),
                             _ => (Icon::Folder, false, None),
                         };
-                        let button = pane::entry(("tree-row", index), glyph, name, None, active)
-                            .when(
-                                matches!(
-                                    target,
-                                    DrawerTarget::Resource(_) | DrawerTarget::Pinned(_)
-                                ),
-                                |b| b.pl(px(22.)),
-                            )
-                            .children(
-                                badge.map(|text| caption(text).text_color(rgb(colors().amber))),
-                            );
+                        let button =
+                            pane::entry_inline(("tree-row", index), glyph, name, None, active)
+                                .when(
+                                    matches!(
+                                        target,
+                                        DrawerTarget::Resource(_) | DrawerTarget::Pinned(_)
+                                    ),
+                                    |b| b.pl(px(22.)),
+                                )
+                                .children(
+                                    badge.map(|text| caption(text).text_color(rgb(colors().amber))),
+                                );
                         div()
                             .px(px(9.))
                             .child(app.drawer_mark(target, button).on_click(cx.listener(

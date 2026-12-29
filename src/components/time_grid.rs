@@ -247,7 +247,8 @@ pub(crate) fn card_text(
     // glyph width by the lane width loses the unused end of every line.
     let mut needed = 1;
     let mut used = 0.;
-    for ch in label.chars() {
+    // Markdown delimiters and link destinations do not occupy card space.
+    for ch in crate::reading::plain(label).chars() {
         let glyph = if ch.is_ascii() { 0.57 * size } else { size };
         if used + glyph > width {
             needed += 1;
@@ -266,9 +267,26 @@ pub(crate) fn card_text(
     (lines, timed)
 }
 
+pub(crate) fn styled_card_title(
+    source: String,
+    width: f32,
+    size: f32,
+    lines: usize,
+) -> gpui_kit::StyledText {
+    let original_len = source.len();
+    let label = card_title(source, width, size, lines);
+    if label.len() != original_len {
+        // Only literal Han titles receive deliberate line breaks. Do not
+        // collapse those breaks when flattening Markdown to a single line.
+        gpui_kit::StyledText::new(label)
+    } else {
+        crate::reading::inline(&label)
+    }
+}
+
 /// Balance short Han titles only if every glyph fits. Let the text shaper
 /// handle mixed scripts, punctuation, and titles that need an ellipsis.
-pub(crate) fn card_title(label: String, width: f32, size: f32, lines: usize) -> String {
+fn card_title(label: String, width: f32, size: f32, lines: usize) -> String {
     let capacity = (width / size) as usize;
     if lines < 2
         || capacity < 3
@@ -292,6 +310,20 @@ pub(crate) fn card_title(label: String, width: f32, size: f32, lines: usize) -> 
         result.extend(source.by_ref().take(count / lines + usize::from(longer)));
     }
     result
+}
+
+#[test]
+fn inline_markup_never_takes_the_clocks_line_on_a_short_card() {
+    let measure = |title| card_text(title, 50., 32., 12., 14.);
+    assert_eq!(measure("读书"), (1, true));
+    for source in [
+        "**读书**",
+        "[读书](https://example.org/a/long/path)",
+        "读`书`",
+    ] {
+        assert_eq!(measure(source), measure("读书"));
+    }
+    assert_eq!(measure("**整理本周笔记**"), (2, false));
 }
 
 #[test]

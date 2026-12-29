@@ -81,7 +81,7 @@ impl WorkspaceApp {
                     .text_size(px(12.))
                     .line_height(px(19.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.title.clone()),
+                    .child(crate::reading::inline(&item.title)),
             )
             .child(caption(block).text_size(px(11.)).truncate());
         card.cursor_pointer()

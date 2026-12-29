@@ -157,7 +157,7 @@ impl Workbench {
     pub(super) fn visit_chat(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         if !self.can_route_chat()
             || self.session_composing(cx)
-            || self.input.read(cx).is_composing()
+            || self.chat_input_composing(cx)
             || self.room.editing()
             || !self.chat_catalog().iter().any(|c| c.id == id)
         {
@@ -196,7 +196,7 @@ impl Workbench {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("新会话");
             list = list.child(
-                pane::entry(format!("chat-alert-{id}"), Icon::Chat, label, None, false)
+                pane::entry_inline(format!("chat-alert-{id}"), Icon::Chat, label, None, false)
                     .child(caption(a.event.channel().label()).text_color(rgb(colors().accent)))
                     .child(icon(Icon::Right, colors().muted))
                     .on_click(cx.listener(move |app, _, w, cx| {

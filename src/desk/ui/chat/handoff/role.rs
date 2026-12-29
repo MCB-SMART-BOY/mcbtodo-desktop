@@ -119,12 +119,19 @@ impl Hint {
         Ok(())
     }
 
-    pub(super) fn label(&self) -> String {
+    pub(super) fn suggestion(&self, desk: &Desk) -> String {
         let program = agent_label(&self.program);
-        self.model.as_ref().map_or_else(
-            || program.to_owned(),
-            |model| format!("{program} · {model}"),
-        )
+        let mut text = format!("建议使用 {program}");
+        if let Some(model) = &self.model {
+            text.push_str(" · ");
+            text.push_str(model);
+        }
+        if let Some(reason) = connection_hint(&self.route(), desk.agent_name(), desk.active_model())
+        {
+            text.push('\n');
+            text.push_str(reason);
+        }
+        text
     }
 
     pub(super) fn guidance(&self) -> Option<&str> {
@@ -138,17 +145,16 @@ impl Hint {
         }
     }
 
-    pub(super) fn lines(&self, lines: &mut Vec<String>) {
+    pub(super) fn identity(&self) -> [String; 2] {
         let kind = if self.coordinator {
             "项目协调"
         } else {
             "执行角色"
         };
-        lines.push(format!("{kind} · {}", self.name));
-        lines.push(format!("{ROUTE}{}", self.route()));
-        if let Some(text) = &self.guide {
-            lines.push(format!("角色说明 · 待核实\n{text}"));
-        }
+        [
+            format!("{kind} · {}", self.name),
+            format!("{ROUTE}{}", self.route()),
+        ]
     }
 
     pub(super) fn matches(&self, desk: &Desk) -> bool {
@@ -166,6 +172,18 @@ pub(super) fn accepts(route: &str, program: &str, model: Option<&str>) -> bool {
     } else {
         program == route
     }
+}
+
+// Only explain a rejected route. Never use a shortened label for routing.
+pub(super) fn connection_hint(
+    route: &str,
+    program: &str,
+    current: Option<(&str, bool)>,
+) -> Option<&'static str> {
+    let (name, model) = route.split_once(" / ")?;
+    let (full, true) = current? else { return None };
+    (name == program && full != model && picker::display_name(full) == model)
+        .then_some("当前使用程序已有配置。模型简称相同，完整标识不同。请核对已保存的连接。")
 }
 
 #[cfg(test)]
@@ -224,5 +242,26 @@ mod tests {
         assert!(!accepts("codex / a/b", "codex", Some("a/b2")));
         assert!(!accepts("codex / a/b", "codex", None));
         assert!(!accepts("codex / a/b", "pi", Some("a/b")));
+    }
+
+    #[test]
+    fn an_existing_connection_can_only_explain_a_short_name_collision() {
+        let route = "opencode / studio/cinema";
+        let full = "studio/cinema · https://private.example/v1";
+        let existing = Some((full, true));
+        assert!(!accepts(route, "opencode", Some(full)));
+        let reason = super::connection_hint(route, "opencode", existing).unwrap();
+        assert!(reason.contains("已有配置"));
+        assert!(!reason.contains("http") && !reason.contains("private"));
+        assert!(super::connection_hint(route, "codex", existing).is_none());
+        assert!(super::connection_hint("opencode", "opencode", existing).is_none());
+        for other in [
+            None,
+            Some((full, false)),
+            Some(("studio/cinema", true)),
+            Some(("studio/other", true)),
+        ] {
+            assert!(super::connection_hint(route, "opencode", other).is_none());
+        }
     }
 }

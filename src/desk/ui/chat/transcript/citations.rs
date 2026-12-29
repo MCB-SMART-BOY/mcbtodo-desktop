@@ -129,7 +129,7 @@ impl Origin {
             cx.notify();
             return;
         }
-        if app.input.read(cx).is_composing() {
+        if app.chat_input_composing(cx) {
             return;
         }
         app.dismiss_transcript_find(w, cx);

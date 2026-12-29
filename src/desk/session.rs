@@ -13,8 +13,14 @@ pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
 pub(in crate::desk) use routes::watch;
 
-fn draft_matches(current: u64, submitted: u64, text: &str, sent: &str, composing: bool) -> bool {
-    !composing && current == submitted && text == sent
+fn draft_matches(
+    current: u64,
+    submitted: Option<u64>,
+    text: &str,
+    sent: &str,
+    composing: bool,
+) -> bool {
+    !composing && Some(current) == submitted && text == sent
 }
 
 impl Submission {
@@ -52,10 +58,11 @@ fn failed_question_restores_the_editor_text_without_expanding_private_materials(
 
 #[test]
 fn matching_text_never_retires_a_newer_draft_or_an_ime_composition() {
-    assert!(draft_matches(1, 1, "重复", "重复", false));
-    assert!(!draft_matches(2, 1, "重复", "重复", false));
-    assert!(!draft_matches(1, 1, "重复", "重复", true));
-    assert!(!draft_matches(1, 1, "改写", "重复", false));
+    assert!(draft_matches(1, Some(1), "重复", "重复", false));
+    assert!(!draft_matches(2, Some(1), "重复", "重复", false));
+    assert!(!draft_matches(1, Some(1), "重复", "重复", true));
+    assert!(!draft_matches(1, Some(1), "改写", "重复", false));
+    assert!(!draft_matches(1, None, "待发", "待发", false));
 }
 
 // A model ID may be served by multiple independent endpoints. Keep the
@@ -434,14 +441,16 @@ impl Workbench {
             if let ComposerInput::Question { files, .. } = input {
                 turn.hold_files(&desk, files);
             }
-            if self.input_version == self.submitted_version
-                && self.input.read(cx).value().as_str()
-                    == submission
-                        .as_ref()
-                        .and_then(|s| s.original.as_deref())
-                        .unwrap_or_else(|| input.entered())
-                && !self.input.read(cx).is_composing()
-            {
+            if draft_matches(
+                self.input_version,
+                self.submitted_version,
+                &self.input.read(cx).value(),
+                submission
+                    .as_ref()
+                    .and_then(|s| s.original.as_deref())
+                    .unwrap_or_else(|| input.entered()),
+                self.input.read(cx).is_composing(),
+            ) {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.flush_checkpoint(cx);
                 self.draft = None;

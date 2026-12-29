@@ -445,7 +445,11 @@ pub(super) fn links(
     for (i, wire) in layout.routes(rows, root).into_iter().enumerate() {
         let (from, to) = (&rows[wire.from].item, &rows[wire.to].item);
         let active = from.id == selected || to.id == selected;
-        let text = format!("{} 完成后 → {}", from.title, to.title);
+        let text = format!(
+            "{} 完成后 → {}",
+            crate::reading::plain(&from.title),
+            crate::reading::plain(&to.title)
+        );
         if let Some(segment) = wire.points.windows(2).max_by(|a, b| {
             let len = |s: &[graph_paper::Vertex]| (s[0].0 - s[1].0).hypot(s[0].1 - s[1].1);
             len(a).total_cmp(&len(b))
@@ -720,7 +724,7 @@ impl Workbench {
                             r.requires.len(),
                             r.dependents.len()
                         );
-                        let mut line = pane::entry(
+                        let mut line = pane::entry_inline(
                             format!("graph-row-{id}"),
                             Icon::Graph,
                             &r.item.title,

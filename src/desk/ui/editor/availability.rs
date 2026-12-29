@@ -89,7 +89,9 @@ impl Limits {
     ) -> Vec<String> {
         let name = |work: Option<Id>| {
             work.and_then(|id| visible.iter().find(|r| r.item.id == id))
-                .map_or_else(String::new, |r| format!("「{}」", r.item.title))
+                .map_or_else(String::new, |r| {
+                    format!("「{}」", crate::reading::plain(&r.item.title))
+                })
         };
         let mut notes = vec![];
         if self.order {
@@ -592,6 +594,33 @@ mod tests {
         for slot in suggestions.slots {
             assert!(!busy.iter().any(|&b| overlaps(slot, b)));
         }
+    }
+
+    #[test]
+    fn dependency_warnings_only_format_the_titles_that_are_visible() {
+        let mut rows = crate::desk::ui::graph::tests::fixture(2, &[]);
+        rows[0].item.title = "**审阅**".into();
+        rows[1].item.title = "[终稿](file:///missing)".into();
+        let limits = Limits {
+            after: Some(at(510, 570).end),
+            before: Some(at(630, 690).start),
+            after_work: Some(rows[0].item.id),
+            before_work: Some(rows[1].item.id),
+            ..Default::default()
+        };
+        let shown = limits.notes(None, Shanghai, &rows);
+        assert_eq!(
+            shown,
+            [
+                "前置「审阅」 12/21 09:30 结束",
+                "后续「终稿」 12/21 10:30 开始"
+            ]
+        );
+        assert_eq!(
+            limits.notes(None, Shanghai, &rows[..1])[1],
+            "后续 12/21 10:30 开始"
+        );
+        assert_eq!(rows[1].item.title, "[终稿](file:///missing)");
     }
 
     #[test]

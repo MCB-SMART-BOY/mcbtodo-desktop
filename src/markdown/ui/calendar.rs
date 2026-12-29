@@ -271,10 +271,10 @@ impl WorkspaceApp {
         if !done && status.is_some() && slot.when().is_some() {
             card = self.draggable(card, slot, &row.title, Some(day), cx);
         }
-        let title = if row.kind == CalendarKind::Deadline {
-            format!("◇ {}", row.title)
+        let marker = if row.kind == CalendarKind::Deadline {
+            "◇ "
         } else {
-            row.title.clone()
+            ""
         };
         let name = div()
             .min_w_0()
@@ -306,7 +306,7 @@ impl WorkspaceApp {
                                 label.truncate()
                             }
                         })
-                        .child(title),
+                        .child(crate::reading::decorated(marker, &row.title, "")),
                 );
         };
         if height < 12. || width < 24. {
@@ -318,7 +318,7 @@ impl WorkspaceApp {
         let compact = width < 78. || height < 25.;
         let size = time_grid::card_font(available, height, compact);
         let line = (size + 5.).min(height);
-        let (lines, timed) = time_grid::card_text(&title, available, height, size, line);
+        let (lines, timed) = time_grid::card_text(&row.title, available, height, size, line);
         let shifted = axis.minutes != 1440;
         let clock = if timed && available >= if shifted { 136. } else { 60. } {
             axis.period(start, end)
@@ -344,9 +344,11 @@ impl WorkspaceApp {
                 }
             })
             .child(if !timed && lines == 1 && available >= 66. {
-                format!("{clock}  {title}")
+                crate::reading::decorated(&format!("{clock}  {marker}"), &row.title, "")
+            } else if !marker.is_empty() {
+                crate::reading::decorated(marker, &row.title, "")
             } else {
-                time_grid::card_title(title, available, size, lines)
+                time_grid::styled_card_title(row.title.clone(), available, size, lines)
             });
         card = card
             .when(selected, |s| s.border(px(1.5)))

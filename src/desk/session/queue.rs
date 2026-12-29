@@ -38,7 +38,7 @@ impl Workbench {
             && self.offline.is_none()
             && !self.reconnect
             && !self.ai_search_busy()
-            && !self.input.read(cx).is_composing()
+            && !self.chat_input_composing(cx)
             && self.materials.is_empty()
             && self.chat_share.is_none()
             && self.queued.is_none()

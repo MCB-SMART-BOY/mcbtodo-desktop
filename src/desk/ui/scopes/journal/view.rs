@@ -345,7 +345,7 @@ impl Workbench {
         let mut name = div()
             .truncate()
             .text_size(px(14.))
-            .child(item.title.clone());
+            .child(crate::reading::inline(&item.title));
         if done {
             name = name.line_through().text_color(rgb(colors().muted))
         }
@@ -558,7 +558,12 @@ impl Workbench {
                         .justify_start()
                         .px_1()
                         .child(icon(Icon::History, colors().muted))
-                        .child(div().truncate().flex_1().child(item.title.clone()))
+                        .child(
+                            div()
+                                .truncate()
+                                .flex_1()
+                                .child(crate::reading::inline(&item.title)),
+                        )
                         .child(caption(format!("{time} {verb}")))
                         .on_click(cx.listener(move |a, _, w, cx| {
                             if !a.room.editing() && a.form.is_none() {

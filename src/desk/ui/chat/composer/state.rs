@@ -40,6 +40,7 @@ pub(super) struct Route {
 pub(super) struct Edit {
     pub id: u64,
     pub field: Entity<TextareaState>,
+    pub markdown: markdown::Markdown,
     pub discard: Option<String>,
 }
 
@@ -62,6 +63,7 @@ pub(super) struct Thread {
 #[derive(Default)]
 pub(in crate::desk::ui::chat) struct ComposerState {
     pub(super) threads: HashMap<Key, Thread>,
+    pub(super) markdown: markdown::Markdown,
     pub(super) selected: usize,
     pub(super) held: Option<bool>,
     pub(super) completing_enter: bool,
@@ -111,6 +113,7 @@ impl Workbench {
 
     pub(in crate::desk) fn forget_composer_context(&mut self) {
         let state = &mut self.chat_panels.composer;
+        state.markdown = Default::default();
         state.held = None;
         state.completing_enter = false;
         state.selected = 0;
@@ -157,6 +160,7 @@ impl Workbench {
             .unwrap_or_else(|| Self::new_composer_input(self.chat_options.ctrl_enter, window, cx));
         let incoming_materials = std::mem::take(&mut incoming.materials);
         let state = &mut self.chat_panels.composer;
+        state.markdown.live = Default::default();
         state.held = None;
         state.completing_enter = false;
         state.selected = 0;

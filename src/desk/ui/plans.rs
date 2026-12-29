@@ -142,7 +142,7 @@ fn proposal_label(plan: &DayPlan) -> String {
     } else {
         ""
     };
-    format!("{source} · {}{more}", first.title)
+    format!("{source} · {}{more}", crate::reading::plain(&first.title))
 }
 
 // Skip the directory and second click only when the pending confirmation
@@ -468,7 +468,7 @@ impl Workbench {
                 "{name} · {status} · {count}\n{} · {key} · {detail}",
                 desk.scope_label()
             );
-            let mut entry = pane::entry(
+            let mut entry = pane::entry_inline(
                 format!("plan-{id}"),
                 Icon::Plan,
                 name,
@@ -707,7 +707,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .child(r.title.clone()),
+                    .child(crate::reading::inline(&r.title)),
             );
         if self.plan_available() && !self.review_picker {
             let observed = Observed::new(desk);
@@ -1111,7 +1111,11 @@ impl Workbench {
                 );
             }
             if let Some(r) = desk.plan.as_ref().and_then(|p| p.rows.get(index)) {
-                editor = editor.child(title(r.title.clone()).text_size(px(16.)).flex_none());
+                editor = editor.child(
+                    crate::components::title_inline(&r.title)
+                        .text_size(px(16.))
+                        .flex_none(),
+                );
             }
             return panel
                 .child(editor.child(self.edit_form(form, width - 24., cx)))
@@ -1200,7 +1204,7 @@ impl Workbench {
                     operation(&line.edit, reverse)
                 )))
                 .child(
-                    title(line.title.clone())
+                    crate::components::title_inline(&line.title)
                         .text_size(px(15.))
                         .whitespace_normal(),
                 )
