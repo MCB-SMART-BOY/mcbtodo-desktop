@@ -1,7 +1,8 @@
-//! One relationship panel, one layout and one camera. Collection outlines and
-//! trial dates only change the paint on authorized work, never the graph.
+//! The tree overview is read-only. Local editing, collection outlines and
+//! trial dates stay bound to the active SDK board.
 use super::*;
 pub(super) mod camera;
+mod overview;
 use camera::Frame;
 use chrono::NaiveDate;
 use graph::{Layout, Node};
@@ -31,6 +32,7 @@ enum Group {
 pub(in crate::desk) struct Lens {
     pub(in crate::desk) camera: camera::Camera,
     list: Option<bool>,
+    map: overview::State,
     anchor: Option<(Id, Id)>,
     all: bool,
     overlay: bool,
@@ -51,7 +53,7 @@ impl Lens {
         self.anchor = Some((root, id));
     }
     pub(super) fn list(&self, width: f32) -> bool {
-        self.list.unwrap_or(width < 530.)
+        self.list.unwrap_or(width < 530. && !self.overview())
     }
     pub(super) fn set_list(&mut self, yes: bool) {
         self.list = Some(yes);
@@ -371,9 +373,16 @@ impl Workbench {
     }
 
     pub(super) fn graph(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        if self.nav.canvas.overview() {
+            return self.scope_overview(width, height, cx);
+        }
         let rows = &self.shown.view.rows;
         let Some(focus) = self.graph_focus() else {
-            let controls = self.analysis_modes(Analysis::Work, width, cx);
+            let controls = self.analysis_modes(Analysis::Work, width, cx).child(
+                control("return-overview")
+                    .child("全图")
+                    .on_click(cx.listener(|a, _, _, cx| a.canvas_change(Lens::open_overview, cx))),
+            );
             let mut blank = column()
                 .flex_1()
                 .items_center()
@@ -598,9 +607,12 @@ impl Workbench {
             .gap(px(if compact { 3. } else { 7. }))
             .child(
                 chrome::segments()
+                    .child(chrome::segment("全图", false, 44.).on_click(
+                        cx.listener(|a, _, _, cx| a.canvas_change(Lens::open_overview, cx)),
+                    ))
                     .child(
-                        chrome::segment("图", !showing_list, 32.)
-                            .on_click(cx.listener(|a, _, _, cx| a.show_work_list(false, cx))),
+                        chrome::segment("局部", !showing_list, 44.)
+                            .on_click(cx.listener(|a, _, _, cx| a.show_local_graph(cx))),
                     )
                     .child(
                         chrome::segment("列表", showing_list, 43.)

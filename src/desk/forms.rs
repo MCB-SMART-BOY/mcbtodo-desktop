@@ -201,6 +201,18 @@ impl Workbench {
     }
 
     pub(super) fn selected(&self) -> Option<&Row> {
+        // A collected work outside the subtree must not be edited via a
+        // shortcut while the graph shows a different, read-only preview.
+        if self.page == Page::Board
+            && self.nav.mode == Mode::Graph
+            && self.nav.canvas.overview()
+            && !self
+                .overview_rows()?
+                .iter()
+                .any(|r| Some(r.item.id) == self.shown.focus)
+        {
+            return None;
+        }
         if self.page == Page::Board
             && self.nav.filtering()
             && !self

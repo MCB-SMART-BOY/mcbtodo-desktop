@@ -653,6 +653,13 @@ impl Workbench {
     }
 
     pub(super) fn inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        if self.page == Page::Board
+            && self.form.is_none()
+            && self.nav.mode == Mode::Graph
+            && self.nav.canvas.overview()
+        {
+            return self.overview_inspector(width, cx);
+        }
         #[cfg(feature = "inbox")]
         if self.page == Page::Board && self.form.is_none() && self.nav.in_inbox() {
             return self.inbox_inspector(width, cx);

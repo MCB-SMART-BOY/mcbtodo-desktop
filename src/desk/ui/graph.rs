@@ -641,14 +641,16 @@ impl Workbench {
             return false;
         }
         let width = self.panes(f32::from(w.viewport_size().width)).paper_width();
+        if self.nav.canvas.overview() {
+            return self.overview_key(key, w, cx);
+        }
         let list = self.nav.canvas.list(width);
         if key == "i" {
             self.show_work_list(!list, cx);
             return true;
         }
         if key == "enter" && self.graph_focus().is_some() {
-            self.nav.canvas.recenter();
-            self.show_work_list(false, cx);
+            self.show_local_graph(cx);
             return true;
         }
         let key = match key {
