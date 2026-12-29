@@ -677,8 +677,7 @@ impl Workbench {
             return;
         }
         if self.has_other_chats()
-            && (matches!(&source, Source::Travel(_, to) if to.changes_chat(&self.shown))
-                || matches!(&source, Source::Chat(ComposerInput::Text(line)) if matches!(line.split_whitespace().next(), Some("/switch" | "/chat-new"))))
+            && matches!(&source, Source::Travel(_, to) if !to.changes_scope(&self.shown) && to.changes_chat(&self.shown))
         {
             self.error = Some("请从会话列表切换，以保留原会话和待核对结果。".into());
             cx.notify();
@@ -724,9 +723,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        if let Source::Button(ref action) = source
-            && self.route_chat(action, window, cx)
-        {
+        if self.route_chat(&source, window, cx) {
             return;
         }
         if self.sending || (source.is_edit() && !self.can_write()) {

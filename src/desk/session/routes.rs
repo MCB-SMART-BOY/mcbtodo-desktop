@@ -227,14 +227,32 @@ impl Workbench {
     // source stream). Returning to a parked tab revalidates its own view.
     pub(in crate::desk) fn route_chat(
         &mut self,
-        action: &DeskAction,
+        source: &Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let target = match action {
-            DeskAction::NewChat(_) => None,
-            DeskAction::Switch(id) if *id == self.shown.conversation_id() => return true,
-            DeskAction::Switch(id) => Some(*id),
+        let (target, action, command) = match source {
+            Source::Button(action @ DeskAction::NewChat(_)) => (None, action.clone(), None),
+            Source::Button(action @ DeskAction::Switch(id)) => {
+                if *id == self.shown.conversation_id() {
+                    return true;
+                }
+                (Some(*id), action.clone(), None)
+            }
+            Source::Chat(ComposerInput::Text(line)) if !self.sending && self.has_other_chats() => {
+                // A numeric /switch refers to the SDK's /sessions order, not
+                // the grouped sidebar. Let the SDK handle all other commands.
+                let Some(id) = switch_target(&self.shown, line)
+                    .filter(|id| self.turns.parked.contains_key(id))
+                else {
+                    return false;
+                };
+                (
+                    Some(id),
+                    DeskAction::Switch(id),
+                    Some((self.input_version, line.clone())),
+                )
+            }
             _ => return false,
         };
         let parked = target.and_then(|id| self.turns.parked.get(&id));
@@ -261,7 +279,6 @@ impl Workbench {
         let destination = parked.map(|lane| Arc::clone(&lane.desk));
         let route = Id::new_v4();
         self.turns.switching = Some(route);
-        let action = action.clone();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move { prepare(&old, destination, action) })
@@ -279,7 +296,7 @@ impl Workbench {
                             && Observation::capture(&app.shown).same_scope(&next)
                             && target.is_none_or(|id| id == next.conversation_id()) =>
                     {
-                        app.enter_chat(next, w, cx);
+                        app.enter_chat(next, command, w, cx);
                     }
                     Err(err) if inaccessible(&err) || app.shown.remote_address().is_some() => {
                         app.stop_reply(cx);
@@ -295,7 +312,13 @@ impl Workbench {
         true
     }
 
-    fn enter_chat(&mut self, mut next: Arc<Desk>, w: &mut Window, cx: &mut Context<Self>) {
+    fn enter_chat(
+        &mut self,
+        mut next: Arc<Desk>,
+        command: Option<(u64, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = next.conversation_id();
         let mut restore = self.turns.parked.remove(&id);
         if let Some(mut lane) = restore.take() {
@@ -333,6 +356,19 @@ impl Workbench {
         );
         self.turns.finished = None;
         self.chat_panels.cancel_timing();
+        if let Some((version, line)) = command
+            && draft_matches(
+                self.input_version,
+                version,
+                &self.input.read(cx).value(),
+                &line,
+                self.input.read(cx).is_composing(),
+            )
+        {
+            self.input
+                .update(cx, |field, cx| field.set_value("", w, cx));
+            self.draft = None;
+        }
         self.swap_drafts(&next, w, cx);
         self.notice = None;
         self.checking = None;
@@ -380,6 +416,18 @@ impl Workbench {
             cx.notify();
         }
     }
+}
+
+fn switch_target(desk: &Desk, line: &str) -> Option<Id> {
+    let (command, arg) = line.trim().split_once(char::is_whitespace)?;
+    if command != "/switch" || line.trim().len() > 4096 {
+        return None;
+    }
+    let arg = arg.trim();
+    arg.parse().ok().or_else(|| {
+        let index = arg.parse::<usize>().ok()?.checked_sub(1)?;
+        Some(desk.conversations().get(index)?.id)
+    })
 }
 
 fn prepare(

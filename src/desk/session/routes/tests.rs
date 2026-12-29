@@ -90,3 +90,24 @@ fn unknown_results_stay_bound_to_user_text_and_must_not_restart() {
     assert_eq!(turns.unresolved(), 1);
     assert!(!turns.busy());
 }
+
+#[test]
+fn switching_by_number_uses_the_sdk_catalogue_and_never_parses_message_text() {
+    let mut desk = test_desk();
+    let prior = desk.conversation_id();
+    desk.execute(DeskAction::NewChat("second".into())).unwrap();
+    assert_eq!(switch_target(&desk, " /switch  2 "), Some(prior));
+    assert_eq!(
+        switch_target(&desk, &format!("/switch {prior}")),
+        Some(prior)
+    );
+    for invalid in [
+        "/switch",
+        "/switch 0",
+        "/switch 1 a",
+        "/switch 3",
+        " /ask /switch 1",
+    ] {
+        assert_eq!(switch_target(&desk, invalid), None);
+    }
+}

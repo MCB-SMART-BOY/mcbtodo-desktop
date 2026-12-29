@@ -152,14 +152,16 @@ impl Workbench {
         let problem =
             if text.is_empty() || text.len() > 4096 || text.contains('\0') {
                 Some("请在 /btw 后输入 1 到 4096 字节的文字。")
+            } else if self.shown.agent_name() == "local" {
+                Some("旁问需要已保存的模型服务。请先在会话中选择程序和模型。")
+            } else if route.is_none() {
+                Some(REFUSED)
             } else if !self.plain_question(cx) || (self.sending && self.live.is_none()) {
                 Some("旁问只发送文字。请移除附件、工作和技能，并核对当前会话。")
             } else if self.turns.asides.get(&chat).is_some_and(|rows| {
                 rows.iter().filter(|r| r.result.is_none()).count() >= MAX_ACTIVE
             }) {
                 Some("已有三条旁问在回答，请稍后再试。")
-            } else if route.is_none() {
-                Some(REFUSED)
             } else {
                 None
             };
