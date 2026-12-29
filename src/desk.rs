@@ -458,6 +458,8 @@ struct TurnReceipt {
 }
 
 struct LiveReply {
+    #[cfg(mcb_chat_history)]
+    dialogue: ui::LiveInput,
     id: Id,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     attached: bool,

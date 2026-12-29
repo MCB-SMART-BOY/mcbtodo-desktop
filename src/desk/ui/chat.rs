@@ -23,6 +23,8 @@ mod transcript;
 mod turn;
 mod vault;
 mod workspace;
+#[cfg(mcb_chat_history)]
+pub(in crate::desk) use composer::LiveInput;
 pub(in crate::desk::ui) use composer::agent_label;
 use composer::prompt_text;
 pub(in crate::desk) use picker::ModelPicker;
@@ -853,6 +855,10 @@ impl Workbench {
             .children(self.recap_panel(cx));
         if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule());
+        }
+        #[cfg(mcb_chat_history)]
+        {
+            rail = rail.children(self.usage_details());
         }
         rail = rail.children(self.transcript_detail(cx)).child(section(
             if self.chat_share.is_some() {

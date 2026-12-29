@@ -34,16 +34,22 @@ impl LiveReply {
     }
 
     fn activity(&self) -> Activity {
+        #[cfg(mcb_chat_history)]
+        if !self.stopping && self.dialogue.waiting() {
+            return Activity::Asking;
+        }
         Activity::active(self.stopping, self.approval)
     }
 
-    fn sample(&mut self, desk: &Desk) -> bool {
+    fn sample(&mut self, desk: &Desk, _window: &mut Window, _cx: &mut Context<Workbench>) -> bool {
         if self.stopping {
             desk.cancel_agent();
             return false;
         }
         let approval = desk.agent_approval().map(|r| r.id);
         let changed = approval != self.approval;
+        #[cfg(mcb_chat_history)]
+        let changed = self.dialogue.sample(desk, _window, _cx) || changed;
         self.approval = approval;
         if let Some(part) = desk.streaming()
             && self.message.as_ref() != Some(&part)
@@ -404,16 +410,22 @@ impl Workbench {
         }
     }
 
-    pub(super) fn sample_reply(&mut self, chat: Id, turn: Id, cx: &mut Context<Self>) {
+    pub(super) fn sample_reply(
+        &mut self,
+        chat: Id,
+        turn: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(live) = self.live.as_mut().filter(|l| l.id == turn) {
-            if live.sample(&self.shown) {
+            if live.sample(&self.shown, window, cx) {
                 self.unread_reply = !self.follow_latest;
                 cx.notify();
             }
         } else if self.turns.accepts(chat, turn)
             && let Some(lane) = self.turns.parked.get_mut(&chat)
             && let Some(live) = &mut lane.live
-            && live.sample(&lane.desk)
+            && live.sample(&lane.desk, window, cx)
         {
             cx.notify();
         }

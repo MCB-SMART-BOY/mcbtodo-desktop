@@ -59,6 +59,12 @@ impl Workbench {
         if !self.can_take_input(cx) || self.parked() || self.chat_drawer(w).is_some() {
             return true;
         }
+        #[cfg(mcb_chat_history)]
+        if self.shown.agent_questions().is_some() {
+            self.error = Some("请先回答或跳过当前追问，草稿已保留。".into());
+            cx.notify();
+            return true;
+        }
         let aside = line.split_whitespace().next() == Some("/btw");
         if line.trim() == "/compact"
             && self.input.read(cx).value().as_str() == line

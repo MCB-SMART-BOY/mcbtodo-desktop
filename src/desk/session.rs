@@ -335,6 +335,7 @@ impl Workbench {
         input: &ComposerInput,
         prompt: String,
         turn: &TurnState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.follow_latest = true;
@@ -344,6 +345,8 @@ impl Workbench {
         self.turns.finished = None;
         let chat = self.shown.conversation_id();
         self.live = Some(LiveReply {
+            #[cfg(mcb_chat_history)]
+            dialogue: Default::default(),
             id,
             cancel: turn.cancel.clone(),
             attached: input.shares_focus(),
@@ -359,14 +362,14 @@ impl Workbench {
             approval: None,
             stopping: false,
             quit_when_done: false,
-            _poll: cx.spawn(async move |this, cx| {
+            _poll: cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(50))
                         .await;
                     if this
-                        .update(cx, |app, cx| {
-                            app.sample_reply(chat, id, cx);
+                        .update_in(cx, |app, window, cx| {
+                            app.sample_reply(chat, id, window, cx);
                         })
                         .is_err()
                     {
@@ -451,7 +454,7 @@ impl Workbench {
                     .titles
                     .insert(self.shown.conversation_id(), title);
             }
-            self.follow_reply(input, prompt, &turn, cx);
+            self.follow_reply(input, prompt, &turn, window, cx);
         }
         let origin = self
             .running_turn()
@@ -518,6 +521,13 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                #[cfg(mcb_chat_history)]
+                if !live_read
+                    && let Some((chat, turn_id)) = origin
+                    && app.running_turn_in(chat) == Some(turn_id)
+                {
+                    app.settle_extra(&desk);
+                }
                 if let Some((chat, turn_id)) = origin
                     && app.running_turn() != Some(turn_id)
                 {

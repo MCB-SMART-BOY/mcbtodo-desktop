@@ -22,6 +22,8 @@ mod editor;
 pub(super) use mcbtodo_client::desk::place_block;
 mod chat;
 mod materials;
+#[cfg(mcb_chat_history)]
+pub(super) use chat::LiveInput;
 pub(super) use chat::{ChatPanels, ModelPicker};
 pub(super) use materials::Materials;
 mod settings;

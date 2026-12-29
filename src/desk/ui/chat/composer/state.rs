@@ -45,6 +45,8 @@ pub(super) struct Edit {
 
 #[derive(Default)]
 pub(super) struct Thread {
+    #[cfg(mcb_chat_history)]
+    pub extra: Option<dialogue::Extra>,
     pub recovery: checkpoint::Recovery,
     pub parked: Option<Entity<TextareaState>>,
     pub history: History,

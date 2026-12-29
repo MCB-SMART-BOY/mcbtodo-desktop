@@ -5,6 +5,8 @@ fn lane(desk: Desk) -> Channel {
     Channel {
         desk: Arc::new(desk),
         live: Some(LiveReply {
+            #[cfg(mcb_chat_history)]
+            dialogue: Default::default(),
             id: Id::new_v4(),
             cancel: Arc::new(AtomicBool::new(false)),
             attached: false,

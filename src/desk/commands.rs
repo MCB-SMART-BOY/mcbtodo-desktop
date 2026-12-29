@@ -127,7 +127,14 @@ impl ComposerInput {
             Self::Question { skills, .. } => skills,
             _ => &[],
         };
-        desk.ask_checked(self.ask_action(), skills, before)
+        #[cfg(mcb_chat_history)]
+        {
+            desk.ask_interactive(self.ask_action(), skills, before)
+        }
+        #[cfg(not(mcb_chat_history))]
+        {
+            desk.ask_checked(self.ask_action(), skills, before)
+        }
     }
 
     pub(super) fn entered(&self) -> &str {

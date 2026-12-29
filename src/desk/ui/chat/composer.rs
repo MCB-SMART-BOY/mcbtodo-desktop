@@ -2,6 +2,12 @@
 //! A turn and a tool request are separate decisions.
 mod checkpoint;
 mod delivery;
+#[cfg(mcb_chat_history)]
+mod dialogue;
+#[cfg(mcb_chat_history)]
+pub(in crate::desk) use dialogue::LiveInput;
+#[cfg(all(mcb_chat_history, test))]
+mod dialogue_tests;
 mod history;
 mod pending;
 mod queue;
@@ -585,6 +591,10 @@ impl Workbench {
         let key = state::Key::of(&self.shown);
         let version = self.input_version;
         if let Some(turn) = self.running_turn() {
+            #[cfg(mcb_chat_history)]
+            if let Some(form) = self.questionnaire(height, compact, cx) {
+                return form;
+            }
             let line = self.input.read(cx).value();
             let aside = line.split_whitespace().next() == Some("/btw");
             let ready = !line.trim().is_empty() && self.can_take_input(cx);
@@ -624,6 +634,22 @@ impl Workbench {
                 + if waiting.is_some() { 48. } else { 0. }
                 + if quote.is_some() { 32. } else { 0. };
             let progress = self.progress((height - reserved).max(160.), cx);
+            let mut controls = row()
+                .flex_none()
+                .min_w_0()
+                .gap_2()
+                .text_size(px(12.))
+                .child(
+                    caption(format!("{status} · Ctrl Enter"))
+                        .truncate()
+                        .flex_1()
+                        .min_w_0(),
+                );
+            #[cfg(mcb_chat_history)]
+            {
+                controls = controls.children(self.steer_button(&line, compact, cx));
+            }
+            controls = controls.child(action);
             let next = column()
                 .flex_none()
                 .min_w_0()
@@ -631,19 +657,7 @@ impl Workbench {
                 .bg(rgb(colors().panel))
                 .px_3()
                 .py_1()
-                .child(
-                    row()
-                        .min_w_0()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .child(
-                            caption(format!("{status} · Ctrl Enter"))
-                                .truncate()
-                                .flex_1()
-                                .min_w_0(),
-                        )
-                        .child(action),
-                )
+                .child(controls)
                 .children(quote)
                 .child(
                     Textarea::new(&self.input)
@@ -656,6 +670,7 @@ impl Workbench {
                 .gap_1()
                 .flex_none()
                 .child(progress)
+                .children(self.extra_strip(cx))
                 .children(waiting)
                 .child(self.input_keys(next, cx));
         }
@@ -742,7 +757,8 @@ impl Workbench {
         let mut area = column()
             .flex_none()
             .gap_2()
-            .children(self.waiting_strip(short, cx));
+            .children(self.waiting_strip(short, cx))
+            .children(self.extra_strip(cx));
         if !self.sending
             && let Some(receipt) = &self.last_turn
             && receipt.state.can_recover(receipt.plan_unknown)
@@ -1004,6 +1020,13 @@ impl Workbench {
                     .child(send),
             ),
         )
+    }
+}
+
+#[cfg(not(mcb_chat_history))]
+impl Workbench {
+    fn extra_strip(&self, _cx: &mut Context<Self>) -> Option<Div> {
+        None
     }
 }
 
