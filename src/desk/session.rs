@@ -998,6 +998,7 @@ impl Workbench {
                     timing.observe(&desk);
                 }
                 app.shown = desk;
+                app.finish_branch(window, cx);
                 app.notify_segments(window, cx);
                 #[cfg(feature = "team")]
                 if update_directory {

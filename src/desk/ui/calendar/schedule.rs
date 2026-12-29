@@ -335,8 +335,7 @@ impl Workbench {
             && !selected
             && let Some(at) = selected_block(local, None)
         {
-            self.nav.hide_details = false;
-            self.nav.compact_details = self.needs_detail_sheet(w);
+            self.request_details(w);
             self.edit(
                 "新工作",
                 FormKind::AddAt(at),
@@ -446,8 +445,7 @@ impl Workbench {
         }
         let Some(block) = place_block(at, previous, self.shown.zone) else {
             self.select(id, cx);
-            self.nav.hide_details = false;
-            self.nav.compact_details = self.needs_detail_sheet(window);
+            self.request_details(window);
             self.edit(
                 "指定新时段",
                 FormKind::Segment(previous),
@@ -484,8 +482,7 @@ impl Workbench {
         }
         if self.placement_hint(id, block).needs_editor(dragged) {
             self.select(id, cx);
-            self.nav.hide_details = false;
-            self.nav.compact_details = self.needs_detail_sheet(window);
+            self.request_details(window);
             self.edit(
                 if previous.is_some() {
                     "移动时段"

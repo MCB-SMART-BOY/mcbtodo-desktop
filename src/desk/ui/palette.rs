@@ -581,8 +581,7 @@ impl Workbench {
             Schedule => self.start_schedule(w, cx),
             Multi => self.toggle_selection(cx),
             Details => {
-                self.nav.hide_details = false;
-                self.nav.compact_details = self.needs_detail_sheet(w);
+                self.request_details(w);
                 cx.notify();
             }
             Find => self.open_lookup(w, cx),

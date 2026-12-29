@@ -11,6 +11,7 @@ const REVIEW_SPLIT: f32 = 900.;
 pub(super) use crate::components::RAIL_DOCK as SIDEBAR;
 pub(super) use crate::components::time_grid::{WEEK_AXIS, WEEK_MIN};
 pub(super) const ICON_RAIL: f32 = ICON_RAIL_WIDTH;
+const INSPECTOR: Preference = Preference::Device("schedule-inspector");
 const VISIBILITY: Preference = Preference::Device("desktop-sidebar");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,12 @@ pub(super) enum ListKey {
 }
 
 pub(super) struct Panels {
+    pub reminders: ui::reminders::State,
+    pub created_slot: Option<forms::CreatedSlot>,
     pub viewport: f32,
+    pub schedule_detail: pane::Inspector,
+    detail_setting: Option<String>,
+    pub peek: Option<(Id, gpui_kit::Point<gpui_kit::Pixels>)>,
     pub sidebar: bool,
     pub hidden_lists: std::collections::HashSet<ListKey>,
     pub compact: bool,
@@ -70,12 +76,21 @@ fn sidebar_mode(saved: Option<&str>) -> (bool, bool) {
 
 impl Default for Panels {
     fn default() -> Self {
-        let sidebar_setting = WorkspacePaths::discover()
-            .ok()
-            .and_then(|p| VISIBILITY.read(&p).ok().flatten());
+        let paths = WorkspacePaths::discover().ok();
+        let read =
+            |setting: Preference| paths.as_ref().and_then(|p| setting.read(p).ok().flatten());
+        let sidebar_setting = read(VISIBILITY);
+        let detail_setting = read(INSPECTOR);
         let (sidebar, compact) = sidebar_mode(sidebar_setting.as_deref());
         Self {
+            reminders: Default::default(),
+            created_slot: None,
             viewport: 0.,
+            schedule_detail: pane::Inspector::new(
+                detail_setting.as_deref().map(str::trim) == Some("pinned"),
+            ),
+            detail_setting,
+            peek: None,
             sidebar,
             hidden_lists: Default::default(),
             compact,
@@ -103,6 +118,23 @@ impl Default for Panels {
     }
 }
 impl Panels {
+    pub(super) fn save_pin(&mut self) -> anyhow::Result<()> {
+        let paths = WorkspacePaths::discover()?;
+        let value = if self.schedule_detail.pinned() {
+            "pinned"
+        } else {
+            "closed"
+        };
+        if let Err(err) = INSPECTOR.save(&paths, self.detail_setting.as_deref(), value) {
+            self.detail_setting = INSPECTOR.read(&paths)?;
+            self.schedule_detail = pane::Inspector::new(
+                self.detail_setting.as_deref().map(str::trim) == Some("pinned"),
+            );
+            return Err(err);
+        }
+        self.detail_setting = Some(value.to_owned());
+        Ok(())
+    }
     pub(super) fn rail(&self, width: f32) -> f32 {
         pane::rail(width, self.sidebar, self.compact)
     }
@@ -128,7 +160,7 @@ impl Panels {
         paper < SPLIT || paper - paper_inset(width) < min + detail_width(width)
     }
 
-    fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
+    pub(super) fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
         if matches!(mode, Mode::Week | Mode::Month | Mode::Items) {
             self.sheet_for(width, ListKey::Schedule)
         } else {
@@ -235,6 +267,8 @@ impl Workbench {
                     .panels
                     .journal_work
                     .is_some_and(|id| Some(id) == self.shown.focus && self.selected().is_some())
+        } else if self.list_key() == Some(ListKey::Schedule) {
+            self.panels.schedule_detail.visible(!self.sheet(width))
         } else if self.sheet(width) {
             self.nav.compact_details
         } else {

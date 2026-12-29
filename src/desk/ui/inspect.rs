@@ -2,6 +2,7 @@
 use super::*;
 use agenda::{scope_name, time_label, waiting};
 use chrome::control;
+use gpui_kit::prelude::FluentBuilder as _;
 
 #[cfg(feature = "team")]
 mod execution;
@@ -84,6 +85,134 @@ pub(super) fn inspector_panel(
 }
 
 impl Workbench {
+    // Re-resolve the selected item on every render. A popover holds no
+    // title, time or other material that could outlive its authorization.
+    pub(super) fn work_peek(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let (id, at) = self.panels.peek?;
+        let r = self
+            .agenda_rows()
+            .iter()
+            .find(|r| r.item.id == id && !r.item.inbox && self.week_matches(r))?;
+        let target = self.selected_segment(r).or(r.item.block);
+        let c = colors();
+        let tone = self.scope_tone(r.item.home);
+        let w = (width - 24.).clamp(164., 312.);
+        let h = (height - 24.).clamp(96., 206.);
+        let x = f32::from(at.x);
+        let left = if x + w + 28. < width {
+            x + 14.
+        } else {
+            x - w - 14.
+        };
+        let left = left.clamp(12., (width - w - 12.).max(12.));
+        let top = if width < 520. {
+            height - h - 12.
+        } else {
+            (f32::from(at.y) - 44.).clamp(12., (height - h - 12.).max(12.))
+        };
+        let cancel =
+            |app: &mut Self, _: &gpui_kit::ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                cx.stop_propagation();
+                app.panels.peek = None;
+                w.focus(&app.focus, cx);
+                cx.notify();
+            };
+        let mut summary = pane::scroll("appointment-summary")
+            .gap_1p5()
+            .min_h_0()
+            .child(
+                title(r.item.title.clone())
+                    .whitespace_normal()
+                    .line_height(px(23.))
+                    .text_size(px(17.)),
+            )
+            .child(
+                caption(scope_caption(&self.shown, r.item.home))
+                    .whitespace_normal()
+                    .text_color(rgb(tone.ink)),
+            );
+        if let Some(block) = target {
+            summary = summary.child(row().child(icon(Icon::Clock, c.muted)).child(caption(
+                format!(
+                        "{}  {}",
+                        block
+                            .start
+                            .with_timezone(&self.shown.zone)
+                            .format("%m月%d日"),
+                        time_label(&self.shown, block)
+                    ),
+            )));
+        }
+        if let Some(due) = r.item.due {
+            summary = summary.child(caption(format!("{due} 截止")).text_color(rgb(c.amber)));
+        }
+        let panel = column()
+            .id("work-peek")
+            .absolute()
+            .left(px(left))
+            .top(px(top.max(4.)))
+            .w(px(w))
+            .max_h(px(h))
+            .gap_1()
+            .occlude()
+            .p_3()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(c.border))
+            .bg(rgb(c.panel))
+            .shadow(flyout_shadow())
+            .child(
+                row()
+                    .flex_none()
+                    .child(div().size(px(9.)).rounded_full().bg(rgb(tone.line)))
+                    .child(caption(status(r).0))
+                    .child(div().flex_1())
+                    .child(
+                        control("close-peek")
+                            .aria_label("关闭预览")
+                            .px_1()
+                            .child(icon(Icon::Close, c.muted))
+                            .on_click(cx.listener(cancel)),
+                    ),
+            )
+            .child(summary)
+            .child(
+                row()
+                    .flex_none()
+                    .justify_end()
+                    .when(
+                        !self
+                            .panels
+                            .needs_sheet(self.viewport_width(), self.nav.mode),
+                        |b| b.child(self.pin_button(cx)),
+                    )
+                    .child(
+                        button("view-full-details", "完整详情").on_click(cx.listener(
+                            move |a, _, w, cx| {
+                                if a.shown.focus == Some(id)
+                                    && a.panels.peek.is_some_and(|p| p.0 == id)
+                                {
+                                    a.request_details(w);
+                                    w.focus(&a.focus, cx);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            );
+        Some(
+            pane::overlay()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("dismiss-peek")
+                        .on_click(cx.listener(cancel)),
+                )
+                .child(pane::appear("peek-entry", panel)),
+        )
+    }
+
     pub(super) fn inspector_footer(&self, cx: &mut Context<Self>) -> Div {
         pane::footer()
             .justify_end()
@@ -112,8 +241,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.nav.hide_details = false;
-        self.nav.compact_details = self.needs_detail_sheet(w);
+        self.request_details(w);
         let value = if let Some(old) = previous {
             FormValue::schedule(&self.shown, Some(old))
         } else {
@@ -215,10 +343,9 @@ impl Workbench {
         }
         self.nav.query.clear();
         self.nav.filter = Filter::All;
-        self.nav.hide_details = false;
         self.select(id, cx);
         self.set_mode(Mode::Items, w, cx);
-        self.nav.compact_details = self.needs_detail_sheet(w);
+        self.request_details(w);
     }
 
     pub(super) fn locate_work(
@@ -965,7 +1092,11 @@ impl Workbench {
             {
                 field = field.child(property(
                     Icon::Clock,
-                    "时段",
+                    if self.has_reminder(item.id, block) {
+                        "时段 · 已设提醒"
+                    } else {
+                        "时段"
+                    },
                     format!(
                         "{} · {}",
                         time_label(&self.shown, block),

@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, io::ErrorKind, path::PathBuf};
 
 #[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
-pub(super) struct Mark {
+pub(in crate::desk::ui::chat) struct Mark {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

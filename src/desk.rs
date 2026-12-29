@@ -80,6 +80,11 @@ actions!(
         ScopeEnter,
         ScopeSave,
         NewConversation,
+        FindInChat,
+        NextChat,
+        PreviousChat,
+        RecentChat,
+        CloseChatTab,
         ChooseModel,
         ChooseProject,
         ReviewPlan,
@@ -212,6 +217,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-n", NewConversation, Some("DailyChat")),
+        KeyBinding::new("ctrl-shift-f", FindInChat, Some("DailyChat")),
+        #[cfg(not(target_os = "android"))]
+        KeyBinding::new("ctrl-tab", NextChat, Some("DailyChat")),
+        #[cfg(not(target_os = "android"))]
+        KeyBinding::new("ctrl-shift-tab", PreviousChat, Some("DailyChat")),
+        KeyBinding::new("ctrl-alt-w", CloseChatTab, Some("DailyChat")),
+        KeyBinding::new("ctrl-alt-r", RecentChat, Some("DailyChat")),
         #[cfg(target_os = "linux")]
         KeyBinding::new("ctrl-shift-o", ChooseProject, Some("DailyChat")),
         #[cfg(target_os = "linux")]
@@ -1028,7 +1040,7 @@ impl Workbench {
             self.refresh_room(window, cx);
         }
         self.nav.finding = false;
-        if page == Page::Chat {
+        if page == Page::Chat && !self.parked() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
         } else if page == Page::Scopes {
             window.focus(&self.focus, cx);

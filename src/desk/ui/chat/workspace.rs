@@ -2,7 +2,11 @@
 //! The SDK, not this catalogue, owns each conversation and its recipient.
 use super::*;
 use std::collections::{HashMap, HashSet};
+mod branch;
+mod catalog;
+mod navigation;
 mod shelf;
+mod tabs;
 use shelf::{Mark, Shelf};
 
 #[derive(Default)]
@@ -55,9 +59,46 @@ struct Reading {
 #[derive(Default)]
 struct Book {
     tabs: Tabs,
+    tab_scroll: ScrollHandle,
     shelf: Shelf,
     readings: HashMap<Id, Reading>,
     folded: HashSet<Id>,
+    closing: Option<(Id, Id, bool)>,
+}
+
+impl Book {
+    fn close(&mut self, id: Id, hide: bool) {
+        self.tabs.close(id);
+        if hide {
+            let mut mark = self.shelf.get(id);
+            mark.hidden = true;
+            self.shelf.set(id, mark);
+        }
+    }
+    fn restore(&mut self, id: Id) {
+        let mut mark = self.shelf.get(id);
+        if mark.hidden {
+            mark.hidden = false;
+            self.shelf.set(id, mark);
+        }
+    }
+    fn arrive(&mut self, previous: Option<Id>, id: Id) {
+        if previous.is_none() && self.shelf.get(id).hidden {
+            self.tabs.parked = true;
+            return;
+        }
+        self.tabs.visit(id);
+        self.restore(id);
+        if let Some((from, to, hide)) = self.closing.take()
+            && previous == Some(from)
+            && to == id
+        {
+            self.close(from, hide);
+        }
+        if let Some(index) = self.tabs.open.iter().position(|k| *k == id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -65,6 +106,7 @@ pub(super) struct Workspace {
     owner: Option<Observation>,
     scopes: HashMap<Id, Book>,
     active: Option<(Id, Id)>,
+    branch: Option<branch::Branch>,
 }
 
 impl Workspace {
@@ -83,7 +125,13 @@ impl Workspace {
             shelf: Shelf::load(desk),
             ..Book::default()
         });
-        book.tabs.visit(key.1);
+        let previous = self
+            .active
+            .filter(|(scope, _)| *scope == key.0)
+            .map(|(_, id)| id);
+        book.arrive(previous, key.1);
+        book.folded
+            .remove(&book.shelf.get(key.1).group.unwrap_or(key.0));
         self.active = Some(key);
     }
     fn book(&self, scope: Id) -> Option<&Book> {
@@ -92,25 +140,12 @@ impl Workspace {
     fn book_mut(&mut self, scope: Id) -> &mut Book {
         self.scopes.entry(scope).or_default()
     }
-    pub(super) fn pinned(&self, scope: Id, id: Id) -> bool {
-        self.book(scope)
-            .is_some_and(|book| book.shelf.get(id).pinned)
-    }
-    pub(super) fn toggle_pin(&mut self, scope: Id, id: Id) {
-        let shelf = &mut self.book_mut(scope).shelf;
-        let mark = shelf.get(id);
-        shelf.set(
-            id,
-            Mark {
-                pinned: !mark.pinned,
-                ..mark
-            },
-        );
-    }
 }
 
 impl Workbench {
     pub(in crate::desk) fn clear_session_workspace(&mut self) {
+        self.chat_panels.transcript = Default::default();
+        self.forget_composer_context();
         self.chat_panels.workspace = Default::default();
         self.history = ScrollHandle::new();
         self.follow_latest = true;
@@ -124,7 +159,17 @@ impl Workbench {
             return;
         }
         if self.page == Page::Chat {
-            self.chat_panels.workspace.enter(&self.shown)
+            self.chat_panels.workspace.enter(&self.shown);
+            if !self.routing_chat()
+                && (!self.sending || self.live.is_some())
+                && self.queued.is_none()
+            {
+                self.chat_panels.workspace.branch = None;
+                self.chat_panels
+                    .workspace
+                    .book_mut(self.shown.scope)
+                    .closing = None;
+            }
         }
     }
 
@@ -133,6 +178,7 @@ impl Workbench {
             self.clear_session_workspace();
             return;
         }
+        self.chat_panels.transcript = Default::default();
         let desk = &self.shown;
         let rooms = &mut self.chat_panels.workspace;
         if rooms.owner.is_none() && self.page != Page::Chat {
@@ -169,6 +215,25 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn close_is_conditional_on_accepted_destination_and_hidden_is_reversible() {
+        let [a, b, c] = [1, 2, 3].map(Id::from_u128);
+        let mut book = Book::default();
+        book.arrive(None, a);
+        book.arrive(Some(a), b);
+        book.closing = Some((b, a, true));
+        book.arrive(Some(b), c);
+        assert_eq!(book.tabs.open, [a, b, c]);
+        assert!(!book.shelf.get(b).hidden);
+        book.closing = Some((c, b, true));
+        book.arrive(Some(c), b);
+        assert_eq!(book.tabs.open, [a, b]);
+        assert!(book.shelf.get(c).hidden);
+        book.arrive(Some(b), c);
+        assert!(!book.shelf.get(c).hidden);
+        assert_eq!(book.tabs.open, [a, b, c]);
+    }
+
     #[test]
     fn tabs_are_unique_route_to_neighbor_and_keep_reopen_order() {
         let ids = [1, 2, 3].map(Id::from_u128);

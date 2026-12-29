@@ -11,6 +11,69 @@ pub(crate) enum Role {
     Inspect,
 }
 
+/// A pin belongs to the panel, never to the selected item. A transient
+/// request is valid only in the presentation where the user made it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Inspector {
+    pinned: bool,
+    temporary: Option<bool>,
+}
+
+impl Inspector {
+    pub(crate) fn new(pinned: bool) -> Self {
+        Self {
+            pinned,
+            temporary: None,
+        }
+    }
+
+    pub(crate) fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub(crate) fn visible(&self, can_dock: bool) -> bool {
+        (can_dock && self.pinned) || self.temporary == Some(can_dock)
+    }
+
+    pub(crate) fn toggle(&mut self, can_dock: bool) {
+        if !self.visible(can_dock) {
+            self.temporary = Some(can_dock);
+        } else if can_dock {
+            self.dismiss();
+        } else {
+            self.clear_temporary();
+        }
+    }
+
+    pub(crate) fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        // Unpinning leaves the current inspector available until dismissed.
+        self.temporary = (!self.pinned).then_some(true);
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn clear_temporary(&mut self) {
+        self.temporary = None;
+    }
+}
+
+/// Presentation only. The element owns its full hit area immediately.
+/// GPUI skips the transition entirely when the user requests reduced motion.
+pub(crate) fn appear<E: gpui_kit::IntoElement + gpui_kit::Styled + 'static>(
+    id: &'static str,
+    view: E,
+) -> impl gpui_kit::IntoElement {
+    use gpui_kit::{Animation, AnimationExt};
+    view.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(115)),
+        |view, t| view.opacity(0.60 + 0.40 * t),
+    )
+}
+
 pub(crate) const LIST_SPLIT: f32 = 640.;
 
 pub(crate) fn rail(width: f32, visible: bool, compact: bool) -> f32 {
@@ -329,6 +392,29 @@ pub(crate) fn toggle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pins_survive_narrow_sheets_without_opening_them() {
+        let mut pane = Inspector::default();
+        assert!(!pane.visible(true) && !pane.visible(false));
+        pane.toggle(true);
+        assert!(pane.visible(true) && !pane.pinned() && !pane.visible(false));
+        pane.toggle_pin();
+        assert_eq!(pane, Inspector::new(true));
+        assert!(!pane.visible(false));
+        pane.toggle(false);
+        assert!(pane.visible(false));
+        pane.toggle(false);
+        assert!(!pane.visible(false) && pane.visible(true));
+        pane.toggle_pin();
+        assert!(!pane.pinned() && pane.visible(true));
+        pane.clear_temporary();
+        assert!(!pane.visible(true));
+        pane.toggle(false);
+        assert!(pane.visible(false) && !pane.visible(true));
+        pane.dismiss();
+        assert_eq!(pane, Inspector::default());
+    }
+
     #[test]
     fn list_does_not_steal_a_calendar_column_at_the_breakpoint() {
         assert_eq!(
