@@ -10,9 +10,11 @@ pub(in crate::desk::ui) use figure::NoteFigure;
 mod find;
 pub(super) use find::excerpt;
 pub(super) mod patch;
+mod timeline;
 mod tools;
 use gpui_kit::base::text::TextViewSelection;
 use std::{cell::RefCell, sync::Arc};
+pub(super) use timeline::message_count;
 #[derive(Default)]
 pub(super) struct State {
     find: Option<find::Find>,
@@ -691,30 +693,11 @@ impl Workbench {
             }
             thread = thread.child(empty);
         }
-        let mut history = desk.messages.iter().enumerate().peekable();
-        while let Some((i, message)) = history.next() {
+        for (i, message, event) in timeline::rows(&desk.messages, self.chat_details) {
             let position = row_index;
             row_index += 1;
             rows.push((i, position));
-            if !self.chat_details
-                && let Some((_, reply)) = history.peek()
-                && message.user
-                && !message.text.trim_start().starts_with('/')
-                && reply.is_note_receipt()
-            {
-                thread = thread.child(self.chat_message(i, message, false, compact, cx));
-                history.next();
-                continue;
-            }
-            if !self.chat_details
-                && message.user
-                && let Some((_, reply)) = history.peek()
-                && !reply.user
-                && reply.actor.is_none()
-                && reply.plan.is_none()
-                && reply.tools.is_empty()
-                && let Some(label) = navigation(&message.text, &reply.text)
-            {
+            if let Some(label) = event {
                 rows.pop();
                 let work = message.text.trim_start().starts_with("/focus ");
                 let action = if work { "已选工作" } else { "已切换至" };
@@ -730,7 +713,6 @@ impl Workbench {
                         ))
                         .child(caption(format!("{action} · {label}")).truncate()),
                 );
-                history.next();
                 continue;
             }
             thread = thread.child(self.chat_message(i, message, false, compact, cx));

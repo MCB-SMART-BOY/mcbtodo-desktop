@@ -396,7 +396,8 @@ impl Workbench {
             None if draft => "草稿".to_owned(),
             None => "本机会话".to_owned(),
         };
-        let (lead, summary) = session_summary(active, &note, s.count);
+        let count = self.visible_log(id).map(transcript::message_count);
+        let (lead, summary) = session_summary(active, &note, count);
         let summary = if picker && let Some(preview) = self.archive_preview(id, cx) {
             format!("正文 · {preview}")
         } else {
@@ -565,13 +566,13 @@ impl Workbench {
 }
 
 // The SDK archive count excludes the current turn until its receipt arrives.
-fn session_summary(active: bool, note: &str, archived: usize) -> (Icon, String) {
+fn session_summary(active: bool, note: &str, count: Option<usize>) -> (Icon, String) {
     match note {
         "待审批" | "运行中" | "正在停止" => (Icon::Clock, note.into()),
         "需核对" => (Icon::Alert, note.into()),
         _ => (
             if active { Icon::Check } else { Icon::Chat },
-            format!("{note} · {archived} 条消息"),
+            count.map_or_else(|| note.to_owned(), |n| format!("{note} · {n} 条消息")),
         ),
     }
 }
@@ -584,13 +585,14 @@ mod tests {
     fn a_pending_turn_is_neither_checked_nor_counted_as_an_empty_archive() {
         for active in [true, false] {
             for status in ["待审批", "运行中", "正在停止"] {
-                let (icon, text) = session_summary(active, status, 0);
+                let (icon, text) = session_summary(active, status, Some(0));
                 assert!(matches!(icon, Icon::Clock));
                 assert_eq!(text, status);
             }
         }
-        let (icon, text) = session_summary(true, "本机会话", 2);
+        let (icon, text) = session_summary(true, "本机会话", Some(2));
         assert!(matches!(icon, Icon::Check));
         assert_eq!(text, "本机会话 · 2 条消息");
+        assert_eq!(session_summary(false, "本机会话", None).1, "本机会话");
     }
 }

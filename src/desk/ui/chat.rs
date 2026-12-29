@@ -820,7 +820,7 @@ impl Workbench {
                 caption(if self.shelf_warning() {
                     "会话标记仅在本窗口生效"
                 } else {
-                    "本机保留最近 100 条消息"
+                    "本机保留最近 100 条记录，含回执"
                 })
                 .px_3()
                 .text_size(px(12.))

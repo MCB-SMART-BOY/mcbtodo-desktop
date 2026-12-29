@@ -45,23 +45,28 @@ fn hit(messages: &[Message], query: &str) -> Option<(usize, String)> {
 }
 
 impl Workbench {
-    fn archive_hit(&self, id: Id, query: &str) -> Option<(usize, String)> {
-        if self.read_denied || self.page != Page::Chat || !cfg!(mcb_chat_history) {
+    pub(super) fn visible_log(&self, id: Id) -> Option<&[Message]> {
+        if self.read_denied || self.page != Page::Chat {
             return None;
         }
-        let list = if self.shown.conversation_id() == id {
-            &self.shown.messages[..]
+        if self.shown.conversation_id() == id {
+            Some(&self.shown.messages[..])
         } else {
             #[cfg(mcb_chat_history)]
             {
-                self.shown.archived_messages(id)?
+                self.shown.archived_messages(id)
             }
             #[cfg(not(mcb_chat_history))]
             {
-                return None;
+                None
             }
-        };
-        hit(list, query)
+        }
+    }
+    fn archive_hit(&self, id: Id, query: &str) -> Option<(usize, String)> {
+        if !cfg!(mcb_chat_history) {
+            return None;
+        }
+        hit(self.visible_log(id)?, query)
     }
     pub(super) fn archive_preview(&self, id: Id, cx: &Context<Self>) -> Option<String> {
         let query = self.chat_panels.search.as_ref()?.read(cx).value();
