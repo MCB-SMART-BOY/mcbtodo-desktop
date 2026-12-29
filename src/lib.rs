@@ -74,6 +74,23 @@ pub fn run_desk(desk: Desk, opening: Opening) -> Result<()> {
     })
 }
 
+/// Preview one local work handoff. The caller, never the brief, chooses the
+/// authenticated Desk. No text is sent to the active agent on launch.
+#[cfg(not(target_os = "android"))]
+pub fn run_handoff(desk: Desk, date: Option<NaiveDate>, raw: &str) -> Result<()> {
+    let preview = desk::Workbench::prepare_handoff(&desk, raw)?;
+    let opening = Opening {
+        chat: true,
+        date,
+        ..Opening::default()
+    };
+    launch(setup::bind_keys, move |window, cx| {
+        let mut app = desk::Workbench::initial(desk, opening, window, cx);
+        preview(&mut app, window, cx);
+        app
+    })
+}
+
 #[cfg(any(test, target_os = "android"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AndroidAccess {

@@ -177,13 +177,29 @@ impl Brief {
         Ok(text)
     }
 
-    fn parse(desk: &Desk, raw: &str) -> Result<Self> {
+    fn decode(raw: &str) -> Result<Self> {
         ensure!(raw.len() <= 65536, "交接单过长，请减少附加资料");
-        let mut source: Self = serde_json::from_str(raw)
-            .map_err(|_| anyhow::anyhow!("请复制 mcbharness 生成的完整交接单"))?;
+        serde_json::from_str(raw).map_err(|_| anyhow::anyhow!("请复制 mcbharness 生成的完整交接单"))
+    }
+
+    fn parse(desk: &Desk, raw: &str) -> Result<Self> {
+        Self::decode(raw)?.verified(desk)
+    }
+
+    #[cfg(any(test, not(target_os = "android")))]
+    fn incoming(desk: &Desk, raw: &str) -> Result<Self> {
+        let source = Self::decode(raw)?;
+        let mut check = desk.clone();
+        check.focus = Some(source.item);
+        source.verified(&check)
+    }
+
+    fn verified(self, desk: &Desk) -> Result<Self> {
+        let mut source = self;
         let Some(row) = desk.view.rows.iter().find(|r| r.item.id == source.item) else {
             anyhow::bail!("当前范围看不到这项工作")
         };
+        ensure!(!row.item.inbox, "请先把收件转为工作");
         let mut expected = Self::new(desk, row)?;
         if source.evidence {
             expected.include_result(row)?;
@@ -320,6 +336,44 @@ pub(super) fn check_reference(
         }
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+impl Workbench {
+    pub(crate) fn prepare_handoff(
+        desk: &Desk,
+        raw: &str,
+    ) -> Result<impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + use<>> {
+        // No account selection on behalf of the user, even for a matching ID.
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        ensure!(
+            !Self::needs_account_choice(desk),
+            "请先选择账号，再手动核对交接单"
+        );
+        let data = Brief::incoming(desk, raw)?;
+        let observation = Observation::capture(desk);
+        Ok(
+            move |app: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                if app.identities.starting() {
+                    return;
+                }
+                if !observation.is_current(&app.shown) || app.page != Page::Chat || app.read_denied
+                {
+                    return;
+                }
+                app.select(data.item, cx);
+                let width = w.viewport_size().width.to_f64() as f32;
+                if !app.chat_panel(false, width) {
+                    app.chat_panels.toggle(false, width);
+                }
+                app.chat_panels.handoff = Some(Preview::new(&app.shown, data));
+                if app.chat_drawer(w).is_some() {
+                    app.focus.focus(w, cx);
+                }
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +535,29 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&checked.encode().unwrap()).unwrap(),
             packet
         );
+    }
+
+    #[test]
+    fn a_pipe_can_target_an_unfocused_work_only_after_complete_verification() {
+        let mut desk = sample();
+        let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let raw = brief.encode().unwrap();
+        desk.focus = None;
+        assert!(Brief::parse(&desk, &raw).is_err());
+        assert_eq!(Brief::incoming(&desk, &raw).unwrap(), brief);
+        assert_eq!(desk.focus, None);
+        for field in ["scope", "item", "root", "epoch", "run"] {
+            let mut f = serde_json::to_value(&brief).unwrap();
+            f[field] = serde_json::json!(Id::new_v4());
+            assert!(Brief::incoming(&desk, &f.to_string()).is_err());
+        }
+        assert!(Brief::incoming(&desk, &format!("{raw}{raw}")).is_err());
+        Arc::make_mut(&mut desk.view).rows[0].item.inbox = true;
+        assert!(Brief::incoming(&desk, &raw).is_err());
+        Arc::make_mut(&mut desk.view).rows[0].item.inbox = false;
+        Arc::make_mut(&mut desk.view).rows[0].item.rev += 1;
+        assert!(Brief::incoming(&desk, &raw).is_err());
+        assert_eq!(desk.focus, None);
     }
 
     #[test]

@@ -46,6 +46,9 @@ struct Cli {
     /// Go directly to the single-root conversation.
     #[arg(long, conflicts_with_all = ["review", "agenda"])]
     chat: bool,
+    /// Read one mcbharness brief from stdin. Open a local chat preview without sending.
+    #[arg(long, conflicts_with_all = ["remote", "setup", "choose", "markdown", "review", "agenda", "week"])]
+    handoff: bool,
     /// Open a specific Scope in the workspace, also usable with --chat.
     #[arg(long, value_name = "UUID")]
     scope: Option<mcbtodo_client::model::Id>,
@@ -69,6 +72,8 @@ struct Cli {
 // Only argument diagnostics authored here are safe to print verbatim.
 #[derive(Debug)]
 struct Usage(&'static str);
+
+impl std::error::Error for Usage {}
 
 impl std::fmt::Display for Usage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,7 +110,24 @@ fn device_timezone(paths: &WorkspacePaths) -> Option<Tz> {
         .or_else(|| iana_time_zone::get_timezone().ok()?.parse().ok())
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn read_handoff(input: impl std::io::Read, terminal: bool) -> Result<String> {
+    use std::io::Read as _;
+    anyhow::ensure!(!terminal, Usage("请通过管道提供一份 mcbharness 交接单。"));
+    // Do not buffer a whole file to check its size. Permit a trailing CRLF.
+    let mut raw = String::new();
+    input
+        .take(65539)
+        .read_to_string(&mut raw)
+        .map_err(|_| Usage("交接单需要使用 UTF-8。"))?;
+    let value = raw.trim_end_matches(['\r', '\n']);
+    anyhow::ensure!(
+        raw.len() <= 65538 && value.len() <= 65536 && !value.trim().is_empty(),
+        Usage("请提供 1 至 65536 字节的交接单。")
+    );
+    Ok(value.to_owned())
+}
+
+fn run(mut cli: Cli) -> Result<()> {
     #[cfg(all(feature = "team", target_os = "linux"))]
     if cli.background_worker {
         return Desk::background_worker();
@@ -131,6 +153,18 @@ fn run(cli: Cli) -> Result<()> {
         cfg!(target_os = "linux") || !cli.markdown,
         Usage("--markdown requires the Linux Markdown service")
     );
+    let brief = if cli.handoff {
+        use std::io::IsTerminal as _;
+        anyhow::ensure!(
+            std::env::var_os("MCB_SESSION").is_none(),
+            Usage("管道交接只在本地工作区可用。请在远程会话内手动核对。")
+        );
+        cli.chat = true;
+        let input = std::io::stdin();
+        Some(read_handoff(input.lock(), input.is_terminal())?)
+    } else {
+        None
+    };
     let paths = WorkspacePaths::discover().context("resolving workspace paths")?;
     let timezone = cli.timezone;
     #[cfg(not(target_os = "linux"))]
@@ -186,6 +220,10 @@ fn run(cli: Cli) -> Result<()> {
             && matches!(target.kind, Kind::Upgrade | Kind::Backup)
         {
             anyhow::ensure!(
+                brief.is_none(),
+                Usage("请先打开当前版本的工作区，再重新生成交接单。")
+            );
+            anyhow::ensure!(
                 cli.scope.is_none(),
                 Usage("请先不带 --scope 升级或恢复工作区，再打开指定范围。")
             );
@@ -209,6 +247,10 @@ fn run(cli: Cli) -> Result<()> {
         let desk = Desk::calendar(&paths, root, zone, cli.date, cli.scope)?;
         #[cfg(all(feature = "team", target_os = "linux"))]
         desk.verify_member_launch()?;
+        if let Some(raw) = brief {
+            return mcbtodo_desktop::run_handoff(desk, cli.date, &raw)
+                .map_err(|_| Usage("未打开交接预览。请核对当前工作区、账号、--scope 和工作版本，再重新生成交接单。").into());
+        }
         return mcbtodo_desktop::run_desk(desk, opening);
     }
     anyhow::ensure!(
@@ -254,4 +296,35 @@ fn device_zone_is_only_a_default_for_unconfigured_workspaces() -> Result<()> {
     paths.initialize_config()?;
     assert_eq!(device_timezone(&paths), None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brief_never_auto_selects_a_workspace_or_reads_a_terminal() {
+        assert!(Cli::try_parse_from(["mcbtodo-desktop", "--handoff", "--vault", "studio"]).is_ok());
+        for arg in [
+            "--setup",
+            "--remote",
+            "--choose",
+            "--review",
+            "--agenda",
+            "--week",
+            "--markdown",
+        ] {
+            assert!(Cli::try_parse_from(["mcbtodo-desktop", "--handoff", arg]).is_err());
+        }
+        assert!(read_handoff("{}".as_bytes(), true).is_err());
+        assert!(read_handoff(&[0xff_u8][..], false).is_err());
+        assert!(read_handoff(" \n".as_bytes(), false).is_err());
+        let json = "x".repeat(65536);
+        assert_eq!(
+            read_handoff(format!("{json}\r\n").as_bytes(), false).unwrap(),
+            json
+        );
+        assert!(read_handoff(format!("{json}y").as_bytes(), false).is_err());
+        assert!(read_handoff(std::io::repeat(b' '), false).is_err());
+    }
 }

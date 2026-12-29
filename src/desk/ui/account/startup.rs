@@ -69,9 +69,13 @@ impl Preference {
 }
 
 impl Workbench {
+    pub(crate) fn needs_account_choice(desk: &Desk) -> bool {
+        local_owner(desk) && Preference::load(desk).show_chooser()
+    }
+
     /// Only called for an initial window, never to install a different identity.
     pub(crate) fn choose_startup_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if local_owner(&self.shown) && Preference::load(&self.shown).show_chooser() {
+        if Self::needs_account_choice(&self.shown) {
             self.identities.starting = true;
             self.accounts(w, cx);
         }
