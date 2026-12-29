@@ -85,6 +85,23 @@ impl ProgramSettings {
     }
 }
 
+fn program_name(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "gemini" => "Gemini CLI",
+        "copilot" => "GitHub Copilot",
+        "qwen" => "Qwen Code",
+        "cursor" => "Cursor",
+        "kimi" => "Kimi",
+        "kiro" => "Kiro",
+        "goose" => "Goose",
+        "kilo" => "Kilo",
+        "crush" => "Crush",
+        "agy" => "Antigravity",
+        _ => chat::agent_label(id),
+    }
+}
+
 fn path_text(path: &std::path::Path) -> Div {
     div()
         .flex_none()
@@ -428,16 +445,28 @@ impl Workbench {
             .settings
             .as_ref()
             .is_some_and(|s| s.programs.selected.as_ref() == Some(&selection));
-        pane::entry(
-            id.clone(),
-            glyph,
-            chat::agent_label(name).to_owned(),
-            Some(subtitle),
-            selected,
-        )
-        .debug_selector(|| id)
-        .child(icon(Icon::Right, colors().muted))
-        .on_click(cx.listener(move |a, _, w, cx| a.select_entry(selection.clone(), true, w, cx)))
+        let terminal = matches!(&selection, Selected::Installed(p) if p.protocol == "tui");
+        let label = if terminal {
+            program_name(name.strip_suffix("-tui").unwrap_or(name))
+        } else {
+            chat::agent_label(name)
+        };
+        let hint = if subtitle.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} · {subtitle}")
+        };
+        pane::entry(id.clone(), glyph, label, None, selected)
+            .debug_selector(|| id)
+            .when(!subtitle.is_empty(), |line| {
+                line.child(caption(subtitle).min_w_0().max_w(px(126.)).truncate())
+            })
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+            })
+            .on_click(
+                cx.listener(move |a, _, w, cx| a.select_entry(selection.clone(), true, w, cx)),
+            )
     }
 
     pub(in crate::desk::ui) fn program_catalog(&self, heading: Div, cx: &mut Context<Self>) -> Div {
@@ -463,23 +492,28 @@ impl Workbench {
         if !available {
             return main.child(note("请先恢复本机访问。").p_4());
         }
-        if self.project_owner().is_some() {
-            list = list.child(self.catalog_row(
-                Selected::Add,
-                if s.programs.addition.is_some() {
-                    "继续配置".into()
-                } else {
-                    "从模板或本机路径接入".into()
-                },
-                cx,
-            ));
-        }
         list = list.child(pane::group("会话程序"));
         for name in self.model_editors() {
             let subtitle = self.native_summary(name, cx);
             list = list.child(self.catalog_row(Selected::Native(name), subtitle, cx));
         }
         main.child(self.installed_programs(list, cx))
+    }
+
+    fn add_program_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.catalog_row(
+            Selected::Add,
+            if self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.programs.addition.is_some())
+            {
+                "继续配置".into()
+            } else {
+                "模板或自定义".into()
+            },
+            cx,
+        )
     }
 
     pub(in crate::desk::ui) fn inspect_installed(
@@ -537,7 +571,15 @@ impl Workbench {
             return list.child(note(error.clone()).text_color(rgb(colors().red)).px_2());
         }
         let entry = |p: &AgentProgram, cx: &mut Context<Self>| {
-            let protocol = programs::protocol_label(&p.protocol);
+            let protocol = match p.protocol.as_str() {
+                "text" => "文字",
+                "tui" => "",
+                "cli" => "CLI",
+                other => programs::protocol_label(other)
+                    .split(" · ")
+                    .next()
+                    .unwrap_or(other),
+            };
             self.catalog_row(Selected::Installed(p.clone()), protocol.into(), cx)
         };
         for p in self
@@ -547,6 +589,9 @@ impl Workbench {
         {
             list = list.child(entry(p, cx));
         }
+        if self.project_owner().is_some() {
+            list = list.child(self.add_program_row(cx));
+        }
         let mut terminals = self
             .agents
             .programs
@@ -554,7 +599,7 @@ impl Workbench {
             .filter(|p| p.protocol == "tui")
             .peekable();
         if self.project_owner().is_some() && terminals.peek().is_some() {
-            list = list.child(pane::rule()).child(pane::group("独立终端"));
+            list = list.child(pane::group("独立终端").mt(px(18.)));
             for p in terminals {
                 list = list.child(entry(p, cx));
             }
@@ -572,9 +617,9 @@ impl Workbench {
             return div();
         };
         let mut content = pane::scroll("program-inspector")
-            .px_3()
-            .py_3()
-            .gap_2()
+            .px(px(program_inset(width)))
+            .py(px(24.))
+            .gap_3()
             .track_scroll(&s.programs.scroll);
         let mut footer = pane::footer();
         let visible = self.offline.is_none() && !self.read_denied;
@@ -634,6 +679,7 @@ impl Workbench {
                 content = content
                     .child(
                         title(chat::agent_label(&p.name).to_owned())
+                            .text_size(px(19.))
                             .flex_none()
                             .whitespace_normal(),
                     )
@@ -675,7 +721,12 @@ impl Workbench {
                         }),
                     ));
                 }
-                footer = footer.child(self.program_action(p, cx));
+                content = content.child(
+                    row()
+                        .flex_none()
+                        .justify_end()
+                        .child(self.program_action(p, cx)),
+                );
             }
             _ => content = content.child(note("当前程序不可用或已发生变化。请重新检测并选择。")),
         }

@@ -18,32 +18,56 @@ impl Workbench {
         } else {
             "检查原程序配置是否可用，不访问远程服务"
         };
-        outline("test-service")
-            .h(px(36.))
-            .text_color(rgb(colors().info))
+        control("test-service")
+            .child(icon(Icon::Activity, colors().muted))
             .child(label)
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
             .on_click(cx.listener(|app, _, w, cx| app.test_connection(w, cx)))
     }
 
-    pub(in super::super) fn local_fields(&self, form: &Connection, cx: &mut Context<Self>) -> Div {
+    pub(in super::super) fn local_fields(
+        &self,
+        form: &Connection,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let protocol = if form.provider.name == "codex" {
             "Responses"
         } else {
             "Chat Completions"
         };
         let editor = &form.editor;
-        let mut card = column().flex_none().gap_2();
         let unbound = editor.original.as_ref().is_some_and(|s| s.model.is_empty());
         let shared = !form.peers().is_empty();
         let selected = editor.original.as_ref().map(|s| s.id);
-        let mut heading = row()
-            .child(section("本机服务").flex_1())
-            .child(caption(protocol).truncate());
+        let editing = selected.is_none() || editor.editing;
+        let mut card = column().flex_none().gap_2();
+        let mut heading = row().child(
+            section(if selected.is_none() {
+                "新服务"
+            } else {
+                "服务"
+            })
+            .flex_1(),
+        );
         if selected.is_some() {
+            if !unbound && !editing {
+                heading = heading.child(
+                    control("edit-service")
+                        .child(icon(Icon::Edit, colors().muted))
+                        .child("编辑")
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            if let Some(f) = app.connection_mut() {
+                                f.editor.editing = true;
+                                f.editor.name.update(cx, |s, cx| s.focus(w, cx));
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
             heading = heading.child(
                 control("add-service")
-                    .child(icon(Icon::Plus, colors().info))
+                    .child(icon(Icon::Plus, colors().muted))
                     .child("新增")
                     .on_click(cx.listener(|app, _, w, cx| app.switch_service(None, w, cx))),
             );
@@ -53,98 +77,87 @@ impl Workbench {
             let mut list = column()
                 .id("service-list")
                 .flex_none()
-                .max_h(px(108.))
+                .max_h(px(156.))
                 .overflow_y_scroll();
+            let multiple = form.provider.services.len() > 1 || selected.is_none();
             for (index, service) in form.provider.services.iter().enumerate() {
                 let chosen = Some(service.id) == selected;
+                if !multiple && editing {
+                    continue;
+                }
                 let next = service.clone();
-                let hint = format!("{} · {}\n{}", service.name, service.model, service.endpoint);
-                list = list.child(
-                    control(("open-service", index))
-                        .justify_start()
-                        .h(px(36.))
-                        .when(chosen, |s| {
-                            s.bg(rgb(colors().select)).text_color(rgb(colors().text))
-                        })
-                        .child(icon(
-                            if chosen { Icon::Check } else { Icon::Model },
-                            if chosen {
-                                colors().info
-                            } else {
-                                colors().muted
-                            },
-                        ))
-                        .child(div().max_w(px(160.)).truncate().child(service.name.clone()))
-                        .child(
-                            caption(if service.model.is_empty() {
-                                "可绑定".to_string()
-                            } else {
-                                service.model.clone()
-                            })
-                            .flex_1()
+                let hint = format!("{}\n{}", service.name, service.endpoint);
+                let text = column()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(px(22.))
+                            .truncate()
+                            .child(service.name.clone()),
+                    )
+                    .child(
+                        caption(service.endpoint.clone())
+                            .line_height(px(18.))
                             .truncate(),
-                        )
-                        .children(service.default.then(|| caption("本机默认")))
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                        })
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            if !chosen {
-                                app.switch_service(Some(next.clone()), w, cx);
-                            }
-                        })),
-                );
+                    );
+                if multiple {
+                    list = list.child(
+                        control(("open-service", index))
+                            .justify_start()
+                            .h(px(52.))
+                            .aria_label(hint.clone())
+                            .aria_selected(chosen)
+                            .text_color(rgb(if chosen {
+                                colors().text
+                            } else {
+                                colors().subtle
+                            }))
+                            .when(chosen, |s| s.bg(rgb(colors().hover)))
+                            .child(text)
+                            .children(chosen.then(|| icon(Icon::Check, colors().text)))
+                            .children((!chosen && service.default).then(|| caption("默认")))
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(hint.clone())
+                                    .build(w, cx)
+                            })
+                            .on_click(cx.listener(move |app, _, w, cx| {
+                                if !chosen {
+                                    app.switch_service(Some(next.clone()), w, cx);
+                                }
+                            })),
+                    );
+                } else {
+                    card = card.child(
+                        row()
+                            .flex_none()
+                            .child(icon(Icon::Link, colors().muted).mr_1())
+                            .child(text)
+                            .child(self.test_button(form, cx)),
+                    );
+                }
             }
-            card = card.child(list);
+            if multiple {
+                card = card.child(list);
+            }
         }
         let input = |entry: &Entity<InputState>, label: &'static str, tab| {
             Input::new(entry)
                 .aria_label(label)
                 .tab_index(tab)
                 .w_full()
-                .h(px(38.))
+                .h(px(36.))
                 .bg(rgb(colors().field))
         };
-        if shared {
-            let people = form
-                .peers()
-                .iter()
-                .map(|p| agent_label(p))
-                .collect::<Vec<_>>()
-                .join("、");
-            card = card.child(
-                caption(if unbound {
-                    format!(
-                        "{people} 在用 · 为 {} 单独选模型",
-                        agent_label(form.provider.name)
-                    )
-                } else {
-                    format!("与 {people} 共用 · 模型各自保存")
-                })
-                .line_height(px(20.)),
-            );
-        }
-        if let Some(row_data) = editor.original.as_ref().filter(|_| unbound) {
-            card = card.child(
-                row()
-                    .child(
-                        caption(row_data.endpoint.clone())
-                            .flex_1()
-                            .whitespace_normal(),
-                    )
-                    .child(self.test_button(form, cx)),
-            );
-        } else {
+        if editing {
             card = card
-                .child(section(if selected.is_some() {
-                    "服务名称"
-                } else {
-                    "新服务名称"
-                }))
+                .child(caption("服务名称"))
                 .child(input(&editor.name, "服务名称", 0))
-                .child(section("服务地址"))
+                .child(caption("服务地址").mt_1())
                 .child(
                     row()
+                        .flex_none()
                         .child(div().min_w_0().flex_1().child(input(
                             &editor.endpoint,
                             "服务地址",
@@ -153,12 +166,62 @@ impl Workbench {
                         .child(self.test_button(form, cx)),
                 );
         }
-        card = card
-            .child(section("模型 ID"))
-            .child(input(&editor.model, "模型 ID", 2));
+        let mut details = row().min_w_0().flex_none();
+        if shared {
+            let people = form
+                .peers()
+                .iter()
+                .map(|p| agent_label(p))
+                .collect::<Vec<_>>()
+                .join("、");
+            details = details.child(
+                caption(if unbound {
+                    format!("{people} 在用 · 可单独选模型")
+                } else {
+                    format!("与 {people} 共用 · 模型分别保存")
+                })
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .line_height(px(20.)),
+            );
+        } else {
+            details = details.child(div().flex_1());
+        }
+        if !editing && form.provider.services.len() > 1 {
+            details = details.child(self.test_button(form, cx));
+        }
+        if shared || (!editing && form.provider.services.len() > 1) {
+            card = card.child(details);
+        }
+        let value = editor.model.read(cx).value();
+        let choice = form.choices.iter().position(|id| id == value.as_str());
+        let manual =
+            editor.manual || form.choices.is_empty() || (choice.is_none() && !value.is_empty());
+        let mut model = row()
+            .flex_none()
+            .mt(px(if width > 390. { 20. } else { 12. }))
+            .child(section("模型"))
+            .child(caption(protocol).flex_1().min_w_0().truncate());
+        if !manual {
+            model = model.child(control("manual-id").child("手动输入").on_click(cx.listener(
+                |app, _, w, cx| {
+                    if let Some(f) = app.connection_mut() {
+                        f.editor.manual = true;
+                        f.editor.model.update(cx, |s, cx| {
+                            s.focus(w, cx);
+                            s.select_all(w, cx);
+                        });
+                        cx.notify();
+                    }
+                },
+            )));
+        }
+        card = card.child(model);
+        if manual {
+            card = card.child(input(&editor.model, "模型 ID", 2));
+        }
         if !form.choices.is_empty() {
-            let value = editor.model.read(cx).value();
-            let choice = form.choices.iter().position(|id| id == value.as_str());
             card = card.child(self.model_list(&form.choices, choice, false, form, cx));
         }
         if form
@@ -172,32 +235,50 @@ impl Workbench {
                     .text_color(rgb(colors().amber)),
             );
         }
-        let mut actions = row().child(
-            caption(if editor.dirty(cx) {
-                "尚未保存 · 仅保存在本机"
-            } else {
-                "仅保存在本机"
-            })
-            .flex_1()
-            .truncate(),
-        );
+        if !editing && !editor.dirty(cx) {
+            return card;
+        }
+        let mut actions = row().flex_none().flex_wrap().gap_1();
         if selected.is_some() && !unbound {
-            actions = actions.child(
-                control("delete-service")
-                    .text_color(rgb(colors().red))
-                    .child(if shared {
-                        "解除绑定"
+            if editing {
+                actions = actions.child(
+                    control("delete-service")
+                        .text_color(rgb(colors().red))
+                        .child(if shared {
+                            "解除绑定"
+                        } else {
+                            "删除服务"
+                        })
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(form) = app.connection_mut() {
+                                form.reset_status();
+                                form.editor.confirmation = Some(Confirmation::Delete);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            actions = actions.child(div().flex_1()).child(
+                control("cancel-edit")
+                    .child(if editor.dirty(cx) {
+                        "撤销更改"
                     } else {
-                        "删除服务"
+                        "完成编辑"
                     })
-                    .on_click(cx.listener(|app, _, _, cx| {
+                    .on_click(cx.listener(|app, _, w, cx| {
                         if let Some(form) = app.connection_mut() {
-                            form.reset_status();
-                            form.editor.confirmation = Some(Confirmation::Delete);
+                            let old = form.editor.original.clone();
+                            if form.editor.dirty(cx) {
+                                form.editor.confirmation = Some(Confirmation::Restore);
+                            } else {
+                                form.load(old, w, cx);
+                            }
                             cx.notify();
                         }
                     })),
             );
+        } else {
+            actions = actions.child(div().flex_1());
         }
         if form.lookup.is_none() && (editor.dirty(cx) || selected.is_none()) {
             actions = actions.child(
@@ -223,9 +304,6 @@ impl Workbench {
     ) -> Div {
         let mut footer = column()
             .flex_none()
-            .border_t_1()
-            .border_color(rgb(colors().border))
-            .px_4()
             .py(px(if short { 8. } else { 16. }))
             .gap_2();
         if let Some(confirm) = &form.editor.confirmation {
@@ -254,6 +332,7 @@ impl Workbench {
                     "确认删除",
                 ),
                 Confirmation::Replace(_) => ("切换服务会丢弃尚未保存的修改。", "放弃修改"),
+                Confirmation::Restore => ("撤销此次编辑，恢复之前保存的服务和模型。", "确认撤销"),
             };
             return footer.child(caption(question).line_height(px(21.))).child(
                 row()
@@ -287,25 +366,22 @@ impl Workbench {
             ("可仅用于当前会话，保存服务后可设为默认。", colors().muted)
         } else if ready {
             (
-                "默认连接仅对当前用户在此工作区生效。切换不会发送草稿。",
+                "默认设置仅在当前工作区对你生效。切换不会发送草稿。",
                 colors().muted,
             )
         } else {
             ("", colors().muted)
         };
-        if !text.is_empty() {
-            footer = footer.child(caption(text).line_height(px(21.)).text_color(rgb(ink)));
-        }
         let mut actions = row().flex_wrap().gap_1();
         if ready && saved {
             actions = actions.child(
                 control("default-connection")
+                    .children(form.is_default().then(|| icon(Icon::Check, colors().muted)))
                     .child(if form.is_default() {
                         "取消默认"
                     } else {
                         "设为默认"
                     })
-                    .text_color(rgb(colors().info))
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_default_connection(cx))),
             );
         }
@@ -320,6 +396,12 @@ impl Workbench {
                 .on_click(cx.listener(|app, _, w, cx| app.use_model(w, cx))),
             );
         }
-        footer.child(actions)
+        if ready {
+            footer = footer.child(actions);
+        }
+        if !text.is_empty() {
+            footer = footer.child(caption(text).line_height(px(21.)).text_color(rgb(ink)));
+        }
+        footer
     }
 }

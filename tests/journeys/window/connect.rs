@@ -22,7 +22,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
                 .any(|row| Window::painted(&row[122..156])))
         })?;
         win.click("790", "570")?;
-        connect_existing(&win)?;
+        connect_existing(&win, name)?;
         let default_saved = || -> Result<bool> {
             // Paired SDK keeps the program default in the per-user pool.
             if let Some(dir) = ws.paths.config_path().parent().filter(|p| p.exists()) {
@@ -71,7 +71,7 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             win.key("ctrl+n")?;
             win.title("会话")?;
             win.key("ctrl+shift+m")?;
-            connect_existing(&win)?;
+            connect_existing(&win, name)?;
             win.paste("personal-probe 新会话")?;
             send_draft(&win, "personal-probe 新会话", model)?;
             ensure!(chat(&ws)?["id"] != original_chat["id"]);
@@ -83,9 +83,9 @@ pub(crate) fn connect(bin_dir: &Path, gui: &Path) -> Result<()> {
             win.paste("27b")?;
             win.key("Return")?; // locate the model without sending or activating
             ensure!(!default_saved()?, "a settings search changed the default");
-            win.click("815", "762")?;
+            win.click("840", "425")?;
             poll("explicitly saved default", default_saved)?;
-            connect_existing(&win)?;
+            connect_existing(&win, name)?;
             send_draft(&win, "personal-probe 设置", native::SECONDARY)?;
             click_original_conversation(&win)?;
             win.title("会话")?;
@@ -153,10 +153,11 @@ fn click_original_conversation(win: &Window) -> Result<()> {
     win.click("323", "178")
 }
 
-fn connect_existing(win: &Window) -> Result<()> {
+fn connect_existing(win: &Window, name: &str) -> Result<()> {
     win.title("设置")?;
     // The only configured provider is selected. No separate model setup.
-    win.click("1280", "762")?;
+    // Actions follow the model list. OpenCode has one more 34px row.
+    win.click("1280", if name == "codex" { "391" } else { "425" })?;
     win.title("会话")
 }
 
