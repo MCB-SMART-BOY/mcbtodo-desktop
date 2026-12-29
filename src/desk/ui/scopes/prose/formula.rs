@@ -131,7 +131,7 @@ fn draw(node: Node<'_, '_>, size: f32, depth: usize) -> Option<Div> {
     })
 }
 
-pub(in crate::desk::ui::scopes) fn render(source: &str, display: bool) -> Div {
+pub(in crate::desk::ui) fn render(source: &str, display: bool) -> Div {
     let formula = mathml(source).and_then(|xml| {
         let doc = Document::parse(&xml).ok()?;
         draw(doc.root_element(), if display { 20. } else { 15. }, 0)

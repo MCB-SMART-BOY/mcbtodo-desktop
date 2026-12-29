@@ -12,7 +12,7 @@ mod directory;
 mod documents;
 mod journal;
 mod live;
-mod prose;
+pub(in crate::desk::ui) mod prose;
 use mcbtodo_client::desk::journal::{Page as Sheet, Period, Scale};
 pub(super) mod sets;
 #[cfg(all(target_os = "linux", feature = "vault-sources"))]

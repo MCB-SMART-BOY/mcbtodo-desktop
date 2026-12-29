@@ -3,7 +3,7 @@
 use super::*;
 use ::markdown::{ParseOptions, mdast::Node};
 use std::{ops::Range, sync::Arc};
-pub(super) mod formula;
+pub(in crate::desk::ui) mod formula;
 pub(super) mod render;
 pub(super) use render::{Origin, image_markup};
 
