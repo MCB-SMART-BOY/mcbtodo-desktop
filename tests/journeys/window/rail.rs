@@ -585,3 +585,61 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn schedule_preview_and_cancel_leave_only_the_explicit_pin_on_restart() -> Result<()> {
+    use mcbtodo_client::preferences::Preference;
+    scenario(|ws, binary| {
+        ws.cli(&["workspace", "init", "预览与固定"])?;
+        let _resident = ws.start()?;
+        let id = ws.cli(&["add", "联系场地", "--ids"])?;
+        ws.cli(&["schedule", id.trim(), "2026-12-29T09:00", "10:00"])?;
+        let head = ws.cli(&["workspace", "head"])?;
+        let pin = Preference::Device("schedule-inspector");
+        let saved = |value: &str| -> Result<bool> {
+            Ok(pin.read(&ws.paths)?.is_some_and(|p| p.trim() == value))
+        };
+        let open = || {
+            Window::launch(
+                ws,
+                binary,
+                &["--date", "2026-12-29", "--timezone", "UTC", "--week"],
+            )
+        };
+        let win = open()?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        win.click("661", "218")?; // Preview the appointment, then dismiss.
+        win.key("Escape")?;
+        win.click("661", "340")?; // Start at an empty slot, then cancel.
+        win.key("Escape")?;
+        win.title("工作台")?;
+        ensure!(pin.read(&ws.paths)?.is_none(), "preview wrote a preference");
+        // F4 must open the inspector here. An implicit open would close it
+        // instead, making the pin unreachable at this position.
+        win.key("F4")?;
+        win.point("1326", "65")?;
+        win.xdo(&["click", "1"])?;
+        poll("persist inspector pin", || saved("pinned"))?;
+        win.viewport("590", "580")?;
+        win.key("F4")?;
+        win.key("Escape")?;
+        ensure!(saved("pinned")?, "temporary sheet removed the pin");
+        win.quit_with("ctrl+q")?;
+
+        let win = open()?;
+        win.title("工作台")?;
+        win.viewport("1360", "840")?;
+        win.point("1326", "65")?;
+        win.xdo(&["click", "1"])?;
+        poll("release inspector pin", || saved("closed"))?;
+        win.key("Escape")?; // Unpinning keeps the inspector open until dismissed.
+        win.quit_with("ctrl+q")?;
+        ensure!(
+            ws.cli(&["workspace", "head"])? == head,
+            "preview or cancel modified the workspace"
+        );
+        Ok(())
+    })
+}
