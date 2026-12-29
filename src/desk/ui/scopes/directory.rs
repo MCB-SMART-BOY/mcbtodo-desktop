@@ -195,6 +195,10 @@ impl Workbench {
             }
             _ => DocumentEdit::Raw,
         };
+        let from = match op {
+            Operation::Revise(_) => self.room.library.reading_byte(),
+            _ => None,
+        };
         let field = cx.new(|cx| TextareaState::new(w, cx).rows(1));
         field.update(cx, |s, cx| {
             let value = match &document {
@@ -206,6 +210,14 @@ impl Workbench {
             if !value.is_empty() {
                 if matches!(op, Operation::Extract(..) | Operation::Rename) {
                     s.select_all(w, cx);
+                } else if let Some(start) = from {
+                    let prefix = match &document {
+                        DocumentEdit::Body(s) => s.len(),
+                        _ => 0,
+                    };
+                    let at = start.saturating_sub(prefix).min(value.len());
+                    let offset = value.get(..at).unwrap_or_default();
+                    s.set_cursor_position(end_of_input(offset), w, cx);
                 } else {
                     s.set_cursor_position(end_of_input(&value), w, cx);
                 }
