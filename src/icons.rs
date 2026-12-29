@@ -4,6 +4,7 @@ use gpui_kit::{Div, ParentElement as _, Styled as _, div, px, rgb};
 pub(crate) enum Icon {
     #[cfg(feature = "inbox")]
     Inbox,
+    Info,
     Book,
     File,
     Link,
@@ -79,6 +80,7 @@ pub(crate) fn icon_at(kind: Icon, color: u32, sz: f32) -> Div {
     let data = match kind {
         #[cfg(feature = "inbox")]
         Inbox => path!("M6 4h12l4 11v5H2v-5z M2 15h6l2 3h4l2-3h6"),
+        Info => path!("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7.5v.5 M11 11h1v5h1"),
         Book => path!("M6 3h14v18H6Q3 21 3 18V6Q3 3 6 3 M7 3v18 M11 8h5 M11 12h5"),
         File => path!("M5 3h9l5 5v13H5z M14 3v6h5 M8 12h8 M8 16h8"),
         Link => path!("M10 14l4-4 M7 11l-2 2a4 4 0 0 0 6 6l3-3 M17 13l2-2a4 4 0 0 0-6-6l-3 3"),

@@ -68,6 +68,7 @@ pub(super) struct Block {
     tokens: Vec<(Range<usize>, Token)>,
     math: Option<String>,
     callout: Option<String>,
+    heading: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Token {
@@ -347,6 +348,7 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
             tokens: Vec::new(),
             math: None,
             callout: None,
+            heading: matches!(node, Node::Heading(_)),
         };
         if matches!(&node, Node::Blockquote(_)) {
             block.callout = callout(raw).map(str::to_owned);
