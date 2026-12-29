@@ -5,7 +5,7 @@ use super::{
     projection::{Fence, Projection},
     *,
 };
-use gpui_kit::{TextAlign, TextRun, WrappedLine, fill, font, rgba, size};
+use gpui_kit::{Corners, TextAlign, TextRun, WrappedLine, fill, font, rgba, size};
 
 pub(super) struct Line {
     pub origin: Point<Pixels>,
@@ -55,13 +55,20 @@ impl Line {
             Projection::with_notes(&source, &active, fence, notes)
         };
         let mut objects = Vec::new();
-        let scale = reading_scale(width.into());
-        let (font_size, mut height): (f32, f32) = match view.heading {
-            1 => (22. + 3. * scale, 40.),
-            2 => (19. + 2. * scale, 36.),
-            3..=6 => (16. + scale, 31.),
-            _ if view.code => (13., 24.),
-            _ => (14. + scale, 28.),
+        use prose::render::{BODY, CELL, CODE, LEADING, heading};
+        let header = matches!(fence, Fence::Cell { header: true });
+        let cell = matches!(fence, Fence::Cell { .. });
+        let (font_size, mut height): (f32, f32) = match fence {
+            Fence::Cell { .. } => (CELL, 23.),
+            Fence::Opening(_) => (12., 24.),
+            Fence::Closing if folded => (CODE, 10.),
+            _ if view.code => (CODE, 22.),
+            _ if view.heading > 0 => {
+                let font = heading(view.heading);
+                (font, font + 10.)
+            }
+            _ if source.is_empty() => (BODY, 17.),
+            _ => (BODY, LEADING),
         };
         let mut text = String::with_capacity(source.len());
         let mut runs = Vec::new();
@@ -113,18 +120,22 @@ impl Line {
             } else {
                 w.text_style().font()
             };
-            if s.bold {
-                face = face.bold()
+            if s.bold || header {
+                face.weight = FontWeight::SEMIBOLD;
+            } else if s.link {
+                face.weight = FontWeight::MEDIUM;
             }
             if s.italic {
                 face = face.italic()
             }
-            let ink = if s.marker || s.strike {
+            let ink = if let Fence::Callout { fg, .. } = fence
+                && r.label.is_some()
+            {
+                fg
+            } else if s.marker || s.strike || header || matches!(fence, Fence::Opening(_)) {
                 c.muted
             } else if s.link {
                 c.accent
-            } else if s.code {
-                c.violet
             } else if view.quote {
                 c.subtle
             } else {
@@ -139,8 +150,9 @@ impl Line {
                 } else {
                     (s.code && !view.code).then(|| rgb(c.soft).into())
                 },
-                underline: s.link.then(|| gpui_kit::UnderlineStyle {
+                underline: (s.link && r.label.is_none()).then(|| gpui_kit::UnderlineStyle {
                     thickness: px(1.),
+                    color: Some(rgba((c.accent << 8) | 0x55).into()),
                     ..Default::default()
                 }),
                 strikethrough: s.strike.then(|| gpui_kit::StrikethroughStyle {
@@ -150,17 +162,19 @@ impl Line {
             });
         }
         let inset = px(9.) * view.indent
-            + px(if view.check.is_some() {
-                24.
+            + px(if cell {
+                12.
+            } else if view.check.is_some() {
+                25.
             } else if view.bullet || view.quote {
-                15.
+                16.
             } else if view.code {
-                10.
+                14.
             } else {
                 2.
             });
         view.len = text.len();
-        let wrap = (width - inset - px(10.)).max(px(20.));
+        let wrap = (width - inset - px(if cell { 12. } else { 10. })).max(px(16.));
         let line = w
             .text_system()
             .shape_text(text.into(), px(font_size), &runs, Some(wrap), None)
@@ -202,7 +216,7 @@ impl Line {
         if folded {
             match fence {
                 Fence::Hidden => result.total = px(0.),
-                Fence::Rule => result.total = px(5.),
+                Fence::Rule => result.total = px(1.),
                 Fence::Grid(columns) => result.grid(columns, width, notes, w, cx),
                 Fence::Equation { .. } => {
                     let tex = result.source.trim().trim_matches('$').trim();
@@ -247,23 +261,24 @@ impl Line {
             let mut cell = Self::shape(
                 self.source[range.clone()].to_owned(),
                 Vec::new(),
-                Fence::None,
+                Fence::Cell {
+                    header: cols.header,
+                },
                 column,
                 notes,
                 w,
                 cx,
             );
-            let extra = (column - cell.line.width() - px(10.)).max(px(0.));
+            let extra = (column - cell.line.width() - px(24.)).max(px(0.));
             let mask = 1u32.checked_shl(i as u32).unwrap_or(0);
-            cell.inset += px(3.)
-                + if cols.right & mask != 0 {
-                    extra
-                } else if cols.center & mask != 0 {
-                    extra * 0.5
-                } else {
-                    px(0.)
-                };
-            self.total = self.total.max(cell.total + px(3.));
+            cell.inset += if cols.right & mask != 0 {
+                extra
+            } else if cols.center & mask != 0 {
+                extra * 0.5
+            } else {
+                px(0.)
+            };
+            self.total = self.total.max(cell.total + px(12.));
             self.cells.push(Cell {
                 at: range.start,
                 x: column * i,
@@ -277,7 +292,7 @@ impl Line {
         self.origin = origin;
         for cell in &mut self.cells {
             cell.line.start = self.start + cell.at;
-            cell.line.place(origin + point(cell.x, px(1.)));
+            cell.line.place(origin + point(cell.x, px(6.)));
         }
     }
 
@@ -439,65 +454,91 @@ impl Line {
         cx: &mut App,
     ) {
         let c = colors();
-        if self.active.is_empty() && matches!(self.fence, Fence::Rule) {
-            w.paint_quad(fill(
-                rect(self.origin.x, self.origin.y, width - px(6.), self.total),
-                rgb(c.edge),
-            ));
-            return;
-        }
-        if let Fence::Grid(cols) = self.fence
-            && self.active.is_empty()
-        {
-            let bg = if cols.header { c.soft } else { c.field };
-            w.paint_quad(fill(
-                rect(self.origin.x, self.origin.y, width - px(6.), self.total),
-                rgb(bg),
-            ));
-            for cell in &self.cells {
-                w.paint_quad(fill(
-                    rect(self.origin.x + cell.x, self.origin.y, px(1.), self.total),
-                    rgb(c.edge),
-                ));
-                cell.line.paint(cell.width, selections, marked, w, cx);
+        let panel = rect(
+            self.origin.x,
+            self.origin.y,
+            (width - px(6.)).max(px(0.)),
+            self.total,
+        );
+        let rule = |y| rect(panel.left(), y, panel.size.width, px(1.));
+        let ends = |first: bool, last: bool| {
+            let top = if first { px(6.) } else { px(0.) };
+            let bottom = if last { px(6.) } else { px(0.) };
+            Corners {
+                top_left: top,
+                top_right: top,
+                bottom_left: bottom,
+                bottom_right: bottom,
             }
-            w.paint_quad(fill(
-                rect(
-                    self.origin.x,
-                    self.bottom() - px(1.),
-                    width - px(6.),
-                    px(1.),
-                ),
-                rgb(c.edge),
-            ));
-            return;
+        };
+        if self.active.is_empty() {
+            match self.fence {
+                Fence::Rule => {
+                    w.paint_quad(fill(panel, rgb(c.rule)));
+                    return;
+                }
+                Fence::Grid(cols) => {
+                    if cols.header {
+                        w.paint_quad(fill(panel, rgb(c.soft)).corner_radii(ends(true, false)));
+                    }
+                    for cell in &self.cells {
+                        cell.line.paint(cell.width, selections, marked, w, cx);
+                    }
+                    if !cols.header {
+                        w.paint_quad(fill(
+                            rule(panel.bottom() - px(1.)),
+                            rgba((c.rule << 8) | 0xbc),
+                        ));
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         let point = point(self.left(), self.origin.y);
         if self.view.rule {
-            w.paint_quad(fill(
-                rect(
-                    self.origin.x,
-                    self.origin.y + self.total * 0.5,
-                    width - px(6.),
-                    px(1.),
-                ),
-                rgb(c.edge),
-            ));
+            w.paint_quad(fill(rule(panel.center().y), rgb(c.rule)));
         } else if self.view.code {
+            w.paint_quad(fill(panel, rgb(c.field)).corner_radii(ends(
+                matches!(self.fence, Fence::Opening(_)),
+                matches!(self.fence, Fence::Closing),
+            )));
+        } else if let Fence::Callout {
+            bg,
+            fg,
+            first,
+            last,
+        } = self.fence
+        {
+            w.paint_quad(fill(panel, rgb(bg)).corner_radii(ends(first, last)));
             w.paint_quad(fill(
-                rect(self.origin.x, self.origin.y, width, self.height()),
-                rgb(c.soft),
+                rect(panel.left(), panel.top(), px(2.), panel.size.height),
+                rgba((fg << 8) | 0x7f),
             ));
         } else if self.view.quote {
             w.paint_quad(fill(
                 rect(
-                    self.origin.x,
-                    self.origin.y + px(2.),
-                    px(3.),
-                    self.height() - px(4.),
+                    panel.left() + px(2.),
+                    panel.top(),
+                    px(2.),
+                    panel.size.height,
                 ),
                 rgb(c.edge),
             ));
+        } else if self.active.iter().any(Range::is_empty) && !self.source.is_empty() {
+            let caret = self.caret(self.start + self.active[0].start);
+            w.paint_quad(
+                fill(
+                    rect(
+                        panel.left(),
+                        caret.top(),
+                        panel.size.width,
+                        caret.size.height,
+                    ),
+                    rgba((c.muted << 8) | 0x0d),
+                )
+                .corner_radii(px(4.)),
+            );
         }
         if self.view.bullet {
             w.paint_quad(
@@ -508,7 +549,7 @@ impl Line {
                         px(5.),
                         px(5.),
                     ),
-                    rgb(c.subtle),
+                    rgb(c.muted),
                 )
                 .corner_radii(px(3.)),
             );
@@ -522,7 +563,7 @@ impl Line {
                 px(14.),
             );
             if checked {
-                w.paint_quad(fill(b, rgb(c.accent)).corner_radii(px(3.)));
+                w.paint_quad(fill(b, rgb(c.accent)).corner_radii(px(4.)));
                 let style = TextRun {
                     font: w.text_style().font().bold(),
                     color: rgb(c.inverse).into(),
@@ -536,7 +577,7 @@ impl Line {
                 let _ = mark.paint(origin, px(14.), TextAlign::Left, None, w, cx);
             } else {
                 w.paint_quad(
-                    gpui_kit::outline(b, rgb(c.muted), Default::default()).corner_radii(px(3.)),
+                    gpui_kit::outline(b, rgb(c.edge), Default::default()).corner_radii(px(4.)),
                 );
             }
         }
@@ -547,7 +588,7 @@ impl Line {
             .iter()
             .flat_map(|(range, _)| self.fragments(range.clone()))
         {
-            w.paint_quad(fill(b, rgba((c.accent << 8) | 0x42)));
+            w.paint_quad(fill(b, rgb(c.select)).corner_radii(px(2.)));
         }
         let _ = self
             .line

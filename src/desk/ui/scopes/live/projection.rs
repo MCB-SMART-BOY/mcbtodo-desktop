@@ -12,6 +12,9 @@ pub(super) enum Fence {
     Code,
     Closing,
     Grid(blocks::Columns),
+    Cell {
+        header: bool,
+    },
     Rule,
     Equation {
         first: usize,
@@ -118,7 +121,10 @@ impl Projection {
         if matches!(fence, Fence::Grid(_) | Fence::Rule) {
             // A focused table row edits the pipes and source cells in situ.
             style.code = true;
-        } else if !matches!(fence, Fence::None | Fence::Callout { .. }) {
+        } else if !matches!(
+            fence,
+            Fence::None | Fence::Callout { .. } | Fence::Cell { .. }
+        ) {
             p.view.code = true;
             style.code = true;
             match fence {

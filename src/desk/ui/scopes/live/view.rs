@@ -169,7 +169,7 @@ impl View {
         let mut first = self.first.min(count - 1);
         let mut y = bounds.top() + self.scroll;
         if reveal
-            && (cursor < first || cursor > first + (bounds.size.height / px(20.)) as usize + 2)
+            && (cursor < first || cursor > first + (bounds.size.height / px(15.)) as usize + 2)
         {
             first = cursor;
             y = if cursor < self.first {
@@ -347,7 +347,7 @@ impl View {
             w.paint_quad(
                 fill(
                     Bounds::new(point(b.right() - px(4.), b.top() + dy), size(px(3.), h)),
-                    rgb(colors().edge),
+                    gpui_kit::rgba((colors().edge << 8) | 0x7f),
                 )
                 .corner_radii(px(2.)),
             );
