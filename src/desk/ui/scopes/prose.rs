@@ -108,6 +108,10 @@ pub(super) fn footnote(id: &str) -> String {
         .map_or_else(|| format!("〔{id}〕"), |c| c.to_string())
 }
 
+pub(super) fn footnote_return(id: &str) -> String {
+    format!("↑ {}", footnote(id))
+}
+
 pub(super) fn callout(raw: &str) -> Option<&str> {
     let (name, _) = raw
         .trim_start()
@@ -253,7 +257,7 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
                     offset..offset + prefix.len() + 2,
                     Token::Jump {
                         target: format!("#:ref:{}", note.identifier),
-                        label: format!("↩ {}", note.identifier),
+                        label: footnote_return(&note.identifier),
                         embed: false,
                     },
                 ));
@@ -362,6 +366,15 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn footnote_labels_keep_the_reference_and_definition_distinct() {
+        let o = outline_of("第一处[^1]\n\n又一处[^1]\n\n[^1]: 来源", true);
+        assert_eq!(o.resolve(":ref:1"), Some(0));
+        assert_eq!(o.resolve(":note:1"), Some(4));
+        assert_eq!(footnote("1"), "①");
+        assert_eq!(footnote_return("1"), "↑ ①");
+        assert_eq!(footnote_return("资料"), "↑ 〔资料〕");
+    }
     #[test]
     fn exact_target_or_no_jump() {
         let o = outline_of(
