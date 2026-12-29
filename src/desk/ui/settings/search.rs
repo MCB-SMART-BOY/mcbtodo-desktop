@@ -77,7 +77,7 @@ impl Destination {
             Local => (
                 Tab::Programs,
                 "本机模型服务",
-                "本地模型 服务地址 添加服务 删除服务 编辑服务 测试连接 自定义 供应商 默认模型 服务商 local url endpoint api",
+                "本地模型 服务地址 添加服务 删除服务 编辑服务 测试连接 自定义 供应商 默认模型 服务商 共享服务 共用服务 绑定 解除绑定 local url endpoint api",
             ),
             Access => (
                 Tab::Privacy,
@@ -289,7 +289,13 @@ impl Workbench {
                 input,
                 connections: connections::targets(&self.shown),
                 #[cfg(target_os = "linux")]
-                programs: self.agents.programs.clone(),
+                programs: self
+                    .agents
+                    .programs
+                    .iter()
+                    .filter(|p| p.protocol != "tui" || self.shown.can_select_project_agent())
+                    .cloned()
+                    .collect(),
                 matches: Vec::new(),
                 selected: 0,
                 scroll: Default::default(),
@@ -520,7 +526,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn search_routes_by_action_category_or_shortcut() {
+        assert_eq!(Destination::from_key("Models"), Some(Programs));
         for (q, target) in [
+            ("受限连接", Programs),
+            ("共享服务", Local),
             (" codEX ", Codex),
             ("OpenCode", OpenCode),
             ("自制 Agent", Programs),

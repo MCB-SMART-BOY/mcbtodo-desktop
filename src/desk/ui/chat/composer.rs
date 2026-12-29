@@ -282,11 +282,12 @@ impl Workbench {
             self.configure_model(name, w, cx);
             return;
         }
-        if !MODEL_EDITORS.contains(&name) {
+        if !MODEL_EDITORS.contains(&name)
+            || (self.shown.agent_name() != name && self.shown.uses_existing(name))
+        {
             self.pick_recipient(name, w, cx);
         } else if self.shown.agent_name() != name
             && self.shown.native_program(name).is_ok()
-            && !self.shown.uses_existing(name)
             && let Some((url, id)) = self.shown.local_model(name)
         {
             self.submit(

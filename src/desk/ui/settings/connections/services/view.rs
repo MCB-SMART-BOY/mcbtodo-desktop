@@ -230,9 +230,21 @@ impl Workbench {
             .gap_2();
         if let Some(confirm) = &form.editor.confirmation {
             let (question, action) = match confirm {
+                Confirmation::Shared
+                    if form
+                        .editor
+                        .original
+                        .as_ref()
+                        .is_some_and(|old| old.endpoint != form.editor.values(cx).1) =>
+                {
+                    (
+                        "所有绑定都会改用新地址。旧会话需重选，其他程序需重设默认。",
+                        "确认改址",
+                    )
+                }
                 Confirmation::Shared => (
-                    "共享名称和地址会同时变更。改址后其他程序需重新设默认。",
-                    "确认修改",
+                    "所有绑定都将显示新名称。地址和其他程序的模型保持不变。",
+                    "确认改名",
                 ),
                 Confirmation::Delete if !form.peers().is_empty() => {
                     ("仅解除当前程序的绑定，其他程序可继续使用。", "确认解除")
