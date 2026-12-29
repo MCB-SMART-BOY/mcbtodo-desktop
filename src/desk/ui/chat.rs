@@ -125,6 +125,38 @@ impl ChatPanels {
         }
     }
 
+    // Only a real overlay takes the keyboard away from the conversation.
+    fn drawer_at(&self, width: f32) -> Option<bool> {
+        self.drawer.or_else(|| {
+            (width <= FLOATING_CONTEXT_MAX && self.visible(false, width)).then_some(false)
+        })
+    }
+
+    fn clear_drawer(&mut self, width: f32) -> bool {
+        // Consume Escape for a temporary column too, before it can stop a reply.
+        let dismissed = self.drawer_at(width).is_some()
+            || (self.visible(false, width) && !self.context.pinned());
+        self.drawer = None;
+        self.context.clear_temporary();
+        self.search = None;
+        dismissed
+    }
+
+    fn columns(&self, viewport: f32, paper: f32, parked: bool) -> (f32, f32) {
+        let docked = if viewport > FLOATING_CONTEXT_MAX && self.visible(false, viewport) && !parked
+        {
+            context_width(viewport, paper)
+        } else {
+            0.
+        };
+        let list = pane::list_span(
+            viewport,
+            paper - docked,
+            list_fits(paper, docked) && !self.list_hidden,
+        );
+        (list, docked)
+    }
+
     fn toggle(&mut self, left: bool, width: f32) {
         self.search = None;
         self.session_cursor = None;
@@ -302,11 +334,7 @@ impl Workbench {
 
     pub(in crate::desk) fn chat_drawer(&self, w: &Window) -> Option<bool> {
         let width = w.viewport_size().width.to_f64() as f32;
-        self.chat_panels.drawer.or_else(|| {
-            (self.chat_panel(false, width)
-                && (width <= FLOATING_CONTEXT_MAX || !self.chat_panels.context.pinned()))
-            .then_some(false)
-        })
+        self.chat_panels.drawer_at(width)
     }
 
     fn save_inspector(&mut self, cx: &mut Context<Self>) {
@@ -326,22 +354,8 @@ impl Workbench {
         cx.notify()
     }
 
-    fn docked_context(&self, viewport: f32, paper: f32) -> f32 {
-        if viewport > FLOATING_CONTEXT_MAX && self.chat_panels.context.pinned() && !self.parked() {
-            context_width(viewport, paper)
-        } else {
-            0.
-        }
-    }
-
     pub(super) fn chat_columns(&self, viewport: f32, paper: f32) -> (f32, f32) {
-        let docked = self.docked_context(viewport, paper);
-        let list = pane::list_span(
-            viewport,
-            paper - docked,
-            list_fits(paper, docked) && !self.chat_panels.list_hidden,
-        );
-        (list, docked)
+        self.chat_panels.columns(viewport, paper, self.parked())
     }
 
     pub(in crate::desk) fn toggle_chat_panel(
@@ -357,7 +371,8 @@ impl Workbench {
         self.panels.drawer = false;
         if left && self.chat_panels.drawer != Some(true) {
             let paper = self.paper_space(width);
-            if list_fits(paper, self.docked_context(width, paper)) {
+            let (_, context) = self.chat_columns(width, paper);
+            if list_fits(paper, context) {
                 self.chat_panels.list_hidden = !self.chat_panels.list_hidden;
                 cx.notify();
             } else {
@@ -453,10 +468,9 @@ impl Workbench {
         #[cfg(mcb_chat_history)]
         let recap = self.chat_panels.usage.take().is_some() || recap;
         let brief = self.chat_panels.handoff.take().is_some();
-        let drawer = self.chat_drawer(window).is_some();
-        self.chat_panels.drawer = None;
-        self.chat_panels.context.clear_temporary();
-        self.chat_panels.search = None;
+        let drawer = self
+            .chat_panels
+            .clear_drawer(window.viewport_size().width.to_f64() as f32);
         let permission = self.chat_panels.permission.take().is_some();
         let timing = self.chat_panels.cancel_timing();
         self.model_picker.take().is_some() || drawer || permission || timing || brief || recap
@@ -863,21 +877,50 @@ impl Workbench {
                     .child(self.context_toggle(true, cx)),
             );
         }
+        if let Some(panel) = self.selected().and_then(|r| self.handoff_panel(r, cx)) {
+            let back = control("chat-handoff-back")
+                .size(px(32.))
+                .px_0()
+                .aria_label("返回会话上下文")
+                .tooltip(|w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("返回会话上下文").build(w, cx)
+                })
+                .child(icon(Icon::Left, colors().subtle))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.chat_panels.handoff = None;
+                    cx.notify();
+                }));
+            let header = pane::bar()
+                .pl(px(7.))
+                .gap(px(4.))
+                .child(back)
+                .child(title("工作交接").flex_1().min_w_0().text_size(px(15.)))
+                .children(self.context_pin(cx));
+            return pane::frame(Role::Inspect, width)
+                .child(header)
+                .child(
+                    pane::scroll("chat-handoff-context")
+                        .p(px(16.))
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .line_height(px(19.))
+                        .child(panel),
+                )
+                .child(
+                    pane::footer()
+                        .justify_end()
+                        .child(self.context_toggle(true, cx)),
+                );
+        }
         let desk = &self.shown;
         // External recipients and commands keep their disclosure at the top.
         let local_note = desk.agent_name() == "local"
             && self.live.is_none()
             && !self.input.read(cx).value().trim_start().starts_with('/');
-        let brief = self.brief_disclosure(cx);
-        let reviewing = brief.is_some();
         let mut rail = column()
             .gap(px(8.))
             .flex_1()
-            .id(if reviewing {
-                "chat-handoff-context"
-            } else {
-                "chat-context"
-            })
+            .id("chat-context")
             .overflow_y_scroll()
             .p(px(17.))
             .pb(px(48.))
@@ -900,13 +943,7 @@ impl Workbench {
             )
             .child(rule())
             .children(self.recap_panel(cx));
-        if let Some(review) = brief {
-            rail = rail
-                .child(review)
-                .child(rule())
-                .children(self.selected().and_then(|r| self.handoff_panel(r, cx)))
-                .child(rule());
-        } else if !local_note {
+        if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule());
         }
         #[cfg(mcb_chat_history)]
@@ -999,9 +1036,6 @@ impl Workbench {
                     )
                     .children(self.handoff_toggle(r, cx)),
             );
-            if !reviewing {
-                rail = rail.children(self.handoff_panel(r, cx));
-            }
         } else {
             rail = rail.child(caption("尚未选择工作")).child(
                 control("chat-select")
@@ -1112,44 +1146,12 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.open_model_picker(w, cx))),
             );
         }
-        if local_note && !reviewing {
+        if local_note {
             rail = rail.child(rule()).child(self.turn_preview(cx));
         }
-        let pinned = self.chat_panels.context.pinned();
-        let pin = if pinned {
-            "取消固定上下文"
-        } else {
-            "固定会话上下文"
-        };
-        let mut header = pane::header("会话上下文")
-            .children(floating.then(|| self.add_material_button("context-materials", false, cx)));
-        if self.viewport_width() > FLOATING_CONTEXT_MAX {
-            header = header.child(
-                control("chat-inspector-pin")
-                    .aria_label(pin)
-                    .aria_selected(pinned)
-                    .child(icon(
-                        Icon::Pin,
-                        if pinned {
-                            colors().accent
-                        } else {
-                            colors().muted
-                        },
-                    ))
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(pin).build(w, cx)
-                    })
-                    .on_click(cx.listener(|a, _, w, cx| {
-                        if a.viewport_width() > FLOATING_CONTEXT_MAX && a.page == Page::Chat {
-                            a.chat_panels.context.toggle_pin();
-                            a.save_inspector(cx);
-                            if !a.chat_panels.context.pinned() {
-                                w.focus(&a.focus, cx)
-                            }
-                        }
-                    })),
-            );
-        }
+        let header = pane::header("会话上下文")
+            .children(floating.then(|| self.add_material_button("context-materials", false, cx)))
+            .children(self.context_pin(cx));
         let footer = pane::footer();
         #[cfg(mcb_chat_history)]
         let footer = footer.child(self.earlier_toggle(cx)).child(div().flex_1());
@@ -1157,6 +1159,35 @@ impl Workbench {
             .child(header)
             .child(rail)
             .child(footer.justify_end().child(self.context_toggle(true, cx)))
+    }
+
+    fn context_pin(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let pinned = self.chat_panels.context.pinned();
+        let pin = if pinned {
+            "取消固定上下文"
+        } else {
+            "固定会话上下文"
+        };
+        (self.viewport_width() > FLOATING_CONTEXT_MAX).then(|| {
+            control("chat-inspector-pin")
+                .aria_label(pin)
+                .aria_selected(pinned)
+                .child(icon(
+                    Icon::Pin,
+                    if pinned {
+                        colors().accent
+                    } else {
+                        colors().muted
+                    },
+                ))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(pin).build(w, cx))
+                .on_click(cx.listener(|a, _, _, cx| {
+                    if a.viewport_width() > FLOATING_CONTEXT_MAX && a.page == Page::Chat {
+                        a.chat_panels.context.toggle_pin();
+                        a.save_inspector(cx);
+                    }
+                }))
+        })
     }
 
     fn context_toggle(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1570,6 +1601,45 @@ mod tests {
         assert_eq!(context_width(850., 791.), 330.);
         assert_eq!(context_width(1051., 841.), 246.);
         assert_eq!(context_width(1350., 1117.), 278.);
+    }
+
+    #[test]
+    fn temporary_desktop_context_reserves_the_pinned_width_without_blocking_input() {
+        for viewport in [851., 960., 1150., 1360., 1440., 1920.] {
+            let paper = viewport
+                - super::pane::rail(viewport, true, false)
+                - super::pane::paper_inset(viewport);
+            let mut panes = super::ChatPanels::default();
+            let closed = panes.columns(viewport, paper, false);
+            panes.toggle(false, viewport);
+            let (list, right) = panes.columns(viewport, paper, false);
+            assert_eq!(right, crate::components::detail_width(viewport));
+            assert_eq!(panes.drawer_at(viewport), None);
+            let center = paper - list - right;
+            assert!(center >= 380.);
+            assert!(super::reading_width(center) < center);
+            assert_eq!(panes.columns(viewport, paper, true), closed);
+            panes.context.toggle_pin();
+            assert!(!panes.clear_drawer(viewport));
+            assert_eq!(panes.columns(viewport, paper, false), (list, right));
+            panes.context.toggle_pin();
+            assert_eq!(panes.columns(viewport, paper, false), (list, right));
+            assert!(panes.clear_drawer(viewport));
+            assert_eq!(panes.columns(viewport, paper, false), closed);
+        }
+    }
+
+    #[test]
+    fn a_narrow_drawer_blocks_submission_without_changing_the_desktop_pin() {
+        for width in [390., 620., 850.] {
+            let mut panes = super::ChatPanels::with_context(true);
+            panes.toggle(false, width);
+            assert_eq!(panes.drawer_at(width), Some(false));
+            assert_eq!(panes.columns(width, width - 9., false).1, 0.);
+            assert!(panes.clear_drawer(width));
+            assert_eq!(panes.drawer_at(width), None);
+            assert!(panes.visible(false, 1440.));
+        }
     }
 
     #[test]
