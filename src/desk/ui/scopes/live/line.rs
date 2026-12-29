@@ -67,7 +67,14 @@ impl Line {
                 let font = heading(view.heading);
                 (font, font + 10.)
             }
-            _ if source.is_empty() => (BODY, 17.),
+            Fence::BeforeHeading => (BODY, 20.),
+            Fence::Callout { first, last, .. } => (
+                BODY,
+                LEADING + 6. * (u8::from(first) + u8::from(last)) as f32,
+            ),
+            // A blank source row remains a genuine hit target and an
+            // independent stop for keyboard navigation, even when folded.
+            _ if source.is_empty() => (BODY, if folded { 12. } else { 17. }),
             _ => (BODY, LEADING),
         };
         let mut text = String::with_capacity(source.len());

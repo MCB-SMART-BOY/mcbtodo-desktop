@@ -169,7 +169,7 @@ impl View {
         let mut first = self.first.min(count - 1);
         let mut y = bounds.top() + self.scroll;
         if reveal
-            && (cursor < first || cursor > first + (bounds.size.height / px(15.)) as usize + 2)
+            && (cursor < first || cursor > first + (bounds.size.height / px(12.)) as usize + 2)
         {
             first = cursor;
             y = if cursor < self.first {

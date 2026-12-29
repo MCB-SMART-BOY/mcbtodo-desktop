@@ -21,6 +21,7 @@ pub(super) enum Fence {
         last: usize,
     },
     Hidden,
+    BeforeHeading,
     Callout {
         bg: u32,
         fg: u32,
@@ -123,7 +124,7 @@ impl Projection {
             style.code = true;
         } else if !matches!(
             fence,
-            Fence::None | Fence::Callout { .. } | Fence::Cell { .. }
+            Fence::None | Fence::Callout { .. } | Fence::Cell { .. } | Fence::BeforeHeading
         ) {
             p.view.code = true;
             style.code = true;
