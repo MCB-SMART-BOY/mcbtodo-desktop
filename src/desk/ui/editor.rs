@@ -739,9 +739,36 @@ impl Workbench {
         )
     }
 
+    pub(super) fn resume_created(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
+        if self.resume_created_id() != Some(id)
+            || !self.workspace_available()
+            || !self.shell_ready(cx)
+        {
+            return;
+        }
+        let Some(at) = self.panels.created_slot.as_ref().map(|offer| offer.at) else {
+            return;
+        };
+        self.nav.ranges.include_created_home(&self.shown);
+        #[cfg(feature = "team")]
+        {
+            self.nav.week_executor = None;
+        }
+        self.nav.filter = Filter::All;
+        self.clear_search(w, cx);
+        self.sync_schedule();
+        self.select(id, cx);
+        self.nav.reveal_cursor(&self.shown);
+        self.offer_created_slot((id, at), w, cx);
+    }
+
     fn form_actions(&self, form: &Form, submit: &'static str, cx: &mut Context<Self>) -> Div {
         let (cancel, label, save) = if form.kind.adding() {
             ("cancel-create", "取消", "save-create")
+        } else if form.kind.inbox_target().is_some() {
+            ("cancel-edit", "保留收件", "save-edit")
+        } else if self.scheduling_creation(form) {
+            ("cancel-edit", "暂不排期，保留工作", "save-edit")
         } else {
             ("cancel-edit", "放弃编辑", "save-edit")
         };
@@ -788,6 +815,18 @@ impl Workbench {
             heading = heading.child(caption(self.shown.zone.to_string()).truncate());
         }
         panel = panel.child(heading);
+        if form.kind.inbox_target().is_some() {
+            panel = panel
+                .child(caption("保存并转换后，这条收件才会成为已排期的工作。").whitespace_normal());
+        } else if self.scheduling_creation(form) {
+            panel = panel.child(
+                caption(format!(
+                    "已保存在 {}，尚未排期。",
+                    scope_caption(&self.shown, self.shown.scope)
+                ))
+                .whitespace_normal(),
+            );
+        }
         if quick {
             panel = panel.child(self.date_choices(form, cx));
         }

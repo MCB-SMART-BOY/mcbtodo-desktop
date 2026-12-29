@@ -1,5 +1,36 @@
 //! Window-local editors. Validate inputs against the observation that opened the form.
 use super::*;
+
+/// The title has its own confirmed write. The proposed block is only a
+/// window-local offer, never a pending command or a replacement undo step.
+pub(super) struct CreatedSlot {
+    seen: Observation,
+    request: mcbtodo_client::RequestId,
+    zone: chrono_tz::Tz,
+    id: Id,
+    pub(super) at: TimeBlock,
+}
+
+impl CreatedSlot {
+    fn current(&self, desk: &Desk) -> bool {
+        self.seen.is_current(desk)
+            && desk.zone == self.zone
+            && desk.focus == Some(self.id)
+            && desk.last_acknowledged_write() == Some(self.request)
+            && unscheduled_creation(desk, self.id)
+    }
+}
+
+fn unscheduled_creation(desk: &Desk, id: Id) -> bool {
+    desk.view.rows.iter().any(|r| {
+        r.item.id == id
+            && r.item.home == desk.scope
+            && !r.item.inbox
+            && r.item.status.is_active()
+            && r.item.blocks().next().is_none()
+    })
+}
+
 impl Workbench {
     pub(super) fn default_time(&self, day: chrono::NaiveDate, count: usize) -> FormValue {
         let hours = self.preference_layers.hours();
@@ -28,12 +59,77 @@ impl Workbench {
     }
 
     pub(super) fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sending {
-            self.form = None;
-            self.error = None;
-            window.focus(&self.focus, cx);
-            cx.notify();
+        if self.sending {
+            return;
         }
+        if let Some(form) = self.form.as_ref()
+            && form.page == Page::Board
+            && form.page == self.page
+            && (form.kind.inbox_target().is_some()
+                || matches!(form.kind, FormKind::AddAt(_))
+                || (form.kind == FormKind::Schedule && self.panels.created_slot.is_some()))
+        {
+            // An unverified submission may already have taken effect. Keep
+            // its editor and pending request for normal receipt recovery.
+            if !self.can_write() || self.shown.confirm {
+                return;
+            }
+            if !self.read_denied && self.offline.is_none() {
+                let current = form.context == DraftContext::new(&self.shown);
+                if let Some(id) = form.kind.inbox_target() {
+                    self.notice = Some(if current && self.inbox_selected(id) {
+                        "已保留收件，未转换或排期。".into()
+                    } else {
+                        "收件状态已变化，请重新核对。".into()
+                    });
+                } else if self.scheduling_creation(form) && current {
+                    let text = self.unscheduled_notice();
+                    if let Some(edit) = &mut self.recent_edit
+                        && edit.seq == self.shown.view.cursor.seq
+                    {
+                        *edit = RecentEdit::new(text.clone(), edit.seq);
+                    }
+                    self.notice = Some(text);
+                }
+            }
+        }
+        self.form = None;
+        self.error = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn unscheduled_notice(&self) -> String {
+        format!(
+            "工作已保留，未排期 · {}",
+            ui::scope_caption(&self.shown, self.shown.scope)
+        )
+    }
+
+    pub(super) fn scheduling_creation(&self, form: &Form) -> bool {
+        form.kind == FormKind::Schedule
+            && self.panels.created_slot.as_ref().is_some_and(|saved| {
+                form.context.focus == Some(saved.id) && saved.current(&self.shown)
+            })
+    }
+
+    pub(super) fn resume_created_id(&self) -> Option<Id> {
+        let saved = self.panels.created_slot.as_ref()?;
+        (self.page == Page::Board
+            && self.form.is_none()
+            && self.notice.is_some()
+            && self.offline.is_none()
+            && !self.read_denied
+            && !self.shown.confirm
+            && self.can_write()
+            && self.shown.can_write_work()
+            && !self.nav.multi
+            && !self.nav.in_inbox()
+            && !self.room.editing()
+            && self.nav.shift.is_none()
+            && saved.current(&self.shown)
+            && self.notice.as_ref() == Some(&self.unscheduled_notice()))
+        .then_some(saved.id)
     }
 
     pub(super) fn edit(
@@ -50,6 +146,7 @@ impl Workbench {
         {
             return;
         }
+        self.panels.created_slot = None;
         self.error = None;
         self.notice = None;
         self.nav.finding = false;
@@ -159,6 +256,15 @@ impl Workbench {
             w,
             cx,
         );
+        if let Some(request) = self.shown.last_acknowledged_write() {
+            self.panels.created_slot = Some(CreatedSlot {
+                seen: Observation::capture(&self.shown),
+                request,
+                zone: self.shown.zone,
+                id,
+                at,
+            });
+        }
     }
 
     pub(super) fn selected_segment(&self, row: &Row) -> Option<TimeBlock> {
@@ -393,13 +499,7 @@ impl Form {
             || next.last_acknowledged_write().is_none()
             || next.write_status() != WriteStatus::Ready
             || previous.view.rows.iter().any(|r| r.item.id == id)
-            || !next.view.rows.iter().any(|r| {
-                r.item.id == id
-                    && r.item.home == next.scope
-                    && !r.item.inbox
-                    && r.item.status.is_active()
-                    && r.item.block.is_none()
-            })
+            || !unscheduled_creation(next, id)
         {
             return None;
         }
@@ -473,5 +573,44 @@ impl Form {
             },
         };
         Ok(Source::Form(action))
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+
+    #[test]
+    fn a_matching_title_never_retargets_an_offer_to_a_different_row_or_scope() {
+        let (mut desk, first, _) = segments::test::fixture();
+        let id = desk.focus.unwrap();
+        assert!(!unscheduled_creation(&desk, id));
+        let item = &mut Arc::make_mut(&mut desk.view).rows[0].item;
+        item.block = None;
+        assert!(!unscheduled_creation(&desk, id));
+        Arc::make_mut(&mut desk.view).rows[0]
+            .item
+            .extra_blocks
+            .clear();
+        assert!(unscheduled_creation(&desk, id));
+        let offer = CreatedSlot {
+            seen: Observation::capture(&desk),
+            request: Id::new_v4().to_string().parse().unwrap(),
+            zone: desk.zone,
+            id,
+            at: first,
+        };
+        // No receipt means no continuation even if the observed row matches.
+        assert!(!offer.current(&desk));
+        Arc::make_mut(&mut desk.view).rows[0].item.inbox = true;
+        assert!(!unscheduled_creation(&desk, id));
+        let item = &mut Arc::make_mut(&mut desk.view).rows[0].item;
+        item.inbox = false;
+        item.id = Id::new_v4();
+        assert!(!unscheduled_creation(&desk, id));
+        let item = &mut Arc::make_mut(&mut desk.view).rows[0].item;
+        item.id = id;
+        item.home = Id::new_v4();
+        assert!(!unscheduled_creation(&desk, id));
     }
 }

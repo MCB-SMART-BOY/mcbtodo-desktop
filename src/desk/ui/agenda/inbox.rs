@@ -498,30 +498,29 @@ impl Workbench {
                 self.notice = Some("已记入当前范围的收件箱。".into());
             }
             InboxAction::File { id, schedule } => {
-                if !self
+                let Some(row) = self
                     .shown
                     .view
                     .rows
                     .iter()
-                    .any(|r| r.item.id == id && !r.item.inbox)
-                {
+                    .find(|r| r.item.id == id && !r.item.inbox)
+                else {
                     self.notice = Some("已整理，工作不在当前视图中。".into());
                     return;
-                }
+                };
+                let feedback = match schedule {
+                    Some(b) if row.item.blocks().any(|saved| saved == b) => format!(
+                        "已转为工作并排期 · {} {}",
+                        b.start.with_timezone(&self.shown.zone).format("%Y/%m/%d"),
+                        time_label(&self.shown, b)
+                    ),
+                    None if row.item.blocks().next().is_none() => "已转为工作，尚未排期。".into(),
+                    _ => "已转为工作，当前时段有变化，请查看工作。".into(),
+                };
                 if self.mail.next.is_none() {
                     self.inspect_visible_work(id, w, cx);
                 }
-                self.notice = Some(if let Some(block) = schedule {
-                    format!(
-                        "已转为工作并排期 · {}",
-                        block
-                            .start
-                            .with_timezone(&self.shown.zone)
-                            .format("%m 月 %d 日 %H:%M")
-                    )
-                } else {
-                    "已转为工作。".into()
-                });
+                self.notice = Some(feedback);
             }
             InboxAction::Move { home, id } => {
                 if home == self.shown.scope {
@@ -944,8 +943,10 @@ impl Workbench {
                     ),
                 );
             }
-            for (choice, text) in [(Triage::File, "转为工作"), (Triage::Schedule, "转并排期")]
-            {
+            for (choice, text) in [
+                (Triage::File, "立即转工作"),
+                (Triage::Schedule, "转并排期…"),
+            ] {
                 let schedule = matches!(choice, Triage::Schedule);
                 let seen = Observation::capture(&self.shown);
                 let action = action_button(format!("file-{id}-{schedule}"), text, schedule)
