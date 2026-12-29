@@ -3,6 +3,16 @@
 use super::*;
 use gpui_kit::StyledImage;
 
+// GPUI measures an image from its source ratio. A percentage size on an
+// intrinsic image in a scrolling column can paint past the next control.
+pub(super) fn thumbnail_box((x, y): (u32, u32), width: f32, height: f32) -> (f32, f32) {
+    let (x, y) = (x.max(1) as f32, y.max(1) as f32);
+    let max_w = (width - 80.).clamp(1., 360.);
+    let max_h = (height - 296.).clamp(64., 240.);
+    let scale = (max_w / x).min(max_h / y).min(1.);
+    ((x * scale).clamp(1., max_w), (y * scale).clamp(1., max_h))
+}
+
 impl Workbench {
     pub(in crate::desk::ui::materials) fn file_rows(
         &self,
@@ -64,6 +74,8 @@ impl Workbench {
 
     pub(in crate::desk::ui::materials) fn file_preview(
         &self,
+        width: f32,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let f = self
@@ -106,13 +118,14 @@ impl Workbench {
                 .line_height(px(19.)),
             );
         if let Some(picture) = &f.thumbnail {
-            let (w, h) = f.data.dimensions().unwrap();
-            let height = (360. * h as f32 / w as f32).clamp(64., 330.);
+            let (thumb_w, thumb_h) = thumbnail_box(f.data.dimensions().unwrap(), width, height);
             preview = preview.child(
-                div()
+                row()
                     .id("inspect-attached-png")
+                    .justify_center()
+                    .overflow_hidden()
                     .w_full()
-                    .h(px(height))
+                    .h(px(thumb_h.max(48.)))
                     .flex_none()
                     .cursor_pointer()
                     .aria_label("放大查看图片")
@@ -122,7 +135,9 @@ impl Workbench {
                     .on_click(cx.listener(move |a, _, w, cx| a.inspect_attachment(key, w, cx)))
                     .child(
                         img(picture.clone())
-                            .size_full()
+                            .w(px(thumb_w))
+                            .h(px(thumb_h))
+                            .flex_none()
                             .object_fit(gpui_kit::ObjectFit::Contain),
                     ),
             );
@@ -140,6 +155,8 @@ impl Workbench {
             preview = preview.child(
                 control("file-note")
                     .w_full()
+                    .flex_none()
+                    .h(px(40.))
                     .gap_1()
                     .child(icon(Icon::Book, colors().subtle))
                     .child("摘到手帐草稿")

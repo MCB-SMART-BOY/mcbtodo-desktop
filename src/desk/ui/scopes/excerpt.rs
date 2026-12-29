@@ -63,7 +63,7 @@ impl Workbench {
             if let Some(markup) = prose::render::image_markup(png) {
                 self.excerpt_note("图片摘录", &markup, still_open, w, cx)
             } else {
-                self.error = Some("图片超过手帐的大小限制，请先选用较小的图片。".into());
+                self.show_excerpt_error("图片超过手帐的大小限制，请先选用较小的图片。");
                 cx.notify();
             }
         } else if let Some((_, body)) = data.as_text() {
@@ -85,7 +85,7 @@ impl Workbench {
         let draft = match prepare(title, body) {
             Ok(d) => d,
             Err(reason) => {
-                self.error = Some(reason.into());
+                self.show_excerpt_error(reason);
                 cx.notify();
                 return;
             }
@@ -125,7 +125,7 @@ impl Workbench {
                         (env, mail)
                     }
                     _ => {
-                        app.error = Some("当前范围或权限有变化。请刷新后重新选择摘录。".into());
+                        app.show_excerpt_error("当前范围或权限有变化。请刷新后重新选择摘录。");
                         cx.notify();
                         return;
                     }

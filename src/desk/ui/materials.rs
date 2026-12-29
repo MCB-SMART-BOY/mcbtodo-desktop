@@ -370,17 +370,35 @@ impl Workbench {
         true
     }
     fn open_materials(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || self.read_denied {
+        if self.begin_materials(w, cx) {
+            self.refresh_room(w, cx);
+        }
+    }
+    pub(in crate::desk::ui) fn show_excerpt_error(&mut self, message: &str) {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        if let Some(g) = &mut self.materials.gallery {
+            g.notice = Some(message.to_owned());
             return;
+        }
+        if self.materials.open {
+            self.materials.warning = Some(message.to_owned());
+        } else {
+            self.error = Some(message.to_owned());
+        }
+    }
+    // Just looking at an image does not need the work or inbox inventories.
+    fn begin_materials(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.sending || self.read_denied {
+            return false;
         }
         self.chat_panels.cancel_timing();
         self.materials.open = true;
         self.materials.filter = "";
         self.materials.preview = None;
         self.close_chat_popovers(w);
-        self.refresh_room(w, cx);
         w.focus(&self.focus, cx);
         cx.notify();
+        true
     }
     pub(super) fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(mcb_chat_history, target_os = "linux"))]
@@ -466,11 +484,12 @@ impl Workbench {
         body: Div,
         width: f32,
         height: f32,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         #[cfg(all(mcb_chat_history, target_os = "linux"))]
         if let Some(gallery) = self.materials.gallery.as_ref() {
-            return self.delivery_sheet(gallery, body, width, height, cx);
+            return self.delivery_sheet(gallery, body, width, height, _window.scale_factor(), cx);
         }
         let mut shell = dialog_surface("context-sheet")
             .w(px(430f32.min(width - 32.)))
@@ -652,13 +671,19 @@ impl Workbench {
                             "{} {n}",
                             if label.is_empty() { "全部" } else { label }
                         ))
-                        .on_click(cx.listener(move |a, _, _, cx| {
+                        .when(m.pending.is_some(), |t| t.opacity(0.55))
+                        .on_click(cx.listener(move |a, _, _w, cx| {
+                            // A directory or picker callback owns the current tab while
+                            // pending. Do not allow it to reopen over a different tab.
+                            if a.materials.pending.is_some() {
+                                return;
+                            }
+                            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                            if a.back_from_files(_w, cx) && a.materials.browser.is_some() {
+                                return; // finish ongoing input composition first
+                            }
                             a.materials.filter = label;
                             a.materials.preview = None;
-                            #[cfg(all(mcb_chat_history, target_os = "linux"))]
-                            {
-                                a.materials.browser = None;
-                            }
                             cx.notify();
                         })),
                 );
@@ -670,7 +695,7 @@ impl Workbench {
             }
             #[cfg(all(mcb_chat_history, target_os = "linux"))]
             let preview = self
-                .file_preview(cx)
+                .file_preview(width, height, cx)
                 .or_else(|| self.project_browser(height, cx));
             #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
             let preview: Option<Div> = None;

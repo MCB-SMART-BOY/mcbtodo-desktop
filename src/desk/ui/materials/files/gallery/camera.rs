@@ -11,10 +11,16 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn new((x, y): (u32, u32), view: (f32, f32)) -> Self {
-        let image = (x as f32, y as f32);
+    // A source pixel at 1:1 covers a single output pixel, even on a 2× panel.
+    pub(super) fn on_display((x, y): (u32, u32), view: (f32, f32), density: f32) -> Self {
+        let density = density.max(0.5);
+        let image = (x as f32 / density, y as f32 / density);
         let fit = (view.0 / image.0).min(view.1 / image.1).min(1.);
         Self { image, view, fit }
+    }
+    #[cfg(test)]
+    pub(super) fn new((x, y): (u32, u32), view: (f32, f32)) -> Self {
+        Self::on_display((x, y), view, 1.)
     }
 
     fn clamp(self, pan: Point<Pixels>, scale: f32) -> Point<Pixels> {

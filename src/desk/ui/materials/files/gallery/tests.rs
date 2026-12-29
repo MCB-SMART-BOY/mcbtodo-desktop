@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn attachment_preview_has_its_own_bounds_before_the_note_action() {
+    use super::super::view::thumbnail_box;
+    assert_eq!(thumbnail_box((128, 128), 390., 844.), (128., 128.));
+    for (width, height) in [(390., 844.), (480., 380.), (1440., 900.)] {
+        for (x, y) in [(1, 512), (4000, 1), (4000, 2000), (512, 512), (128, 128)] {
+            let (w, h) = thumbnail_box((x, y), width, height);
+            assert!(w >= 1. && h >= 1.);
+            assert!(w <= (width - 80.).min(360.) && h <= (height - 296.).clamp(64., 240.));
+            assert!(w <= x as f32 && h <= y as f32);
+        }
+    }
+}
+
+#[test]
+fn native_image_zoom_is_relative_to_physical_pixels() {
+    let large = Frame::on_display((128, 128), (640., 380.), 2.);
+    let mid = Frame::on_display((750, 600), (640., 380.), 1.5);
+    assert_eq!(large.image, (64., 64.));
+    assert_eq!(mid.image, (500., 400.));
+    assert_eq!(Camera::default().scale(mid), 0.95);
+}
+
+#[test]
+fn loaded_project_previews_keep_the_relative_location_only_in_the_inspector() {
+    let file = FilePart::new(TurnAttachment::text("片尾.txt", "幕落").unwrap());
+    let offered = Offer::Project("终稿/片尾.txt".to_owned());
+    assert_eq!(offered.inspector_label(Some(&file)), "终稿/片尾.txt");
+    assert_eq!(file.label(), "片尾.txt");
+}
+
+#[test]
 fn offers_ignore_fences_quotes_of_code_web_and_ambiguous_paths() {
     let source = "
 [字幕](字幕文件/终审片尾.srt) ![](预览.png)

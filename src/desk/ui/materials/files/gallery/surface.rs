@@ -152,10 +152,9 @@ impl Gallery {
         let mut bar = row().min_w_0().flex_none().gap_1();
         if valid {
             let label = self
-                .ready
-                .as_ref()
-                .map(FilePart::label)
-                .or_else(|| self.offer().map(|o| o.name().to_owned()))
+                .offer()
+                .map(|o| o.inspector_label(self.ready.as_ref()))
+                .or_else(|| self.ready.as_ref().map(FilePart::label))
                 .unwrap_or_default();
             bar = bar.child(
                 div()
@@ -163,7 +162,11 @@ impl Gallery {
                     .flex_1()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                    .child(label.clone())
+                    .id("delivery-location")
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                    }),
             );
             if self.count() > 1 {
                 for (by, ic, label) in [(-1, Icon::Left, "上一份"), (1, Icon::Right, "下一份")]
@@ -293,16 +296,9 @@ impl Gallery {
                 .child(caption(format!("{status} · {} 字节", file.data.bytes())))
                 .child(actions),
         );
-        if let Some(warning) = &app.materials.warning {
+        if let Some(warning) = &self.notice {
             footer = footer.child(
                 caption(warning.clone())
-                    .text_color(rgb(colors().amber))
-                    .whitespace_normal(),
-            );
-        }
-        if let Some(error) = &app.error {
-            footer = footer.child(
-                caption(error.clone())
                     .text_color(rgb(colors().amber))
                     .whitespace_normal(),
             );
@@ -318,6 +314,7 @@ impl Workbench {
         body: Div,
         width: f32,
         height: f32,
+        density: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let valid = g.valid(self);
@@ -342,7 +339,7 @@ impl Workbench {
             if let (Some(image), Some(dimensions)) = (&file.thumbnail, file.data.dimensions()) {
                 let p = Plane {
                     token: g.token,
-                    frame: Frame::new(dimensions, area),
+                    frame: Frame::on_display(dimensions, area, density),
                 };
                 plane = Some(p);
                 shell = shell

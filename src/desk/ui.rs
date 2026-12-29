@@ -803,7 +803,7 @@ impl Workbench {
             return self.week_layer(body, width, cx);
         }
         if self.workspace_open || self.materials.open {
-            return self.context_sheet(body, width, height, cx);
+            return self.context_sheet(body, width, height, window, cx);
         }
         if let Some(layer) = self.reminder_layer(width, height, cx) {
             return window_content()

@@ -13,6 +13,15 @@ pub(in crate::desk::ui) enum Offer {
 }
 
 impl Offer {
+    // The relative location distinguishes same-named results. Keep it in the
+    // viewer only. The actual attachment still carries just a basename.
+    fn inspector_label(&self, file: Option<&FilePart>) -> String {
+        match (self, file) {
+            (Self::Project(s), _) => s.clone(),
+            (Self::Inline(_), Some(file)) => file.label(),
+            _ => self.name().to_owned(),
+        }
+    }
     fn name(&self) -> &str {
         match self {
             Self::Inline(_) => "回复内嵌图片",
@@ -92,6 +101,7 @@ pub(in crate::desk::ui::materials) struct Gallery {
     ready: Option<FilePart>,
     reading: bool,
     failure: Option<&'static str>,
+    pub(in crate::desk::ui::materials) notice: Option<String>,
     camera: Camera,
 }
 
@@ -128,6 +138,7 @@ impl Gallery {
         self.index = index;
         self.camera = Camera::default();
         self.failure = None;
+        self.notice = None;
         self.reading = false;
         self.ready = match &self.source {
             Source::Attachments(v) => v.get(index).cloned(),
@@ -174,8 +185,8 @@ impl Workbench {
                             && !app.parked()
                             && !app.sending
                             && app.offline.is_none()
+                            && app.begin_materials(w, cx)
                         {
-                            app.open_materials(w, cx);
                             app.show_deliveries(Source::Reply(key.clone()), 0, cx);
                         }
                     })),
@@ -186,7 +197,7 @@ impl Workbench {
     pub(in crate::desk::ui::materials::files) fn inspect_attachment(
         &mut self,
         key: Id,
-        _w: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.materials.open
@@ -203,6 +214,7 @@ impl Workbench {
             .cloned()
             .collect();
         if let Some(index) = list.iter().position(|f| f.key == key) {
+            w.focus(&self.focus, cx);
             self.show_deliveries(Source::Attachments(list), index, cx);
         }
     }
@@ -216,6 +228,7 @@ impl Workbench {
             ready: None,
             reading: false,
             failure: None,
+            notice: None,
             camera: Camera::default(),
         };
         if gallery.valid(self) && index < gallery.count() {
@@ -308,15 +321,22 @@ impl Workbench {
         if !self.looking(token) {
             return;
         }
-        if let Some(file) = self
+        let Some(file) = self
             .materials
             .gallery
             .as_ref()
             .and_then(|g| g.ready.clone())
-            && let Some(pending) = self.pick_snapshot(w, cx)
-        {
-            self.materials.gallery = None;
-            self.receive_files(pending, Ok(vec![file.data]), cx);
-        }
+        else {
+            return;
+        };
+        let Some(pending) = self.pick_snapshot(w, cx) else {
+            if let Some(g) = &mut self.materials.gallery {
+                g.notice = self.materials.warning.take();
+            }
+            return;
+        };
+        self.materials.gallery = None;
+        self.receive_files(pending, Ok(vec![file.data]), cx);
+        self.refresh_room(w, cx);
     }
 }
