@@ -2,6 +2,7 @@
 //! normalized mdast text (escapes, entities, whitespace and aliases matter).
 use super::{Range, blocks, lists, prose};
 use ::markdown::mdast::Node;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum Fence {
@@ -17,6 +18,12 @@ pub(super) enum Fence {
         last: usize,
     },
     Hidden,
+    Callout {
+        bg: u32,
+        fg: u32,
+        first: bool,
+        last: bool,
+    },
 }
 
 // The editor parses only lines that need shapes. Carry literal block state
@@ -72,6 +79,7 @@ pub(super) struct Run {
     pub bytes: Range<usize>,
     pub start: usize,
     pub style: Style,
+    pub label: Option<String>,
 }
 
 #[derive(Default, Debug)]
@@ -89,7 +97,17 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    #[cfg(test)]
     pub fn new(line: &str, active: &[Range<usize>], fence: Fence) -> Self {
+        Self::with_notes(line, active, fence, &BTreeSet::new())
+    }
+
+    pub fn with_notes(
+        line: &str,
+        active: &[Range<usize>],
+        fence: Fence,
+        notes: &BTreeSet<String>,
+    ) -> Self {
         let mut p = Builder {
             line,
             active,
@@ -100,7 +118,7 @@ impl Projection {
         if matches!(fence, Fence::Grid(_) | Fence::Rule) {
             // A focused table row edits the pipes and source cells in situ.
             style.code = true;
-        } else if fence != Fence::None {
+        } else if !matches!(fence, Fence::None | Fence::Callout { .. }) {
             p.view.code = true;
             style.code = true;
             match fence {
@@ -108,8 +126,33 @@ impl Projection {
                 Fence::Closing => p.marker(line.len(), !p.active.is_empty()),
                 _ => {}
             }
-        } else if let Some(root) = prose::parse(line) {
-            p.node(&root, style);
+        } else {
+            // mdast resolves references only with an actual definition.
+            // Attach just the matching definitions to the parse input, then
+            // project nodes from the original line only.
+            let mut supplied = String::new();
+            if !notes.is_empty() && line.contains("[^") {
+                for fragment in line.split("[^").skip(1) {
+                    if let Some((id, suffix)) = fragment.split_once(']')
+                        && !suffix.starts_with(':')
+                        && notes.contains(&id.to_lowercase())
+                    {
+                        supplied.push_str(&format!("\n\n[^{id}]: x"));
+                    }
+                }
+            }
+            let input;
+            let raw = if supplied.is_empty() {
+                line
+            } else {
+                input = format!("{line}{supplied}");
+                &input
+            };
+            if let Some(Node::Root(root)) = prose::parse(raw) {
+                for node in &root.children {
+                    p.node(node, style);
+                }
+            }
         }
         p.push(line.len(), style);
         p.view
@@ -122,7 +165,9 @@ impl Projection {
             .runs
             .partition_point(|r| r.start < index || (!left && r.start == index));
         self.runs.get(i.saturating_sub(1)).map_or(0, |r| {
-            if r.style.math {
+            if r.label.is_some() {
+                r.bytes.start + 1
+            } else if r.style.math {
                 r.bytes.start
             } else {
                 r.bytes.start + index.saturating_sub(r.start).min(r.bytes.len())
@@ -199,6 +244,7 @@ impl Builder<'_> {
             bytes: self.pos..end,
             start: self.view.len,
             style,
+            label: None,
         });
         self.view.len += end - self.pos;
         self.pos = end;
@@ -221,6 +267,21 @@ impl Builder<'_> {
         } else if end > self.pos && self.line.is_char_boundary(end) {
             self.pos = end;
         }
+    }
+
+    fn label(&mut self, end: usize, text: String, style: Style) {
+        if self.pos >= end || !self.line.is_char_boundary(end) {
+            return;
+        }
+        let len = text.len();
+        self.view.runs.push(Run {
+            bytes: self.pos..end,
+            start: self.view.len,
+            style,
+            label: Some(text),
+        });
+        self.pos = end;
+        self.view.len += len;
     }
 
     fn node(&mut self, n: &Node, mut style: Style) {
@@ -249,6 +310,21 @@ impl Builder<'_> {
             Node::Blockquote(_) => {
                 self.view.quote = true;
                 delimiters = true;
+                if !show
+                    && let Some(kind) = prose::callout(src)
+                    && let Some(i) = src.find("[!")
+                {
+                    self.marker(start + i, false);
+                    let (label, _, _) = prose::render::callout_style(kind);
+                    self.label(
+                        start + i + kind.len() + 3,
+                        label.to_owned(),
+                        Style {
+                            bold: true,
+                            ..style
+                        },
+                    );
+                }
             }
             Node::ListItem(task) => {
                 if let Some(list) = lists::item(self.line) {
@@ -283,7 +359,43 @@ impl Builder<'_> {
                 style.link = true;
                 delimiters = true;
             }
-            Node::Text(t) if !style.link && src == t.value => self.inline(src, start, style),
+            Node::FootnoteReference(note) if !show => {
+                self.label(
+                    end,
+                    prose::footnote(&note.identifier),
+                    Style {
+                        link: true,
+                        ..style
+                    },
+                );
+            }
+            Node::FootnoteDefinition(note) => {
+                if let Some((prefix, _)) = src.split_once("]:") {
+                    let limit = start + prefix.len() + 2;
+                    if !self.touches(start, limit) {
+                        self.label(
+                            limit,
+                            format!("↩ {}", note.identifier),
+                            Style {
+                                link: true,
+                                ..style
+                            },
+                        );
+                    }
+                }
+            }
+            Node::Text(t) if !style.link && src == t.value => {
+                if end == self.line.len()
+                    && let Some(id) = prose::paragraph_id(src)
+                {
+                    let marker = src.trim_end().len() - id.len();
+                    self.inline(&src[..marker], start, style);
+                    self.push(start + marker, style);
+                    self.marker(end, self.touches(start + marker, end));
+                } else {
+                    self.inline(src, start, style);
+                }
+            }
             Node::InlineCode(_) | Node::InlineMath(_) => {
                 style.code = true;
                 style.math = !show && matches!(n, Node::InlineMath(_)) && src.len() <= 4096;
@@ -563,5 +675,28 @@ fn png_payload_is_bounded_in_live_mode_even_when_selecting_all() {
                 assert_eq!(p.source(p.display(halfway), false), halfway);
             }
         }
+    }
+}
+
+#[test]
+fn note_labels_keep_reference_boundaries_and_ignore_code() {
+    let notes = BTreeSet::from(["1".to_string()]);
+    for (line, cursor, shown) in [
+        ("现场[^1]，再看[^2]。", None, "现场①，再看[^2]。"),
+        ("现场[^1]，再看[^2]。", Some(8), "现场[^1]，再看[^2]。"),
+        ("[^1]: 片尾字幕", None, "↩ 1 片尾字幕"),
+        ("[^1]: 片尾字幕", Some(2), "[^1]: 片尾字幕"),
+        ("> [!TIP] 放映前", None, "提示 放映前"),
+        ("> [!TIP] 放映前", Some(3), "> [!TIP] 放映前"),
+        ("现场 ^投票", None, "现场 "),
+        ("`[^1]`", None, "[^1]"),
+    ] {
+        let p = Projection::with_notes(line, cursor.map(|i| i..i).as_slice(), Fence::None, &notes);
+        let text: String = p
+            .runs
+            .iter()
+            .map(|r| r.label.as_deref().unwrap_or(&line[r.bytes.clone()]))
+            .collect();
+        assert_eq!(text, shown, "{line}");
     }
 }

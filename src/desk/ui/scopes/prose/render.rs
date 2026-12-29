@@ -115,9 +115,52 @@ impl Block {
             text.push_str(tail);
         }
         if let Some(kind) = &self.callout {
-            text = text.replacen(&format!("[!{kind}]"), "", 1);
+            // We paint a single callout rather than nesting a quote within it.
+            text = text
+                .replacen(&format!("[!{kind}]"), "", 1)
+                .split_inclusive('\n')
+                .map(|line| {
+                    line.trim_start_matches(' ')
+                        .strip_prefix('>')
+                        .unwrap_or(line)
+                        .trim_start_matches(' ')
+                })
+                .collect();
+            if let Some(last) = text
+                .lines()
+                .next()
+                .map(str::len)
+                .filter(|n| *n != 0 && *n < text.len())
+            {
+                text.insert_str(last, "  ");
+            }
         }
         (text, links)
+    }
+}
+
+pub(in crate::desk::ui::scopes) fn callout_style(kind: &str) -> (&str, u32, u32) {
+    let c = colors();
+    match kind.to_ascii_lowercase().as_str() {
+        "tip" | "success" => ("提示", c.soft, c.subtle),
+        "warning" | "caution" => ("注意", c.amber_fill, c.amber),
+        "danger" | "error" => ("警告", c.error_fill, c.red),
+        "note" | "info" => ("笔记", c.soft, c.subtle),
+        _ => (kind, c.soft, c.subtle),
+    }
+}
+
+pub(in crate::desk::ui::scopes) const BODY: f32 = 15.;
+pub(in crate::desk::ui::scopes) const LEADING: f32 = 27.;
+pub(in crate::desk::ui::scopes) const CODE: f32 = 13.;
+pub(in crate::desk::ui::scopes) const CELL: f32 = 14.;
+pub(in crate::desk::ui::scopes) fn heading(level: u8) -> f32 {
+    match level {
+        1 => 23.,
+        2 => 20.,
+        3 => 17.,
+        4 => 16.,
+        _ => BODY,
     }
 }
 
@@ -129,7 +172,7 @@ fn style() -> TextViewStyle {
         .with_dark(std::ptr::eq(c, &crate::appearance::DARK))
         .with_foreground(rgb(c.text).into())
         .with_muted_foreground(rgb(c.muted).into())
-        .with_border(rgb(c.border).into())
+        .with_border(rgb(c.rule).into())
         .with_link(rgb(c.accent).into())
         .with_link_hover(rgb(c.accent).into())
         .with_selection(rgb(c.select).into())
@@ -144,20 +187,40 @@ fn style() -> TextViewStyle {
         .with_code_block(
             StyleRefinement::default()
                 .font_family("Maple Mono NF CN")
-                .text_size(px(13.))
+                .text_size(px(CODE))
+                .line_height(px(22.))
+                .px(px(16.))
+                .py(px(12.))
                 .bg(rgb(c.field))
                 .rounded_md(),
         )
         .with_heading(|level| {
             StyleRefinement::default()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(match level {
-                    1 => 24.,
-                    2 => 20.,
-                    3 => 17.,
-                    _ => 15.,
-                }))
+                .text_size(px(heading(level)))
+                .line_height(px(heading(level) + 10.))
         })
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(rgb(c.soft))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(c.subtle)),
+        )
+        .with_table_cell(
+            StyleRefinement::default()
+                .py(px(6.))
+                .px(px(12.))
+                .text_size(px(CELL))
+                .line_height(px(23.)),
+        )
+        .with_table_row_hover(rgb(c.hover).into())
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .pl(px(12.))
+                .border_l_2()
+                .border_color(rgb(c.edge))
+                .text_color(rgb(c.subtle)),
+        )
         .with_table(table)
 }
 
@@ -177,7 +240,10 @@ impl Workbench {
     ) -> Div {
         let line = block.line;
         let Origin { id, revision, edit } = origin;
-        let mut body = column().flex_none().w_full().py(px(5.));
+        let mut body = column().flex_none().w_full().py(px(6.));
+        if block.heading {
+            body = body.pt(px(18.)).pb(px(4.));
+        }
         if let Some(math) = &block.math {
             return body.child(
                 row()
@@ -191,24 +257,24 @@ impl Workbench {
         }
         let (text, links) = block.prepare(source);
         if let Some(kind) = &block.callout {
-            let c = colors();
-            let (label, bg, fg) = match kind.to_ascii_lowercase().as_str() {
-                "tip" | "success" => ("提示", c.selected_tint, c.positive),
-                "warning" | "caution" => ("注意", c.amber_fill, c.amber),
-                "danger" | "error" => ("警告", c.error_fill, c.red),
-                "note" | "info" => ("笔记", c.info_fill, c.info),
-                _ => (kind.as_str(), c.info_fill, c.info),
-            };
+            let (label, bg, fg) = callout_style(kind);
             body = body
+                .mt_1()
+                .mb_1()
+                .py(px(10.))
+                .px(px(14.))
                 .bg(rgb(bg))
-                .border_l_2()
-                .border_color(rgb(fg))
-                .rounded_sm()
-                .px_3()
+                .rounded(px(7.))
+                .gap(px(2.))
                 .child(
-                    caption(label.to_owned())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(fg)),
+                    row()
+                        .gap(px(6.))
+                        .child(crate::icons::icon_at(Icon::Info, fg, 15.))
+                        .child(
+                            caption(label.to_owned())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(fg)),
+                        ),
                 );
         }
         let owner = cx.weak_entity();
@@ -261,8 +327,8 @@ impl Workbench {
             view.w_full()
                 .min_w_0()
                 .overflow_hidden()
-                .text_size(px(14.))
-                .line_height(px(26.)),
+                .text_size(px(BODY))
+                .line_height(px(LEADING)),
         )
     }
 

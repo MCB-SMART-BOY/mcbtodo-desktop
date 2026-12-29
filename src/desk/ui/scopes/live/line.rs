@@ -39,6 +39,7 @@ impl Line {
         active: Vec<Range<usize>>,
         fence: Fence,
         width: Pixels,
+        notes: &BTreeSet<String>,
         w: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -51,7 +52,7 @@ impl Line {
             ) {
             Projection::default()
         } else {
-            Projection::new(&source, &active, fence)
+            Projection::with_notes(&source, &active, fence, notes)
         };
         let mut objects = Vec::new();
         let scale = reading_scale(width.into());
@@ -66,7 +67,9 @@ impl Line {
         let mut runs = Vec::new();
         for r in &mut view.runs {
             r.start = text.len();
-            let value = if r.style.ellipsis {
+            let value = if let Some(label) = r.label.as_deref() {
+                label
+            } else if r.style.ellipsis {
                 "…"
             } else {
                 &source[r.bytes.clone()]
@@ -128,7 +131,7 @@ impl Line {
                 c.text
             };
             runs.push(TextRun {
-                len: r.bytes.len(),
+                len: value.len(),
                 font: face,
                 color: rgb(ink).into(),
                 background_color: if s.highlight {
@@ -200,7 +203,7 @@ impl Line {
             match fence {
                 Fence::Hidden => result.total = px(0.),
                 Fence::Rule => result.total = px(5.),
-                Fence::Grid(columns) => result.grid(columns, width, w, cx),
+                Fence::Grid(columns) => result.grid(columns, width, notes, w, cx),
                 Fence::Equation { .. } => {
                     let tex = result.source.trim().trim_matches('$').trim();
                     let at = result.source.find(tex).unwrap_or(0);
@@ -216,7 +219,14 @@ impl Line {
         result
     }
 
-    fn grid(&mut self, cols: blocks::Columns, width: Pixels, w: &mut Window, cx: &mut App) {
+    fn grid(
+        &mut self,
+        cols: blocks::Columns,
+        width: Pixels,
+        notes: &BTreeSet<String>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
         let ranges = blocks::cells(&self.source);
         let count = cols.count.max(ranges.len());
         if count > 32 || width < px(34.) * count {
@@ -226,6 +236,7 @@ impl Line {
                 Vec::new(),
                 Fence::None,
                 width,
+                notes,
                 w,
                 cx,
             );
@@ -238,6 +249,7 @@ impl Line {
                 Vec::new(),
                 Fence::None,
                 column,
+                notes,
                 w,
                 cx,
             );

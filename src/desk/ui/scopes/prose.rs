@@ -68,6 +68,7 @@ pub(super) struct Block {
     tokens: Vec<(Range<usize>, Token)>,
     math: Option<String>,
     callout: Option<String>,
+    heading: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Token {
@@ -99,7 +100,25 @@ fn link(raw: &str, embed: bool) -> Option<Token> {
     })
 }
 
-fn paragraph_id(text: &str) -> Option<&str> {
+pub(super) fn footnote(id: &str) -> String {
+    id.parse::<usize>()
+        .ok()
+        .filter(|v| (1..=20).contains(v) && v.to_string() == id)
+        .and_then(|n| char::from_u32(0x245f + n as u32))
+        .map_or_else(|| format!("〔{id}〕"), |c| c.to_string())
+}
+
+pub(super) fn callout(raw: &str) -> Option<&str> {
+    let (name, _) = raw
+        .trim_start()
+        .strip_prefix('>')?
+        .trim_start()
+        .strip_prefix("[!")?
+        .split_once(']')?;
+    (name.len() <= 30 && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-')).then_some(name)
+}
+
+pub(super) fn paragraph_id(text: &str) -> Option<&str> {
     let last = text.split_whitespace().last()?;
     let key = last.strip_prefix('^')?;
     (!key.is_empty()
@@ -222,13 +241,7 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
                 span,
                 Token::Jump {
                     target: format!("#:note:{}", note.identifier),
-                    label: note
-                        .identifier
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|v| (1..=20).contains(v) && v.to_string() == note.identifier)
-                        .and_then(|n| char::from_u32(0x245f + n as u32))
-                        .map_or_else(|| format!("〔{}〕", note.identifier), |c| c.to_string()),
+                    label: footnote(&note.identifier),
                     embed: false,
                 },
             ));
@@ -335,17 +348,10 @@ pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
             tokens: Vec::new(),
             math: None,
             callout: None,
+            heading: matches!(node, Node::Heading(_)),
         };
-        if matches!(&node, Node::Blockquote(_))
-            && let Some((name, _)) = raw
-                .trim_start()
-                .strip_prefix('>')
-                .and_then(|s| s.trim_start().strip_prefix("[!"))
-                .and_then(|s| s.split_once(']'))
-            && name.len() <= 30
-            && name.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
-        {
-            block.callout = Some(name.to_owned());
+        if matches!(&node, Node::Blockquote(_)) {
+            block.callout = callout(raw).map(str::to_owned);
         }
         inspect(&node, text, &mut model, &mut block);
         model.blocks.push(block);
