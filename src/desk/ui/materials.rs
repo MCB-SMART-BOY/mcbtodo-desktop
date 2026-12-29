@@ -69,6 +69,8 @@ pub(super) struct Material {
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
     #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    browser: Option<files::project::Browser>,
+    #[cfg(all(mcb_chat_history, target_os = "linux"))]
     files: Vec<files::FilePart>,
     pub(super) open: bool,
     items: Vec<Material>,
@@ -377,6 +379,10 @@ impl Workbench {
         cx.notify();
     }
     fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        {
+            self.materials.browser = None;
+        }
         self.materials.open = false;
         self.materials.pending = None;
         self.materials.preview = None;
@@ -584,11 +590,7 @@ impl Workbench {
             let recipient = if self.shown.agent_name() == "local" {
                 "本机记录".to_owned()
             } else if let Some(project) = self.shown.agent_project() {
-                format!(
-                    "{} · 本机项目 · {}",
-                    chat::agent_label(project.agent()),
-                    project.path().display()
-                )
+                format!("{} · 本机项目", chat::agent_label(project.agent()))
             } else {
                 format!(
                     "{} · {}",
@@ -604,6 +606,10 @@ impl Workbench {
                 .min_h_0()
                 .h(px((height - 245.).clamp(72., 495.)));
             let mut options = self.targets();
+            if self.shown.agent_project().is_some() {
+                let wanted = (112. + (options.len() + m.count()) as f32 * 39.).min(495.);
+                list = list.h(px((height - 267.).clamp(72., wanted)));
+            }
             let mut filters = row().flex_none().gap_1();
             for label in [
                 "",
@@ -640,6 +646,10 @@ impl Workbench {
                         .on_click(cx.listener(move |a, _, _, cx| {
                             a.materials.filter = label;
                             a.materials.preview = None;
+                            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                            {
+                                a.materials.browser = None;
+                            }
                             cx.notify();
                         })),
                 );
@@ -650,7 +660,9 @@ impl Workbench {
                 options.retain(|t| t.source.label().0 == m.filter);
             }
             #[cfg(all(mcb_chat_history, target_os = "linux"))]
-            let preview = self.file_preview(cx);
+            let preview = self
+                .file_preview(cx)
+                .or_else(|| self.project_browser(height, cx));
             #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
             let preview: Option<Div> = None;
             if let Some(body) = preview {
@@ -728,9 +740,24 @@ impl Workbench {
             }
             shell = shell
                 .child(
-                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.count()))
-                        .whitespace_normal()
-                        .line_height(px(19.)),
+                    column()
+                        .flex_none()
+                        .child(
+                            caption(format!("接收方 · {recipient}　 已选 {} 项", m.count()))
+                                .whitespace_normal()
+                                .line_height(px(19.)),
+                        )
+                        .children(self.shown.agent_project().map(|project| {
+                            let path = project.path().display().to_string();
+                            caption(path.clone())
+                                .truncate()
+                                .line_height(px(19.))
+                                .id("attach-project-path")
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                        .build(w, cx)
+                                })
+                        })),
                 )
                 .child(filters)
                 .child(list)
@@ -780,6 +807,10 @@ impl Workbench {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|a, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
+                    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                    if a.back_from_files(w, cx) {
+                        return;
+                    }
                     a.close_context_sheet(w, cx)
                 }
             }))

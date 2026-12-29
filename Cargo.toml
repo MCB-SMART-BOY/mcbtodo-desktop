@@ -49,6 +49,7 @@ zbus = { version = "6.8", default-features = false, features = ["default-rt"] }
 zruntime = { version = "0.3", features = ["runtime", "helper", "unblock"] }
 wayland-client = "0.31"
 rustix = { version = "1", features = ["fs", "process"] }
+ignore = "0.4"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.29", default-features = false }

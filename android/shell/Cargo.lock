@@ -4585,6 +4585,7 @@ dependencies = [
  "futures-lite",
  "gpui-kit",
  "iana-time-zone",
+ "ignore",
  "image",
  "ksni",
  "markdown",

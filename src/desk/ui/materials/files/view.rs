@@ -134,21 +134,41 @@ impl Workbench {
         if self.shown.agent_name() == "local" || !matches!(self.materials.filter, "" | "已选") {
             return None;
         }
+        let project = self.shown.agent_project().is_some();
         Some(
             row()
                 .flex_none()
                 .min_w_0()
-                .gap_2()
+                .gap_1()
+                .when(project, |r| {
+                    r.child(
+                        control("pick-project-file")
+                            .child(icon(Icon::Folder, colors().subtle))
+                            .gap_1()
+                            .child("项目文件")
+                            .on_click(cx.listener(|app, _, w, cx| {
+                                app.browse_attached_project(PathBuf::new(), w, cx)
+                            })),
+                    )
+                })
                 .child(
                     control("pick-files")
-                        .child(icon(Icon::File, colors().subtle))
+                        .when(!project, |b| b.child(icon(Icon::File, colors().subtle)))
                         .gap_1()
-                        .child("选择文件…")
+                        .child(if project {
+                            "其他文件…"
+                        } else {
+                            "选择文件…"
+                        })
                         .on_click(cx.listener(|a, _, w, cx| a.choose_files(w, cx))),
                 )
                 .child(
                     control("paste-snapshot")
-                        .child("从剪贴板添加")
+                        .child(if project {
+                            "粘贴"
+                        } else {
+                            "从剪贴板添加"
+                        })
                         .on_click(cx.listener(|a, _, w, cx| {
                             a.paste_files(true, w, cx);
                         })),

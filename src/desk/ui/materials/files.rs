@@ -12,6 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(super) mod project;
 mod selection;
 mod view;
 
@@ -129,24 +130,7 @@ impl Materials {
     }
 }
 
-fn load(path: &Path) -> Result<TurnAttachment> {
-    use std::os::unix::fs::MetadataExt;
-    ensure!(
-        path.is_absolute()
-            && path.components().all(|c| match c {
-                Component::RootDir => true,
-                Component::Normal(s) => !s.as_encoded_bytes().starts_with(b"."),
-                _ => false,
-            })
-            && !["/dev", "/proc", "/sys"]
-                .iter()
-                .any(|p| path.starts_with(p)),
-        "只读取明确选择的普通文件，不读取隐藏目录或系统设备"
-    );
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .context("请选用 UTF-8 文件名")?;
+fn picture_kind(path: &Path) -> Result<bool> {
     let ext = path
         .extension()
         .and_then(|v| v.to_str())
@@ -161,7 +145,22 @@ fn load(path: &Path) -> Result<TurnAttachment> {
         | "diff" | "patch" => false,
         _ => bail!("请选择 PNG、可读文本、字幕或代码文件"),
     };
-    let limit = if picture { 8 * 1024 * 1024 } else { 48 * 1024 };
+    Ok(picture)
+}
+
+fn load(path: &Path) -> Result<TurnAttachment> {
+    ensure!(
+        path.is_absolute()
+            && path.components().all(|c| match c {
+                Component::RootDir => true,
+                Component::Normal(s) => !s.as_encoded_bytes().starts_with(b"."),
+                _ => false,
+            })
+            && !["/dev", "/proc", "/sys"]
+                .iter()
+                .any(|p| path.starts_with(p)),
+        "只读取明确选择的普通文件，不读取隐藏目录或系统设备"
+    );
     let file = File::from(
         openat2(
             CWD,
@@ -172,6 +171,17 @@ fn load(path: &Path) -> Result<TurnAttachment> {
         )
         .context("无法打开文件，请检查权限和符号链接")?,
     );
+    snapshot(file, path)
+}
+
+fn snapshot(file: File, path: &Path) -> Result<TurnAttachment> {
+    use std::os::unix::fs::MetadataExt;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("请选用 UTF-8 文件名")?;
+    let picture = picture_kind(path)?;
+    let limit = if picture { 8 * 1024 * 1024 } else { 48 * 1024 };
     let before = file.metadata()?;
     ensure!(
         before.is_file() && before.len() <= limit,

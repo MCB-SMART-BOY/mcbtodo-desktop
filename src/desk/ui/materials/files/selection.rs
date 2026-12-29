@@ -23,13 +23,13 @@ impl Source {
     }
 }
 
-struct Pending {
-    key: Id,
-    recipient: Recipient,
+pub(super) struct Pending {
+    pub(super) key: Id,
+    pub(super) recipient: Recipient,
 }
 
 impl Pending {
-    fn stays(&self, a: &Workbench) -> bool {
+    pub(super) fn stays(&self, a: &Workbench) -> bool {
         !a.sending
             && !a.read_denied
             && a.offline.is_none()
@@ -41,7 +41,11 @@ impl Pending {
 }
 
 impl Workbench {
-    fn pick_snapshot(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Pending> {
+    pub(super) fn pick_snapshot(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Pending> {
         if self.page != Page::Chat
             || self.read_denied
             || self.sending
@@ -78,7 +82,7 @@ impl Workbench {
         Some(Pending { key, recipient })
     }
 
-    fn receive_files(
+    pub(super) fn receive_files(
         &mut self,
         pending: Pending,
         result: Result<Vec<TurnAttachment>>,
@@ -104,6 +108,7 @@ impl Workbench {
                 parts.push(file.clone());
             }
             self.shown.check_attachments(&parts)?;
+            m.browser = None;
             m.recipient = Some(pending.recipient);
             let index = m.files.len();
             m.files.extend(files.into_iter().map(FilePart::new));
