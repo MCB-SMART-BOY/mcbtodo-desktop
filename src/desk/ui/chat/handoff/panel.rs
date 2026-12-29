@@ -334,8 +334,7 @@ impl Workbench {
             field.insert(format!("{newline}{note}"), w, cx);
             field.focus(w, cx);
         });
-        self.notice = Some("已加入草稿。请核对接收方和内容后再发送。".into());
-        cx.notify();
+        self.flash(FeedbackLine::Info("已加入草稿，请核对接收方"), cx);
         true
     }
 }

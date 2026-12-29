@@ -126,7 +126,15 @@ impl Workbench {
                                 .as_ref()
                                 .map(|s| s.text.clone())
                                 .unwrap_or_else(|| copy.body().to_owned()),
-                        ))
+                        ));
+                        app.flash(
+                            FeedbackLine::Done(if selected.is_some() {
+                                "已复制选段"
+                            } else {
+                                "已复制原文"
+                            }),
+                            cx,
+                        );
                     }
                 })),
         );

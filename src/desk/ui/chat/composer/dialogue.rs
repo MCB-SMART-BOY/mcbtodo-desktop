@@ -260,6 +260,7 @@ impl Workbench {
                         .on_click(cx.listener(move |a, _, _, cx| {
                             if let Some(e) = a.current_extra(key) {
                                 cx.write_to_clipboard(ClipboardItem::new_string(e.text.clone()));
+                                a.flash(FeedbackLine::Done("已复制补充指令"), cx);
                             }
                         })),
                 )

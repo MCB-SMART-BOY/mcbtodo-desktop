@@ -188,8 +188,7 @@ impl Workbench {
                             .and_then(|last| last.copy_at(key, app.read_denied))
                         {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                            app.notice = Some("已复制本轮可见内容。".into());
-                            cx.notify();
+                            app.flash(FeedbackLine::Done("已复制本轮可见内容"), cx);
                         }
                     })),
             );
@@ -208,8 +207,7 @@ impl Workbench {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 prompt_text(prompt).to_owned(),
                             ));
-                            app.notice = Some("已复制原提问文字，未附加工作或材料。".into());
-                            cx.notify();
+                            app.flash(FeedbackLine::Info("已复制提问，不含工作或材料"), cx);
                         }
                     })),
             );

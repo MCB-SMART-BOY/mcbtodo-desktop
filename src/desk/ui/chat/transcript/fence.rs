@@ -91,7 +91,10 @@ impl Folds {
                             .read_with(cx, |app, _| key.matches(app))
                             .unwrap_or(false)
                         {
-                            cx.write_to_clipboard(ClipboardItem::new_string(body.to_string()))
+                            cx.write_to_clipboard(ClipboardItem::new_string(body.to_string()));
+                            let _ = host.update(cx, |app, cx| {
+                                app.flash(FeedbackLine::Done("已复制代码"), cx)
+                            });
                         }
                     }),
             )

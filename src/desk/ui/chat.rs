@@ -15,8 +15,10 @@ mod approval;
 mod archive;
 #[cfg(mcb_chat_history)]
 mod earlier;
+mod feedback;
 mod handoff;
 use crate::components::pane::{self, Role};
+use feedback::Line as FeedbackLine;
 pub(super) mod composer;
 mod picker;
 mod recap;
@@ -77,6 +79,7 @@ pub(in crate::desk) struct ChatPanels {
     permission: Option<vault::Panel>,
     expanded_write: Option<u64>,
     workspace: workspace::Workspace,
+    feedback: feedback::Feedback,
     handoff: Option<handoff::Preview>,
     recap: Option<recap::Review>,
     #[cfg(mcb_chat_history)]
@@ -1303,13 +1306,12 @@ impl Workbench {
     }
 
     pub(super) fn dialogue(
-        &self,
+        &mut self,
         viewport: f32,
         height: f32,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let desk = &self.shown;
         let width = self.paper_space(viewport);
         let (list, docked) = self.chat_columns(viewport, width);
         let picker = self.chat_panel(true, viewport);
@@ -1329,6 +1331,8 @@ impl Workbench {
         );
         let height = pane::body_height(height, &dock);
         let short = height < 610.;
+        let messages = self.transient_feedback(compact, short, picker || drawer && right, cx);
+        let desk = &self.shown;
         let sessions = self.catalog();
         let mut body = row()
             .relative()
@@ -1448,6 +1452,7 @@ impl Workbench {
             );
         }
         let permissions = self.vault_receipt(height, cx);
+        thread = thread.children(messages);
         let hide_composer = self.checking_vault_permission() || short && permissions.is_some();
         if permissions.is_some() && desk.messages.is_empty() {
             thread = column().flex_1();

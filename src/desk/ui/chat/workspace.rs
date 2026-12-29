@@ -161,6 +161,9 @@ impl Workbench {
         self.tool_overrides.clear();
     }
     pub(super) fn sync_session_workspace(&mut self) {
+        self.chat_panels
+            .feedback
+            .clear_if_away(&self.shown, self.page == Page::Chat && !self.read_denied);
         #[cfg(mcb_chat_history)]
         if self
             .chat_panels
