@@ -195,6 +195,10 @@ impl Workbench {
             }
             _ => DocumentEdit::Raw,
         };
+        let from = match op {
+            Operation::Revise(_) => self.room.library.reading_byte(),
+            _ => None,
+        };
         let field = cx.new(|cx| TextareaState::new(w, cx).rows(1));
         field.update(cx, |s, cx| {
             let value = match &document {
@@ -206,6 +210,14 @@ impl Workbench {
             if !value.is_empty() {
                 if matches!(op, Operation::Extract(..) | Operation::Rename) {
                     s.select_all(w, cx);
+                } else if let Some(start) = from {
+                    let prefix = match &document {
+                        DocumentEdit::Body(s) => s.len(),
+                        _ => 0,
+                    };
+                    let at = start.saturating_sub(prefix).min(value.len());
+                    let offset = value.get(..at).unwrap_or_default();
+                    s.set_cursor_position(end_of_input(offset), w, cx);
                 } else {
                     s.set_cursor_position(end_of_input(&value), w, cx);
                 }
@@ -217,6 +229,7 @@ impl Workbench {
                 && let Some(edit) = &mut app.room.editor
                 && edit.field == field
             {
+                edit.completion = Some(0);
                 if edit.discard {
                     edit.discard = false;
                     app.error = None;
@@ -238,6 +251,7 @@ impl Workbench {
             field,
             live: live::Live::default(),
             source_mode: false,
+            completion: Some(0),
             initial: value,
             document,
             discard: false,
@@ -477,7 +491,12 @@ impl Workbench {
         let ticket = self.room.load;
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { desk.read_resource(id, rev) })
+                .background_spawn(async move {
+                    desk.read_resource(id, rev).map(|text| {
+                        let index = prose::outline_of(&text, markdown);
+                        (text, index)
+                    })
+                })
                 .await;
             let _ = this.update(cx, |a, cx| {
                 if a.room.load != ticket || a.room.loading != Some((id, rev)) {
@@ -485,7 +504,7 @@ impl Workbench {
                 }
                 a.room.loading = None;
                 match result {
-                    Ok(text)
+                    Ok((text, index))
                         if a.room.document == Some(id)
                             && a.room.visible_env(&a.shown).is_some_and(|env| {
                                 env.resources
@@ -493,7 +512,7 @@ impl Workbench {
                                     .any(|r| r.id == id && r.revision == rev)
                             }) =>
                     {
-                        a.room.library.loaded(id, rev, &text, markdown);
+                        a.room.library.install(id, rev, index);
                         a.room.opened = Some((id, rev, text));
                     }
                     Ok(_) => return,

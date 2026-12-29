@@ -232,7 +232,15 @@ impl Workbench {
         }
         let body = match text {
             Err(e) => caption(e).text_color(rgb(colors().amber)),
-            Ok(s) if !s.trim().is_empty() => markdown(s, true),
+            Ok(s) if !s.trim().is_empty() => self.journal_markdown(
+                s,
+                prose::Origin {
+                    id: period.id(self.shown.scope, page),
+                    revision: leaf.revision.unwrap_or_default(),
+                    edit: can_write.then_some(Operation::Write(period, page)),
+                },
+                cx,
+            ),
             Ok(_) if can_write => caption(match page {
                 Sheet::Note => "写下刚刚想到的事…",
                 Sheet::Plan => "写下打算，或从下面添加工作…",
