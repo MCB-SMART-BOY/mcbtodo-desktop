@@ -384,6 +384,9 @@ impl Navigation {
             self.week_executor = None;
         }
         self.mode = mode;
+        if mode == Mode::Graph {
+            self.canvas.open_overview();
+        }
         self.calendar = match mode {
             Mode::Items => Scale::Items,
             Mode::Week => Scale::Week,

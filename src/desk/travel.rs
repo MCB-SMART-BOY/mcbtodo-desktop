@@ -354,6 +354,7 @@ impl Workbench {
             self.trail.scopes.insert(self.shown.scope, old);
             let saved = self.trail.scopes.remove(&desk.scope);
             if !traveling {
+                let follow_graph = self.page == Page::Board && self.nav.mode == Mode::Graph;
                 if let Some(saved) = saved {
                     self.notice = saved.restore(&mut self.nav, desk, &self.week_scroll);
                 } else {
@@ -368,6 +369,11 @@ impl Workbench {
                     };
                     self.week_scroll = ScrollHandle::new();
                     self.nav.reset_focus(desk);
+                }
+                // The scope picker changes the subject of the open graph. Only
+                // history navigation should reinstate a saved local camera.
+                if follow_graph {
+                    self.nav.switch_view(Mode::Graph, desk);
                 }
             }
             return;

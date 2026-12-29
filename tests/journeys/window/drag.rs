@@ -351,6 +351,8 @@ fn graph_double_click_preserves_the_target_and_opens_its_schedule() -> Result<()
         // toolbar is drawn before the first click.
         win.point("620", "675")?;
         win.key("F9")?;
+        // F9 opens the scope overview. Enter opens the selected work's cards.
+        win.key("Return")?;
         // Compare the cards, excluding the toolbar and any tooltips.
         let cards = || -> Result<Vec<u8>> {
             Ok(win.frame()?.as_chunks::<240>().0[22..122]

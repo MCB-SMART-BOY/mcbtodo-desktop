@@ -120,6 +120,8 @@ pub(in crate::desk) struct Room {
     #[cfg(all(target_os = "linux", feature = "vault-sources"))]
     sources: sources::Sources,
     pub(super) inventory: Option<Environment>,
+    // Derived lazily from this exact, authorized inventory, never from history.
+    pub(super) graph_rows: std::cell::OnceCell<Arc<Vec<Row>>>,
     #[cfg(feature = "inbox")]
     pub(super) inbox: Vec<usize>,
     #[cfg(feature = "inbox")]
@@ -183,6 +185,7 @@ impl Room {
             self.inbox = super::agenda::inbox_indices(&env, desk.scope);
         }
         self.library.reconcile(&env, desk.scope);
+        self.graph_rows.take();
         self.inventory = Some(env);
         self.inventory_error = None;
     }
@@ -481,6 +484,7 @@ impl Workbench {
         }
         self.room.observed_scope = Some(self.shown.scope);
         self.room.decision = None;
+        self.room.graph_rows.take();
         self.room.inventory = None;
         self.room.inventory_error = None;
         self.room.loading = None;
@@ -565,10 +569,17 @@ impl Workbench {
             self.inspect_visible_work(work, w, cx);
             if graph {
                 self.set_mode(Mode::Graph, w, cx);
+                self.show_local_graph(cx);
             }
         }
     }
-    fn open_item(&mut self, id: Id, graph: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_item(
+        &mut self,
+        id: Id,
+        graph: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let item = self
             .room
             .visible_env(&self.shown)
@@ -587,6 +598,7 @@ impl Workbench {
             self.inspect_visible_work(id, w, cx);
             if graph {
                 self.set_mode(Mode::Graph, w, cx);
+                self.show_local_graph(cx);
             }
         } else if let Some(item) = item {
             let home = item.home;
