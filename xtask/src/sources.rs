@@ -27,16 +27,18 @@ pub(super) fn paired(root: &Path, core: &Path, test: bool) -> Result<()> {
         } else {
             "linked_source_in_workspace"
         };
-        run(stage.cargo().env("MCB_TEST_DESKTOP_BINARY", &binary).args([
-            "test",
-            "--locked",
-            "--test",
-            "gui",
-            filter,
-            "--",
-            "--ignored",
-            "--test-threads=1",
-        ]))?;
+        run(stage
+            .cargo("test")
+            .env("MCB_TEST_DESKTOP_BINARY", &binary)
+            .args([
+                "--locked",
+                "--test",
+                "gui",
+                filter,
+                "--",
+                "--ignored",
+                "--test-threads=1",
+            ]))?;
     }
     Ok(())
 }

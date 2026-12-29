@@ -96,25 +96,29 @@ impl Stage {
         })
     }
 
-    pub(super) fn cargo(&self) -> Command {
+    pub(super) fn cargo(&self, action: &str) -> Command {
         let mut command = Command::new("cargo");
         command
+            .arg(action)
             .current_dir(self.project.path())
             .env("MCB_LOCAL_CHAT_API", if self.history { "1" } else { "" })
             .env("CARGO_TARGET_DIR", &self.target);
+        if self.history {
+            command.args(["--features", "local-conversations"]);
+        }
         command
     }
 
     pub(super) fn build(&self, release: bool, test: bool) -> Result<(PathBuf, BuildInfo)> {
-        let binary = compile(&mut self.cargo(), &self.client_id, release)?;
+        let binary = compile(&mut self.cargo("build"), &self.client_id, release)?;
         let linked = sdk::check_local_binary(&self.expected, &binary)?;
         eprintln!(
             "SDK {} ({}) · workspace IPC {} · {}",
             linked.sdk, self.client_id, linked.workspace_ipc, linked.workspace_contract
         );
         if test {
-            let mut tests = self.cargo();
-            tests.args(["test", "--locked"]);
+            let mut tests = self.cargo("test");
+            tests.arg("--locked");
             if release {
                 tests.arg("--release");
             }
@@ -127,9 +131,7 @@ impl Stage {
 fn compile(cargo: &mut Command, client_id: &str, release: bool) -> Result<PathBuf> {
     let mut log = tempfile::tempfile()?;
     if release {
-        cargo.args(["build", "--release"]);
-    } else {
-        cargo.arg("build");
+        cargo.arg("--release");
     }
     run(cargo
         .args([
