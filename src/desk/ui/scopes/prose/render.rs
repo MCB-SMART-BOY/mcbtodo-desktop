@@ -121,6 +121,17 @@ impl Block {
     }
 }
 
+pub(in crate::desk::ui::scopes) fn callout_style(kind: &str) -> (&str, u32, u32) {
+    let c = colors();
+    match kind.to_ascii_lowercase().as_str() {
+        "tip" | "success" => ("提示", c.selected_tint, c.positive),
+        "warning" | "caution" => ("注意", c.amber_fill, c.amber),
+        "danger" | "error" => ("警告", c.error_fill, c.red),
+        "note" | "info" => ("笔记", c.info_fill, c.info),
+        _ => (kind, c.info_fill, c.info),
+    }
+}
+
 fn style() -> TextViewStyle {
     let c = colors();
     let mut table = StyleRefinement::default().rounded_md();
@@ -191,14 +202,7 @@ impl Workbench {
         }
         let (text, links) = block.prepare(source);
         if let Some(kind) = &block.callout {
-            let c = colors();
-            let (label, bg, fg) = match kind.to_ascii_lowercase().as_str() {
-                "tip" | "success" => ("提示", c.selected_tint, c.positive),
-                "warning" | "caution" => ("注意", c.amber_fill, c.amber),
-                "danger" | "error" => ("警告", c.error_fill, c.red),
-                "note" | "info" => ("笔记", c.info_fill, c.info),
-                _ => (kind.as_str(), c.info_fill, c.info),
-            };
+            let (label, bg, fg) = callout_style(kind);
             body = body
                 .bg(rgb(bg))
                 .border_l_2()
