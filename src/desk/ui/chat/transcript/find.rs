@@ -258,12 +258,26 @@ impl Workbench {
         }
         cx.notify();
     }
-    fn close_body_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    /// The desktop's Back action is captured before the child key event.
+    /// Closing search must neither stop a live turn nor leave the conversation.
+    pub(in crate::desk::ui::chat) fn dismiss_transcript_find(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(f) = self.chat_panels.transcript.find.as_ref() else {
+            return false;
+        };
+        if f.field.read(cx).is_composing() {
+            cx.propagate();
+            return true;
+        }
         if let Some(mut f) = self.chat_panels.transcript.find.take() {
             f.unmark(cx);
         }
         self.input.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
+        true
     }
     pub(in crate::desk::ui::chat) fn transcript_search(
         &self,
@@ -303,7 +317,7 @@ impl Workbench {
             .capture_key_down(cx.listener(move |app, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && !field.read(cx).is_composing() {
                     cx.stop_propagation();
-                    app.close_body_find(w, cx);
+                    app.dismiss_transcript_find(w, cx);
                 }
             }))
             .child(
@@ -311,7 +325,9 @@ impl Workbench {
                     control("close-transcript-find")
                         .px_1()
                         .child(icon(Icon::Close, colors().muted))
-                        .on_click(cx.listener(|app, _, w, cx| app.close_body_find(w, cx))),
+                        .on_click(cx.listener(|app, _, w, cx| {
+                            app.dismiss_transcript_find(w, cx);
+                        })),
                 ),
             );
         if !f.snippet.is_empty() {
