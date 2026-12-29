@@ -102,6 +102,10 @@ pub(crate) fn message(error: &anyhow::Error) -> String {
 
 fn primary_message(error: &anyhow::Error) -> String {
     #[cfg(mcb_chat_history)]
+    if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::AgentProcessExit>() {
+        return e.to_string();
+    }
+    #[cfg(mcb_chat_history)]
     if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::ImageUnsupported>() {
         return e.to_string();
     }
@@ -282,6 +286,23 @@ impl WindowSession {
 mod tests {
     use super::*;
     use mcbtodo_client::model::workspace::View;
+
+    #[cfg(mcb_chat_history)]
+    #[test]
+    fn agent_exit_guidance_is_specific_but_does_not_echo_the_process() {
+        use mcbtodo_client::desk::AgentProcessExit;
+        for (mode, hint) in [
+            (AgentProcessExit::Restricted, "受限环境"),
+            (AgentProcessExit::Project, "项目目录"),
+        ] {
+            let e = anyhow::Error::new(mode).context("private path and secret service");
+            let result = message(&e);
+            assert!(result.contains(hint));
+            assert!(!result.contains("private") && !result.contains("secret"));
+            assert!(!result.contains("重发"));
+        }
+        assert!(!message(&anyhow::anyhow!("private path")).contains("private"));
+    }
 
     fn example() -> Desk {
         let view = View {
