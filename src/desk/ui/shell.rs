@@ -930,8 +930,7 @@ impl Workbench {
         indices
     }
 
-    fn schedule_list(&self, cx: &mut Context<Self>) -> Div {
-        let indices = self.schedule_indices();
+    fn schedule_list(&self, indices: Vec<usize>, visible: usize, cx: &mut Context<Self>) -> Div {
         let count = indices.len();
         let list = uniform_list(
             "day-work",
@@ -981,7 +980,7 @@ impl Workbench {
                             Some(label),
                             selected,
                         )
-                        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                        .tooltip(move |w, cx| calendar::hover_note(&hint).build(w, cx))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.activate_drawer_target(target, w, cx)
                         }));
@@ -993,22 +992,24 @@ impl Workbench {
         .track_scroll(&self.panels.work_scroll)
         .flex_1()
         .min_h_0();
-        let heading = row().px(px(10.)).h(px(37.)).flex_none().child(
-            if cfg!(feature = "team") && self.nav.mode == Mode::Week {
-                self.schedule_actor(cx)
+        let heading = row()
+            .px(px(9.))
+            .h(px(ranges::WORK_HEADER))
+            .flex_none()
+            .child(if cfg!(feature = "team") && self.nav.mode == Mode::Week {
+                self.schedule_actor(cx).w_full()
             } else {
-                pane::group("工作")
-            },
-        );
-        column()
-            .min_h_0()
-            .flex_1()
-            .child(heading)
-            .when(
-                count == 0 && !self.nav.ranges.empty() && !self.nav.ranges.waiting(),
-                |d| d.child(caption("此范围暂无工作").px_4().py_2()),
-            )
-            .child(list)
+                pane::group("工作").px_0()
+            });
+        column().flex_none().child(heading).when(visible > 0, |d| {
+            d.child(ranges::list_frame(
+                visible,
+                pane::SUMMARY_HEIGHT,
+                count,
+                &self.panels.work_scroll,
+                list,
+            ))
+        })
     }
 
     fn local_list(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -1029,11 +1030,6 @@ impl Workbench {
                 .child(self.scope_rows(cx));
         } else if schedule {
             content = content.child(self.range_filter(cx));
-            if self.nav.mode != Mode::Items {
-                content = content
-                    .child(div().flex_none().h(px(14.)))
-                    .child(self.schedule_list(cx));
-            }
         } else {
             let target = DrawerTarget::Link(DrawerLink::Directory);
             let count = self

@@ -145,14 +145,14 @@ impl Workbench {
     }
 }
 
-fn monday(date: NaiveDate) -> NaiveDate {
+pub(super) fn monday(date: NaiveDate) -> NaiveDate {
     date - TimeDelta::days(date.weekday().num_days_from_monday().into())
 }
 
 // Keep the same 6 × 7 calendar grid when moving across months.
 const MONTH_WEEKS: usize = 6;
 
-fn month_start(date: NaiveDate) -> NaiveDate {
+pub(super) fn month_start(date: NaiveDate) -> NaiveDate {
     monday(date.with_day(1).unwrap())
 }
 
