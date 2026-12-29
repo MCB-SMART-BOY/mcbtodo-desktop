@@ -468,6 +468,7 @@ impl Workbench {
             self.nav.hide_details = true;
             self.nav.compact_details = false;
         }
+        self.panels.peek = None;
         self.notice = self.nav.switch_view(mode, Arc::make_mut(&mut self.shown));
         if !was_loading && self.needs_inventory() {
             self.refresh_room(w, cx);

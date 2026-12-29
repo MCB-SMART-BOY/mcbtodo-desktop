@@ -124,7 +124,15 @@ impl Workbench {
             .agenda_rows()
             .iter()
             .find(|r| r.item.id == id && !r.item.inbox && self.week_matches(r))?;
-        let target = self.selected_segment(r).or(r.item.block);
+        // A refresh can remove this occurrence while keeping the work itself.
+        // Never present its other interval as the one whose card was clicked.
+        let target = self
+            .panels
+            .segment_focus
+            .filter(|(owner, _)| *owner == id)
+            .map(|(_, slot)| slot);
+        let stale = target.is_some_and(|slot| !r.item.blocks().any(|b| b == slot));
+        let target = target.filter(|_| !stale);
         let c = colors();
         let tone = self.scope_tone(r.item.home);
         let w = (width - 24.).clamp(164., 312.);
@@ -151,17 +159,19 @@ impl Workbench {
                     .whitespace_normal()
                     .text_color(rgb(tone.ink)),
             );
-        if let Some(block) = target {
-            summary = summary.child(row().child(icon(Icon::Clock, c.muted)).child(caption(
-                format!(
-                        "{}  {}",
-                        block
-                            .start
-                            .with_timezone(&self.shown.zone)
-                            .format("%m月%d日"),
-                        time_label(&self.shown, block)
-                    ),
-            )));
+        if stale {
+            summary = summary.child(caption("原时段已变更，请重新选择。"));
+        } else if let Some(block) = target {
+            let date = block
+                .start
+                .with_timezone(&self.shown.zone)
+                .format("%m月%d日");
+            let label = format!("{date}  {}", time_label(&self.shown, block));
+            summary = summary.child(
+                row()
+                    .child(icon(Icon::Clock, c.muted))
+                    .child(caption(label)),
+            );
         }
         if let Some(due) = r.item.due {
             summary = summary.child(caption(format!("{due} 截止")).text_color(rgb(c.amber)));
