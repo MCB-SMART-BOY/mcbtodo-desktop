@@ -58,6 +58,12 @@ impl Inspector {
     pub(crate) fn clear_temporary(&mut self) {
         self.temporary = None;
     }
+
+    pub(crate) fn fit(&mut self, can_dock: bool) {
+        if self.temporary != Some(can_dock) {
+            self.clear_temporary();
+        }
+    }
 }
 
 /// Presentation only. The element owns its full hit area immediately.
@@ -411,6 +417,13 @@ mod tests {
         assert!(!pane.visible(true));
         pane.toggle(false);
         assert!(pane.visible(false) && !pane.visible(true));
+        pane.fit(true);
+        assert!(!pane.visible(false) && !pane.visible(true));
+        pane.toggle_pin();
+        pane.toggle(false);
+        pane.fit(true);
+        pane.fit(false);
+        assert!(!pane.visible(false) && pane.visible(true));
         pane.dismiss();
         assert_eq!(pane, Inspector::default());
     }

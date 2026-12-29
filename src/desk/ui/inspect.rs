@@ -187,6 +187,11 @@ impl Workbench {
                     .child(div().size(px(9.)).rounded_full().bg(rgb(tone.line)))
                     .child(caption(status(r).0))
                     .child(div().flex_1())
+                    .children(
+                        target
+                            .filter(|_| r.item.status.is_active() && !self.nav.preview(id))
+                            .map(|slot| self.segment_reminder_button(id, slot, cx)),
+                    )
                     .child(
                         control("close-peek")
                             .aria_label("关闭预览")

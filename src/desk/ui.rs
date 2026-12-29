@@ -417,6 +417,7 @@ impl Workbench {
             || self.nav.multi
             || self.nav.finding
             || self.lookup.is_some()
+            || self.reminders_open()
             || self.nav.calendar_details != navigation::CalendarDetails::Work
             || self.read_denied
             || self.panels.drawer
@@ -426,6 +427,10 @@ impl Workbench {
             || self.workspace_open
         {
             self.panels.peek = None;
+        }
+        if self.list_key() == Some(layout::ListKey::Schedule) {
+            let can_dock = !self.needs_detail_sheet(window);
+            self.panels.schedule_detail.fit(can_dock);
         }
         let content = self.render_page(window, cx, viewport);
         // Only the active work surface receives global shortcuts. In particular
