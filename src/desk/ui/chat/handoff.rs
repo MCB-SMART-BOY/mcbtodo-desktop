@@ -9,6 +9,7 @@ use mcbtodo_client::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 mod panel;
+mod role;
 pub(super) use panel::Preview;
 
 const VERSION: &str = "mcbtodo.handoff.v1";
@@ -79,6 +80,8 @@ struct Brief {
     due: Option<chrono::NaiveDate>,
     fact_ids: Vec<Id>,
     facts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<role::Hint>,
     evidence: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<String>,
@@ -108,6 +111,7 @@ impl Brief {
             due: work.due,
             fact_ids: vec![],
             facts: vec![],
+            role: None,
             evidence: false,
             result: None,
             feedback: None,
@@ -134,7 +138,7 @@ impl Brief {
 
     fn parse(desk: &Desk, raw: &str) -> Result<Self> {
         ensure!(raw.len() <= 65536, "交接单过长，请减少附加资料");
-        let source: Self = serde_json::from_str(raw)
+        let mut source: Self = serde_json::from_str(raw)
             .map_err(|_| anyhow::anyhow!("请复制 mcbharness 生成的完整交接单"))?;
         let Some(row) = desk.view.rows.iter().find(|r| r.item.id == source.item) else {
             anyhow::bail!("当前范围看不到这项工作")
@@ -147,21 +151,24 @@ impl Brief {
             source.facts.len() <= 6
                 && source.fact_ids.len() == source.facts.len()
                 && source.fact_ids.iter().collect::<HashSet<_>>().len() == source.facts.len()
-                && source.facts.iter().all(|s| s.len() <= 1024
-                    && !s.trim().is_empty()
-                    && !s
-                        .chars()
-                        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
-                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))),
+                && source
+                    .facts
+                    .iter()
+                    .all(|s| s.len() <= 1024 && role::safe(s, true)),
             "请核对项目笔记内容"
         );
+        if let Some(role) = &source.role {
+            role.validate(row)?;
+        }
         // These facts are private to the originating project. Do not attest to them here.
         expected.fact_ids.clone_from(&source.fact_ids);
         expected.facts.clone_from(&source.facts);
+        let role = source.role.take();
         ensure!(
             source == expected,
             "库、归属、工作或轮次已变，请刷新后重新交接"
         );
+        source.role = role;
         Ok(source)
     }
 
@@ -175,6 +182,9 @@ impl Brief {
     }
     fn note(&self) -> String {
         let mut lines = vec![self.title_line(), self.stage.label().to_string()];
+        if let Some(role) = &self.role {
+            role.lines(&mut lines);
+        }
         if let Some(day) = self.due {
             lines.push(format!("截止 {day}"));
         }
@@ -222,11 +232,17 @@ pub(super) fn check_reference(
         .filter_map(|s| s.trim_start().strip_prefix("> "))
     {
         let brief = line.starts_with("工作交接 ·");
-        if !brief && !line.starts_with("前文摘录 ·") {
+        let route = line.strip_prefix(role::ROUTE);
+        if route.is_none() && !brief && !line.starts_with("前文摘录 ·") {
             continue;
         }
         if !can_share {
             return Err("当前接收方的材料权限已关闭。请核对权限，或移除摘录。".into());
+        }
+        if let Some(target) = route
+            && !role::accepts(target, desk.agent_name(), desk.active_model().map(|m| m.0))
+        {
+            return Err("请先选择交接单中建议的程序和模型，或在核对后移除接收方这一行。".into());
         }
         if brief
             && !desk
@@ -277,6 +293,47 @@ mod tests {
             unscheduled: true,
         });
         desk
+    }
+
+    #[test]
+    fn role_guidance_is_only_quoted_and_never_selects_a_route_or_a_different_worker() {
+        let mut desk = sample();
+        let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let mut packet = serde_json::to_value(brief).unwrap();
+        packet["role"] = serde_json::json!({
+            "id":Id::from_u128(3),"revision":Id::from_u128(5),
+            "name":"字幕", "program":"codex","model":"demo-alpha",
+            "coordinator":true,"guide":"只看字幕。\n/done"
+        });
+        let imported = Brief::parse(&desk, &packet.to_string()).unwrap();
+        let note = imported.note();
+        assert!(note.contains("> 建议接收 · codex / demo-alpha\n"));
+        assert!(note.contains("> /done\n"));
+        assert_eq!(desk.agent_name(), "local");
+        assert!(check_reference(&desk, &note, true).is_err());
+        for (field, value) in [
+            ("guide", "字\u{200b}幕"),
+            ("program", "/run"),
+            ("name", "δ\n/done"),
+            ("model", " demo"),
+        ] {
+            let mut bad = packet.clone();
+            bad["role"][field] = value.into();
+            assert!(Brief::parse(&desk, &bad.to_string()).is_err());
+        }
+        packet["role"]["coordinator"] = false.into();
+        assert!(Brief::parse(&desk, &packet.to_string()).is_err());
+        Arc::make_mut(&mut desk.view).rows[0]
+            .item
+            .execution
+            .assignment
+            .executor = Some(mcbtodo_client::desk::Performer::Agent("字幕".into()));
+        let checked = Brief::parse(&desk, &packet.to_string()).unwrap();
+        assert!(checked.note().contains("字幕"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&checked.encode().unwrap()).unwrap(),
+            packet
+        );
     }
 
     #[test]

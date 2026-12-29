@@ -92,6 +92,15 @@ impl Workbench {
                             .join("\n"),
                     ),
             );
+        if let Some(hint) = &data.role {
+            panel = panel.child(caption(if hint.matches(&self.shown) {
+                "当前接收方与建议一致。请核对角色说明，原权限不变。"
+            } else if self.shown.agent_name() == "local" {
+                "将作为本机记录。若要发送，请手动选择建议的程序和模型。"
+            } else {
+                "当前程序或模型与建议不同，请先切换接收方。"
+            }));
+        }
         if r.item.execution.runs.last().is_some_and(|last| {
             last.status != RunStatus::Running
                 && last.agent_delivery != Some(AgentDelivery::ReceiptOnly)
@@ -165,7 +174,7 @@ impl Workbench {
                                                 p.data = data;
                                             }
                                             app.notice =
-                                                Some("工作与轮次一致。请自行核对附加笔记。".into());
+                                                Some("工作与轮次一致。请核对附加内容。".into());
                                         }
                                         Err(error) => app.error = Some(error.to_string()),
                                     }
