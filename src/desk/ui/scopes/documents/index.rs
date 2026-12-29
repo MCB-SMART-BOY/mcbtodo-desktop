@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Mentions {
     pub(super) revision: Id,
     links: Vec<String>,
+    targets: Vec<String>,
     partial: bool,
 }
 
@@ -13,6 +14,7 @@ impl Mentions {
         Self {
             revision,
             links: outline.links.clone(),
+            targets: outline.targets(),
             partial: outline.partial,
         }
     }
@@ -44,6 +46,12 @@ impl References<'_> {
 }
 
 impl Library {
+    pub(in crate::desk::ui::scopes) fn anchors(&self, id: Id, revision: Id) -> &[String] {
+        self.mentions
+            .get(&id)
+            .filter(|m| m.revision == revision)
+            .map_or(&[], |m| &m.targets)
+    }
     pub(super) fn references<'a>(&self, env: &'a Environment, scope: Id) -> References<'a> {
         let entries = visible_entries(env, scope).collect::<Vec<_>>();
         let docs = entries.iter().map(|item| item.id).collect::<Vec<_>>();
@@ -89,7 +97,7 @@ impl Workbench {
     // Limit concurrent reads to one, prioritise the document itself. When
     // the view closes, no further reads are queued. Keep no extra bodies.
     pub(in crate::desk::ui::scopes) fn index_documents(&mut self, cx: &mut Context<Self>) {
-        if self.room.document.is_none()
+        if (self.room.document.is_none() && !self.room.is_journal())
             || self.read_denied
             || self.offline.is_some()
             || self.room.library.indexing.is_some()
@@ -218,6 +226,7 @@ impl Workbench {
                 other,
                 label(env, other),
                 format!("mention-{other}"),
+                Some(id),
                 cx,
             ));
         }
