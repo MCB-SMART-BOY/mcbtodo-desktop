@@ -1,6 +1,7 @@
 //! Compact, in-place waiting list. A separate editor prevents the current draft
 //! from becoming a different queued question when a turn completes.
 use super::*;
+use crate::desk::ui::materials::Recipient;
 use queue::Stage;
 use state::{Edit, Key};
 
@@ -32,7 +33,7 @@ impl Workbench {
         self.writing_mut().edit = Some(Edit {
             id,
             field,
-            discard: false,
+            discard: None,
         });
         cx.notify();
     }
@@ -62,8 +63,10 @@ impl Workbench {
                 cx.notify();
                 return;
             }
-        } else if !e.discard && t.waiting.find(id).is_some_and(|row| row.text != text) {
-            e.discard = true;
+        } else if e.discard.as_ref() != Some(&text)
+            && t.waiting.find(id).is_some_and(|row| row.text != text)
+        {
+            e.discard = Some(text);
             cx.notify();
             return;
         }
@@ -71,6 +74,18 @@ impl Workbench {
         t.expanded = false;
         self.input.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
+    }
+
+    fn must_check_receipt(&self) -> bool {
+        self.sending
+            || self.live.is_some()
+            || self.queued.is_some()
+            || self.shown.confirm
+            || self.shown.write_status() != WriteStatus::Ready
+            || self
+                .last_turn
+                .as_ref()
+                .is_some_and(TurnReceipt::needs_check)
     }
 
     fn withdraw(
@@ -88,20 +103,25 @@ impl Workbench {
         let Some(entry) = thread.waiting.find(id) else {
             return;
         };
-        if entry.stage
-            != if checked {
-                Stage::Check
-            } else {
-                Stage::Waiting
-            }
-        {
+        if !matches!(
+            (checked, entry.stage),
+            (true, Stage::Check(_)) | (false, Stage::Waiting)
+        ) {
+            return;
+        }
+        if self.shown.agent_approval().is_some() || (checked && self.must_check_receipt()) {
+            self.error = Some("请先在会话中核对执行结果和审批，再移回草稿。".into());
+            cx.notify();
+            return;
+        }
+        if !checked && entry.route.recipient != Recipient::current(&self.shown) {
+            self.error = Some("接收方已变化，请打开这条消息核对后再撤回。".into());
+            self.edit_waiting(key, id, w, cx);
+            cx.notify();
             return;
         }
         let original = self.input.read(cx).value();
-        if original.trim_start().starts_with('/')
-            || self.chat_share.is_some()
-            || !self.materials.is_empty()
-        {
+        if original.trim_start().starts_with('/') || !self.unadorned() {
             self.error = Some("请先整理当前命令或附件，再把待发内容移回草稿。".into());
             cx.notify();
             return;
@@ -145,6 +165,7 @@ impl Workbench {
         let entry = self.writing()?.waiting.find(id)?;
         let old = &entry.route.label;
         let current = self.route_label();
+        let shown_route = Recipient::current(&self.shown);
         let ready = self.safe_for_entry(&entry.route, cx);
         let info = if ready {
             format!("发给 {current}")
@@ -159,7 +180,7 @@ impl Workbench {
                 .flex_wrap()
                 .child(
                     control("waiting-cancel")
-                        .child(if edit.discard {
+                        .child(if edit.discard.is_some() {
                             "放弃修改"
                         } else {
                             "取消"
@@ -189,7 +210,16 @@ impl Workbench {
                     } else {
                         "核对新接收方"
                     })
-                    .on_click(cx.listener(move |app, _, w, cx| {
+                    .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
+                        if ev.click_count() != 1
+                            || shown_route != Recipient::current(&app.shown)
+                            || app
+                                .writing()
+                                .and_then(|t| t.edit.as_ref())
+                                .is_none_or(|e| e.id != id || e.field.read(cx).is_composing())
+                        {
+                            return;
+                        }
                         if !ready {
                             app.review_route(key, id, cx);
                         } else if let Some(edit) = app
@@ -248,7 +278,7 @@ impl Workbench {
             return self.waiting_editor(key, edit, cx);
         }
         let id = first.id;
-        let check = first.stage == Stage::Check;
+        let check = matches!(first.stage, Stage::Check(_));
         let header = row()
             .min_w_0()
             .h(px(height))
@@ -259,7 +289,18 @@ impl Workbench {
                     .min_w_0()
                     .justify_start()
                     .h_full()
-                    .child(caption(format!("待手动发送 {count}")).text_color(rgb(colors().accent)))
+                    .child(
+                        caption(if check {
+                            format!("待核对 · 共 {count} 条")
+                        } else {
+                            format!("待手动发送 {count}")
+                        })
+                        .text_color(rgb(if check {
+                            colors().amber
+                        } else {
+                            colors().accent
+                        })),
+                    )
                     .child(
                         caption(if t.expanded {
                             "收起列表".into()
@@ -303,16 +344,41 @@ impl Workbench {
                     continue;
                 }
                 let id = r.id;
-                let check = r.stage == Stage::Check;
+                if matches!(r.stage, Stage::Check(_)) {
+                    let mut details = column()
+                        .flex_none()
+                        .min_w_0()
+                        .gap_1()
+                        .p_1()
+                        .child(
+                            caption(format!(
+                                "上次发给 {} · 请核对结果，勿重复发送",
+                                r.route.label
+                            ))
+                            .text_color(rgb(colors().amber)),
+                        )
+                        .child(div().whitespace_normal().child(r.text.clone()));
+                    if self.must_check_receipt() {
+                        details = details.child(caption("先核对本轮结果和共享记录。"));
+                    } else {
+                        details = details.child(
+                            control(format!("checked-{id}"))
+                                .child("已核对，仅移回草稿")
+                                .on_click(cx.listener(move |app, _, w, cx| {
+                                    app.withdraw(key, id, true, w, cx)
+                                })),
+                        );
+                    }
+                    list = list.child(details);
+                    continue;
+                }
                 let mut line = row().min_w_0().gap_1().flex_none().h(px(height)).child(
                     control(format!("pending-{id}"))
                         .h_full()
                         .flex_1()
                         .min_w_0()
                         .justify_start()
-                        .child(caption(if check {
-                            "需核对"
-                        } else if first.id == id {
+                        .child(caption(if first.id == id {
                             "下一条"
                         } else {
                             "编辑"
@@ -322,7 +388,7 @@ impl Workbench {
                             cx.listener(move |app, _, w, cx| app.edit_waiting(key, id, w, cx)),
                         ),
                 );
-                if !check && first.id != id {
+                if first.id != id {
                     line = line.child(
                         control(format!("priority-{id}"))
                             .h_full()
@@ -339,13 +405,9 @@ impl Workbench {
                     line.child(
                         control(format!("withdraw-{id}"))
                             .h_full()
-                            .child(if check {
-                                "已核对，移回草稿"
-                            } else {
-                                "撤回"
-                            })
+                            .child("撤回")
                             .on_click(cx.listener(move |app, _, w, cx| {
-                                app.withdraw(key, id, check, w, cx)
+                                app.withdraw(key, id, false, w, cx)
                             })),
                     ),
                 );

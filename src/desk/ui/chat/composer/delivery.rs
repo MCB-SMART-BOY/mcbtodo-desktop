@@ -7,7 +7,7 @@ use queue::{Stage, ordinary};
 use state::{Key, Route};
 
 impl Workbench {
-    fn unadorned(&self) -> bool {
+    pub(super) fn unadorned(&self) -> bool {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if !self.agents.chat.is_empty() {
             return false;

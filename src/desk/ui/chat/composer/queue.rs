@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 pub(super) enum Stage<I> {
     Waiting,
     Accepted(Option<I>),
-    Check,
+    Check(Option<I>),
 }
 
 pub(super) struct Entry<S, I> {
@@ -65,6 +65,12 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
         self.rows.iter().find(|r| r.id == id)
     }
 
+    pub fn recovering(&self, turn: I) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.stage == Stage::Check(Some(turn)))
+    }
+
     pub fn save(&mut self, id: u64, text: String) -> Result<(), &'static str> {
         ordinary(&text)?;
         let row = self
@@ -78,7 +84,11 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
 
     pub fn take(&mut self, id: u64, checked: bool) -> Option<Entry<S, I>> {
         let i = self.rows.iter().position(|r| {
-            r.id == id && (r.stage == Stage::Waiting || (checked && r.stage == Stage::Check))
+            r.id == id
+                && matches!(
+                    (checked, r.stage),
+                    (false, Stage::Waiting) | (true, Stage::Check(_))
+                )
         })?;
         self.rows.remove(i)
     }
@@ -127,7 +137,7 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
             .iter_mut()
             .find(|r| r.id == id && r.stage == Stage::Accepted(None))
         {
-            row.stage = turn.map_or(Stage::Check, |token| Stage::Accepted(Some(token)));
+            row.stage = turn.map_or(Stage::Check(None), |token| Stage::Accepted(Some(token)));
         }
     }
 
@@ -140,7 +150,7 @@ impl<S, I: Copy + Eq> Waiting<S, I> {
             if normal {
                 self.rows.remove(i);
             } else {
-                self.rows[i].stage = Stage::Check;
+                self.rows[i].stage = Stage::Check(Some(turn));
             }
         }
     }
@@ -183,7 +193,10 @@ mod tests {
             q.started(1, token);
             q.settle(8, false);
             q.settle(8, true);
-            assert_eq!(q.find(1).unwrap().stage, Stage::Check);
+            assert_eq!(q.find(1).unwrap().stage, Stage::Check(token));
+            assert_eq!(q.recovering(8), token.is_some());
+            assert!(!q.recovering(9));
+            assert!(q.take(2, true).is_none());
             assert!(!q.admit(1));
             assert!(q.take(1, false).is_none());
             assert_eq!(q.take(1, true).unwrap().text, "修改内容");

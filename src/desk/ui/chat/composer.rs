@@ -743,6 +743,9 @@ impl Workbench {
         if !self.sending
             && let Some(receipt) = &self.last_turn
             && receipt.state.can_recover(receipt.plan_unknown)
+            && !self
+                .writing()
+                .is_some_and(|t| t.waiting.recovering(receipt.id))
             && let Some(input) = receipt.prompt.clone()
         {
             let key = receipt.id;
