@@ -1,5 +1,10 @@
 //! Selectable agent replies. The transcript and its copy action keep the source.
 use crate::appearance::{Colors, DARK, colors};
+use crate::desk::ui::scopes::prose::formula;
+use gpui_kit::{
+    App, IntoElement, SharedString, Window,
+    base::text::{MarkdownParseContext, MarkdownPlugin},
+};
 use gpui_kit::{
     ElementId, FontWeight, ImageCacheError, ImageSource, Overflow, SharedUri, StyleRefinement,
     Styled as _,
@@ -12,8 +17,80 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 
-fn markdown() -> MarkdownExtensions {
-    MarkdownExtensions::default().raw_html(false)
+#[path = "transcript/highlight.rs"]
+mod highlight;
+
+struct Equation(bool);
+
+impl MarkdownPlugin for Equation {
+    fn is_block(&self) -> bool {
+        self.0
+    }
+    fn name(&self) -> &str {
+        if self.0 {
+            "display-math"
+        } else {
+            "inline-math"
+        }
+    }
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let value = match node {
+            Node::Math(m) if self.0 => &m.value,
+            Node::InlineMath(m) if !self.0 => &m.value,
+            _ => return None,
+        };
+        if value.len() > 2048 || value.trim().is_empty() {
+            return None;
+        }
+        let source = cx.node_source(node)?;
+        Some(
+            MarkdownNode::new(self.name(), value.clone())
+                .text(source.to_owned())
+                .markdown(source.to_owned()),
+        )
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        formula::render(
+            node.data::<String>().map_or(node.as_text(), String::as_str),
+            self.0,
+        )
+    }
+}
+
+/// Live chunks retain a stable prefix for GPUI's append parser. Only settled
+/// answers need the CJK soft-break probe; comparing the full input also handles
+/// rewrites at the service's history limit.
+#[derive(Default)]
+pub(super) struct Cache(std::collections::HashMap<usize, (SharedString, SharedString)>);
+impl Cache {
+    pub(super) fn prepare(&mut self, index: usize, text: &str, live: bool) -> SharedString {
+        if live {
+            return text.to_owned().into();
+        }
+        if let Some((source, display)) = self.0.get(&index)
+            && source.as_ref() == text
+        {
+            return display.clone();
+        }
+        let raw: SharedString = text.to_owned().into();
+        let display = if text.contains(['\n', '\r']) {
+            SharedString::from(display_source(text))
+        } else {
+            raw.clone()
+        };
+        self.0.insert(index, (raw, display.clone()));
+        display
+    }
+    pub(super) fn trim(&mut self, len: usize) {
+        self.0.retain(|&i, _| i < len);
+    }
+}
+
+pub(super) fn markdown() -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .plugin(Equation(true))
+        .plugin(Equation(false))
 }
 
 // GPUI reflows a Markdown soft break between CJK characters to zero
@@ -74,7 +151,7 @@ fn image_placeholder(_: &SharedUri) -> ImageSource {
     }))
 }
 
-fn style(palette: &Colors) -> TextViewStyle {
+pub(super) fn style(palette: &Colors) -> TextViewStyle {
     // Very wide tables scroll within the bubble. Prose and code wrap normally.
     let mut table = StyleRefinement::default().bg(rgb(palette.bg)).rounded_md();
     table.overflow.x = Some(Overflow::Scroll);
@@ -114,8 +191,15 @@ fn style(palette: &Colors) -> TextViewStyle {
 }
 
 pub(super) fn render(id: impl Into<ElementId>, text: &str) -> TextView {
-    // A stable message ID lets TextView parse appended chunks incrementally.
-    TextView::markdown(id, display_source(text))
+    prepared(id, display_source(text).into())
+}
+
+pub(super) fn prepared(id: impl Into<ElementId>, text: SharedString) -> TextView {
+    reader(TextView::markdown(id, text))
+}
+
+pub(super) fn reader(view: TextView) -> TextView {
+    view.shared_code_block_highlighter(highlight::fences(std::ptr::eq(colors(), &DARK)))
         .markdown_extensions(markdown())
         .image_source(image_placeholder)
         .link(|_, _| None)
@@ -234,4 +318,38 @@ mod tests {
             assert_eq!(style.table().overflow.x, Some(Overflow::Scroll));
         }
     }
+}
+
+#[test]
+fn settle_breaks_without_rewriting_a_stream_or_another_response() {
+    let mut cache = Cache::default();
+    let text = "第一项\n第二项";
+    assert_eq!(cache.prepare(0, text, true).as_str(), text);
+    assert!(cache.0.is_empty());
+    let first = cache.prepare(0, text, false);
+    assert_eq!(first.as_str(), "第一项  \n第二项");
+    let longer = text.repeat(256);
+    let saved = cache.prepare(0, &longer, false);
+    let repeated = cache.prepare(0, &longer, false);
+    assert_eq!(saved.as_str(), repeated.as_str());
+    assert!(std::ptr::eq(
+        saved.as_str().as_ptr(),
+        repeated.as_str().as_ptr()
+    ));
+    assert_eq!(cache.prepare(0, "替换", false).as_str(), "替换");
+    cache.trim(0);
+    assert!(cache.0.is_empty());
+}
+
+#[test]
+fn display_math_payload_preserves_source_and_is_not_an_image() {
+    let source = r"$$
+\frac{x}{2}
+$$";
+    let nodes = parse_markdown(source, Arc::new(markdown())).unwrap();
+    let [BlockNode::Custom { node, .. }] = nodes.as_slice() else {
+        panic!("formula block expected")
+    };
+    assert_eq!(node.as_markdown(), source);
+    assert_eq!(node.data::<String>().unwrap(), r"\frac{x}{2}");
 }

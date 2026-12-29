@@ -10,21 +10,21 @@ const RUN_APPROVAL: &str = "Codex · MCP 单项执行";
 fn approval_copy(tool: &str, project: bool) -> (&'static str, &'static str) {
     match tool {
         RUN_APPROVAL => (
-            "仅允许这次",
+            "仅允许一次",
             "允许后会立即请求写入执行记录。请核对成员与工作，结果不明时查询原回执。",
         ),
         _ if project => (
-            "仅允许这次",
+            "仅允许一次",
             "本机操作可能立即修改文件或联网。停止不会撤销已生效的操作。",
         ),
         "mcbtodo · 变更确认" => ("确认写入", "确认后会立即提交到当前 Vault。"),
-        "mcbtodo · 原生 CLI" => ("仅允许这次", "结果会发往模型。写入 Vault 需另行确认。"),
+        "mcbtodo · 原生 CLI" => ("仅允许一次", "结果会发往模型。写入 Vault 需另行确认。"),
         "shell" | "Codex · 运行命令" => (
-            "仅允许这次",
+            "仅允许一次",
             "会运行完整命令，可能联网。写入 Vault 需另行确认。",
         ),
         _ => (
-            "仅允许这次",
+            "仅允许一次",
             "允许后会立即运行一次，可能联网。请核对全部参数。",
         ),
     }
@@ -42,7 +42,7 @@ fn last_vault_approval_discloses_the_immediate_effect() {
     );
     assert!(approval_copy("shell", false).1.contains("联网"));
     let (label, warning) = approval_copy("Codex · MCP 单项执行", true);
-    assert_eq!(label, "仅允许这次");
+    assert_eq!(label, "仅允许一次");
     assert!(warning.contains("立即") && warning.contains("执行") && warning.contains("回执"));
 }
 
@@ -117,6 +117,11 @@ pub(super) fn tool_line<'a>(name: &'a str, detail: &'a str) -> (&'a str, String)
         "mcbtodo · 原生 CLI" => ("原生 CLI", cli_label(detail).into()),
         "mcbtodo · 日历统计" => ("日历", first.into()),
         "skill" => ("读取技能", first.into()),
+        "fileChange" | "Codex · 修改文件" => (
+            "文件变更",
+            transcript::patch::summary(detail).unwrap_or_default(),
+        ),
+        "mcpToolCall" => ("MCP 工具", first.into()),
         "shell" | "commandExecution" | "bash" => (
             "Shell 命令",
             presentation::shell_hint(name, detail).unwrap_or_else(|| first.to_owned()),
@@ -149,6 +154,7 @@ fn heading(request: &AgentApproval) -> &str {
         "mcbtodo · 原生 CLI" => cli_label(&request.detail),
         "shell" | "commandExecution" | "Codex · 运行命令" => "运行 Shell 命令",
         "skill" => "读取技能",
+        "Codex · 修改文件" => "允许修改文件？",
         other => other,
     }
 }
@@ -248,7 +254,9 @@ impl Workbench {
             caption("允许后将并行保存，其他工作保持原样。").text_color(rgb(colors().subtle))
         };
         let expanded = self.chat_panels.expanded_write == Some(id);
+        let narrow = self.viewport_width() < 760.;
         let mut actions = row()
+            .gap(px(if narrow { 12. } else { 9. }))
             .flex_none()
             .flex_wrap()
             .child(stop_button(cx))
@@ -258,7 +266,7 @@ impl Workbench {
             let choice = action_button(format!("choice-{id}-{allow}"), label, allow)
                 .rounded(px(6.))
                 .px_4()
-                .h(px(32.))
+                .h(px(if narrow { 44. } else { 32. }))
                 .on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, _, cx| {
                         if event.click_count() > 1 {
@@ -384,7 +392,31 @@ impl Workbench {
             let tokens = (request.name == "mcbtodo · 原生 CLI")
                 .then(|| native_args(&request.detail))
                 .flatten();
-            if tokens.is_some() && !expanded {
+            let preview = (!expanded)
+                .then(|| transcript::patch::codex(&request.name, &request.detail, narrow))
+                .flatten();
+            if let Some(diff) = preview {
+                body = body.child(diff);
+                let expected = request.clone();
+                hint = hint.child(
+                    control(format!("patch-arguments-{id}"))
+                        .h(px(if narrow { 44. } else { 30. }))
+                        .child(icon(Icon::Code, colors().muted))
+                        .child("查看原始参数")
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            let live = app.live.as_ref().filter(|l| !l.stopping).map(|l| l.id);
+                            if same_request(
+                                turn,
+                                live,
+                                &expected,
+                                app.shown.agent_approval().as_ref(),
+                            ) {
+                                app.chat_panels.expanded_write = Some(id);
+                                cx.notify();
+                            }
+                        })),
+                );
+            } else if tokens.is_some() && !expanded {
                 body = body.child(code(tokens.as_deref().unwrap_or_default()));
                 let request = request.clone();
                 hint = hint.child(
@@ -405,7 +437,29 @@ impl Workbench {
                 );
             } else {
                 body = body.child(code(&request.detail));
-                hint = hint.child(caption("在上方滚动核对完整参数").text_size(px(12.)));
+                if expanded {
+                    let expected = request.clone();
+                    hint = hint.child(
+                        control(format!("collapse-arguments-{id}"))
+                            .h(px(if narrow { 44. } else { 30. }))
+                            .child(icon(Icon::Down, colors().muted))
+                            .child("收起原始参数")
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let live = app.live.as_ref().filter(|l| !l.stopping).map(|l| l.id);
+                                if same_request(
+                                    turn,
+                                    live,
+                                    &expected,
+                                    app.shown.agent_approval().as_ref(),
+                                ) {
+                                    app.chat_panels.expanded_write = None;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                } else {
+                    hint = hint.child(caption("在上方滚动核对完整参数").text_size(px(12.)));
+                }
             }
         }
         column()

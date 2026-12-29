@@ -95,6 +95,7 @@ impl Workbench {
         // The composer can be temporarily hidden. Don't leave a hidden draft
         // focused while the user is reviewing permissions.
         w.focus(&self.focus, cx);
+        self.chat_panels.context.clear_temporary();
         self.chat_panels.permission = Some(Panel {
             choice,
             seen: Observation::capture(&self.shown),

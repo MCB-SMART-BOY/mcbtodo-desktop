@@ -323,7 +323,16 @@ impl Workbench {
     }
 
     fn switch_blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.pending_composer_count() != 0 {
+            return Some("请先在原会话核对待发消息，撤回到草稿后再切换账号。");
+        }
         if self.sending
+            || self.routing_chat()
+            || self.has_background_turns()
+            || self
+                .last_turn
+                .as_ref()
+                .is_some_and(TurnReceipt::needs_check)
             || self.shown.confirm
             || self.checking.is_some()
             || self.queued.is_some()

@@ -281,6 +281,9 @@ impl Workbench {
         if self.close_focus.is_none() {
             return;
         }
+        if self.stop_background_replies(cx) {
+            return;
+        }
         if self.live.is_some() {
             // Keep the modal in front of the composer while the turn stops.
             // The user may still cancel the close without losing input.
@@ -297,7 +300,7 @@ impl Workbench {
         let stopping = self.live.as_ref().is_some_and(|reply| reply.stopping);
         let label = if stopping {
             "正在停止回复…"
-        } else if self.live.is_some() {
+        } else if self.live.is_some() || self.background_replies() {
             "先停止回复"
         } else {
             "放弃并关闭  Ctrl D"
@@ -1234,6 +1237,28 @@ impl Workbench {
                 {
                     app.submit(Source::Button(DeskAction::Confirm), w, cx);
                 }
+            }))
+            .capture_action(cx.listener(|app, _: &FindInChat, w, cx| {
+                cx.stop_propagation();
+                if app.page == Page::Chat && !app.parked() && app.chat_drawer(w).is_none() {
+                    app.find_in_chat(w, cx)
+                }
+            }))
+            .capture_action(cx.listener(|app, _: &NextChat, w, cx| {
+                cx.stop_propagation();
+                app.cycle_chat(false, false, w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &PreviousChat, w, cx| {
+                cx.stop_propagation();
+                app.cycle_chat(true, false, w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &CloseChatTab, w, cx| {
+                cx.stop_propagation();
+                app.close_current_tab(w, cx);
+            }))
+            .capture_action(cx.listener(|app, _: &RecentChat, w, cx| {
+                cx.stop_propagation();
+                app.cycle_chat(false, true, w, cx);
             }))
             .capture_action(cx.listener(|app, _: &NewConversation, w, cx| {
                 cx.stop_propagation();

@@ -1,4 +1,4 @@
-//! One in-flight request per window. Keep the last rendered observation while
+//! One in-flight request per conversation. Keep the last rendered observation while
 //! the session is away on the background executor, including across reconnects.
 mod commands;
 mod forms;
@@ -80,6 +80,11 @@ actions!(
         ScopeEnter,
         ScopeSave,
         NewConversation,
+        FindInChat,
+        NextChat,
+        PreviousChat,
+        RecentChat,
+        CloseChatTab,
         ChooseModel,
         ChooseProject,
         ReviewPlan,
@@ -212,6 +217,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Back, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-q", Exit, Some("DailyScopeEditor")),
         KeyBinding::new("ctrl-n", NewConversation, Some("DailyChat")),
+        KeyBinding::new("ctrl-shift-f", FindInChat, Some("DailyChat")),
+        #[cfg(not(target_os = "android"))]
+        KeyBinding::new("ctrl-tab", NextChat, Some("DailyChat")),
+        #[cfg(not(target_os = "android"))]
+        KeyBinding::new("ctrl-shift-tab", PreviousChat, Some("DailyChat")),
+        KeyBinding::new("ctrl-alt-w", CloseChatTab, Some("DailyChat")),
+        KeyBinding::new("ctrl-alt-r", RecentChat, Some("DailyChat")),
         #[cfg(target_os = "linux")]
         KeyBinding::new("ctrl-shift-o", ChooseProject, Some("DailyChat")),
         #[cfg(target_os = "linux")]
@@ -577,6 +589,7 @@ pub struct Workbench {
     lookup_jump: Option<ui::LookupJump>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
+    turns: session::Turns,
     shown: Arc<Desk>,
     nav: Navigation,
     #[cfg(feature = "team")]
@@ -752,19 +765,33 @@ impl Workbench {
         .detach();
         let mut preference_layers = crate::appearance::layers::ChatPreferences::default();
         let chat_options = preference_layers.sync(&desk);
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 4)
-                .submit_on_enter(!chat_options.ctrl_enter)
-                .placeholder("输入消息，/ 使用命令")
-        });
+        let input = Self::new_composer_input(chat_options.ctrl_enter, window, cx);
         let focus = cx.focus_handle();
         let field = cx.new(|cx| InputState::new(window, cx));
         let end = cx.new(|cx| InputState::new(window, cx));
-        if opening.chat {
+        if opening.chat && window.is_window_active() {
             input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             window.focus(&focus, cx);
+            if opening.chat {
+                // An inactive X11 window has no input context yet. Setting a
+                // caret position before XIM_OPEN can abort the IME handshake.
+                // Give up initial focus if the user already chose elsewhere.
+                let mut pending = true;
+                cx.observe_window_activation(window, move |app: &mut Self, w, cx| {
+                    if pending && w.is_window_active() {
+                        pending = false;
+                        if app.page == Page::Chat
+                            && !app.parked()
+                            && app.chat_drawer(w).is_none()
+                            && app.focus.is_focused(w)
+                        {
+                            app.input.update(cx, |s, cx| s.focus(w, cx));
+                        }
+                    }
+                })
+                .detach();
+            }
         }
         for entry in [&field, &end] {
             cx.subscribe_in(
@@ -785,36 +812,6 @@ impl Workbench {
             )
             .detach();
         }
-        cx.subscribe_in(
-            &input,
-            window,
-            |app: &mut Self, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary,
-                } if (*secondary || !app.chat_options.ctrl_enter)
-                    && !input.read(cx).is_composing() =>
-                {
-                    app.submit_chat(input.read(cx).value().to_string(), window, cx)
-                }
-                InputEvent::Change => {
-                    app.input_version = app.input_version.wrapping_add(1);
-                    app.chat_panels.cancel_timing();
-                    if !input.read(cx).is_composing() && app.intercept_material_command(window, cx)
-                    {
-                        return;
-                    }
-                    if input.read(cx).value().is_empty() {
-                        app.draft = None;
-                    } else if app.draft.is_none() {
-                        app.draft = Some(DraftContext::new(&app.shown));
-                    }
-                    cx.notify();
-                }
-                _ => {}
-            },
-        )
-        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut minute = chrono::Utc::now().timestamp().div_euclid(60);
             loop {
@@ -908,6 +905,7 @@ impl Workbench {
             room: Default::default(),
             scope_scroll: Default::default(),
             session: WindowSession::default(),
+            turns: session::Turns::default(),
             notice: desk.write_notice().map(str::to_owned),
             shown: Arc::new(desk),
             nav,
@@ -1042,9 +1040,8 @@ impl Workbench {
             self.refresh_room(window, cx);
         }
         self.nav.finding = false;
-        if page == Page::Chat {
+        if page == Page::Chat && !self.parked() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
-            self.follow_latest = true;
         } else if page == Page::Scopes {
             window.focus(&self.focus, cx);
             self.picker_scope = self.shown.scope;
@@ -1120,10 +1117,9 @@ impl Workbench {
 
     fn swap_drafts(&mut self, next: &Desk, window: &mut Window, cx: &mut Context<Self>) {
         self.last_turn = None;
-        self.unread_reply = false;
+        self.swap_reading(next);
         self.dismiss_chat_controls(window, cx);
         self.chat_share = None;
-        self.tool_overrides.clear();
         let input = self.input.read(cx).value().to_string();
         #[cfg(all(feature = "team", target_os = "linux"))]
         if next.scope != self.shown.scope {
@@ -1136,15 +1132,8 @@ impl Workbench {
             input,
             self.draft.take(),
         );
-        self.input.update(cx, |s, cx| {
-            let end = end_of_input(&text);
-            s.set_value(text, window, cx);
-            if self.page == Page::Chat {
-                s.set_cursor_position(end, window, cx);
-            }
-        });
+        self.swap_composer(next, text, window, cx);
         self.draft = draft;
-        self.follow_latest = true;
         if next.scope == self.shown.scope {
             return;
         }
