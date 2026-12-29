@@ -14,6 +14,7 @@ use std::{cell::RefCell, sync::Arc};
 pub(super) struct State {
     find: Option<find::Find>,
     views: find::Views,
+    streaming: find::Streaming,
     selection: Option<(Arc<Anchor>, TextViewSelection)>,
     flashed: Option<(Id, Entity<gpui_kit::base::text::TextViewState>)>,
     fences: fence::Folds,
@@ -291,6 +292,11 @@ impl Workbench {
                     .transcript
                     .views
                     .reader(key, &text, self, cx)
+            } else if live && let Some(turn) = &self.live {
+                self.chat_panels
+                    .transcript
+                    .streaming
+                    .reader(self, turn.id, &text, cx)
             } else {
                 rich_text::prepared(
                     format!("reply-body-{}-{i}-{live}", self.shown.conversation_id()),
@@ -320,6 +326,14 @@ impl Workbench {
                 .child(text.into_owned())
                 .into_any_element()
         };
+        let paused = !self.follow_latest
+            && rich
+            && (live || (self.live.is_none() && self.shown.messages.len() == i + 1));
+        let parsing = paused
+            && anchor
+                .as_ref()
+                .and_then(|key| self.chat_panels.transcript.views.for_reply(key))
+                .is_some_and(|v| v.read(cx).is_parsing());
         let mut actions = anchor.map(|key| self.reply_actions(key, rich, cx));
         let ink = if user {
             colors().subtle
@@ -401,12 +415,24 @@ impl Workbench {
         }
         block = block.children(self.tool_blocks(i, &message.tools, cx));
         if !body.is_empty() {
-            block = block.child(
-                div()
-                    .id(format!("bubble-{}-{i}", self.shown.conversation_id()))
-                    .min_w_0()
-                    .child(content),
-            );
+            let mut bubble = div()
+                .id(format!("bubble-{}-{i}", self.shown.conversation_id()))
+                .min_w_0()
+                .child(content);
+            if paused
+                && let Some(turn) = self.running_turn().or_else(|| {
+                    self.last_turn
+                        .as_ref()
+                        .filter(|r| r.delivered)
+                        .map(|r| r.id)
+                })
+            {
+                bubble =
+                    self.chat_panels
+                        .motion
+                        .preserve(bubble, &self.history, turn, live, parsing);
+            }
+            block = block.child(bubble);
         }
         // An older reply may belong to another draft. Reopen by its durable
         // identity, never by the current sidebar selection or by parsing prose.
@@ -472,7 +498,9 @@ impl Workbench {
             .id("history")
             .overflow_y_scroll()
             .track_scroll(&self.history)
-            .on_scroll(cx.listener(|_, _, window, cx| {
+            .on_any_mouse_down(cx.listener(|app, _, _, _| app.chat_panels.motion.stop()))
+            .on_scroll(cx.listener(|app, _, window, cx| {
+                app.chat_panels.motion.stop();
                 // Read after GPUI has applied the wheel delta, including trackpad steps.
                 cx.defer_in(window, |app, _, cx| {
                     let at_end = app.history.max_offset().y + app.history.offset().y <= px(1.);
@@ -646,6 +674,9 @@ impl Workbench {
             thread = thread.child(self.chat_message(i, message, false, compact, cx));
         }
         *self.chat_panels.transcript.rows.borrow_mut() = rows;
+        if self.live.is_none() || self.chat_details {
+            self.chat_panels.transcript.streaming.clear();
+        }
         self.resolve_pending_find(cx);
         if let Some(live) = &self.live {
             let prompt = Message {

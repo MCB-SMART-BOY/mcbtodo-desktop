@@ -144,6 +144,7 @@ impl Origin {
             return;
         };
         app.follow_latest = false;
+        app.chat_panels.motion.stop();
         app.history.scroll_to_top_of_item(row);
         state.clear_quote_mark(cx);
         if let Some(view) = state.views.for_reply(&self.key)

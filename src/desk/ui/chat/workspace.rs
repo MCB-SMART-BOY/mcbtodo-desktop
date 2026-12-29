@@ -144,6 +144,7 @@ impl Workspace {
 
 impl Workbench {
     pub(in crate::desk) fn clear_session_workspace(&mut self) {
+        self.chat_panels.motion.stop();
         #[cfg(mcb_chat_history)]
         {
             self.chat_panels.earlier = None;
@@ -209,6 +210,7 @@ impl Workbench {
     }
 
     pub(in crate::desk) fn swap_reading(&mut self, next: &Desk) {
+        self.chat_panels.motion.stop();
         if self.read_denied || !Observation::capture(&self.shown).same_identity(next) {
             self.clear_session_workspace();
             return;

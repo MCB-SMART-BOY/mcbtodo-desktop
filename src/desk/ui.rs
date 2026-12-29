@@ -569,6 +569,7 @@ impl Workbench {
         }
         self.sync_chat_options(cx);
         self.finish_jump();
+        self.tick_transcript(window, cx);
         #[cfg(all(feature = "team", target_os = "linux"))]
         self.invalidate_stale_recovery(viewport.width.to_f64() as f32);
         // The native window switcher should reflect the active page and any

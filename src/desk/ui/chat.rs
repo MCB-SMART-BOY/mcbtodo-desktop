@@ -17,6 +17,7 @@ mod archive;
 mod earlier;
 mod feedback;
 mod handoff;
+mod motion;
 use crate::components::pane::{self, Role};
 use feedback::Line as FeedbackLine;
 pub(super) mod composer;
@@ -80,6 +81,7 @@ pub(in crate::desk) struct ChatPanels {
     expanded_write: Option<u64>,
     workspace: workspace::Workspace,
     feedback: feedback::Feedback,
+    motion: motion::Motion,
     handoff: Option<handoff::Preview>,
     recap: Option<recap::Review>,
     #[cfg(mcb_chat_history)]
@@ -421,18 +423,6 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn scroll_history(&mut self, direction: f32, cx: &mut Context<Self>) {
-        if self.page == Page::Chat {
-            cx.stop_propagation();
-            let mut offset = self.history.offset();
-            offset.y += self.history.bounds().size.height * direction * 0.85;
-            offset.y = offset.y.clamp(-self.history.max_offset().y, px(0.));
-            self.history.set_offset(offset);
-            self.follow_latest = offset.y + self.history.max_offset().y <= px(1.);
-            self.unread_reply &= !self.follow_latest;
-            cx.notify();
-        }
-    }
     pub(in crate::desk) fn new_conversation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Chat
             && self.can_route_chat()
@@ -1445,6 +1435,7 @@ impl Workbench {
                         "回到最新"
                     })
                     .on_click(cx.listener(|app, _, _, cx| {
+                        app.chat_panels.motion.stop();
                         app.follow_latest = true;
                         app.unread_reply = false;
                         cx.notify();

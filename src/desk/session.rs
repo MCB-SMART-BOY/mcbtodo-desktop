@@ -341,6 +341,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_history_motion();
         self.follow_latest = true;
         self.last_turn = None;
         self.unread_reply = false;

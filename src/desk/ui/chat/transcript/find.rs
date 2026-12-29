@@ -7,6 +7,63 @@ use std::{collections::HashMap, ops::Range};
 
 type View = (Arc<Anchor>, Entity<TextViewState>);
 
+// Hand a running parser to the exact reply it was rendering. Starting an
+// empty parser at settlement briefly shrinks long messages to zero height
+// and the outer ScrollHandle then clamps the reader back to the beginning.
+#[derive(PartialEq)]
+struct StreamKey {
+    chat: Id,
+    scope: Id,
+    turn: Id,
+}
+
+#[derive(Default)]
+pub(super) struct Streaming(RefCell<Option<(StreamKey, Entity<TextViewState>)>>);
+
+impl Streaming {
+    fn key(&self, app: &Workbench, turn: Id) -> StreamKey {
+        StreamKey {
+            chat: app.shown.conversation_id(),
+            scope: app.shown.scope,
+            turn,
+        }
+    }
+    pub(super) fn reader(
+        &self,
+        app: &Workbench,
+        turn: Id,
+        text: &str,
+        cx: &mut Context<Workbench>,
+    ) -> TextView {
+        let key = self.key(app, turn);
+        let mut slot = self.0.borrow_mut();
+        if slot.as_ref().is_some_and(|(k, _)| k != &key) {
+            *slot = None;
+        }
+        let (_, state) =
+            slot.get_or_insert_with(|| (key, cx.new(|cx| TextViewState::markdown("", cx))));
+        let animate = app.chat_panels.motion.animate;
+        state.update(cx, |s, cx| {
+            s.set_motion(motion::motion(animate));
+            s.set_text(text, cx);
+        });
+        rich_text::reader(TextView::new(state)).motion(motion::motion(animate))
+    }
+    fn settle(&self, app: &Workbench, index: usize) -> Option<Entity<TextViewState>> {
+        if app.live.is_some() || app.shown.messages.len() != index + 1 {
+            return None;
+        }
+        let (key, state) = self.0.borrow_mut().take()?;
+        let receipt = app.last_turn.as_ref().filter(|r| r.delivered)?;
+        // Navigation records can disappear during archival. A row number
+        // is not an identity. The receipt is always tied to the unique turn.
+        (key == self.key(app, receipt.id)).then_some(state)
+    }
+    pub(super) fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
 /// A retained handle into GPUI's rendered text. Search and selection use the
 /// exact offsets of the view, including CJK breaks, tables and repeated words.
 #[derive(Default)]
@@ -40,12 +97,18 @@ impl Views {
     ) -> TextView {
         let mut views = self.0.borrow_mut();
         let (_, state) = views.entry(key.index).or_insert_with(|| {
-            (
-                key.clone(),
-                // Preprocess the settled answer once; the retained view
-                // owns its display text. No second source/display cache.
-                cx.new(|cx| TextViewState::markdown(&rich_text::display_source(source), cx)),
-            )
+            let text = rich_text::display_source(source);
+            let streaming = &app.chat_panels.transcript.streaming;
+            let state = if let Some(view) = streaming.settle(app, key.index) {
+                view.update(cx, |s, cx| {
+                    s.set_motion(motion::motion(false));
+                    s.set_text(&text, cx);
+                });
+                view
+            } else {
+                cx.new(|cx| TextViewState::markdown(&text, cx))
+            };
+            (key.clone(), state)
         });
         let history = app.history.clone();
         rich_text::reader(TextView::new(state)).on_reveal(move |line, w, _| {
@@ -307,6 +370,7 @@ impl Workbench {
             f.index = Some(i);
             f.snippet = snippet;
             self.follow_latest = false;
+            self.chat_panels.motion.stop();
             self.history.scroll_to_top_of_item(row);
             if let Some(v) = view {
                 v.update(cx, |s, cx| {
