@@ -543,11 +543,18 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
         let same = || win.window_title(&win.window, "工作台", Some(root));
         same()?;
         win.viewport("1360", "860")?;
-        win.click("274", "151")?; // The old directory shortcut.
+        win.click("274", "147")?; // Hide even the last selected range.
         same()?;
-        win.click("342", "277")?; // Parent, no descendants.
+        win.click("415", "145")?; // Recover via the empty state.
         same()?;
-        win.click("325", "202")?; // Include the child's two days.
+        win.click("259", "176")?; // Collapse without toggling the parent.
+        same()?;
+        win.click("259", "176")?;
+        same()?;
+        win.click("327", "174")?; // Hide only the parent.
+        same()?;
+        win.click("439", "112")?; // Re-include subranges via the menu.
+        win.click("474", "205")?;
         same()?;
         win.key("F7")?;
         same()?;

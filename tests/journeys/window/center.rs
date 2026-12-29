@@ -158,14 +158,13 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.viewport("1360", "860")?;
         win.key("ctrl+comma")?;
         win.title("设置")?;
-        win.click("337", "357")?; // Restricted connections in the settings directory.
-        win.click("1111", "223")?;
+        win.click("328", "324")?; // Agent programs, first available local connection.
         win.xdo(&[
             "mousemove",
             "--window",
             &win.window,
-            "672",
-            "308",
+            "860",
+            "273",
             "click",
             "1",
         ])?;
@@ -174,28 +173,28 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
             "mousemove",
             "--window",
             &win.window,
-            "604",
-            "455",
+            "873",
+            "429",
             "click",
             "1",
         ])?;
         win.paste("mock-model")?;
-        win.key("Escape")?;
+        win.key("Escape")?; // Back to the list.
         win.title("设置")?;
-        win.key("Escape")?;
-        // The second client doesn't own this form. Even while it is hidden
-        // the draft must be counted by both exit routes.
-        win.click("1043", "151")?;
-        win.click("1305", "818")?;
+        win.key("Escape")?; // Leave settings with an unsaved service.
         win.title("设置")?;
-        win.key("Escape")?;
+        win.key("Escape")?; // Keep editing.
+        // Even hidden behind another client, this draft blocks both exits.
+        win.click("573", "184")?; // Codex
+        win.click("1325", "827")?; // Collapse the program details.
+        win.title("设置")?;
         win.key("ctrl+w")?;
         win.title("设置 · 未保存输入")?;
         win.key("Escape")?;
         win.title("设置")?;
         ensure!(desk.services("opencode")?.is_empty());
-        win.click("667", "151")?;
-        win.click("1301", "498")?;
+        win.click("533", "150")?; // OpenCode
+        win.click("1283", "471")?; // Save without selecting this service.
         poll("explicitly saved local service", || {
             let saved = desk.services("opencode")?;
             Ok(saved.len() == 1
@@ -204,6 +203,8 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
                 && !saved[0].default)
         })?;
         // Saving clears the dirty indicator without selecting a recipient.
+        win.key("Escape")?;
+        win.title("设置")?;
         win.key("Escape")?;
         win.title("工作台")?;
         ensure!(ws.cli(&["workspace", "head"])? == before);
