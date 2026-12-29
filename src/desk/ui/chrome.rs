@@ -592,6 +592,9 @@ impl Workbench {
                     });
         }
         bar = bar.child(graph_controls.unwrap_or_else(|| div().flex_1()));
+        if self.list_key() == Some(layout::ListKey::Schedule) && !self.nav.multi {
+            bar = bar.child(self.reminder_button(cx));
+        }
         if self.nav.mode == Mode::Week && width >= 652. {
             bar = bar.child(self.week_zoom(cx));
         }
@@ -700,6 +703,34 @@ impl Workbench {
             .child(content)
     }
 
+    pub(super) fn pin_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pinned = self.panels.schedule_detail.pinned();
+        let label = if pinned {
+            "取消固定详情栏"
+        } else {
+            "固定详情栏，随所选工作更新"
+        };
+        control("pin-calendar-panel")
+            .size(px(32.))
+            .px_0()
+            .aria_label(label)
+            .aria_selected(pinned)
+            .when(pinned, |b| b.bg(rgb(colors().selected_tint)))
+            .child(icon(
+                Icon::Pin,
+                if pinned {
+                    colors().accent
+                } else {
+                    colors().muted
+                },
+            ))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
+            .on_click(cx.listener(|app, _, _, cx| {
+                cx.stop_propagation();
+                app.toggle_schedule_pin(cx)
+            }))
+    }
+
     pub(super) fn details_panel(&self, width: f32, resizable: bool, cx: &mut Context<Self>) -> Div {
         let mut pane = self.inspector(width, cx);
         if !resizable && let Some(feedback) = self.notice_bar(width - 24., cx) {
@@ -712,6 +743,19 @@ impl Workbench {
             .w(px(width))
             .child(pane)
             .when(resizable, |b| b.child(self.divider(cx)))
+            .when(
+                resizable
+                    && self.form.is_none()
+                    && self.list_key() == Some(layout::ListKey::Schedule),
+                |b| {
+                    b.child(
+                        self.pin_button(cx)
+                            .absolute()
+                            .top(px((PAGE_BAR - 32.) / 2.))
+                            .right(px(9.)),
+                    )
+                },
+            )
     }
     pub(in crate::desk) fn first_work(&self) -> bool {
         self.page == Page::Board

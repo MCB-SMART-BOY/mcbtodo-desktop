@@ -557,8 +557,13 @@ impl Workbench {
         self.remember();
         self.select(id, cx);
         self.nav.calendar_details = CalendarDetails::Work;
-        self.nav.hide_details = false;
-        self.nav.compact_details = self.needs_detail_sheet(w);
+        if self.list_key() == Some(layout::ListKey::Schedule) {
+            let can_dock = !self.needs_detail_sheet(w);
+            self.panels.peek =
+                (!self.panels.schedule_detail.visible(can_dock)).then(|| (id, w.mouse_position()));
+        } else {
+            self.request_details(w);
+        }
         if date != self.shown.view.date {
             self.nav.retain_selection = true;
             self.set_date(date, w, cx);
@@ -691,6 +696,32 @@ impl Workbench {
         self.select(self.agenda_rows()[indices[i]].item.id, cx);
         self.nav.scroll_to(i);
     }
+    pub(super) fn request_details(&mut self, w: &Window) {
+        let sheet = self.needs_detail_sheet(w);
+        if self.list_key() == Some(layout::ListKey::Schedule) {
+            self.panels.peek = None;
+            if !self.panels.schedule_detail.visible(!sheet) {
+                self.panels.schedule_detail.toggle(!sheet);
+            }
+        } else {
+            self.nav.hide_details = false;
+            self.nav.compact_details = sheet;
+        }
+    }
+
+    pub(super) fn toggle_schedule_pin(&mut self, cx: &mut Context<Self>) {
+        self.panels.schedule_detail.toggle_pin();
+        self.panels.peek = None;
+        self.persist_pin(cx);
+    }
+
+    fn persist_pin(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.panels.save_pin() {
+            self.error = Some(format!("未能保存详情栏偏好。{error}"));
+        }
+        cx.notify();
+    }
+
     pub(super) fn details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.review_can_fold(w.viewport_size().width.into()) {
             self.panels.review_folded = !self.panels.review_folded;
@@ -717,6 +748,15 @@ impl Workbench {
             } else {
                 None
             };
+        } else if self.list_key() == Some(layout::ListKey::Schedule) {
+            self.panels.peek = None;
+            let dock = !self.needs_detail_sheet(w);
+            let pin = self.panels.schedule_detail.pinned();
+            self.panels.schedule_detail.toggle(dock);
+            if pin != self.panels.schedule_detail.pinned() {
+                self.persist_pin(cx);
+            }
+            w.focus(&self.focus, cx);
         } else if self.needs_detail_sheet(w) {
             self.nav.compact_details = !self.nav.compact_details;
         } else {

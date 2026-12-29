@@ -40,8 +40,8 @@ pub(super) mod inspect;
 #[cfg(all(target_os = "linux", feature = "inbox"))]
 pub(super) mod mail;
 mod overview;
-mod reschedule;
 pub(super) mod reminders;
+mod reschedule;
 pub(super) mod scopes;
 mod shell;
 pub(super) mod weekly;
@@ -399,7 +399,31 @@ impl Workbench {
         cx: &mut Context<Self>,
         viewport: gpui_kit::Size<gpui_kit::Pixels>,
     ) -> Div {
+        if self.panels.viewport != f32::from(viewport.width) {
+            self.panels.peek = None;
+        }
         self.panels.viewport = viewport.width.into();
+        if self.list_key() != Some(layout::ListKey::Schedule) {
+            self.panels.schedule_detail.clear_temporary();
+            self.panels.peek = None;
+        } else if self
+            .panels
+            .peek
+            .is_some_and(|(id, _)| Some(id) != self.shown.focus)
+            || self.form.is_some()
+            || self.nav.multi
+            || self.nav.finding
+            || self.lookup.is_some()
+            || self.nav.calendar_details != navigation::CalendarDetails::Work
+            || self.read_denied
+            || self.panels.drawer
+            || self.nav.shift.is_some()
+            || self.palette.is_some()
+            || self.offline.is_some()
+            || self.workspace_open
+        {
+            self.panels.peek = None;
+        }
         let content = self.render_page(window, cx, viewport);
         // Only the active work surface receives global shortcuts. In particular
         // neither a credential dialog nor a pending approval can be bypassed.
@@ -466,6 +490,7 @@ impl Workbench {
             return false;
         }
         self.close_focus.is_none()
+            && !self.reminders_open()
             && !self.lost_access()
             && !self.workspace_open
             && !self.materials.open
@@ -765,6 +790,32 @@ impl Workbench {
         }
         if self.workspace_open || self.materials.open {
             return self.context_sheet(body, width, height, cx);
+        }
+        if let Some(layer) = self.reminder_layer(width, height, cx) {
+            return window_content()
+                .relative()
+                .track_focus(&self.focus)
+                .key_context("DailyDrawer")
+                .on_action(cx.listener(|app, _: &Back, w, cx| {
+                    cx.stop_propagation();
+                    app.close_reminders(cx);
+                    w.focus(&app.focus, cx);
+                }))
+                .on_action(cx.listener(|app, _: &Exit, w, cx| {
+                    if app.can_close(w, cx) {
+                        w.remove_window()
+                    }
+                }))
+                .on_key_down(cx.listener(|app, k: &gpui_kit::KeyDownEvent, w, cx| {
+                    if k.keystroke.key == "escape" && !k.is_held {
+                        app.close_reminders(cx);
+                        w.focus(&app.focus, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(self.header(width, cx))
+                .child(body)
+                .child(pane::appear("reminder-entry", layer));
         }
         let sessions = self.page == Page::Chat && self.chat_drawer(window) == Some(true);
         let mut root = window_content()
@@ -1320,6 +1371,16 @@ impl Workbench {
                     && app.panes(w.viewport_size().width.to_f64() as f32).floating
                 {
                     app.details(w, cx);
+                } else if app.panels.peek.take().is_some() {
+                    w.focus(&app.focus, cx);
+                    cx.notify();
+                } else if app.list_key() == Some(layout::ListKey::Schedule)
+                    && !app.panels.schedule_detail.pinned()
+                    && app.panels.schedule_detail.visible(true)
+                {
+                    app.panels.schedule_detail.clear_temporary();
+                    w.focus(&app.focus, cx);
+                    cx.notify();
                 } else if app.page == Page::Board && app.nav.compact_details {
                     app.nav.compact_details = false;
                     cx.notify();
@@ -1365,7 +1426,7 @@ impl Workbench {
             || self.nav.shift.is_some()
             || create.is_some();
         root = self
-            .decorate(root, width, cx)
+            .decorate(root, width, height, cx)
             .children(crate::components::backdrop::layer(
                 modal && !self.panels.drawer,
             ));

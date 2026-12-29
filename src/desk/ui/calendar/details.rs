@@ -112,8 +112,7 @@ impl Workbench {
         }
         self.remember();
         self.nav.calendar_details = details;
-        self.nav.hide_details = false;
-        self.nav.compact_details = self.needs_detail_sheet(w);
+        self.request_details(w);
         cx.notify();
     }
 
@@ -349,7 +348,9 @@ impl Workbench {
                                     app.nav.calendar_details = CalendarDetails::Date;
                                     // Show all seven days after leaving the month
                                     // sheet. Keep a true split inspector visible.
-                                    app.nav.compact_details = false;
+                                    if app.needs_detail_sheet(w) {
+                                        app.panels.schedule_detail.clear_temporary();
+                                    }
                                     app.week_scroll = ScrollHandle::new();
                                     cx.notify();
                                 }

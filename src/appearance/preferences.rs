@@ -24,7 +24,7 @@ impl Default for Preferences {
             appearance: Appearance::System,
             ctrl_enter: false,
             expand_tools: false,
-            show_context: true,
+            show_context: false,
             visible_hours: None,
         }
     }
@@ -239,7 +239,8 @@ mod tests {
         assert_eq!(Appearance::preference(), Appearance::System);
         settings.ctrl_enter = true;
         settings.expand_tools = true;
-        settings.show_context = false;
+        assert!(!settings.show_context);
+        settings.show_context = true;
         save_preferences(settings).unwrap();
         assert_eq!(Appearance::preference(), Appearance::System);
         Appearance::initialize(&paths, None);

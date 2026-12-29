@@ -420,7 +420,9 @@ impl Workbench {
         if panes.drawer {
             content = content.child(div().w(px(panes.rail)).flex_none());
         } else if panes.rail > 0. {
-            content = content.child(self.scope_rail(panes.rail, cx))
+            // Only the rounded paper draws this edge. Keep the rail's content
+            // width identical to the drawer, including its one-pixel inset.
+            content = content.child(self.scope_rail(panes.rail, cx).border_r_0().pr(px(1.)))
         }
         content.child(pane::paper().child(work).child(paper_corners()))
     }
@@ -599,9 +601,15 @@ impl Workbench {
             (self.panels.drawer || self.nav.ranges.keys)
                 && self.panels.drawer_target == Some(target),
             |b| {
-                b.border_1()
-                    .border_color(rgb(colors().accent))
-                    .rounded(px(6.))
+                // Keep the measured hitbox and label origin identical on keyboard focus.
+                b.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(rgb(colors().accent))
+                        .rounded(px(6.)),
+                )
             },
         )
     }
@@ -1151,6 +1159,7 @@ impl Workbench {
                 .into_iter()
                 .find(|&task| self.enabled(task))
         });
+        let resume = self.resume_created_id();
         let hidden = self
             .recent_edit
             .as_ref()
@@ -1161,8 +1170,12 @@ impl Workbench {
                     && self.nav.filtering()
             })
             .and_then(|_| self.nav.ranges.hidden_creation(&self.shown));
-        let space =
-            if action.is_some() { 94. } else { 26. } + if hidden.is_some() { 114. } else { 0. };
+        let space = if action.is_some() { 94. } else { 26. }
+            + if resume.is_some() || hidden.is_some() {
+                114.
+            } else {
+                0.
+            };
         let full = note.clone();
         let mut feedback = row()
             .id("feedback")
@@ -1183,7 +1196,15 @@ impl Workbench {
                     .child(note.clone())
                     .tooltip(move |w, cx| Tooltip::new(full.clone()).build(w, cx)),
             );
-        if let Some(id) = hidden {
+        if let Some(id) = resume {
+            feedback = feedback.child(
+                clickable("resume-created")
+                    .text_color(rgb(colors().bg))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("继续排期")
+                    .on_click(cx.listener(move |app, _, w, cx| app.resume_created(id, w, cx))),
+            );
+        } else if let Some(id) = hidden {
             feedback = feedback.child(
                 clickable("show-created")
                     .text_color(rgb(colors().bg))
@@ -1207,8 +1228,7 @@ impl Workbench {
                         app.nav.filter = Filter::All;
                         app.sync_schedule();
                         app.select(id, cx);
-                        app.nav.hide_details = false;
-                        app.nav.compact_details = app.needs_detail_sheet(w);
+                        app.request_details(w);
                         app.nav.reveal_cursor(&app.shown);
                     })),
             );
@@ -1239,7 +1259,13 @@ impl Workbench {
         Some(feedback)
     }
 
-    pub(super) fn decorate(&self, mut root: Div, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn decorate(
+        &self,
+        mut root: Div,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         // A floating inspector occludes the entire calendar, including
         // the scrim. Leave all grid hit targets exposed during a drag.
         // GPUI refreshes on drop and Escape, restoring the same inspector
@@ -1266,6 +1292,12 @@ impl Workbench {
                             .shadow(crate::components::flyout_shadow()),
                     ),
             );
+        }
+        if !panes.inspector
+            && !calendar_drag
+            && let Some(peek) = self.work_peek(width, height, cx)
+        {
+            return root.child(peek);
         }
         // A full sheet hosts its own receipt. On a split view keep Undo in
         // the center pane, clear of all editable inspector fields.
@@ -1324,7 +1356,7 @@ impl Workbench {
                     .left(px(51.))
                     .right(px(51. + reserved))
                     .justify_center()
-                    .child(feedback),
+                    .child(pane::appear("receipt-entry", feedback)),
             );
         }
         root
