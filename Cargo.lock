@@ -4272,9 +4272,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a10ab369bba7881fe7f853e88d03a7ec5478f51017bb94999fddd2204120f35c"
+checksum = "bb482560d3727e5157d0b838e4de958c95435061abc6e4c7cb776122a91219ae"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4295,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-channel",

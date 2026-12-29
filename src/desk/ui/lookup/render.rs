@@ -138,7 +138,7 @@ impl Workbench {
                         self.shown.scope_label()
                     }),
             );
-        if !p.query.trim().is_empty() {
+        if p.offers_ai() {
             let count = p.chosen.len();
             tools = tools.child(
                 control("ask-search")
@@ -331,6 +331,8 @@ impl Workbench {
                 },
                 None => "仅本地查找 · Tab 切换",
             }
+        } else if cfg!(target_os = "android") {
+            "仅本地查找 · 点按结果打开"
         } else {
             "↑ ↓ 选择　↵ 打开　Tab 切换"
         };

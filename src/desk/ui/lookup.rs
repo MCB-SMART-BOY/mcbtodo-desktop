@@ -239,8 +239,13 @@ impl Lookup {
             _ => None,
         }
     }
+
+    fn offers_ai(&self) -> bool {
+        cfg!(target_os = "linux") && !self.query.trim().is_empty()
+    }
+
     fn can_ask(&self) -> bool {
-        !self.query.trim().is_empty() && !self.pending && self.warning.is_none()
+        self.offers_ai() && !self.pending && self.warning.is_none()
     }
 }
 
@@ -502,7 +507,9 @@ impl Workbench {
                 p.scroll.scroll_to_item(p.selected);
                 if let Some((env, status, partial, options, _mail)) = inventory {
                     p.partial = partial;
-                    p.sources = options;
+                    if p.offers_ai() {
+                        p.sources = options;
+                    }
                     p.coverage = status;
                     if app.room.visible_env(&app.shown).is_none() {
                         app.room.accept_inventory(&app.shown, env);

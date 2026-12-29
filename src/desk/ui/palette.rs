@@ -102,7 +102,9 @@ const TASKS: &[Task] = &[
     Task::Graph,
     Task::Scopes,
     Task::Chat,
+    #[cfg(target_os = "linux")]
     Task::Models,
+    #[cfg(target_os = "linux")]
     Task::Agents,
     Task::Plans,
     Task::Back,
@@ -705,6 +707,7 @@ pub(super) const GUIDE: &[(&str, Shortcuts)] = &[
             ("计划切换、逐行采纳", "[  ]  /  1 – 9"),
             ("复核、确认计划", "Enter  /  Ctrl Enter"),
             ("打开设置", "Ctrl ,"),
+            #[cfg(target_os = "linux")]
             ("选择会话模型", "Ctrl Shift M"),
             ("会话命令补全", "/  然后 Tab"),
             ("取消、退出", "Esc  /  Ctrl Q"),

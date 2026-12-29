@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 const FILE: &str = "THIRD-PARTY-NOTICES.md";
 const CRATES: &[&str] = &[
+    "pulldown-latex",
     "gpui-kit",
     "gpui-kit-assets",
     "gpui_renderer_wgpu",

@@ -10,12 +10,11 @@
 
 [下载桌面和核心](docs/install.md#按平台下载) · [手机](#android) · [动手试一次](docs/first-work.md) · [操作与排错](docs/README.md) · [参与开发](CONTRIBUTING.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/film-festival/dark/01-week.png">
-  <img src="docs/images/film-festival/light/01-week.png" alt="微光影展周历。左侧选日程和工作，右侧查看字幕的截止日期和受影响的试放">
-</picture>
+![日程内栏显示五个工作范围，周历用不同颜色标注排期、截止与待安排工作](docs/images/studio/week.png)
 
-**Desktop 0.14.0** [打开工作台看图](docs/gui-daily.md#工作台实拍) · [收放三栏](docs/gui-daily.md#把空间留给日程) · [全局搜索和 AI 搜索](docs/gui-daily.md#查找工作和整理收件) · [系统托盘](docs/gui-daily.md#从系统托盘找回窗口)。已发布的 Desktop 0.13.0 仍用原界面，可读[对应手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。
+**Desktop 0.15.0**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
+
+旧版手册　[0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
 
 ## 从第一项工作开始
 
@@ -23,7 +22,7 @@
 
 [用两项工作试一次](docs/first-work.md)。在空目录里用配套的命令行程序建好依赖，回到窗口按 `F8` 选字幕，按 `t` 安排时间，按 `F9` 看关系图。把字幕标为完成，试放变成「可开始」。发现漏译时按一次 `Ctrl+Z` 撤销完成，试放重新等待，字幕的排期仍在。
 
-[完成前，试放等字幕](docs/images/film-festival/blocked.png) · [完成后，试放可开始](docs/images/film-festival/ready.png)
+0.14.0 练习截图　[完成前，试放等字幕](docs/images/film-festival/blocked.png) · [完成后，试放可开始](docs/images/film-festival/ready.png)
 
 关系需要自己维护。若只记几条待办，直接在[周历里新建](docs/gui-daily.md#从桌面完成第一项工作)即可。想知道一项延期会影响哪些人、哪些后续工作还能继续时，再为关键步骤建立依赖。[时间、依赖和交付如何影响结果](docs/how-it-works.md)
 
@@ -35,9 +34,9 @@
 
 ## 下载与安装
 
-选择 [Desktop 0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.14.0) 和 [mcbtodo 核心 0.12.1](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.1)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
+选择 [Desktop 0.15.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.15.0) 和 [mcbtodo 核心 0.12.2](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.2)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
 
-Desktop 0.14.0 和核心 0.12.1 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
+Desktop 0.15.0 和核心 0.12.2 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
 
 Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
@@ -50,11 +49,11 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcb
 
 ### 如何升级
 
-从核心 0.12.0 换到 0.12.1，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
+从核心 0.12.0 或 0.12.1 换到 0.12.2，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
 
 ## 工作区与平台差异
 
-Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与命令行共用同一库，还能[接入邮件资料](docs/vault-sources.md)、使用本地 Codex / OpenCode 或单独打开 [Markdown 工作台](docs/markdown.md)。Windows 的本地核心由桌面进程独占。同一进程可开多窗，换独立程序操作这个库前先关掉原窗口。
+Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与命令行共用同一库，还能[接入邮件资料](docs/vault-sources.md)、使用本地 Codex、OpenCode 或 Pi 或单独打开 [Markdown 工作台](docs/markdown.md)。Windows 的本地核心由桌面进程独占。同一进程可开多窗，换独立程序操作这个库前先关掉原窗口。
 
 [已有工作区](docs/gui-daily.md#打开已有工作区) · [远程登录](docs/gui-daily.md#连接远程工作区) · [按范围协作](docs/gui-daily.md#协作工作台) · [快捷键与手册](docs/README.md)
 
@@ -64,7 +63,7 @@ Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与
 
 ## Android
 
-[下载 Android 0.14.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/mcbtodo-android-0.14.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.14.0/SHA256SUMS-android) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.14.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.15.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/mcbtodo-android-0.15.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/SHA256SUMS-android) · [来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/provenance-android.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.15.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
 请先在发行页确认 APK、手机校验表和来源证明已齐。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 

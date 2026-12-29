@@ -208,7 +208,26 @@ fn unsaved_local_service_survives_return_escape_and_window_close() -> Result<()>
         win.key("Escape")?;
         win.title("工作台")?;
         ensure!(ws.cli(&["workspace", "head"])? == before);
-        win.quit_with("ctrl+q")
+        win.quit_with("ctrl+q")?;
+
+        // The address saved in the GUI is shared. A second client must
+        // explicitly bind its own model before it has a usable service.
+        let saved = desk.services("opencode")?;
+        for (client, model) in [("codex", "code-model"), ("pi", "notes-model")] {
+            let mut choices = desk.service_options(client)?;
+            ensure!(choices.len() == 1 && desk.services(client)?.is_empty());
+            let (service, peers) = choices.remove(0);
+            ensure!(service.endpoint == saved[0].endpoint && service.model.is_empty());
+            ensure!(peers.iter().any(|name| name == "opencode"));
+            let mut draft = service.clone();
+            draft.model = model.into();
+            desk.save_service_binding(client, Some(&service), &draft, &peers)?;
+        }
+        ensure!(desk.services("opencode")? == saved);
+        ensure!(desk.services("codex")?[0].model == "code-model");
+        ensure!(desk.services("pi")?[0].model == "notes-model");
+        ensure!(ws.cli(&["workspace", "head"])? == before);
+        Ok(())
     })
 }
 

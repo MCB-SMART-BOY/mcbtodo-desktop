@@ -321,7 +321,10 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
     format!(
         r#"## 本次更新
 
-- 在日程与资料页，栏底按钮可分别收起和展开各栏。按 `Ctrl+K` 查找当前身份有权查看的内容。Linux 上还可勾选材料，在 AI 搜索里核对后提问。
+- 在日程左栏勾选多个工作范围，周历、月历和工作项同步筛选。只想看一个范围，按住 `Alt` 点击。新建工作仍归属当前范围。
+- 手账支持实时排版，光标移到文字上可查看 Markdown 标记。输入 `[[` 补全链接，跳到标题或段落，查看反向链接、表格、公式和图片。
+- Linux 上的 Codex、OpenCode 和 Pi 可共用一个本机服务地址，分别选择模型。打开「设置 → Agent 程序」核对绑定和接收方。
+- 栏底按钮可分别收起和展开各栏。按 `Ctrl+K` 查找当前身份有权查看的内容。Linux 上还可勾选材料，在 AI 搜索里核对后提问。
 - 桌面启动时会尝试注册系统托盘图标。托盘可用时，可从菜单隐藏或找回窗口。
 - Linux 桌面可在你选择的项目中[使用本机 Agent](https://github.com/{REPO}/blob/{tag}/docs/agents.md)。先核对接收方、工作目录、工具和审批方式，再发送。停止运行后仍须检查实际产生的文件和外部操作。
 - 工作台会区分尚未发送、明确拒绝、待核对和已保存。回复中断时请核对原请求的回执，避免重复发起。计划更新或结果待核对时，重新打开计划并重新审阅。
@@ -449,8 +452,12 @@ mod tests {
         assert!(notes.contains("重新审阅"));
         assert!(notes.contains("Ctrl+K") && notes.contains("核对后提问"));
         assert!(notes.contains("系统托盘"));
+        assert!(notes.contains("工作范围") && notes.contains("当前范围"));
+        assert!(notes.contains("实时排版") && notes.contains("反向链接"));
+        assert!(notes.contains("Pi") && notes.contains("分别选择模型"));
         assert!(notes.contains("核对原请求"));
         assert!(notes.contains(crate::guide::MIGRATION));
+        assert!(notes.contains("0.12.1 的 SQLite 工作区无需转换"));
         assert!(notes.contains(crate::guide::PLATFORMS));
         assert!(notes.contains("Linux 和 Windows 均支持本机库主"));
         assert!(notes.contains("保全新旧两份完整工作区和回执"));

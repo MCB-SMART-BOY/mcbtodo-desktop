@@ -1,10 +1,10 @@
-# mcbtodo Desktop 0.14.0 · Linux
+# mcbtodo Desktop 0.15.0 · Linux
 
 用周历安排工作，在关系图里核对前置和后续。新建本地工作区即可开始，无需账号、网络或 Agent。运行需要图形会话、Vulkan 驱动和中文字体。
 
 ## 找到两个程序
 
-本版配套 mcbtodo 核心 0.12.1。按安装方式选一组命令，在同一终端继续。
+本版配套 mcbtodo 核心 0.12.2。按安装方式选一组命令，在同一终端继续。
 
 **DEB、RPM 或 Arch 包**已安装时，可从应用菜单打开 mcbtodo Desktop。要先检查版本，请运行以下命令。
 
@@ -99,11 +99,11 @@ read -r demo
 
 - 遇到「后台服务配置与当前安装不一致」时，保留试用目录，退出向导。不要反复创建、停用原服务或改写单元。检查 `"$bin/mcbtodo" doctor` 的 `systemd_unit`，核对程序来源与启动路径。要诊断指定库，在相同环境下用 `"$bin/mcbtodo" --vault 工作区目录 doctor`。只想练习时可另用上面的两个终端。
 - 显示「已保存，视图待更新」时等待刷新。断线可按 F5。显示「正在核对」时保留原请求编号，用原身份回到原范围查回执。计划结果未明时重新打开原计划核对，避免重复提交。
-- 核心 0.11.0 和 0.12.0 的 SQLite 库无需转换。先核对未决写入，备份工作区和设备上的会话记录，退出客户端，停止旧服务和同步，一起升级桌面与核心再打开原库。
+- 核心 0.11.0、0.12.0 和 0.12.1 的 SQLite 库无需转换。先核对未决写入，备份工作区和设备上的会话记录，退出客户端，停止旧服务和同步，一起升级桌面与核心再打开原库。
 - 只有向导提示旧格式时才考虑转换。保留原库和原程序，检查备份与新目录，再选「备份并转换」。冷备份未加密。核对根标识、世代、管理员、历史和授权后再切换。只要新库已有后续写入，就应先停写并保全两份库和回执，逐项核对。不要用旧副本覆盖新库。
 
 ## 手册与许可
 
-联网后可查[本版操作手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/gui-daily.md)、[配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.1)和[升级与回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.1/docs/release-0.12.1.md#升级和回退)。
+联网后可查[本版操作手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/gui-daily.md)、[配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.2)和[升级与回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.2/docs/release-0.12.2.md#升级和回退)。
 
-系统的 `/usr/share/licenses/mcbtodo-desktop/` 或解压目录下的 `usr/share/licenses/mcbtodo-desktop/` 包含 Apache-2.0 许可证 `LICENSE` 和第三方声明 `third-party-notices.md`。声明中引用的 Cargo 清单、锁文件和源码目录可从[同版源代码](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/v0.14.0)查阅。本说明旁的 `requires.json` 记录本版要求的工作区协议。
+系统的 `/usr/share/licenses/mcbtodo-desktop/` 或解压目录下的 `usr/share/licenses/mcbtodo-desktop/` 包含 Apache-2.0 许可证 `LICENSE` 和第三方声明 `third-party-notices.md`。声明中引用的 Cargo 清单、锁文件和源码目录可从[同版源代码](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/v0.15.0)查阅。本说明旁的 `requires.json` 记录本版要求的工作区协议。

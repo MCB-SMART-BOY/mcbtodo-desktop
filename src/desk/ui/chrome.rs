@@ -765,7 +765,9 @@ impl Workbench {
                 .mt_1()
                 .h(px(40.))
                 .on_click(cx.listener(|app, _, w, cx| app.new_work(w, cx))),
-            )
+            );
+        #[cfg(target_os = "linux")]
+        let prompt = prompt
             .child(div().mt_3().h(px(1.)).bg(rgb(colors().border)))
             .child(
                 control("agents")

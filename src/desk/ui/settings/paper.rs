@@ -170,7 +170,7 @@ impl Workbench {
     pub(in crate::desk::ui) fn settings_paper(
         &self,
         width: f32,
-        height: f32,
+        _height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(s) = &self.settings else {
@@ -276,7 +276,7 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         if layout.inspector > 0. {
-            paper = paper.child(self.program_inspector(layout.inspector, height, cx));
+            paper = paper.child(self.program_inspector(layout.inspector, _height, cx));
         }
         paper
     }

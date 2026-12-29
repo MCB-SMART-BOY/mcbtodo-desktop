@@ -4,46 +4,6 @@ use super::*;
 use mcbtodo_client::desk::ModelService;
 mod services;
 
-// Registry 0.14.0 has only the per-agent methods. The paired SDK's inherent
-// methods take precedence. Never imitate sharing by copying addresses.
-#[allow(dead_code)]
-trait IndividualServices {
-    fn service_options(&self, agent: &str) -> anyhow::Result<Vec<(ModelService, Vec<String>)>>;
-    fn save_service_binding(
-        &self,
-        agent: &str,
-        prior: Option<&ModelService>,
-        next: &ModelService,
-        peers: &[String],
-    ) -> anyhow::Result<ModelService>;
-}
-impl IndividualServices for Desk {
-    fn service_options(&self, agent: &str) -> anyhow::Result<Vec<(ModelService, Vec<String>)>> {
-        Ok(self
-            .services(agent)?
-            .into_iter()
-            .map(|s| (s, vec![]))
-            .collect())
-    }
-    fn save_service_binding(
-        &self,
-        agent: &str,
-        prior: Option<&ModelService>,
-        next: &ModelService,
-        peers: &[String],
-    ) -> anyhow::Result<ModelService> {
-        anyhow::ensure!(peers.is_empty(), "共享服务需配套 SDK");
-        self.save_service(
-            agent,
-            prior,
-            &next.name,
-            &next.endpoint,
-            &next.model,
-            next.default,
-        )
-    }
-}
-
 /// A settings search result can navigate to a connection, never activate it.
 #[derive(Clone, PartialEq)]
 pub(super) struct Target {

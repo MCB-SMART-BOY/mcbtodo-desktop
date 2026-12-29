@@ -214,6 +214,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewConversation, Some("DailyChat")),
         #[cfg(target_os = "linux")]
         KeyBinding::new("ctrl-shift-o", ChooseProject, Some("DailyChat")),
+        #[cfg(target_os = "linux")]
         KeyBinding::new("ctrl-shift-m", ChooseModel, Some("DailyChat")),
         KeyBinding::new("enter", ReviewPlan, Some("DailyPlan")),
         KeyBinding::new("ctrl-enter", ConfirmPlan, Some("DailyPlan")),

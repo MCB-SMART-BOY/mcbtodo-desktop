@@ -300,6 +300,11 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if tab == Tab::Programs && !cfg!(target_os = "linux") {
+            self.notice = Some("本机记录可用。外部 Agent 需要 Linux。".into());
+            cx.notify();
+            return false;
+        }
         if self.sending
             || self.read_denied
             || self.shown.confirm
