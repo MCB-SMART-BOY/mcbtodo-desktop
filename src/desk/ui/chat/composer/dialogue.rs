@@ -180,6 +180,12 @@ pub(super) fn settled(state: Supplement) -> Option<Supplement> {
     (!matches!(state, Supplement::Queued | Supplement::Sending)).then_some(state)
 }
 
+// An acknowledgement only applies to the question it interrupted. Retain
+// failed or uncertain input for explicit review instead of dropping it.
+pub(super) fn retire_on_new_question(state: Option<Supplement>) -> bool {
+    matches!(state, Some(Supplement::Accepted))
+}
+
 fn status_label(state: Supplement) -> &'static str {
     match state {
         Supplement::Accepted => "已加入本轮",
@@ -187,11 +193,32 @@ fn status_label(state: Supplement) -> &'static str {
         Supplement::Queued => "准备补充",
         Supplement::Sending => "等待程序确认",
         Supplement::Unconfirmed => "补充结果未确认，请先核对",
-        Supplement::NotSent => "本轮已结束，补充未发出",
+        Supplement::NotSent => "补充未发出",
     }
 }
 
 impl Workbench {
+    pub(in crate::desk) fn begin_question_receipt(&mut self) {
+        if let Some(thread) = self
+            .chat_panels
+            .composer
+            .threads
+            .get_mut(&Key::of(&self.shown))
+        {
+            thread.extra.take_if(|e| retire_on_new_question(e.settled));
+        }
+    }
+
+    pub(in crate::desk) fn pending_supplement_count(&self) -> usize {
+        self.chat_panels
+            .composer
+            .threads
+            .values()
+            .filter_map(|thread| thread.extra.as_ref())
+            .filter(|extra| extra.settled.is_some_and(|s| s != Supplement::Accepted))
+            .count()
+    }
+
     fn may_steer(&self, line: &str, cx: &App) -> Option<u64> {
         let info = self.shown.agent_turn_info()?;
         if !info.can_steer
@@ -271,12 +298,20 @@ impl Workbench {
 
     pub(super) fn extra_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let extra = self.writing()?.extra.as_ref()?;
-        if self.read_denied || extra.recipient != Recipient::current(&self.shown) {
+        if self.read_denied {
             return None;
+        }
+        if extra.recipient != Recipient::current(&self.shown) {
+            // Keep an unresolved supplement privately bound to its recipient.
+            // Do not allow a second send to silently overwrite this record.
+            return extra
+                .settled
+                .filter(|s| *s != Supplement::Accepted)
+                .map(|_| caption("有一条补充待核对，请切回原连接查看。").min_w_0());
         }
         let status = extra.status(&self.shown);
         let label = status_label(status);
-        let key = extra.key;
+        let key = (extra.turn, extra.key);
         let mut strip = row()
             .gap_1()
             .flex_none()
@@ -317,9 +352,11 @@ impl Workbench {
         Some(strip)
     }
 
-    fn current_extra(&self, key: u64) -> Option<&Extra> {
+    fn current_extra(&self, key: (u64, u64)) -> Option<&Extra> {
         self.writing()?.extra.as_ref().filter(|e| {
-            e.key == key && !self.read_denied && e.recipient == Recipient::current(&self.shown)
+            (e.turn, e.key) == key
+                && !self.read_denied
+                && e.recipient == Recipient::current(&self.shown)
         })
     }
 
@@ -332,7 +369,9 @@ impl Workbench {
             .and_then(|w| w.extra.as_mut())
             && extra.settled.is_none()
         {
-            extra.settled = settled(extra.status(desk));
+            // Called only on final completion, never on a live board poll.
+            // A missing final response must still be recoverable after a switch.
+            extra.settled = Some(settled(extra.status(desk)).unwrap_or(Supplement::Unconfirmed));
         }
     }
 }

@@ -38,7 +38,7 @@ impl TurnReceipt {
             (QuestionProgress::Received, false) => "已收到程序返回",
             (QuestionProgress::NotSent, _) => "未发送提问",
             (QuestionProgress::Unknown, true) => "已请求停止 · 程序终态待核对",
-            (QuestionProgress::Unknown, false) => "已发送部分或全部提问 · 返回未知，请勿重发",
+            (QuestionProgress::Unknown, false) => "整轮结果未确认，请先核对，勿重发",
         }
     }
 }

@@ -280,14 +280,8 @@ impl Workbench {
                         } else if let Some(live) = &mut app.live {
                             live.approval = None;
                             app.chat_panels.expanded_write = None;
-                            app.notice = Some(
-                                if allow {
-                                    "已答复仅允许此次请求，等待实际处理结果。"
-                                } else {
-                                    "已拒绝此次请求，等待程序结束。"
-                                }
-                                .into(),
-                            );
+                            // This acknowledges our choice, not a program
+                            // outcome. The tool itself reports that separately.
                         }
                         cx.notify();
                     }),

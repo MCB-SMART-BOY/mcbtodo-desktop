@@ -578,7 +578,10 @@ impl Workbench {
         } else {
             Activity::Failed
         });
-        lane.error = result.as_ref().err().map(crate::workspace_client::message);
+        lane.error = result
+            .as_ref()
+            .err()
+            .and_then(|e| crate::workspace_client::with_receipt(e, Some(receipt.state.progress)));
         self.turns.titles.remove(&chat);
         lane.receipt = Some(receipt);
         lane.desk = desk;

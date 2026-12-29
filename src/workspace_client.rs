@@ -88,45 +88,64 @@ impl std::fmt::Display for FinishFailure {
     }
 }
 
+const CHECK_RESULT: &str = "未能确认操作结果，请先核对当前工作区和输入。";
+
 pub(crate) fn message(error: &anyhow::Error) -> String {
+    specific_message(error).unwrap_or_else(|| CHECK_RESULT.into())
+}
+
+// Keep actionable errors. An uncertain turn already has a persistent
+// receipt with next steps. Repeating the generic warning adds no evidence.
+pub(crate) fn with_receipt(
+    error: &anyhow::Error,
+    progress: Option<mcbtodo_client::desk::QuestionProgress>,
+) -> Option<String> {
+    if progress == Some(mcbtodo_client::desk::QuestionProgress::Unknown) {
+        specific_message(error)
+    } else {
+        Some(message(error))
+    }
+}
+
+fn specific_message(error: &anyhow::Error) -> Option<String> {
     let primary = primary_message(error);
     #[cfg(feature = "team")]
     if let Some(finish) = error.downcast_ref::<FinishFailure>() {
-        return format!(
-            "{primary}　结束记录也需要核对。{}",
+        return Some(format!(
+            "{}　结束记录也需要核对。{}",
+            primary.as_deref().unwrap_or(CHECK_RESULT),
             primary_message(&finish.0)
-        );
+                .as_deref()
+                .unwrap_or(CHECK_RESULT)
+        ));
     }
     primary
 }
 
-fn primary_message(error: &anyhow::Error) -> String {
+fn primary_message(error: &anyhow::Error) -> Option<String> {
     #[cfg(mcb_chat_history)]
     if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::AgentProcessExit>() {
-        return e.to_string();
+        return Some(e.to_string());
     }
     #[cfg(mcb_chat_history)]
     if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::ImageUnsupported>() {
-        return e.to_string();
+        return Some(e.to_string());
     }
     if let Some(e) = error.downcast_ref::<WorkspaceError>() {
-        return operation_message(
+        return Some(operation_message(
             e.phase,
             e.reason.map(ClientError::Reason).unwrap_or(e.cause),
             e.effect,
-        );
+        ));
     }
     if error.is::<mcbtodo_client::desk::UnconfirmedPlan>() {
-        return operation_message(
+        return Some(operation_message(
             Phase::Unknown,
             ClientError::InvalidResponse,
             OperationEffect::Plan,
-        );
+        ));
     }
-    match cause(error) {
-        Some(cause) => explanation(cause).into(),
-        None => "未能确认操作结果，请先核对当前工作区和输入。".into(),
-    }
+    cause(error).map(|cause| explanation(cause).into())
 }
 
 // Keep private content hidden after a denied read, including through a later
@@ -286,6 +305,30 @@ impl WindowSession {
 mod tests {
     use super::*;
     use mcbtodo_client::model::workspace::View;
+
+    #[test]
+    fn only_an_existing_uncertain_receipt_replaces_the_generic_error() {
+        use mcbtodo_client::desk::QuestionProgress::*;
+        let unknown = anyhow::anyhow!("opaque local failure");
+        assert_eq!(with_receipt(&unknown, Some(Unknown)), None);
+        for event in [None, Some(NotSent), Some(Received)] {
+            assert_eq!(with_receipt(&unknown, event), Some(message(&unknown)));
+        }
+        let permission = anyhow::Error::new(ClientError::PermissionDenied);
+        assert_eq!(
+            with_receipt(&permission, Some(Unknown)),
+            Some(message(&permission))
+        );
+        #[cfg(feature = "team")]
+        {
+            let finish = unknown.context(FinishFailure(anyhow::anyhow!("later failure")));
+            assert!(
+                with_receipt(&finish, Some(Unknown))
+                    .unwrap()
+                    .contains("结束记录")
+            );
+        }
+    }
 
     #[cfg(mcb_chat_history)]
     #[test]

@@ -91,3 +91,18 @@ fn live_reads_must_never_freeze_a_temporary_receipt() {
         Some(Supplement::Unconfirmed)
     );
 }
+
+#[test]
+fn starting_another_question_retires_success_but_keeps_unconfirmed_text() {
+    assert!(retire_on_new_question(Some(Supplement::Accepted)));
+    for unresolved in [
+        None,
+        Some(Supplement::Sending),
+        Some(Supplement::Queued),
+        Some(Supplement::Unconfirmed),
+        Some(Supplement::Rejected),
+        Some(Supplement::NotSent),
+    ] {
+        assert!(!retire_on_new_question(unresolved));
+    }
+}

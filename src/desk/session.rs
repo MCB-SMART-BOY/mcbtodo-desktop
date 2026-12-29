@@ -1,5 +1,6 @@
 //! Own the window's in-flight read, submit, cancellation and reconnect lifecycle.
 use super::*;
+use gpui_kit::Focusable as _;
 mod activity;
 mod aside;
 mod queue;
@@ -207,6 +208,8 @@ impl Workbench {
         add(None, "后台会话仍在回复", self.turns.active_count());
         add(None, "旁问仍在回复", self.turns.aside_count());
         add(None, "会话待发", self.pending_composer_count());
+        #[cfg(mcb_chat_history)]
+        add(None, "补充指令待核对", self.pending_supplement_count());
         add(None, "后台会话待核对", self.turns.unresolved());
         for (&(scope, chat), (text, _)) in &self.drafts.0 {
             add(
@@ -347,6 +350,8 @@ impl Workbench {
         self.reset_history_motion();
         self.follow_latest = true;
         self.last_turn = None;
+        #[cfg(mcb_chat_history)]
+        self.begin_question_receipt();
         self.unread_reply = false;
         let id = Id::new_v4();
         self.turns.finished = None;
@@ -445,17 +450,28 @@ impl Workbench {
             self.chat_share = None;
             self.input
                 .update(cx, |s, cx| s.set_submit_on_enter(false, cx));
-            window.focus(&self.focus, cx);
+            // Keep keyboard input on the same field if this question came
+            // from the editor. While busy, Enter can only insert a newline.
+            if !self.input.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
             // Never derive a temporary tab label from expanded attachments.
             let original = submission
                 .as_ref()
                 .and_then(|s| s.original.as_deref())
                 .unwrap_or(&prompt);
+            #[cfg(mcb_chat_history)]
+            let title =
+                mcbtodo_client::desk::Conversation::suggested_title(original).unwrap_or_default();
+            #[cfg(not(mcb_chat_history))]
             let title = original
                 .trim()
                 .strip_prefix("/ask --focus ")
                 .or_else(|| original.trim().strip_prefix("/ask "))
                 .unwrap_or(original)
+                .lines()
+                .find(|line| !line.trim_start().starts_with('>') && !line.trim().is_empty())
+                .unwrap_or_default()
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(36)
@@ -671,7 +687,12 @@ impl Workbench {
                         .is_err_and(crate::workspace_client::plan_unknown);
                     app.error = result
                         .err()
-                        .map(|e| crate::workspace_client::message(&e))
+                        .and_then(|e| {
+                            crate::workspace_client::with_receipt(
+                                &e,
+                                live.as_ref().map(|_| turn.progress),
+                            )
+                        })
                         .or(move_error);
                     #[cfg(target_os = "linux")]
                     if failed && matches!(sent.source, Source::Project(_)) {
