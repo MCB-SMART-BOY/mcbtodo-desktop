@@ -64,7 +64,6 @@ pub(crate) enum Icon {
     Run,
     #[cfg(feature = "team")]
     Progress,
-    #[cfg(feature = "team")]
     Alert,
     #[cfg(feature = "team")]
     Stop,
@@ -163,7 +162,6 @@ pub(crate) fn icon_at(kind: Icon, color: u32, sz: f32) -> Div {
         Run => path!("M9 6l9 6-9 6z M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0"),
         #[cfg(feature = "team")]
         Progress => path!("M20 12a8 8 0 1 1-8-8 M16 5l2 1 1 2"),
-        #[cfg(feature = "team")]
         Alert => path!("M12 3 2 20h20z M12 9v5 M12 17v.2"),
         #[cfg(feature = "team")]
         Stop => path!("M5 5h14v14H5z"),
