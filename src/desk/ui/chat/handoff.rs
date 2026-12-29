@@ -11,8 +11,10 @@ use std::collections::HashSet;
 mod impact;
 mod intro;
 mod panel;
+mod reference;
 mod role;
 pub(super) use panel::Preview;
+pub(super) use reference::{check_reference, excerpt_source};
 
 const VERSION: &str = "mcbtodo.handoff.v1";
 
@@ -238,21 +240,9 @@ impl Brief {
             self.rev
         )
     }
-    fn lines(&self, compact: bool) -> Vec<String> {
-        let title = if compact {
-            format!(
-                "{}\n#{} · 修订 {}",
-                self.title.replace(['\r', '\n'], " "),
-                &self.item.to_string()[..8],
-                self.rev
-            )
-        } else {
-            self.title_line()
-        };
-        let mut lines = vec![title, self.stage.label().to_string()];
-        if !compact && let Some(role) = &self.role {
-            role.lines(&mut lines);
-        }
+
+    fn board_fields(&self, compact: bool) -> Vec<String> {
+        let mut lines = Vec::new();
         if let Some(day) = self.due {
             lines.push(format!("截止 {day}"));
         }
@@ -264,17 +254,41 @@ impl Brief {
             });
         }
         if !self.blocked_by.is_empty() {
-            lines.push(format!(
-                "未完成的前置工作 {}",
-                self.blocked_by
-                    .iter()
-                    .map(|id| format!("#{}", &id.to_string()[..8]))
-                    .collect::<Vec<_>>()
-                    .join("、")
-            ));
+            let mut ids = self
+                .blocked_by
+                .iter()
+                .map(|id| format!("#{}", &id.to_string()[..8]))
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            lines.push(format!("未完成的前置工作 {}", ids.join("、")));
         }
         if let Some(n) = self.outside_blockers {
             lines.push(format!("范围外还有 {n} 个前置条件"));
+        }
+        lines
+    }
+
+    fn lines(&self, compact: bool) -> Vec<String> {
+        let title = if compact {
+            format!(
+                "{}\n#{} · 修订 {}",
+                self.title.replace(['\r', '\n'], " "),
+                &self.item.to_string()[..8],
+                self.rev
+            )
+        } else {
+            self.title_line()
+        };
+        let status = if compact {
+            self.stage.label().to_owned()
+        } else {
+            self.status_line()
+        };
+        let mut lines = vec![title, status];
+        lines.extend(self.board_fields(compact));
+        // Keep the board fields together, before any editable free-form text.
+        if !compact && let Some(role) = &self.role {
+            role.lines(&mut lines);
         }
         for (label, value) in [("共享成果", &self.result), ("复核意见", &self.feedback)] {
             if let Some(body) = value.as_deref().filter(|s| !s.is_empty()) {
@@ -301,45 +315,6 @@ impl Brief {
             .map(|line| format!("> {line}\n"))
             .collect()
     }
-}
-
-// Human-editable text does not constitute authority. On dispatch, recheck the
-// live work behind a visible handoff, including after explicit draft recovery.
-pub(super) fn check_reference(
-    desk: &Desk,
-    text: &str,
-    can_share: bool,
-) -> std::result::Result<(), String> {
-    for line in text
-        .lines()
-        .filter_map(|s| s.trim_start().strip_prefix("> "))
-    {
-        let brief = line.starts_with("工作交接 ·");
-        let route = line.strip_prefix(role::ROUTE);
-        if route.is_none() && !brief && !line.starts_with("前文摘录 ·") {
-            continue;
-        }
-        if !can_share {
-            return Err("当前接收方的材料权限已关闭。请核对权限，或移除摘录。".into());
-        }
-        if let Some(target) = route
-            && !role::accepts(target, desk.agent_name(), desk.active_model().map(|m| m.0))
-        {
-            return Err("请先选择交接单中建议的程序和模型，或在核对后移除接收方这一行。".into());
-        }
-        if brief
-            && !desk
-                .view
-                .rows
-                .iter()
-                .find(|r| Some(r.item.id) == desk.focus)
-                .and_then(|r| Brief::new(desk, r).ok())
-                .is_some_and(|b| b.title_line() == line)
-        {
-            return Err("原交接工作或修订已变化，请先回到该工作核对，或重新生成交接单。".into());
-        }
-    }
-    Ok(())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -488,6 +463,8 @@ mod tests {
         let link = RunLink::from_row(row).unwrap();
         assert_eq!(work_label(row), "工作待处理");
         let value = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let pending = value.note();
+        assert!(check_reference(&desk, &pending, true).is_ok());
         assert!(value.preview().contains("执行轮次 #00000000"));
         assert!(!value.preview().contains(&link.run.to_string()));
         assert!(value.note().contains(&link.run.to_string()));
@@ -498,12 +475,16 @@ mod tests {
         );
         Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0].status = RunStatus::Approved;
         assert_eq!(link.current(&desk), None);
+        assert!(check_reference(&desk, &pending, true).is_err());
         let row = &desk.view.rows[0];
         assert_eq!(work_label(row), "工作待处理");
         assert_eq!(Stage::observe(row), Stage::AwaitCompletion);
         let approved = RunLink::from_row(row).unwrap();
+        let note = Brief::new(&desk, row).unwrap().note();
+        assert!(check_reference(&desk, &note, true).is_ok());
         Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0].id = Id::from_u128(43);
         assert_eq!(approved.current(&desk), None);
+        assert!(check_reference(&desk, &note, true).is_err());
         let changed = RunLink::from_row(&desk.view.rows[0]).unwrap();
         Arc::make_mut(&mut desk.view).rows[0].item.rev += 1;
         assert_eq!(changed.current(&desk), None);
@@ -620,8 +601,11 @@ mod tests {
         assert!(Brief::parse(&desk, &change.to_string()).is_err());
         let duplicate = raw.replacen('{', r#"{"rev":2,"#, 1);
         assert!(Brief::parse(&desk, &duplicate).is_err());
+        let draft = brief.note();
         Arc::make_mut(&mut desk.view).rows[0].blocked_by.clear();
         assert!(Brief::parse(&desk, &raw).is_err());
+        assert_eq!(desk.view.rows[0].item.rev, brief.rev);
+        assert!(check_reference(&desk, &draft, true).is_err());
         for selected in [false, true] {
             let mut desk = sample();
             if selected {
@@ -634,6 +618,143 @@ mod tests {
         let mut desk = sample();
         Arc::make_mut(&mut desk.view).rows[0].item.home = Id::new_v4();
         assert!(Brief::new(&desk, &desk.view.rows[0]).is_err());
+    }
+
+    #[test]
+    fn restored_handoff_tracks_full_ids_and_dependencies_even_with_the_same_short_ids() {
+        let desk = sample();
+        let original = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let note = original.note();
+        for changed in [
+            "workspace",
+            "epoch",
+            "scope",
+            "work",
+            "blocker",
+            "outside",
+            "due",
+        ] {
+            let mut next = desk.clone();
+            let view = Arc::make_mut(&mut next.view);
+            let row = &mut view.rows[0];
+            let other = Id::from_u128(77);
+            match changed {
+                "workspace" => view.cursor.root = other,
+                "epoch" => view.cursor.epoch = other,
+                "scope" => {
+                    next.scope = other;
+                    row.item.home = other;
+                }
+                "work" => {
+                    next.focus = Some(other);
+                    row.item.id = other;
+                }
+                "blocker" => row.blocked_by[0] = other,
+                "outside" => row.outside_blockers = Some(1),
+                "due" => row.item.due = None,
+                _ => unreachable!(),
+            }
+            let now = Brief::new(&next, &next.view.rows[0]).unwrap();
+            assert_eq!(now.title_line(), original.title_line());
+            assert_eq!(now.stage, original.stage);
+            assert!(check_reference(&next, &note, true).is_err(), "{changed}");
+            assert!(check_reference(&next, &now.note(), true).is_ok());
+        }
+    }
+
+    #[test]
+    fn handoff_facts_survive_body_edits_and_optional_deletions_but_not_retargeting() {
+        let mut desk = sample();
+        let mut value = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        value.fact_ids.push(Id::from_u128(13));
+        value.facts.push("项目备注".into());
+        let note = value.note();
+        let header = note.lines().next().unwrap();
+        let status = note.lines().nth(1).unwrap();
+        let short = format!("我想确认这一点。\r\n{header}\r\n{status}\r\n> 请核实改过的正文。");
+        let custom = note.replace("项目备注", "核对时间\n> 截止 2030-01-01");
+        assert!(check_reference(&desk, &custom, true).is_ok());
+        assert!(check_reference(&desk, &short, true).is_ok());
+        assert!(check_reference(&desk, &format!("{custom}\n{short}"), true).is_ok());
+        for changed in [
+            note.replace(status, "> 等待前置工作"),
+            note.replace("等待前置工作", "已结束"),
+            note.replace("前置工作 #00000000", "前置工作 #12345678"),
+            note.replace("截止 ", "截止 20"),
+            format!("{note}> 建议接收 · codex / demo-alpha\n"),
+        ] {
+            assert_ne!(changed, note);
+            assert!(check_reference(&desk, &changed, true).is_err());
+        }
+        Arc::make_mut(&mut desk.view).rows[0].blocked_by.clear();
+        assert!(check_reference(&desk, &short, true).is_err());
+        // The explicit heading is gone: the rest is just human-edited prose.
+        assert!(check_reference(&desk, &short.replace(header, "我的备注"), false).is_ok());
+        assert!(check_reference(&desk, "> 前文摘录 · 仅作参考", true).is_ok());
+    }
+
+    #[test]
+    fn only_the_current_board_facts_go_into_the_draft_status_marker() {
+        let mut desk = sample();
+        let row = &mut Arc::make_mut(&mut desk.view).rows[0];
+        row.item.title = "A".into();
+        row.blocked_by.push(Id::new_v4());
+        row.outside_blockers = Some(3);
+        let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let note = brief.note();
+        let status = note.lines().nth(1).unwrap();
+        let key = status.split_whitespace().last().unwrap();
+        assert_eq!(key.len(), 12);
+        assert_eq!(
+            note.lines().next().unwrap(),
+            format!("> {}", brief.title_line())
+        );
+        assert!(!brief.preview().contains(key));
+        assert!(!brief.encode().unwrap().contains(key));
+        assert!(
+            !note
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(36)
+                .collect::<String>()
+                .contains(key)
+        );
+        assert!(!note.contains(&brief.blocked_by[1].to_string()));
+        let view = Arc::make_mut(&mut desk.view);
+        view.cursor.seq += 1;
+        view.rows[0].blocked_by.reverse();
+        view.rows[0].dependents.push(Id::new_v4());
+        assert!(check_reference(&desk, &note, true).is_ok());
+        let mut with_prose = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        with_prose.facts.push("不参与匹配的备注".into());
+        with_prose.feedback = Some("不参与匹配的复核意见".into());
+        assert_eq!(with_prose.note().lines().nth(1), Some(status));
+    }
+
+    #[test]
+    fn excerpts_hide_only_a_handoff_marker_and_keep_utf8_match_positions() {
+        let desk = sample();
+        let note = Brief::new(&desk, &desk.view.rows[0]).unwrap().note();
+        let status = note.lines().nth(1).unwrap();
+        let key = status.split_whitespace().last().unwrap();
+        let text = format!("🎬\n{note}追加中文\n{note}收尾").replace('\n', "\r\n");
+        for term in ["核对字幕", "等待前置工作", "未完成", "追加中文", "收尾"] {
+            for (pos, _) in text.match_indices(term) {
+                let excerpt = transcript::excerpt(&text, pos);
+                assert!(excerpt.contains(term));
+                assert!(!excerpt.contains(key));
+                assert!(!excerpt.contains("交接核对"));
+                assert!(!excerpt.contains("  "));
+            }
+        }
+        assert_eq!(text.matches(key).count(), 2);
+        for ordinary in [
+            status.to_owned(),
+            format!("> 普通摘录\n{status}"),
+            format!("> 工作交接 · 说明\n{status}"),
+        ] {
+            assert!(transcript::excerpt(&ordinary, 0).contains(key));
+        }
     }
 
     #[test]

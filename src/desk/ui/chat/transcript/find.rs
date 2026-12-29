@@ -151,6 +151,8 @@ impl Find {
 }
 
 pub(in crate::desk::ui::chat) fn excerpt(text: &str, offset: usize) -> String {
+    let cleaned = handoff::excerpt_source(text);
+    let text = cleaned.as_ref();
     let before = &text[..offset];
     let start = before.char_indices().rev().nth(12).map_or(0, |(i, _)| i);
     let line = text[start..].chars().take(68).collect::<String>();
