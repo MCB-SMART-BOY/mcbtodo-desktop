@@ -117,6 +117,11 @@ pub(super) fn tool_line<'a>(name: &'a str, detail: &'a str) -> (&'a str, String)
         "mcbtodo · 原生 CLI" => ("原生 CLI", cli_label(detail).into()),
         "mcbtodo · 日历统计" => ("日历", first.into()),
         "skill" => ("读取技能", first.into()),
+        "fileChange" | "Codex · 修改文件" => (
+            "文件变更",
+            transcript::patch::summary(detail).unwrap_or_default(),
+        ),
+        "mcpToolCall" => ("MCP 工具", first.into()),
         "shell" | "commandExecution" | "bash" => (
             "Shell 命令",
             presentation::shell_hint(name, detail).unwrap_or_else(|| first.to_owned()),
@@ -149,6 +154,7 @@ fn heading(request: &AgentApproval) -> &str {
         "mcbtodo · 原生 CLI" => cli_label(&request.detail),
         "shell" | "commandExecution" | "Codex · 运行命令" => "运行 Shell 命令",
         "skill" => "读取技能",
+        "Codex · 修改文件" => "允许修改文件？",
         other => other,
     }
 }
@@ -387,7 +393,7 @@ impl Workbench {
                 .then(|| native_args(&request.detail))
                 .flatten();
             let preview = (!expanded)
-                .then(|| transcript::patch::codex(&request.name, &request.detail))
+                .then(|| transcript::patch::codex(&request.name, &request.detail, narrow))
                 .flatten();
             if let Some(diff) = preview {
                 body = body.child(diff);

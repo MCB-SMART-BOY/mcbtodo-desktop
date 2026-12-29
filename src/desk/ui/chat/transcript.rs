@@ -1,16 +1,19 @@
 //! Reading is local to the visible conversation. Never resolve an agent URL, file or command.
 use super::*;
 use mcbtodo_client::desk::Tool;
+mod fence;
 mod find;
 pub(super) mod patch;
 mod tools;
 use gpui_kit::base::text::TextViewSelection;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, sync::Arc};
 #[derive(Default)]
 pub(super) struct State {
     cache: RefCell<rich_text::Cache>,
     find: Option<find::Find>,
-    selection: Option<(Rc<Anchor>, String)>,
+    views: find::Views,
+    selection: Option<(Arc<Anchor>, String)>,
+    fences: fence::Folds,
     groups: std::collections::HashSet<(usize, String)>,
     rows: RefCell<Vec<(usize, usize)>>,
     preview: Option<(usize, String)>,
@@ -60,7 +63,7 @@ impl Workbench {
     }
     fn note_selection(
         &mut self,
-        key: Rc<Anchor>,
+        key: Arc<Anchor>,
         value: Option<&TextViewSelection>,
         cx: &mut Context<Self>,
     ) {
@@ -77,7 +80,7 @@ impl Workbench {
         cx.notify()
     }
 
-    fn reply_actions(&self, key: Rc<Anchor>, rich: bool, cx: &mut Context<Self>) -> Div {
+    fn reply_actions(&self, key: Arc<Anchor>, rich: bool, cx: &mut Context<Self>) -> Div {
         let mut actions = row().flex_none().gap_1();
         let selection = self.picked_reply(&key).map(str::to_owned);
         let copy = key.clone();
@@ -102,7 +105,7 @@ impl Workbench {
             for (branch, icon_id, label) in [
                 (
                     false,
-                    Icon::TextFormat,
+                    Icon::Link,
                     if selection.is_some() {
                         "引用选段"
                     } else {
@@ -176,19 +179,22 @@ impl Workbench {
                 .iter()
                 .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
         {
-            "已拒绝这次写入，相应的变更未提交。".to_owned()
+            std::borrow::Cow::Borrowed("已拒绝这次写入，相应的变更未提交。")
         } else if !self.chat_details
             && message.plan.is_some()
             && actor.is_some()
             && let Some(diff) = body.strip_prefix("共享草稿 · 尚未提交\n")
         {
-            format!("起草时的建议\n{diff}")
+            std::borrow::Cow::Owned(format!("起草时的建议\n{diff}"))
         } else {
-            body.to_owned()
+            std::borrow::Cow::Borrowed(body)
         };
         let rich = !user && !self.chat_details && actor.is_some() && message.plan.is_none();
         let anchor = (!live && !text.is_empty() && !self.read_denied).then(|| {
-            Rc::new(Anchor {
+            if rich && let Some(key) = self.chat_panels.transcript.views.key(i, self) {
+                return key;
+            }
+            Arc::new(Anchor {
                 scope: self.shown.scope,
                 conversation: self.shown.conversation_id(),
                 index: i,
@@ -205,12 +211,25 @@ impl Workbench {
                 .cache
                 .borrow_mut()
                 .prepare(i, &text, live);
-            let mut view = rich_text::prepared(
-                format!("reply-body-{}-{i}-{live}", self.shown.conversation_id()),
-                source,
-            );
+            let mut view = if let Some(key) = &anchor {
+                self.chat_panels
+                    .transcript
+                    .views
+                    .reader(key, &source, self, cx)
+            } else {
+                rich_text::prepared(
+                    format!("reply-body-{}-{i}-{live}", self.shown.conversation_id()),
+                    source,
+                )
+            };
             if let Some(key) = anchor.clone() {
                 let this = cx.weak_entity();
+                view = self.chat_panels.transcript.fences.bind(
+                    view,
+                    key.clone(),
+                    self.viewport_width() < 700.,
+                    cx,
+                );
                 view = view.on_selection_change(move |selection, _window, cx| {
                     let _ =
                         this.update(cx, |app, cx| app.note_selection(key.clone(), selection, cx));
@@ -222,7 +241,7 @@ impl Workbench {
                 .min_w_0()
                 .text_size(px(15.))
                 .line_height(px(25.))
-                .child(text)
+                .child(text.into_owned())
                 .into_any_element()
         };
         let mut actions = anchor.map(|key| self.reply_actions(key, rich, cx));
@@ -244,6 +263,7 @@ impl Workbench {
             ))
             .child(
                 caption(who)
+                    .text_size(px(14.))
                     .text_color(rgb(colors().text))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
@@ -264,7 +284,7 @@ impl Workbench {
         if user && Desk::shares_focus(&message.text) {
             head = head.child(caption("已附工作与日期"));
         }
-        if live && !user {
+        if live && !user && self.live.as_ref().is_none_or(|l| l.approval.is_none()) {
             head = head.child(caption("正在回复…"));
         }
         let mut block = column().flex_none().min_w_0().gap(px(8.));
@@ -381,6 +401,7 @@ impl Workbench {
             .cache
             .borrow_mut()
             .trim(desk.messages.len());
+        self.chat_panels.transcript.views.retain(self);
         let mut rows = Vec::new();
         let mut row_index = 0;
         if desk.messages.is_empty() && !desk.confirm && !self.sending && self.model_picker.is_none()

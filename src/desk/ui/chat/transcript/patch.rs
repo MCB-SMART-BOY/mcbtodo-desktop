@@ -84,43 +84,78 @@ fn lines(diff: &str, fragment: bool) -> Option<Vec<Line<'_>>> {
     }
     (changes > 0).then_some(rows)
 }
-fn gutter(n: Option<usize>) -> Div {
+fn gutter(n: Option<usize>, narrow: bool) -> Div {
     div()
         .flex_none()
-        .w(px(40.))
+        .w(px(if narrow { 30. } else { 40. }))
         .pr_1()
         .text_right()
         .text_color(rgb(colors().muted))
         .text_size(px(12.))
         .child(n.map(|n| n.to_string()).unwrap_or_default())
 }
-fn render(rows: Vec<Line<'_>>) -> Div {
+/// Tighten the accent only for a single adjacent old/new pair.
+/// String slices are always taken at character boundaries.
+fn changed(a: &str, b: &str) -> std::ops::Range<usize> {
+    let start = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let suffix = a[start..]
+        .chars()
+        .rev()
+        .zip(b[start..].chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    start..a.len() - suffix
+}
+fn render(rows: Vec<Line<'_>>, narrow: bool) -> Div {
     let mut block = column()
         .min_w_0()
         .flex_none()
         .gap_0()
         .font_family("Maple Mono NF CN")
-        .text_size(px(13.))
+        .text_size(px(if narrow { 12. } else { 13. }))
         .line_height(px(22.));
-    for line in rows {
+    for (i, line) in rows.iter().enumerate() {
         let ink = match line.mark {
             '+' => colors().positive,
             '-' => colors().red,
             _ => colors().muted,
         };
-        let content = div()
-            .flex_none()
-            .whitespace_nowrap()
-            .child(line.text.to_owned());
+        let mut code = gpui_kit::StyledText::new(line.text.to_owned());
+        let start = i.saturating_sub(usize::from(line.mark == '+'));
+        if line.mark != ' '
+            && rows[start].mark == '-'
+            && rows.get(start + 1).is_some_and(|l| l.mark == '+')
+            && (start == 0 || rows[start - 1].mark != '-')
+            && rows.get(start + 2).is_none_or(|l| l.mark != '+')
+        {
+            let other = rows[if i == start { start + 1 } else { start }].text;
+            let span = changed(line.text, other);
+            if !span.is_empty() {
+                code = code.with_highlights([(
+                    span,
+                    gpui_kit::HighlightStyle {
+                        background_color: Some(rgb(ink).opacity(0.26).into()),
+                        ..Default::default()
+                    },
+                )]);
+            }
+        }
+        let content = div().flex_none().whitespace_nowrap().child(code);
         let mut r = row()
             .flex_none()
             .gap_1()
-            .child(gutter(line.a))
-            .child(gutter(line.b))
+            .child(gutter(line.a, narrow))
+            .child(gutter(line.b, narrow))
             .child(
                 div()
                     .flex_none()
-                    .w(px(14.))
+                    .w(px(if narrow { 9. } else { 14. }))
                     .text_color(rgb(ink))
                     .child(line.mark.to_string()),
             )
@@ -133,7 +168,7 @@ fn render(rows: Vec<Line<'_>>) -> Div {
     block
 }
 pub(super) fn unified(detail: &str) -> Option<Div> {
-    lines(detail, false).map(render)
+    lines(detail, false).map(|lines| render(lines, true))
 }
 
 #[derive(serde::Deserialize)]
@@ -174,10 +209,18 @@ fn files(detail: &str) -> Option<Vec<File>> {
     }
     Some(files)
 }
+pub(in crate::desk::ui::chat) fn summary(detail: &str) -> Option<String> {
+    let files = files(detail)?;
+    if files.len() != 1 {
+        return Some(format!("{} 个文件", files.len()));
+    }
+    Some(files[0].path.rsplit(['/', '\\']).next()?.to_owned())
+}
+
 /// A provider-supplied add/delete may contain whole-file plaintext rather than
 /// a patch. Preserve the original request if a single file is not projectable.
-pub(in crate::desk::ui::chat) fn codex(name: &str, detail: &str) -> Option<Div> {
-    if name != "Codex · 修改文件" {
+pub(in crate::desk::ui::chat) fn codex(name: &str, detail: &str, narrow: bool) -> Option<Div> {
+    if !matches!(name, "Codex · 修改文件" | "fileChange") {
         return None;
     }
     let files = files(detail)?;
@@ -195,10 +238,15 @@ pub(in crate::desk::ui::chat) fn codex(name: &str, detail: &str) -> Option<Div> 
                     .flex_none()
                     .text_color(rgb(colors().text)),
             )
-            .child(caption(file.kind.operation))
+            .child(caption(match file.kind.operation.as_str() {
+                "update" => "修改",
+                "add" => "新增",
+                "delete" => "删除",
+                _ => return None,
+            }))
             .child(caption(format!("+{adds}")).text_color(rgb(colors().positive)))
             .child(caption(format!("−{removes}")).text_color(rgb(colors().red)));
-        all = all.child(head).child(render(lines));
+        all = all.child(head).child(render(lines, narrow));
     }
     Some(all)
 }
@@ -206,6 +254,17 @@ pub(in crate::desk::ui::chat) fn codex(name: &str, detail: &str) -> Option<Div> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn emphasis_tracks_only_the_changed_glyphs() {
+        let old = "潮汐 00:02:13,080 — 00:02:15,640";
+        let new = old.replace("080", "320");
+        assert_eq!(&old[changed(old, &new)], "08");
+        assert_eq!(&new[changed(&new, old)], "32");
+        assert_eq!(&"潮😀汐"[changed("潮😀汐", "潮汐")], "😀");
+        assert!(changed("潮汐", "潮😄汐").is_empty());
+        assert!(changed(old, old).is_empty());
+    }
+
     #[test]
     fn cue_number_is_not_the_changed_line() {
         let patch = "@@ -165,3 +165,3 @@\n 42\n-00:02:13,080\n+00:02:13,320\n 潮汐\n@@ -202 +211 @@\n-旧\n+新";

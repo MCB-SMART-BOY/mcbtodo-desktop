@@ -86,7 +86,7 @@ impl Cache {
     }
 }
 
-fn markdown() -> MarkdownExtensions {
+pub(super) fn markdown() -> MarkdownExtensions {
     MarkdownExtensions::default()
         .raw_html(false)
         .plugin(Equation(true))
@@ -151,7 +151,7 @@ fn image_placeholder(_: &SharedUri) -> ImageSource {
     }))
 }
 
-fn style(palette: &Colors) -> TextViewStyle {
+pub(super) fn style(palette: &Colors) -> TextViewStyle {
     // Very wide tables scroll within the bubble. Prose and code wrap normally.
     let mut table = StyleRefinement::default().bg(rgb(palette.bg)).rounded_md();
     table.overflow.x = Some(Overflow::Scroll);
@@ -195,8 +195,11 @@ pub(super) fn render(id: impl Into<ElementId>, text: &str) -> TextView {
 }
 
 pub(super) fn prepared(id: impl Into<ElementId>, text: SharedString) -> TextView {
-    TextView::markdown(id, text)
-        .shared_code_block_highlighter(highlight::fences(std::ptr::eq(colors(), &DARK)))
+    reader(TextView::markdown(id, text))
+}
+
+pub(super) fn reader(view: TextView) -> TextView {
+    view.shared_code_block_highlighter(highlight::fences(std::ptr::eq(colors(), &DARK)))
         .markdown_extensions(markdown())
         .image_source(image_placeholder)
         .link(|_, _| None)

@@ -180,7 +180,12 @@ impl Workbench {
                 .child(
                     row()
                         .min_w_0()
-                        .child(caption(tool.name.clone()).min_w_0().flex_1().truncate())
+                        .child(
+                            caption(approval::tool_line(&tool.name, &tool.detail).0.to_owned())
+                                .min_w_0()
+                                .flex_1()
+                                .truncate(),
+                        )
                         .child(caption(label).text_color(rgb(ink))),
                 )
                 .child(output("chat-tool-preview".into(), tool)),
@@ -201,7 +206,12 @@ fn output(key: String, tool: &Tool) -> Stateful<Div> {
         .text_size(px(13.))
         .line_height(px(20.))
         .font_family("Maple Mono NF CN");
-    if let Some(lines) = super::patch::unified(&tool.detail) {
+    if let Some(preview) = super::patch::codex(&tool.name, &tool.detail, true) {
+        box_ = box_
+            .child(preview)
+            .child(caption("原始参数"))
+            .child(tool.detail.clone());
+    } else if let Some(lines) = super::patch::unified(&tool.detail) {
         box_ = box_.child(lines);
     } else {
         box_ = box_.child(tool.detail.clone());

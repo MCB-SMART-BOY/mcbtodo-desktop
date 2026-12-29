@@ -2,40 +2,116 @@
 //! Navigation pairs and local-note receipts each take a single row.
 use super::*;
 
+use gpui_kit::base::text::{RangeHighlight, TextView, TextViewState};
+use std::{collections::HashMap, ops::Range};
+
+type View = (Arc<Anchor>, Entity<TextViewState>);
+
+/// A retained handle into GPUI's rendered text. Search and selection use the
+/// exact offsets of the view, including CJK breaks, tables and repeated words.
+#[derive(Default)]
+pub(super) struct Views(RefCell<HashMap<usize, View>>);
+impl Views {
+    pub(super) fn retain(&self, app: &Workbench) {
+        self.0.borrow_mut().retain(|_, (key, _)| key.matches(app));
+    }
+
+    pub(super) fn key(&self, index: usize, app: &Workbench) -> Option<Arc<Anchor>> {
+        self.0
+            .borrow()
+            .get(&index)
+            .filter(|(key, _)| key.matches(app))
+            .map(|(key, _)| key.clone())
+    }
+
+    pub(super) fn reader(
+        &self,
+        key: &Arc<Anchor>,
+        source: &str,
+        app: &Workbench,
+        cx: &mut Context<Workbench>,
+    ) -> TextView {
+        let mut views = self.0.borrow_mut();
+        let (_, state) = views.entry(key.index).or_insert_with(|| {
+            (
+                key.clone(),
+                cx.new(|cx| TextViewState::markdown(source, cx)),
+            )
+        });
+        let history = app.history.clone();
+        rich_text::reader(TextView::new(state)).on_reveal(move |line, w, _| {
+            // on_reveal reports window coordinates after layout. Move the
+            // enclosing scroll area only if the actual matching line is hidden.
+            let area = history.bounds();
+            if area.size.height <= px(0.) {
+                return;
+            }
+            let old = history.offset();
+            let target = area.origin.y + area.size.height * 0.3;
+            let mut offset = old;
+            offset.y = (old.y + target - line.origin.y).clamp(-history.max_offset().y, px(0.));
+            if (offset.y - old.y).abs() > px(0.5) {
+                history.set_offset(offset);
+                w.refresh();
+            }
+        })
+    }
+}
+
 pub(super) struct Find {
     field: Entity<InputState>,
-    hits: Vec<(usize, usize)>,
+    count: usize,
     cursor: usize,
+    index: Option<usize>,
+    marked: Option<Entity<TextViewState>>,
     snippet: String,
 }
 impl Find {
     pub(super) fn index(&self) -> Option<usize> {
-        self.hits.get(self.cursor).map(|p| p.0)
+        self.index
+    }
+    fn unmark(&mut self, cx: &mut App) {
+        if let Some(view) = self.marked.take() {
+            view.update(cx, |v, cx| v.clear_range_highlights(cx));
+        }
     }
 }
 
-fn excerpt(text: &str, needle: &str) -> Option<String> {
-    let needle = needle.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    let offset = text
-        .to_ascii_lowercase()
-        .find(&needle.to_ascii_lowercase())?;
+fn excerpt(text: &str, offset: usize) -> String {
     let before = &text[..offset];
     let start = before.char_indices().rev().nth(12).map_or(0, |(i, _)| i);
     let line = text[start..].chars().take(68).collect::<String>();
-    Some(format!(
+    format!(
         "{}{}{}",
         if start > 0 { "…" } else { "" },
-        line.replace(['\r', '\n'], " "),
+        line.split_whitespace().collect::<Vec<_>>().join(" "),
         if start + line.len() < text.len() {
             "…"
         } else {
             ""
         }
-    ))
+    )
 }
+
+/// Retain only a count per message, even for a one-letter query in a long log.
+fn occurrences(text: &str, lower_query: &str, nth: usize) -> (usize, Option<Range<usize>>) {
+    if lower_query.trim().is_empty() {
+        return (0, None);
+    }
+    let mut span = None;
+    let n = text
+        .to_ascii_lowercase()
+        .match_indices(lower_query)
+        .enumerate()
+        .inspect(|(i, (at, _))| {
+            if *i == nth {
+                span = Some(*at..*at + lower_query.len())
+            }
+        })
+        .count();
+    (n, span)
+}
+
 impl Workbench {
     pub(in crate::desk) fn find_in_chat_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         control("transcript-find")
@@ -79,7 +155,9 @@ impl Workbench {
         field.update(cx, |s, cx| s.focus(w, cx));
         self.chat_panels.transcript.find = Some(Find {
             field,
-            hits: vec![],
+            count: 0,
+            index: None,
+            marked: None,
             cursor: 0,
             snippet: String::new(),
         });
@@ -89,42 +167,90 @@ impl Workbench {
         if self.page != Page::Chat || self.read_denied {
             return;
         }
-        let state = &mut self.chat_panels.transcript;
-        let Some(f) = &mut state.find else { return };
-        let query = f.field.read(cx).value();
-        let mut hits = Vec::new();
-        let mut snippets = Vec::new();
-        for &(i, row) in state.rows.borrow().iter() {
-            let Some(m) = self.shown.messages.get(i) else {
-                continue;
-            };
-            let text = if self.chat_details {
-                &m.text
+        let state = &self.chat_panels.transcript;
+        let Some(f) = &state.find else { return };
+        let needle = f.field.read(cx).value().trim().to_ascii_lowercase();
+        let views = state.views.0.borrow();
+        let rows = state.rows.borrow();
+        let get = |i: usize| {
+            let m = self.shown.messages.get(i)?;
+            let view = views
+                .get(&i)
+                .filter(|(k, _)| k.matches(self))
+                .map(|(_, v)| v.clone());
+            let text = if let Some(v) = &view {
+                v.read(cx).rendered_text().as_str().to_owned()
+            } else if self.chat_details {
+                m.text.clone()
             } else if m.user {
-                request_text(&m.text)
+                request_text(&m.text).to_owned()
             } else {
-                reply_text(m.actor.as_deref(), &m.text)
+                reply_text(m.actor.as_deref(), &m.text).to_owned()
             };
-            if let Some(snippet) = excerpt(text, &query) {
-                hits.push((i, row));
-                snippets.push(snippet);
+            Some((text, view))
+        };
+        let mut counts = Vec::new();
+        let mut count = 0;
+        if !needle.is_empty() {
+            for &(i, row) in rows.iter() {
+                if let Some((text, _)) = get(i) {
+                    let n = occurrences(&text, &needle, 0).0;
+                    if n > 0 {
+                        counts.push((i, row, count));
+                        count += n;
+                    }
+                }
             }
         }
-        f.cursor = if hits.is_empty() || delta == 0 {
+        let cursor = if count == 0 || delta == 0 {
             0
         } else {
-            (f.cursor as isize + delta).rem_euclid(hits.len() as isize) as usize
+            (f.cursor as isize + delta).rem_euclid(count as isize) as usize
         };
-        f.hits = hits;
-        f.snippet = snippets.get(f.cursor).cloned().unwrap_or_default();
-        if let Some((_, row)) = f.hits.get(f.cursor) {
+        let active = counts
+            .into_iter()
+            .rev()
+            .find(|&(_, _, n)| n <= cursor)
+            .and_then(|(i, row, start)| {
+                let (text, view) = get(i)?;
+                let range = occurrences(&text, &needle, cursor - start).1?;
+                Some((i, row, excerpt(&text, range.start), view, range))
+            });
+        drop(views);
+        drop(rows);
+        let Some(f) = &mut self.chat_panels.transcript.find else {
+            return;
+        };
+        f.unmark(cx);
+        f.cursor = cursor;
+        f.count = count;
+        f.index = None;
+        f.snippet.clear();
+        if let Some((i, row, snippet, view, range)) = active {
+            f.index = Some(i);
+            f.snippet = snippet;
             self.follow_latest = false;
-            self.history.scroll_to_top_of_item(*row);
+            self.history.scroll_to_top_of_item(row);
+            if let Some(v) = view {
+                v.update(cx, |s, cx| {
+                    let _ = s.set_range_highlights(
+                        [RangeHighlight::new(
+                            range.clone(),
+                            rgb(colors().amber).opacity(0.35),
+                        )],
+                        cx,
+                    );
+                    let _ = s.reveal_range(range, cx);
+                });
+                f.marked = Some(v);
+            }
         }
         cx.notify();
     }
     fn close_body_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.chat_panels.transcript.find = None;
+        if let Some(mut f) = self.chat_panels.transcript.find.take() {
+            f.unmark(cx);
+        }
         self.input.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
     }
@@ -136,10 +262,10 @@ impl Workbench {
             return None;
         }
         let f = self.chat_panels.transcript.find.as_ref()?;
-        let count = if f.hits.is_empty() {
+        let count = if f.count == 0 {
             "0".to_string()
         } else {
-            format!("{} / {}", f.cursor + 1, f.hits.len())
+            format!("{} / {}", f.cursor + 1, f.count)
         };
         let mut bar = row()
             .flex_none()
@@ -160,8 +286,9 @@ impl Workbench {
         let field = f.field.clone();
         let mut panel = column()
             .flex_none()
-            .py_1()
-            .gap_1()
+            .pt_2()
+            .pb_1()
+            .gap_2()
             .capture_key_down(cx.listener(move |app, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" && !field.read(cx).is_composing() {
                     cx.stop_propagation();
@@ -179,6 +306,8 @@ impl Workbench {
         if !f.snippet.is_empty() {
             panel = panel.child(
                 caption(f.snippet.clone())
+                    .px_2()
+                    .line_height(px(20.))
                     .truncate()
                     .text_color(rgb(colors().subtle)),
             )
@@ -189,11 +318,11 @@ impl Workbench {
 
 #[test]
 fn excerpt_skips_blank_queries_and_respects_utf8() {
-    assert_eq!(excerpt("任意😀", "  "), None);
-    assert_eq!(excerpt("字幕 A\nB", "a\nb").as_deref(), Some("字幕 A B"));
-    assert!(
-        excerpt(&("🎬".repeat(20) + "潮汐"), "潮汐")
-            .unwrap()
-            .starts_with('…')
-    );
+    assert_eq!(occurrences("任意😀", "  ", 0), (0, None));
+    let text = "字幕 A\nB 🎬a\nb";
+    let (count, span) = occurrences(text, "a\nb", 1);
+    assert_eq!(count, 2);
+    assert_eq!(&text[span.unwrap()], "a\nb");
+    assert_eq!(excerpt("字幕 A\nB", 7), "字幕 A B");
+    assert!(excerpt(&("🎬".repeat(20) + "潮汐"), 80).starts_with('…'));
 }
