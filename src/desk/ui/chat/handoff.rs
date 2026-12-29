@@ -8,6 +8,7 @@ use mcbtodo_client::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+mod impact;
 mod panel;
 mod role;
 pub(super) use panel::Preview;
@@ -355,6 +356,33 @@ mod tests {
             unscheduled: true,
         });
         desk
+    }
+
+    #[test]
+    fn handoff_distinguishes_last_blocker_from_ready_and_skips_invisible_successors() {
+        use impact::Gate;
+        let mut desk = sample();
+        let mut next = desk.view.rows[0].clone();
+        let source = desk.focus.unwrap();
+        next.item.id = Id::new_v4();
+        next.requires = vec![source];
+        next.blocked_by = vec![source];
+        let rows = &mut Arc::make_mut(&mut desk.view).rows;
+        rows[0].dependents = vec![next.item.id, Id::new_v4()];
+        rows.push(next);
+        let list = impact::following(&desk, &desk.view.rows[0]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, Gate::Last);
+        let row = &mut Arc::make_mut(&mut desk.view).rows[1];
+        row.outside_blockers = Some(1);
+        assert_eq!(Gate::from_row(source, row), Gate::More);
+        row.blocked_by.clear();
+        row.outside_blockers = None;
+        assert_eq!(Gate::from_row(source, row), Gate::Paused);
+        row.ready = true;
+        assert_eq!(Gate::from_row(source, row), Gate::Ready);
+        row.item.home = Id::new_v4();
+        assert!(impact::following(&desk, &desk.view.rows[0]).is_empty());
     }
 
     #[test]

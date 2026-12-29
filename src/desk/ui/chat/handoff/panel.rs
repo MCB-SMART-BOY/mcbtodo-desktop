@@ -112,7 +112,7 @@ impl Workbench {
             .as_ref()
             .filter(|p| p.current(self))
     }
-    fn preview_brief(&self) -> Option<&Brief> {
+    pub(super) fn preview_brief(&self) -> Option<&Brief> {
         self.handoff_preview()?.material()
     }
     fn paste_brief(&mut self, cx: &mut Context<Self>) {
@@ -283,7 +283,8 @@ impl Workbench {
                                 cx.notify();
                             },
                         ))),
-                ),
+                )
+                .children(self.followup_work(r, cx)),
         )
     }
 
