@@ -5,7 +5,6 @@ use gpui_kit::{
     ClipboardEntry,
     component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp},
 };
-use mcbtodo_client::desk::environment::visible_documents;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -88,21 +87,22 @@ impl Workbench {
         if edit.scope != self.shown.scope || !edit.source.accepts(&edit.base, env, edit.scope) {
             return None;
         }
-        let titles = visible_documents(env, self.shown.scope)
-            .into_iter()
-            .filter_map(|id| Some((id, env.labels.get(&id)?.clone())))
-            .collect::<Vec<_>>();
+        let titles = self.room.library.link_titles(env, self.shown.scope)?;
         let values = if let Some((doc, filter)) = typed.split_once('#') {
             let targets = if doc.is_empty() {
                 prose::outline_of(&edit.text(cx), true).targets()
             } else {
-                let mut matches = titles.iter().filter(|(_, title)| title == doc);
-                let (id, _) = matches.next()?;
-                if matches.next().is_some() {
+                let [id] = titles.get(doc)?.as_slice() else {
                     return None;
-                }
+                };
                 let revision = env.resources.iter().find(|r| r.id == *id)?.revision;
-                self.room.library.anchors(*id, revision).to_owned()
+                self.room
+                    .library
+                    .anchors(*id, revision)
+                    .iter()
+                    .filter(|anchor| *anchor != doc)
+                    .cloned()
+                    .collect()
             };
             choices(targets, filter)
                 .into_iter()
@@ -112,8 +112,8 @@ impl Workbench {
             choices(
                 titles
                     .into_iter()
-                    .map(|(_, name)| name)
-                    .filter(|s| !s.contains('#'))
+                    .filter(|(title, ids)| ids.len() == 1 && !title.contains('#'))
+                    .map(|(title, _)| title.to_owned())
                     .collect(),
                 typed,
             )

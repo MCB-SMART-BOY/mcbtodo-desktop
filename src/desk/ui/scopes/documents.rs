@@ -43,6 +43,7 @@ use gpui_kit::{ListAlignment, ListOffset, ListState, list};
 pub(super) struct ReadingPlace {
     revision: Id,
     offset: ListOffset,
+    target: Option<usize>,
 }
 
 #[derive(Default)]
@@ -93,7 +94,6 @@ pub(super) struct Library {
     pub(super) drafts: BTreeMap<(Id, Id), Editor>,
     reader: Option<ListState>,
     spotlight: Option<usize>,
-    recent_jump: Option<usize>,
     place: Option<ReadingPlace>,
     strip: ScrollHandle,
     tree_scroll: UniformListScrollHandle,
@@ -140,7 +140,6 @@ impl Library {
         self.current_index = Outline::default();
         self.reader = None;
         self.spotlight = None;
-        self.recent_jump = None;
     }
     pub(super) fn reconcile(&mut self, env: &Environment, scope: Id) {
         self.entry_dates = journal::entry_dates(env, scope);
@@ -179,22 +178,24 @@ impl Library {
     }
 
     pub(super) fn install(&mut self, id: Id, revision: Id, index: Outline) {
-        let offset = self
+        let place = self
             .position()
             .filter(|p| p.revision == revision)
-            .map(|p| p.offset)
-            .unwrap_or_default();
+            .unwrap_or(ReadingPlace {
+                revision,
+                offset: Default::default(),
+                target: None,
+            });
         self.current_index = index;
-        self.recent_jump = None;
         self.spotlight = None;
         // The header replaces a leading H1. Each other row covers one complete
         // Markdown block, so arbitrary file line numbers never divide a table or fence.
         let count = self.current_index.blocks.len() + self.current_index.plain.len() + 2
             - self.skip_title();
         let reader = ListState::new(count, ListAlignment::Top, px(300.));
-        reader.scroll_to(offset);
+        reader.scroll_to(place.offset);
         self.reader = Some(reader);
-        self.place = Some(ReadingPlace { revision, offset });
+        self.place = Some(place);
         self.mentions.insert(
             id,
             index::Mentions::from_outline(revision, &self.current_index),
@@ -222,7 +223,9 @@ impl Library {
                     .partition_point(|b| b.line <= index);
                 end.saturating_sub(self.skip_title())
             };
-            self.recent_jump = Some(item_ix);
+            if let Some(place) = &mut self.place {
+                place.target = Some(item_ix);
+            }
             reader.scroll_to(ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
@@ -232,7 +235,8 @@ impl Library {
     pub(super) fn reading_byte(&self) -> Option<usize> {
         let list = self.reader.as_ref()?;
         let slot = self
-            .recent_jump
+            .place
+            .and_then(|place| place.target)
             .filter(|ix| {
                 list.bounds_for_item(*ix)
                     .is_some_and(|bounds| bounds.intersects(&list.viewport_bounds()))
@@ -335,10 +339,11 @@ impl Workbench {
         visible_documents(env, self.shown.scope)
             .into_iter()
             .map(|id| {
-                let name = env
-                    .labels
-                    .get(&id)
-                    .cloned()
+                let name = self
+                    .room
+                    .library
+                    .title(env, id)
+                    .map(str::to_owned)
                     .unwrap_or_else(|| format!("资料 · {}", short(id)));
                 (id, name)
             })
@@ -773,7 +778,7 @@ impl Workbench {
     fn locate_passage(&mut self, line: usize, cx: &mut Context<Self>) {
         let lib = &mut self.room.library;
         lib.go_to_line(line);
-        lib.spotlight = lib.recent_jump;
+        lib.spotlight = lib.place.and_then(|place| place.target);
         lib.link_ticket = lib.link_ticket.wrapping_add(1);
         let ticket = lib.link_ticket;
         cx.spawn(async move |this, cx| {
@@ -1094,6 +1099,7 @@ mod tests {
             ReadingPlace {
                 revision: preview,
                 offset: Default::default(),
+                target: None,
             },
         );
         shelf.open(edited, false);
