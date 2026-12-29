@@ -154,6 +154,30 @@ impl Workbench {
         }
         let desk = &self.shown;
         let date = desk.view.date;
+        let date_heading = || {
+            title(format!(
+                "{} 月 {} 日   周{}",
+                date.month(),
+                date.day(),
+                WEEK[date.weekday().num_days_from_monday() as usize]
+            ))
+        };
+        if self.nav.filtering() && self.nav.ranges.empty() {
+            return Some(
+                inspect::inspector_panel("当日安排", width, cx)
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_h_0()
+                            .px_3()
+                            .gap_0p5()
+                            .child(date_heading())
+                            .child(caption("工作范围已全部隐藏")),
+                    )
+                    .child(self.inspector_footer(cx)),
+            );
+        }
+        let filtered = self.nav.filtering() || self.week_actor().is_some();
         let projects = active_projects(self.schedule());
         let project = match self.nav.calendar_details {
             CalendarDetails::Work => return None,
@@ -222,12 +246,7 @@ impl Workbench {
                 _ => "全天".into(),
             };
             content = content
-                .child(title(format!(
-                    "{} 月 {} 日   周{}",
-                    date.month(),
-                    date.day(),
-                    WEEK[date.weekday().num_days_from_monday() as usize]
-                )))
+                .child(date_heading())
                 .child(
                     caption(format!("{period}   ·   {} 项", rows.len()))
                         .text_color(rgb(colors().amber)),
@@ -286,18 +305,15 @@ impl Workbench {
             let stats =
                 overview::totals_matching(self.schedule(), date, date, |r| self.week_matches(r));
             content = content
-                .child(title(format!(
-                    "{} 月 {} 日   周{}",
-                    date.month(),
-                    date.day(),
-                    WEEK[date.weekday().num_days_from_monday() as usize]
-                )))
+                .child(date_heading())
                 .child(caption(if stats.blocks > 0 {
                     format!(
                         "已排 {} 项    ·    {}",
                         stats.blocks,
                         minutes(stats.covered)
                     )
+                } else if filtered {
+                    "当前筛选下暂无排期".to_string()
                 } else {
                     "当天暂无排期".to_string()
                 }));
@@ -381,8 +397,11 @@ impl Workbench {
                 ));
             }
         }
-        content = content.child(div().h(px(1.)).flex_none().bg(rgb(colors().border)).my_2());
-        if rows.is_empty() {
+        let empty_day = rows.is_empty() && parallel.is_none() && project.is_none();
+        if !empty_day {
+            content = content.child(div().h(px(1.)).flex_none().bg(rgb(colors().border)).my_2());
+        }
+        if rows.is_empty() && !empty_day {
             content = content.child(caption(if parallel.is_some() {
                 "此时段没有并行安排"
             } else {

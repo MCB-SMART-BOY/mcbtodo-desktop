@@ -620,6 +620,7 @@ impl Workbench {
     }
 
     fn slot_at(&self, pointer: Point<Pixels>) -> Option<Slot> {
+        let scroll = &self.week_scroll;
         hit(
             self.nav.mode,
             self.shown.view.date,
