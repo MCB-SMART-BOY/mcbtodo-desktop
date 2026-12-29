@@ -23,7 +23,8 @@ use time_grid::transition_minutes;
 
 const COLUMNS: usize = 7;
 use crate::desk::layout::WEEK_AXIS;
-const WEEK_BREAKPOINT: f32 = 620.;
+// Reserve exactly the same seven columns as the layout engine.
+use time_grid::WEEK_MIN as WEEK_BREAKPOINT;
 
 // The date picker always has seven dates. Only the time grid collapses;
 // render, lane prioritization, drag preview and drop share its column span.
@@ -1860,7 +1861,7 @@ mod tests {
             for width in [300., 390., 490., WEEK_BREAKPOINT - 1.] {
                 assert_eq!(timeline_days(width, date), day..day + 1);
             }
-            for width in [WEEK_BREAKPOINT, 640., 676., 980.] {
+            for width in [WEEK_BREAKPOINT, 609., 640., 676., 980.] {
                 assert_eq!(timeline_days(width, date), 0..COLUMNS);
             }
         }
