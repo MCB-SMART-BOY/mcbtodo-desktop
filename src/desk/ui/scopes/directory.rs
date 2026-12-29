@@ -251,6 +251,7 @@ impl Workbench {
             field,
             live: live::Live::default(),
             source_mode: false,
+            tool_page: 0,
             completion: Some(0),
             initial: value,
             document,

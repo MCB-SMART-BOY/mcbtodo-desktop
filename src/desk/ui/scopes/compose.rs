@@ -5,11 +5,13 @@ use gpui_kit::{
     ClipboardEntry,
     component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp},
 };
+use mcbtodo_client::desk::environment::visible_documents;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
 enum Format {
     Toggle,
+    Page(usize),
     Wrap(&'static str, &'static str),
     Picture,
 }
@@ -64,6 +66,7 @@ fn choices(mut names: Vec<String>, filter: &str) -> Vec<String> {
         }
         index += count;
     }
+    values.sort_by_key(|name| !name.to_lowercase().starts_with(&filter));
     values
 }
 
@@ -85,7 +88,10 @@ impl Workbench {
         if edit.scope != self.shown.scope || !edit.source.accepts(&edit.base, env, edit.scope) {
             return None;
         }
-        let titles = self.resource_titles();
+        let titles = visible_documents(env, self.shown.scope)
+            .into_iter()
+            .filter_map(|id| Some((id, env.labels.get(&id)?.clone())))
+            .collect::<Vec<_>>();
         let values = if let Some((doc, filter)) = typed.split_once('#') {
             let targets = if doc.is_empty() {
                 prose::outline_of(&edit.text(cx), true).targets()
@@ -179,6 +185,10 @@ impl Workbench {
         let field = edit.field.read(cx);
         let range = field.selected_range();
         match op {
+            Format::Page(page) => {
+                edit.tool_page = page;
+                edit.field.update(cx, |s, cx| s.focus(w, cx));
+            }
             Format::Toggle => {
                 edit.source_mode ^= true;
                 edit.field.update(cx, |s, cx| s.focus(w, cx));
@@ -222,7 +232,7 @@ impl Workbench {
             .min_w_0()
             .overflow_x_scroll()
             .gap(px(2.));
-        for (label, op) in [
+        let all = [
             ("粗体", Wrap("**", "**")),
             ("斜体", Wrap("*", "*")),
             ("高亮", Wrap("==", "==")),
@@ -230,23 +240,50 @@ impl Workbench {
             ("附件", Wrap("![[", "]]")),
             ("图片", Picture),
             ("清单", Wrap("- [ ] ", "")),
-            ("删除线", Wrap("~~", "~~")),
-            ("行内公式", Wrap("$", "$")),
-            ("公式块", Wrap("$$\n", "\n$$")),
+            ("划线", Wrap("~~", "~~")),
+            ("公式", Wrap("$", "$")),
+            ("独立式", Wrap("$$\n", "\n$$")),
             ("代码块", Wrap("\x60\x60\x60\n", "\n\x60\x60\x60")),
             (
                 "表格",
                 Wrap("| 名称 | 内容 |\n| --- | --- |\n| ", " |  |\n"),
             ),
-        ] {
+        ];
+        let slots = if width >= 475. {
+            6
+        } else if width >= 335. {
+            3
+        } else if width >= 260. {
+            2
+        } else {
+            1
+        };
+        let pages = all.len().div_ceil(slots);
+        let page = edit.tool_page % pages;
+        let next = (page + 1) % pages;
+        let start = page * slots;
+        for (i, (label, op)) in all.into_iter().skip(start).take(slots).enumerate() {
             tools = tools.child(
                 control(label)
                     .flex_none()
+                    .px(px(6.))
+                    .aria_label(format!("{label} · Alt+{}", i + 1))
                     .text_size(px(12.))
                     .child(label)
                     .on_click(cx.listener(move |a, _, w, cx| a.format_note(op, w, cx))),
             );
         }
+        tools = tools.child(
+            control("note-more")
+                .px(px(6.))
+                .flex_none()
+                .aria_label(format!(
+                    "切换格式工具 · Ctrl+. · 第 {} 组，共 {pages} 组",
+                    page + 1
+                ))
+                .child(if next == 0 { "常用" } else { "更多" })
+                .on_click(cx.listener(move |a, _, w, cx| a.format_note(Page(next), w, cx))),
+        );
         let editor = if edit.source_mode {
             column().flex_1().overflow_hidden().child(
                 Textarea::new(&edit.field)
@@ -263,15 +300,30 @@ impl Workbench {
         let mut root = column()
             .flex_1()
             .w_full()
-            .capture_key_down(cx.listener(|a, e: &gpui_kit::KeyDownEvent, w, cx| {
+            .capture_key_down(cx.listener(move |a, e: &gpui_kit::KeyDownEvent, w, cx| {
                 let m = &e.keystroke.modifiers;
-                if !(m.control || m.platform) || m.alt || a.room.composing(cx) {
+                if a.room.composing(cx) {
+                    return;
+                }
+                if m.alt
+                    && !m.control
+                    && !m.shift
+                    && !m.platform
+                    && let Ok(number) = e.keystroke.key.parse::<usize>()
+                    && (1..=slots).contains(&number)
+                {
+                    cx.stop_propagation();
+                    a.format_note(all[start + number - 1].1, w, cx);
+                    return;
+                }
+                if !(m.control || m.platform) || m.alt {
                     return;
                 }
                 let cmd = match e.keystroke.key.as_str() {
                     "b" => Wrap("**", "**"),
                     "i" => Wrap("*", "*"),
                     "e" => Toggle,
+                    "." | "period" => Page(next),
                     "m" if m.shift => Wrap("==", "=="),
                     _ => return,
                 };
@@ -303,8 +355,7 @@ impl Workbench {
                                 }
                             }))
                     })),
-            )
-            .child(editor);
+            );
         if let Some(menu) = self.completions(edit, cx) {
             let mut list = row().flex_none().min_w_0().gap(px(4.)).py_1();
             let count = menu.values.len();
@@ -324,8 +375,19 @@ impl Workbench {
                         })),
                 );
             }
+            let list = list.child(caption(format!("↑ ↓  {} / {count}   ↵", menu.selected + 1)));
+            // Dock against the nearest edge of the input. A candidate must not cover
+            // composition text, steal the field focus or keep the caret off-screen.
+            let field = edit.field.read(cx);
+            let near_top = field
+                .prepaint_caret_geometry()
+                .is_none_or(|g| g.cursor_bounds().top() <= field.input_bounds().center().y);
+            root = if near_top {
+                root.child(list).child(editor)
+            } else {
+                root.child(editor).child(list)
+            };
             root = root
-                .child(list.child(caption(format!("↑ ↓  {} / {count}   ↵", menu.selected + 1))))
                 .capture_action(
                     cx.listener(|a, _: &MoveUp, w, cx| a.pick_link(Pick::Step(-1), w, cx)),
                 )
@@ -339,6 +401,8 @@ impl Workbench {
                 .capture_action(
                     cx.listener(|a, _: &Escape, w, cx| a.pick_link(Pick::Dismiss, w, cx)),
                 );
+        } else {
+            root = root.child(editor);
         }
         root
     }
