@@ -190,7 +190,7 @@ fn breakdown(info: &AgentTurnInfo, single: bool) -> Vec<(&'static str, String)> 
         ));
     }
     if m.rerouted {
-        rows.push(("模型", "已切换，请核对接收方".into()));
+        rows.push(("实际模型", "改道后未确认".into()));
     }
     if m.compacted {
         rows.push(("上下文", "程序已压缩".into()));
@@ -325,6 +325,13 @@ impl Workbench {
                 .when(!line.is_empty(), |c| {
                     c.child(caption(line.join("  ·  ")).whitespace_normal())
                 })
+                .when(i.metrics.rerouted, |c| {
+                    c.child(
+                        caption("程序已改道，实际模型未确认。")
+                            .whitespace_normal()
+                            .text_color(rgb(colors().amber)),
+                    )
+                })
                 .children(i.tokens.map(gauges::model))
                 .children(gauges::account(i, &self.shown));
         }
@@ -346,6 +353,7 @@ impl Workbench {
     fn usage_row(
         &self,
         e: &Sample,
+        label: &str,
         single: bool,
         latest: bool,
         expanded: bool,
@@ -393,8 +401,8 @@ impl Workbench {
                         app.usage_change(cx, |s| s.inspect = (!expanded).then_some(id))
                     })),
             )
-            .when(!single, |row| {
-                row.child(caption(model_label(&e.model)).whitespace_normal())
+            .when(!single && (!latest || e.tokens.is_none()), |row| {
+                row.child(caption(model_label(label)).whitespace_normal())
             })
             .when(expanded && !latest, |row| {
                 row.children(e.tokens.map(gauges::model))
@@ -454,7 +462,7 @@ impl Workbench {
         if !thread {
             body = body.child(
                 caption(if group == Group::Model {
-                    "同范围、同项目 · 按所选模型"
+                    "同范围、同项目 · 按所选模型和连接，改道另计"
                 } else {
                     "同范围、同项目 · 按记录日期"
                 })
@@ -465,6 +473,7 @@ impl Workbench {
             body = body.child(caption("暂时没有记录。"));
         }
         let pages = if thread {
+            let labels = self.turns.ledger.model_labels(&self.shown);
             let entries: Vec<_> = self
                 .turns
                 .ledger
@@ -473,13 +482,28 @@ impl Workbench {
                 .collect();
             let single = entries.len() == 1;
             if let (Some(total), Some(latest)) = (summary.first(), entries.first()) {
+                let latest_model = model_label(&labels(latest));
+                let same_selection = latest.matches_selection(&self.shown);
                 body = body
-                    .child(totals(total, single.then(|| model_label(&latest.model))))
+                    .when(!same_selection, |b| {
+                        b.child(
+                            caption("接收方已切换，最近一轮来自此前的选择。").whitespace_normal(),
+                        )
+                    })
+                    .child(totals(total, single.then(|| latest_model.clone())))
                     .child(rule().my(px(5.)));
                 if let Some(tokens) = latest.tokens {
-                    body = body.child(gauges::model(tokens)).child(rule().my(px(5.)));
+                    body = body
+                        .when(!single, |b| {
+                            b.child(
+                                caption(format!("最近一轮 · {latest_model}")).whitespace_normal(),
+                            )
+                        })
+                        .child(gauges::model(tokens))
+                        .child(rule().my(px(5.)));
                 }
-                if let Some(info) = self.current_report()
+                if same_selection
+                    && let Some(info) = self.current_report()
                     && is_current_report(
                         info,
                         latest.turn,
@@ -500,6 +524,7 @@ impl Workbench {
                 body = body
                     .child(self.usage_row(
                         entry,
+                        &labels(entry),
                         single,
                         index == 0,
                         sheet.inspect == Some(entry.id),
