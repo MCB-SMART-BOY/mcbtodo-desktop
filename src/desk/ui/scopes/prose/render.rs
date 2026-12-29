@@ -319,4 +319,33 @@ mod tests {
         );
         assert!(o.blocks[1].prepare(s).1.is_empty());
     }
+
+    #[test]
+    fn a_block_id_is_hidden_only_in_presentation_and_double_targets_are_not_resolved() {
+        let source = "导语\n\n正文 [[目标#音轨|回放]] ^落点\r\n\n~~~md\n例子 ^例\n~~~\n\n另页 ^乙\n\n另一段 ^乙";
+        let index = outline_of(source, true);
+        assert_eq!(index.resolve("^落点"), Some(2));
+        assert_eq!(index.resolve("^例"), None);
+        assert_eq!(index.resolve("^乙"), None);
+        assert_eq!(index.mention_line("目标"), Some(2));
+        assert!(!index.blocks[1].prepare(source).0.contains("^落点"));
+        assert!(index.blocks[2].prepare(source).0.contains("^例"));
+        assert!(source[index.blocks[1].bytes.clone()].ends_with("^落点"));
+    }
+
+    #[test]
+    fn long_list_code_and_table_are_indivisible_at_arbitrary_line_boundaries() {
+        let table = format!("|场次|座位|\n|---|---|\n{}", "|公映|12|\n".repeat(650));
+        let list = "- [ ] 核验\n".repeat(651);
+        let code = format!("~~~md\n{}~~~\n", "[[只作示范]]\n".repeat(701));
+        let source = format!("{table}\n{list}\n{code}\n## 最后一场\n");
+        let index = outline_of(&source, true);
+        assert_eq!(index.blocks.len(), 4);
+        assert_eq!(index.checks.len(), 651);
+        assert!(index.links.is_empty());
+        assert_eq!(index.resolve("最后一场"), Some(source.lines().count() - 1));
+        for (expected, block) in [table, list, code].into_iter().zip(&index.blocks) {
+            assert_eq!(block.prepare(&source).0.trim_end(), expected.trim_end());
+        }
+    }
 }

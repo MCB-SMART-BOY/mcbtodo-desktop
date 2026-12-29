@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct Mentions {
     pub(super) revision: Id,
+    title: Option<String>,
     links: Vec<String>,
     targets: Vec<String>,
     partial: bool,
@@ -13,6 +14,7 @@ impl Mentions {
     pub(super) fn from_outline(revision: Id, outline: &Outline) -> Self {
         Self {
             revision,
+            title: outline.title.clone(),
             links: outline.links.clone(),
             targets: outline.targets(),
             partial: outline.partial,
@@ -35,6 +37,7 @@ pub(super) struct References<'a> {
     pub(super) docs: Vec<Id>,
     pub(super) titles: links::Titles<'a>,
     pub(super) edges: BTreeSet<(Id, Id)>,
+    pub(super) checking_titles: bool,
     coverage: Coverage,
 }
 
@@ -52,14 +55,60 @@ impl Library {
             .filter(|m| m.revision == revision)
             .map_or(&[], |m| &m.targets)
     }
-    pub(super) fn references<'a>(&self, env: &'a Environment, scope: Id) -> References<'a> {
+    pub(super) fn title<'a>(&'a self, env: &'a Environment, id: Id) -> Option<&'a str> {
+        if let Some(title) = env.labels.get(&id) {
+            return Some(title);
+        }
+        if !env.editable {
+            return None;
+        }
+        let entry = self.mentions.get(&id)?;
+        env.resources
+            .iter()
+            .any(|r| r.id == id && r.revision == entry.revision)
+            .then_some(entry.title.as_deref())
+            .flatten()
+    }
+    pub(in crate::desk::ui::scopes) fn link_titles<'a>(
+        &'a self,
+        env: &'a Environment,
+        scope: Id,
+    ) -> Option<links::Titles<'a>> {
+        let docs = visible_entries(env, scope).collect::<Vec<_>>();
+        self.titles(env, &docs)
+    }
+    fn titles<'a>(
+        &'a self,
+        env: &'a Environment,
+        docs: &[VisibleDocument],
+    ) -> Option<links::Titles<'a>> {
+        let mut names = links::Titles::new();
+        for doc in docs {
+            if let Some(name) = self.title(env, doc.id) {
+                names.entry(name).or_default().push(doc.id);
+            } else if env.editable
+                && doc.markdown
+                && self
+                    .mentions
+                    .get(&doc.id)
+                    .is_none_or(|m| m.revision != doc.revision)
+            {
+                // A yet-unread revision might have the same title. Do not guess.
+                return None;
+            }
+        }
+        Some(names)
+    }
+    pub(super) fn references<'a>(&'a self, env: &'a Environment, scope: Id) -> References<'a> {
         let entries = visible_entries(env, scope).collect::<Vec<_>>();
         let docs = entries.iter().map(|item| item.id).collect::<Vec<_>>();
-        let titles = links::titles(env, &docs);
+        let names = self.titles(env, &entries);
+        let checking_titles = names.is_none();
+        let titles = names.unwrap_or_default();
         let mut coverage = Coverage::default();
         let mut edges = BTreeSet::new();
         for doc in entries {
-            if !env.labels.contains_key(&doc.id) {
+            if self.title(env, doc.id).is_none() {
                 coverage.missing_names += 1;
             }
             if !doc.markdown {
@@ -85,6 +134,7 @@ impl Library {
             }
         }
         References {
+            checking_titles,
             docs,
             titles,
             edges,
@@ -97,7 +147,9 @@ impl Workbench {
     // Limit concurrent reads to one, prioritise the document itself. When
     // the view closes, no further reads are queued. Keep no extra bodies.
     pub(in crate::desk::ui::scopes) fn index_documents(&mut self, cx: &mut Context<Self>) {
-        if (self.room.document.is_none() && !self.room.is_journal())
+        if (self.room.document.is_none()
+            && (!self.room.is_journal()
+                || (!self.room.journal.has_links() && self.room.editor.is_none())))
             || self.read_denied
             || self.offline.is_some()
             || self.room.library.indexing.is_some()
@@ -163,6 +215,11 @@ impl Workbench {
         id: Id,
         cx: &mut Context<Self>,
     ) -> Div {
+        if references.checking_titles {
+            return column()
+                .child(links::section("反向链接"))
+                .child(caption("尚有资料标题未核实，暂不匹配同名链接。"));
+        }
         let c = &references.coverage;
         let incomplete = references.incomplete();
         let sources = references
@@ -170,16 +227,12 @@ impl Workbench {
             .iter()
             .filter_map(|&(source, target)| (target == id).then_some(source))
             .collect::<Vec<_>>();
-        let Some(name) = env.labels.get(&id) else {
+        let Some(name) = self.room.library.title(env, id) else {
             return column()
                 .child(links::section("反向链接"))
                 .child(caption("缺少本文标题，无法匹配。"));
         };
-        if references
-            .titles
-            .get(name.as_str())
-            .is_none_or(|v| v.len() != 1)
-        {
+        if references.titles.get(name).is_none_or(|v| v.len() != 1) {
             return column().child(links::section("反向链接")).child(
                 caption("当前范围存在同名资料，无法确认指向哪一篇。")
                     .text_color(rgb(colors().amber)),
@@ -222,13 +275,18 @@ impl Workbench {
         }
         let count = sources.len();
         for other in sources.into_iter().take(self.link_limit(2, id, count)) {
-            block = block.child(self.link_target(
-                other,
-                label(env, other),
-                format!("mention-{other}"),
-                Some(id),
-                cx,
-            ));
+            block = block.child(
+                self.link_target(
+                    other,
+                    self.room
+                        .library
+                        .title(env, other)
+                        .map_or_else(|| label(env, other), str::to_owned),
+                    format!("mention-{other}"),
+                    Some(id),
+                    cx,
+                ),
+            );
         }
         block.children(self.more_links(2, id, count, cx))
     }
@@ -275,4 +333,34 @@ fn links_are_scoped_revision_bound_unambiguous_and_independent_of_reading_order(
     lib.reconcile(&env, scope);
     assert!(!lib.mentions.contains_key(&source));
     assert!(lib.references(&env, scope).edges.is_empty());
+}
+
+#[test]
+fn beyond_inventory_label_budget_never_guesses_a_duplicate_or_reuses_revoked_titles() {
+    let [scope, doc, rev, other] = [4, 5, 6, 7].map(Id::from_u128);
+    let mut env = super::super::test_environment(scope, doc, rev);
+    env.labels.insert(doc, "音轨".into());
+    let mut lib = Library::default();
+    for no in 1..=128 {
+        let mut extra = env.resources[0].clone();
+        extra.id = Id::from_u128(1000 + no);
+        if no < 128 {
+            env.labels.insert(extra.id, format!("场次 {no}"));
+        }
+        env.resources.push(extra);
+    }
+    let extra = env.resources[128].id;
+    assert!(lib.link_titles(&env, scope).is_none());
+    lib.loaded(extra, rev, "# 音轨", true);
+    assert_eq!(lib.link_titles(&env, scope).unwrap()["音轨"], [doc, extra]);
+    env.editable = false;
+    assert_eq!(lib.title(&env, extra), None);
+    env.editable = true;
+    env.resources[128].revision = Id::new_v4();
+    assert_eq!(lib.title(&env, extra), None);
+    env.resources[128].home = other;
+    assert_eq!(lib.link_titles(&env, scope).unwrap()["音轨"], [doc]);
+    env.resources.pop();
+    lib.reconcile(&env, scope);
+    assert!(lib.anchors(extra, rev).is_empty());
 }

@@ -21,6 +21,7 @@ const MAX_TITLE_BYTES: usize = 512;
 pub(super) struct Outline {
     pub(super) plain: Vec<Range<usize>>,
     pub(super) chars: usize,
+    pub(super) title: Option<String>,
     pub(super) headings: BTreeMap<usize, (usize, String)>,
     pub(super) checks: BTreeMap<usize, bool>,
     pub(super) mentions: BTreeSet<usize>,
@@ -292,9 +293,24 @@ fn inspect(node: &Node, source: &str, model: &mut Outline, block: &mut Block) {
     }
 }
 
+// Mirror the inventory label only for explicitly read, current Markdown.
+// The service can omit labels after its size/count budget.
+fn markdown_label(text: &str) -> Option<String> {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let title: String = first
+        .trim_start_matches('#')
+        .trim_start()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
 pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
     let mut model = Outline {
         chars: text.chars().count(),
+        title: markdown.then(|| markdown_label(text)).flatten(),
         ..Default::default()
     };
     let Some(Node::Root(root)) = markdown.then(|| parse(text)).flatten() else {
