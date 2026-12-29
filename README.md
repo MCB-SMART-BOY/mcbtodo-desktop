@@ -14,6 +14,8 @@
 
 **Desktop 0.15.0**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
 
+**当前源码**　[在会话里写 Markdown、保留草稿和交接一项工作](docs/session-workspace.md)。历史分支、文件快照和轮次回报需要配套的本地 SDK。下载的 0.15.0 发行包仍按原手册使用。
+
 旧版手册　[0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
 
 ## 从第一项工作开始
