@@ -689,6 +689,7 @@ impl Workbench {
             .as_ref()
             .is_some_and(TurnReceipt::needs_check)
             && source.replaces_receipt(&self.shown)
+            && !self.safe_return(&source)
         {
             self.error = Some("请先在会话中复制或核对上一轮结果，再点“已核对”。".into());
             cx.notify();

@@ -226,6 +226,11 @@ impl Workbench {
                 usize::from(receipt.only_here),
             );
             add(current, "计划回执待核对", usize::from(receipt.plan_unknown));
+            add(
+                current,
+                "回复结果待核对",
+                usize::from(receipt.state.progress == QuestionProgress::Unknown),
+            );
         }
         #[cfg(feature = "team")]
         {
@@ -413,6 +418,25 @@ impl Workbench {
             self.input
                 .update(cx, |s, cx| s.set_submit_on_enter(false, cx));
             window.focus(&self.focus, cx);
+            // Never derive a temporary tab label from expanded attachments.
+            let original = submission
+                .as_ref()
+                .and_then(|s| s.original.as_deref())
+                .unwrap_or(&prompt);
+            let title = original
+                .trim()
+                .strip_prefix("/ask --focus ")
+                .or_else(|| original.trim().strip_prefix("/ask "))
+                .unwrap_or(original)
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(36)
+                .collect::<String>();
+            if !title.trim().is_empty() {
+                self.turns
+                    .titles
+                    .insert(self.shown.conversation_id(), title);
+            }
             self.follow_reply(input, prompt, &turn, cx);
         }
         let origin = self
@@ -636,6 +660,7 @@ impl Workbench {
                         app.unread_reply = !app.follow_latest;
                         let receipt =
                             TurnReceipt::complete(&sent, reply, &desk, turn, failed, plan_unknown);
+                        app.turns.titles.remove(&desk.conversation_id());
                         app.turns.finished = Some(receipt.settled(&desk, !failed));
                         app.last_turn = Some(receipt);
                     } else if changed
@@ -912,8 +937,13 @@ impl Workbench {
                 }
                 if !Observation::capture(&app.shown).same_scope(&desk) {
                     app.turns = Turns::default();
-                } else if reconnect || selecting_agent || was_offline != app.offline.is_some() {
+                } else if reconnect || was_offline != app.offline.is_some() {
                     app.turns.generation = app.turns.generation.wrapping_add(1);
+                }
+                if selecting_agent {
+                    app.turns
+                        .selection
+                        .insert(desk.conversation_id(), Id::new_v4());
                 }
                 if !Observation::capture(&app.shown).same_identity(&desk) {
                     app.clear_session_workspace();

@@ -12,6 +12,8 @@ pub(in crate::desk) struct Turns {
     pub(super) finished: Option<(Id, bool)>,
     pub(super) asides: HashMap<Id, Vec<aside::Aside>>,
     pub(super) generation: u64,
+    pub(super) selection: HashMap<Id, Id>,
+    pub(super) titles: HashMap<Id, String>,
 }
 
 struct Channel {
@@ -104,6 +106,20 @@ impl Workbench {
         self.live.as_ref().map(|live| live.id)
     }
 
+    pub(in crate::desk) fn running_turn_in(&self, id: Id) -> Option<Id> {
+        if self.read_denied {
+            return None;
+        }
+        if id == self.shown.conversation_id() {
+            return self.running_turn();
+        }
+        let lane = self.turns.parked.get(&id)?;
+        if !Observation::capture(&lane.desk).same_scope(&self.shown) {
+            return None;
+        }
+        Some(lane.live.as_ref()?.id)
+    }
+
     pub(in crate::desk) fn finished_turn(&self) -> Option<(Id, bool)> {
         self.turns.finished
     }
@@ -139,6 +155,14 @@ impl Workbench {
                 && let Some(row) = lane.desk.conversations().into_iter().find(|c| c.id == id)
             {
                 chats.push(row);
+            }
+        }
+        for row in &mut chats {
+            if row.updated == 0
+                && row.count == 0
+                && let Some(title) = self.turns.titles.get(&row.id)
+            {
+                row.title.clone_from(title);
             }
         }
         chats
@@ -185,6 +209,11 @@ impl Workbench {
         self.turns.busy() || self.turns.aside_count() > 0
     }
 
+    pub(in crate::desk) fn safe_return(&self, source: &Source) -> bool {
+        matches!(source, Source::Button(DeskAction::Switch(id)) if self.turns.parked.contains_key(id))
+            && self.can_route_chat()
+    }
+
     pub(in crate::desk) fn has_other_chats(&self) -> bool {
         !self.turns.parked.is_empty()
     }
@@ -209,7 +238,13 @@ impl Workbench {
             _ => return false,
         };
         let parked = target.and_then(|id| self.turns.parked.get(&id));
-        if parked.is_none() && self.live.is_none() {
+        if parked.is_none()
+            && self.live.is_none()
+            && !self
+                .last_turn
+                .as_ref()
+                .is_some_and(TurnReceipt::needs_check)
+        {
             return false;
         }
         if !self.can_route_chat() || self.input.read(cx).is_composing() {
@@ -263,15 +298,16 @@ impl Workbench {
     fn enter_chat(&mut self, mut next: Arc<Desk>, w: &mut Window, cx: &mut Context<Self>) {
         let id = next.conversation_id();
         let mut restore = self.turns.parked.remove(&id);
-        if let Some(lane) = &mut restore {
+        if let Some(mut lane) = restore.take() {
             // A final response may have arrived while checking access. Always
             // retain the channel's reply, never the older probe's transcript.
             if !Arc::make_mut(&mut lane.desk).merge_question_board(&next) {
-                self.turns.parked.insert(id, restore.unwrap());
+                self.turns.parked.insert(id, lane);
                 self.error = Some("会话已变化，请重新选择。".into());
                 return;
             }
             next = Arc::clone(&lane.desk);
+            restore = Some(lane);
         }
         let old = self.shown.conversation_id();
         let mut session = std::mem::take(&mut self.session);
@@ -287,7 +323,11 @@ impl Workbench {
                 live: self.live.take(),
                 receipt: self.last_turn.take(),
                 error: self.error.take(),
-                status: None,
+                status: self
+                    .turns
+                    .finished
+                    .filter(|(_, ok)| !ok)
+                    .map(|_| Activity::Failed),
             },
         );
         self.turns.finished = None;
@@ -439,6 +479,7 @@ impl Workbench {
             Activity::Failed
         });
         lane.error = result.as_ref().err().map(crate::workspace_client::message);
+        self.turns.titles.remove(&chat);
         lane.receipt = Some(receipt);
         lane.desk = desk;
         cx.notify();

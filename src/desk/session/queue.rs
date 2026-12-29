@@ -11,6 +11,7 @@ pub(in crate::desk) struct QueueSeal {
     program: AgentProgram,
     access: [bool; 4],
     generation: u64,
+    selection: Option<Id>,
     // Retain the SDK's opaque device rule revision without reading private
     // files ourselves. Arc shares the already visible immutable snapshot.
     shown: Arc<Desk>,
@@ -66,6 +67,7 @@ impl Workbench {
             program,
             access: [access.send, access.focus, access.draft, access.tools],
             generation: self.turns.generation,
+            selection: self.turns.selection.get(&desk.conversation_id()).copied(),
             shown: Arc::clone(desk),
         })
     }
@@ -75,6 +77,7 @@ impl Workbench {
             && self.live.is_none()
             && self.plain_question(cx)
             && seal.permits(&self.shown, self.turns.generation)
+            && seal.selection == self.turns.selection.get(&seal.chat).copied()
             && !seal.shown.as_ref().clone().refresh_agent_access()
             && self.shown.validate_active_service().is_ok()
             && self
