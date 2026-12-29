@@ -63,7 +63,15 @@ impl Workbench {
         section()
             .gap(px(10.))
             .child(bar)
-            .child(markdown(body, true))
+            .child(self.journal_markdown(
+                body,
+                prose::Origin {
+                    id,
+                    revision: revision.unwrap_or_default(),
+                    edit: editable.then_some(source),
+                },
+                cx,
+            ))
     }
 
     pub(super) fn daily_entries(

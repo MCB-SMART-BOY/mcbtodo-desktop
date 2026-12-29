@@ -1,66 +1,34 @@
 use super::*;
-use gpui_kit::base::text::{TextView, TextViewStyle};
-
-const INDEX_LINKS: usize = 96;
-const MAX_TITLE_BYTES: usize = 512;
+#[cfg(test)]
+use prose::INDEX_LINKS;
 const OUTLINE_LIMIT: usize = 128;
 
-#[derive(Default)]
-pub(super) struct Outline {
-    pub(super) lines: usize,
-    pub(super) headings: BTreeMap<usize, (usize, String)>,
-    mentions: BTreeSet<usize>,
-    quotes: BTreeSet<usize>,
-    checks: BTreeMap<usize, bool>,
-    pub(super) links: Vec<String>,
-    pub(super) partial: bool,
-}
-fn checklist(line: &str) -> Option<bool> {
-    let trimmed = line.trim_start();
-    let mark = trimmed
-        .strip_prefix("- [")
-        .or_else(|| trimmed.strip_prefix("* ["))?;
-    if mark.starts_with(" ] ") {
-        Some(false)
-    } else if mark.starts_with("x] ") || mark.starts_with("X] ") {
-        Some(true)
-    } else {
-        None
-    }
-}
 fn toggle(text: &str, index: usize) -> Option<String> {
     let mut offset = 0;
     for (n, line) in text.split_inclusive('\n').enumerate() {
         if n == index {
-            let checked = checklist(line)?;
-            let start = offset + line.len() - line.trim_start().len() + 3;
-            let mut next = text.to_owned();
-            next.replace_range(start..start + 1, if checked { " " } else { "x" });
+            let (prefix, tail) = line.split_once('[')?;
+            let marker = prefix.trim_start_matches(['>', ' ', '\t', '　']).trim_end();
+            if !(matches!(marker, "+" | "-" | "*")
+                || marker
+                    .strip_suffix(['.', ')'])
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|x| x.is_ascii_digit())))
+            {
+                return None;
+            }
+            let target = match tail.get(..2)? {
+                " ]" => "x",
+                "X]" | "x]" => " ",
+                _ => return None,
+            };
+            let at = offset + prefix.len() + 1;
+            let mut next = text.to_string();
+            next.replace_range(at..at + 1, target);
             return Some(next);
         }
         offset += line.len();
     }
     None
-}
-
-// Reuse one parser for the inspector and the reading surface. Ranges are
-// byte offsets into the original line, including the surrounding brackets.
-fn wiki_links(line: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
-    let mut cursor = 0;
-    line.split('`').enumerate().flat_map(move |(n, part)| {
-        let base = cursor;
-        cursor += part.len() + 1;
-        let mut end = base;
-        part.split_inclusive("]]").filter_map(move |segment| {
-            end += segment.len();
-            if n % 2 != 0 {
-                return None;
-            }
-            let (_, raw) = segment.strip_suffix("]]")?.rsplit_once("[[")?;
-            let name = raw.trim();
-            (!name.is_empty()).then_some((end - raw.len() - 4..end, name))
-        })
-    })
 }
 
 pub(super) type Titles<'a> = BTreeMap<&'a str, Vec<Id>>;
@@ -74,98 +42,6 @@ pub(super) fn titles<'a>(env: &'a Environment, docs: &[Id]) -> Titles<'a> {
     result
 }
 
-// Only emit links to unambiguous, visible documents. Everything else,
-// including raw Markdown images, is literal text in this reading view.
-fn linked_line(value: &str, titles: &Titles) -> Option<String> {
-    fn literal(s: &str, out: &mut String) {
-        for ch in s.chars() {
-            if ch.is_ascii_punctuation() {
-                out.push('\\');
-            }
-            out.push(ch);
-        }
-    }
-    let mut text = String::new();
-    let mut rest = 0;
-    for (range, name) in wiki_links(value) {
-        let Some([id]) = titles.get(name).map(Vec::as_slice) else {
-            continue;
-        };
-        if name.len() > MAX_TITLE_BYTES {
-            continue;
-        }
-        literal(&value[rest..range.start], &mut text);
-        text.push('[');
-        literal(name, &mut text);
-        text.push_str(&format!("](#doc-{id})"));
-        rest = range.end;
-    }
-    if rest == 0 {
-        return None;
-    }
-    literal(&value[rest..], &mut text);
-    Some(text)
-}
-
-pub(super) fn outline_of(text: &str, markdown: bool) -> Outline {
-    let mut model = Outline {
-        lines: text.lines().count(),
-        ..Default::default()
-    };
-    if !markdown {
-        return model;
-    }
-    let mut fence: Option<(char, usize)> = None;
-    let mut known = BTreeSet::new();
-    for (index, line) in text.lines().enumerate() {
-        let trimmed = line.trim_start();
-        // Fences may be longer than three characters. An information string
-        // or a shorter run inside the example does not end the literal block.
-        if let Some((kind, length)) = fence {
-            let tail = trimmed.trim_start_matches(kind);
-            if trimmed.len() - tail.len() >= length && tail.trim().is_empty() {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(kind @ ('`' | '~')) = trimmed.chars().next() {
-            let tail = trimmed.trim_start_matches(kind);
-            let length = trimmed.len() - tail.len();
-            if length >= 3 && (kind != '`' || !tail.contains('`')) {
-                fence = Some((kind, length));
-                continue;
-            }
-        }
-        if let Some((prefix, heading)) = trimmed.split_once(' ')
-            && (1..=6).contains(&prefix.len())
-            && prefix.bytes().all(|b| b == b'#')
-            && !heading.trim().is_empty()
-        {
-            model
-                .headings
-                .insert(index, (prefix.len(), heading.trim().to_owned()));
-        }
-        if line.starts_with("> ") {
-            model.quotes.insert(index);
-        }
-        if let Some(value) = checklist(line) {
-            model.checks.insert(index, value);
-        }
-        for (_, title) in wiki_links(line) {
-            if title.len() > MAX_TITLE_BYTES
-                || (known.len() >= INDEX_LINKS && !known.contains(title))
-            {
-                model.partial = true;
-            } else {
-                model.mentions.insert(index);
-                if known.insert(title) {
-                    model.links.push(title.to_owned());
-                }
-            }
-        }
-    }
-    model
-}
 pub(super) fn section(name: &str) -> Div {
     column()
         .flex_none()
@@ -183,184 +59,15 @@ fn action_row(id: impl Into<ElementId>, name: impl Into<String>) -> Stateful<Div
 }
 
 impl Workbench {
-    pub(super) fn document_line(
-        &self,
-        index: usize,
-        line: &str,
-        titles: &Titles,
-        editable: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let model = &self.room.library.current_index;
-        let mut value = line;
-        let mut part = div().flex_none().min_w_0().w_full();
-        if let Some((level, heading)) = model.headings.get(&index) {
-            if index == 0 && *level == 1 {
-                return part;
-            }
-            value = heading;
-            part = part
-                .mt(px(27.))
-                .mb(px(10.))
-                .text_size(px(if *level < 3 { 18. } else { 16. }))
-                .font_weight(FontWeight::SEMIBOLD);
-        } else if let Some(checked) = model.checks.get(&index) {
-            let checked = checklist(line).unwrap_or(*checked);
-            value = &line.trim_start()[6..];
-            let check = div()
-                .size(px(13.))
-                .rounded(px(2.))
-                .border_1()
-                .border_color(rgb(colors().muted))
-                .flex()
-                .items_center()
-                .justify_center();
-            let check = if checked {
-                check
-                    .bg(rgb(colors().text))
-                    .border_color(rgb(colors().text))
-                    .child(crate::icons::icon_at(Icon::Check, colors().panel, 11.))
-            } else {
-                check
-            };
-            part = part.flex().items_center().min_h(px(34.)).gap(px(10.));
-            if editable && let Some(&(id, revision, _)) = self.room.opened.as_ref() {
-                let tick = control(("document-checkbox", index))
-                    .px_0()
-                    .w(px(16.))
-                    .h(px(28.))
-                    .child(check)
-                    .aria_label("修改清单，不改变工作状态")
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        if a.room.document != Some(id) || a.sending {
-                            return;
-                        }
-                        let Some(source) = a.source_text(id, revision) else {
-                            return;
-                        };
-                        let source = match &a.room.editor {
-                            Some(Editor {
-                                document: DocumentEdit::Checklist(pending),
-                                ..
-                            }) => pending,
-                            Some(_) => return,
-                            None => source,
-                        };
-                        let Some(next) = toggle(source, index) else {
-                            return;
-                        };
-                        if a.room.editor.is_none() {
-                            a.edit_object(Operation::Revise(id), w, cx);
-                        }
-                        if let Some(editor) = &mut a.room.editor {
-                            if next == editor.initial {
-                                a.room.editor = None;
-                            } else {
-                                editor.document = DocumentEdit::Checklist(next);
-                                editor.discard = false;
-                            }
-                            w.focus(&a.focus, cx);
-                            a.error = None;
-                            cx.notify();
-                        }
-                    }));
-                part = part.child(tick);
-            } else {
-                part = part.child(div().w(px(16.)).opacity(0.58).child(check));
-            }
-            if checked {
-                part = part.text_color(rgb(colors().muted)).line_through();
-            }
-        } else if line.trim().is_empty() {
-            // Adjacent headings and quotations supply their own margins.
-            if model.headings.contains_key(&(index + 1))
-                || model.quotes.contains(&(index + 1))
-                || (index > 0 && model.quotes.contains(&(index - 1)))
-            {
-                return part;
-            }
-            return part.h(px(10.));
-        } else if model.quotes.contains(&index)
-            && let Some(quote) = value.strip_prefix("> ")
-        {
-            part = part
-                .border_l_2()
-                .border_color(rgb(colors().muted))
-                .px(px(16.))
-                .py(px(6.))
-                .mt(px(17.))
-                .mb(px(
-                    if model.headings.contains_key(&(index + 1))
-                        || model.headings.contains_key(&(index + 2))
-                    {
-                        0.
-                    } else {
-                        17.
-                    },
-                ))
-                .line_height(px(26.6))
-                .text_color(rgb(colors().subtle));
-            value = quote;
-        }
-        if model.mentions.contains(&index)
-            && let Some(text) = linked_line(value, titles)
-            && let Some(&(doc, rev, _)) = self.room.opened.as_ref()
-        {
-            let owner = cx.weak_entity();
-            let palette = colors();
-            let style = TextViewStyle::default()
-                .with_foreground(
-                    rgb(if model.quotes.contains(&index) {
-                        palette.subtle
-                    } else {
-                        palette.text
-                    })
-                    .into(),
-                )
-                .with_link(rgb(palette.accent).into())
-                .with_link_hover(rgb(palette.accent).into())
-                .with_selection(rgb(palette.select).into());
-            let linked = TextView::markdown(("linked-passage", index), text)
-                .markdown_raw_html(false)
-                .style(style)
-                .link(|link, _| link.url.starts_with("#doc-").then(|| link.clone()))
-                .on_link_click(move |url, _, w, cx| {
-                    let Some(id) = url.strip_prefix("#doc-").and_then(|s| s.parse::<Id>().ok())
-                    else {
-                        return;
-                    };
-                    let _ = owner.update(cx, |app, cx| {
-                        let Some(env) = app.room.visible_env(&app.shown) else {
-                            return;
-                        };
-                        if app.room.document != Some(doc)
-                            || app.source_text(doc, rev).is_none()
-                            || app.room.editing()
-                            || !visible_entries(env, app.shown.scope).any(|item| item.id == id)
-                        {
-                            return;
-                        }
-                        app.open_resource(id, w, cx);
-                    });
-                })
-                .w_full()
-                .min_w_0()
-                .text_size(px(14.))
-                .line_height(px(28.));
-            return part.child(div().min_w_0().flex_1().child(linked));
-        }
-        let selectable =
-            SelectableText::new(("passage", index), value.to_owned()).document_order(index as u64);
-        part.child(div().min_w_0().flex_1().child(selectable))
-    }
     pub(super) fn link_target(
         &self,
         id: Id,
         label: String,
         key: String,
+        backlink: Option<Id>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let glyph = if key.starts_with("outgoing-") {
+        let glyph = if backlink.is_none() {
             Icon::Link
         } else {
             Icon::File
@@ -377,6 +84,12 @@ impl Workbench {
             .on_click(cx.listener(move |a, _, w, cx| {
                 if a.room.is_resource_map() {
                     a.select_map_node(id, w, cx);
+                } else if let Some(target) = backlink {
+                    if let Some((here, rev, _)) = &a.room.opened
+                        && *here == target
+                    {
+                        a.follow_destination(target, *rev, Destination::Backlink(id), w, cx);
+                    }
                 } else {
                     a.open_resource(id, w, cx);
                 }
@@ -473,8 +186,13 @@ impl Workbench {
                     } else {
                         name.clone()
                     };
-                    result =
-                        result.child(self.link_target(id, title, format!("outgoing-{i}-{id}"), cx));
+                    result = result.child(self.link_target(
+                        id,
+                        title,
+                        format!("outgoing-{i}-{id}"),
+                        None,
+                        cx,
+                    ));
                 }
             }
         }
@@ -702,16 +420,14 @@ mod tests {
     fn visible_links_preserve_prose_and_leave_ambiguous_names_and_code_alone() {
         let id = Id::new_v4();
         let titles = Titles::from([("海报", vec![id]), ("同名", vec![id, Id::new_v4()])]);
-        let linked = linked_line("看[[海报]]与[[同名]]，再看[[海报]]。", &titles).unwrap();
-        assert_eq!(linked.matches(&format!("[海报](#doc-{id})")).count(), 2);
-        assert!(linked.contains("同名"));
-        assert!(linked_line("\u{60}[[海报]]\u{60} [[同名]]", &titles).is_none());
-        assert!(linked_line("[[未知]]", &titles).is_none());
-        assert!(
-            linked_line("![](file) [[海报]]", &titles)
-                .unwrap()
-                .starts_with(r"\!\[\]\(file\)")
+        let o = outline_of(
+            "看[[海报]]与[[同名]]，再看[[海报]]。\n\n~~~\n[[未知]]\n~~~",
+            true,
         );
+        assert_eq!(o.links, ["海报", "同名"]);
+        assert_eq!(unique(&titles, "海报"), Some(id));
+        assert_eq!(unique(&titles, "同名"), None);
+        assert_eq!(unique(&titles, "未知"), None);
     }
 
     #[test]
@@ -754,5 +470,244 @@ mod tests {
         assert_eq!(toggle(&next, 1).unwrap(), text);
         assert!(toggle(text, 0).is_none());
         assert!(toggle(text, 3).is_none());
+    }
+}
+
+fn unique(titles: &Titles, name: &str) -> Option<Id> {
+    match titles.get(name)?.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    }
+}
+
+enum Destination<'a> {
+    Link(&'a str),
+    Backlink(Id),
+}
+
+impl Workbench {
+    // Validate both endpoints after the SDK read, before changing history.
+    pub(in crate::desk::ui::scopes) fn follow_note(
+        &mut self,
+        from: Id,
+        revision: Id,
+        target: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow_destination(from, revision, Destination::Link(target), w, cx)
+    }
+
+    fn follow_destination(
+        &mut self,
+        from: Id,
+        revision: Id,
+        route: Destination<'_>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.room.editing()
+            || self.read_denied
+            || self.sending
+            || self.source_text(from, revision).is_none()
+        {
+            return;
+        }
+        let Some(env) = self.room.visible_env(&self.shown) else {
+            return;
+        };
+        let scope = self.shown.scope;
+        let (id, name, anchor, mention) = match route {
+            Destination::Link(target) => {
+                let (name, anchor) = target.split_once('#').unwrap_or((target, ""));
+                let name = name.trim();
+                let id = if name.is_empty() {
+                    from
+                } else if let Some(id) = unique(&titles(env, &visible_documents(env, scope)), name)
+                {
+                    id
+                } else {
+                    self.error = Some("未找到唯一可见的同名资料。请在目录核对标题。".into());
+                    cx.notify();
+                    return;
+                };
+                (id, name, anchor, None)
+            }
+            Destination::Backlink(id) => {
+                let Some(name) = env.labels.get(&from) else {
+                    return;
+                };
+                if !self
+                    .room
+                    .library
+                    .references(env, scope)
+                    .edges
+                    .contains(&(id, from))
+                {
+                    return;
+                }
+                (id, name.as_str(), "", Some(name.clone()))
+            }
+        };
+        let Some(doc) = env.resources.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let rev = doc.revision;
+        let md = doc.media == "text/markdown";
+        let name = name.trim().to_owned();
+        let anchor = anchor.trim().to_owned();
+        let ticket = self.room.load;
+        self.room.library.link_ticket = self.room.library.link_ticket.wrapping_add(1);
+        let serial = self.room.library.link_ticket;
+        if self.room.document == Some(id) && mention.is_none() {
+            if let Some(line) = self.room.library.current_index.resolve(&anchor) {
+                self.remember();
+                self.room.library.go_to_line(line);
+                self.error = None;
+            } else if !anchor.is_empty() {
+                self.error = Some("标题或段落不存在或有重名，仍在原处。".into());
+            }
+            cx.notify();
+            return;
+        }
+        let desk = self.shown.clone();
+
+        let expected = if mention.is_some() { from } else { id };
+        cx.spawn_in(w, async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let text = desk.read_resource(id, rev).ok()?;
+                    let index = outline_of(&text, md);
+                    let line = if let Some(name) = mention {
+                        index.mention_line(&name)
+                    } else if anchor.is_empty() {
+                        Some(0)
+                    } else {
+                        index.resolve(&anchor)
+                    };
+                    Some((text, index, line))
+                })
+                .await;
+            let _ = this.update_in(cx, |a, w, cx| {
+                if a.page != Page::Scopes
+                    || a.shown.scope != scope
+                    || a.room.load != ticket
+                    || a.room.library.link_ticket != serial
+                    || a.read_denied
+                    || a.room.editing()
+                    || a.sending
+                    || a.source_text(from, revision).is_none()
+                {
+                    return;
+                }
+                let Some(env) = a.room.visible_env(&a.shown) else {
+                    return;
+                };
+                if !env
+                    .resources
+                    .iter()
+                    .any(|r| r.id == id && r.revision == rev)
+                    || (!name.is_empty()
+                        && unique(&titles(env, &visible_documents(env, scope)), &name)
+                            != Some(expected))
+                {
+                    return;
+                }
+                match loaded {
+                    Some((text, index, Some(line))) => {
+                        a.open_resource(id, w, cx);
+                        if a.room.document == Some(id) {
+                            a.room.library.install(id, rev, index);
+                            a.room.opened = Some((id, rev, text));
+                            a.room.library.go_to_line(line);
+                        }
+                    }
+                    Some((_, _, None)) => {
+                        a.error = Some("标题或段落不存在或有重名，仍在原处。".into())
+                    }
+                    None => a.error = Some("无法核对资料及版本，仍在原处。".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(in crate::desk::ui::scopes) fn toggle_note_check(
+        &mut self,
+        (op, id, rev): (Operation, Id, Id),
+        index: usize,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending
+            || !self.can_write()
+            || self.offline.is_some()
+            || self.read_denied
+            || self.room.composing(cx)
+        {
+            return;
+        }
+        let Some(env) = self.room.visible_env(&self.shown) else {
+            return;
+        };
+        if !env.editable
+            || !env
+                .resources
+                .iter()
+                .any(|r| r.id == id && r.revision == rev && r.home == self.shown.scope)
+        {
+            return;
+        }
+        let Some(text) = self.source_text(id, rev) else {
+            return;
+        };
+        let is_doc = self.room.document == Some(id);
+        let model = if is_doc {
+            &self.room.library.current_index
+        } else if let Some(index) = self.room.journal.markdown(id) {
+            index
+        } else {
+            return;
+        };
+        if !model.checks.contains_key(&index) {
+            return;
+        }
+        let source = match &self.room.editor {
+            Some(Editor {
+                document: DocumentEdit::Checklist(pending),
+                op: Operation::Revise(current),
+                ..
+            }) if *current == id => pending,
+            Some(_) => return,
+            None => text,
+        };
+        let Some(next) = toggle(source, index) else {
+            return;
+        };
+        if next.lines().nth(index).is_none_or(|line| {
+            line.split_once('[')
+                .is_none_or(|(_, tail)| tail.starts_with(" ]") == checked)
+        }) {
+            return;
+        }
+        if self.room.editor.is_none() {
+            self.edit_object(op, w, cx);
+        }
+        if let Some(editor) = &mut self.room.editor {
+            if is_doc {
+                if editor.initial == next {
+                    self.room.editor = None;
+                } else {
+                    editor.document = DocumentEdit::Checklist(next);
+                    editor.discard = false;
+                }
+                w.focus(&self.focus, cx);
+            } else {
+                editor.field.update(cx, |s, cx| s.replace_all(next, w, cx));
+            }
+            self.error = None;
+            cx.notify();
+        }
     }
 }

@@ -10,8 +10,8 @@ mod links;
 mod map;
 mod tabs;
 pub(super) use actions::{Menu, header_prefix};
-use links::{Outline, outline_of};
 pub(super) use map::MapPlace;
+use prose::{Outline, outline_of};
 
 #[derive(Default)]
 struct Inspector {
@@ -38,12 +38,11 @@ impl Inspector {
     }
 }
 
-const PAGE_LINES: usize = 320;
+use gpui_kit::{ListAlignment, ListOffset, ListState, list};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct ReadingPlace {
     revision: Id,
-    offset: gpui_kit::Point<gpui_kit::Pixels>,
-    first: usize,
+    offset: ListOffset,
 }
 
 #[derive(Default)]
@@ -92,13 +91,14 @@ pub(super) struct Library {
     pub(super) shelf: Shelf,
     other: BTreeMap<Id, Shelf>,
     pub(super) drafts: BTreeMap<(Id, Id), Editor>,
-    pub(super) scroll: ScrollHandle,
+    reader: Option<ListState>,
     place: Option<ReadingPlace>,
     strip: ScrollHandle,
     tree_scroll: UniformListScrollHandle,
     inspector: Inspector,
     pub(super) map: Option<map::ReferenceMap>,
     current_index: Outline,
+    link_ticket: u64,
     pub(super) entry_dates: BTreeMap<Id, chrono::NaiveDate>,
     mentions: BTreeMap<Id, index::Mentions>,
     indexing: Option<(u64, Id, Id)>,
@@ -114,24 +114,29 @@ pub(super) struct Library {
 impl Library {
     pub(super) fn position(&self) -> Option<ReadingPlace> {
         self.place.map(|p| ReadingPlace {
-            offset: self.scroll.offset(),
+            offset: self
+                .reader
+                .as_ref()
+                .map_or(p.offset, ListState::logical_scroll_top),
             ..p
         })
     }
     pub(super) fn restore_place(&mut self, place: Option<ReadingPlace>) {
         self.place = place;
-        self.scroll
-            .set_offset(place.map(|p| p.offset).unwrap_or_default());
+        if let Some(reader) = &self.reader {
+            reader.scroll_to(place.map(|p| p.offset).unwrap_or_default());
+        }
     }
     pub(super) fn leave(&mut self, id: Option<Id>) {
         if let (Some(id), Some(place)) = (id, self.position()) {
             self.shelf.offsets.insert(id, place);
         }
+        self.link_ticket = self.link_ticket.wrapping_add(1);
         self.place = None;
         self.close_map();
         self.menu = None;
         self.current_index = Outline::default();
-        self.scroll = ScrollHandle::new();
+        self.reader = None;
     }
     pub(super) fn reconcile(&mut self, env: &Environment, scope: Id) {
         self.entry_dates = journal::entry_dates(env, scope);
@@ -164,27 +169,57 @@ impl Library {
             .map(|d| (d.id, d.revision))
             .collect();
     }
-    pub(super) fn loaded(&mut self, id: Id, revision: Id, text: &str, markdown: bool) {
-        if self.place.is_none_or(|p| p.revision != revision) {
-            self.restore_place(Some(ReadingPlace {
-                revision,
-                first: 0,
-                offset: Default::default(),
-            }));
-        }
-        self.current_index = outline_of(text, markdown);
+    #[cfg(test)]
+    fn loaded(&mut self, id: Id, revision: Id, text: &str, markdown: bool) {
+        self.install(id, revision, outline_of(text, markdown));
+    }
+
+    pub(super) fn install(&mut self, id: Id, revision: Id, index: Outline) {
+        let offset = self
+            .position()
+            .filter(|p| p.revision == revision)
+            .map(|p| p.offset)
+            .unwrap_or_default();
+        self.current_index = index;
+        // The header replaces a leading H1. Each other row covers one complete
+        // Markdown block, so arbitrary file line numbers never divide a table or fence.
+        let count = self.current_index.blocks.len() + self.current_index.plain.len() + 2
+            - self.skip_title();
+        let reader = ListState::new(count, ListAlignment::Top, px(300.));
+        reader.scroll_to(offset);
+        self.reader = Some(reader);
+        self.place = Some(ReadingPlace { revision, offset });
         self.mentions.insert(
             id,
             index::Mentions::from_outline(revision, &self.current_index),
         );
         self.failed.remove(&id);
     }
+    fn skip_title(&self) -> usize {
+        usize::from(
+            self.current_index
+                .headings
+                .get(&0)
+                .is_some_and(|(level, _)| *level == 1),
+        )
+    }
     fn go_to_line(&mut self, index: usize) {
-        if let Some(place) = &mut self.place {
-            place.first = index / PAGE_LINES * PAGE_LINES;
-            let line = index - place.first;
-            self.scroll
-                .scroll_to_top_of_item(if line == 0 { 0 } else { line + 1 });
+        if let Some(reader) = &self.reader {
+            let item_ix = if index == 0 {
+                0
+            } else if self.current_index.blocks.is_empty() {
+                index + 1
+            } else {
+                let end = self
+                    .current_index
+                    .blocks
+                    .partition_point(|b| b.line <= index);
+                end.saturating_sub(self.skip_title())
+            };
+            reader.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
         }
     }
     fn close_map(&mut self) {
@@ -647,13 +682,12 @@ impl Workbench {
         &self,
         env: &Environment,
         id: Id,
-        titles: &links::Titles,
         center: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let lib = &self.room.library;
 
-        let Some((opened, rev, text)) = &self.room.opened else {
+        let Some((opened, rev, _)) = &self.room.opened else {
             return column().p_5().child(caption("正在读取原文…"));
         };
         let Some(doc) = env
@@ -668,15 +702,51 @@ impl Workbench {
             .editor
             .as_ref()
             .filter(|e| e.in_reader(&self.room, &self.shown));
-        let text = match editor.map(|e| &e.document) {
-            Some(DocumentEdit::Checklist(pending)) => pending,
-            _ => text,
-        };
         let editable = env.editable
             && doc.home == self.shown.scope
             && self.offline.is_none()
             && self.can_write()
             && !lib.drafts.contains_key(&(self.shown.scope, id));
+        if editor.is_none_or(|e| matches!(e.document, DocumentEdit::Checklist(_))) {
+            let Some(state) = lib.reader.clone() else {
+                return column();
+            };
+            let revision = *rev;
+            let owner = cx.weak_entity();
+            let origin = prose::Origin {
+                id,
+                revision,
+                edit: editable.then_some(Operation::Revise(id)),
+            };
+            return column()
+                .flex_1()
+                .text_size(px(14.))
+                .line_height(px(28.))
+                .child(
+                    column()
+                        .flex_1()
+                        .child(
+                            list(state, move |slot, _, cx| {
+                                owner
+                                    .update(cx, |a, cx| a.reader_row(slot, origin, center, cx))
+                                    .unwrap_or_else(|_| div())
+                                    .into_any_element()
+                            })
+                            .size_full(),
+                        )
+                        .contain_text_selection(format!("document-{id}-{rev}")),
+                );
+        }
+        self.document_editor(
+            editor.unwrap(),
+            self.document_actions(env, id, doc.home, cx),
+            center,
+            cx,
+        )
+    }
+
+    fn document_actions(&self, env: &Environment, id: Id, home: Id, cx: &mut Context<Self>) -> Div {
+        let lib = &self.room.library;
         let mut actions = row()
             .flex_none()
             .gap(px(7.))
@@ -686,7 +756,7 @@ impl Workbench {
                 caption(format!(
                     "{}　/　{}",
                     self.document_group(id),
-                    scope_caption(&self.shown, doc.home)
+                    scope_caption(&self.shown, home)
                 ))
                 .min_w_0()
                 .flex_1()
@@ -705,14 +775,8 @@ impl Workbench {
                 .child(self.pin_icon(pinned))
                 .on_click(cx.listener(move |a, _, _, cx| a.toggle_pin(id, cx))),
         );
-        let map_button = control("document-map")
-            .child(icon(Icon::Graph, colors().accent))
-            .child("知识图谱")
-            .on_click(cx.listener(|a, _, w, cx| {
-                a.document_key("g", w, cx);
-            }));
-        if doc.home != self.shown.scope && env.scopes.iter().any(|s| s.id == doc.home) {
-            let origin = doc.home;
+        if home != self.shown.scope && env.scopes.iter().any(|s| s.id == home) {
+            let origin = home;
             actions = actions.child(outline("open-home").child("前往归属范围").on_click(
                 cx.listener(move |a, _, w, cx| {
                     if !a.sending
@@ -730,22 +794,88 @@ impl Workbench {
                 }),
             ));
         }
-        let paper = column().flex_1();
-        let mut tools = row().flex_none().flex_wrap().child(map_button);
-        if editable && doc.media == "text/markdown" {
-            let revision = *rev;
-            tools = tools.child(
-                outline("extract")
-                    .child(icon(Icon::Plus, colors().muted))
-                    .keep_text_selection("selected-passage")
-                    .child("提取工作…")
-                    .on_click(cx.listener(move |a, _, w, cx| {
-                        a.edit_object(Operation::Extract(id, revision), w, cx)
-                    })),
-            );
+        actions
+    }
+    fn reader_row(
+        &self,
+        slot: usize,
+        origin: prose::Origin,
+        center: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let prose::Origin { id, revision, edit } = origin;
+        let Some(env) = self.room.visible_env(&self.shown) else {
+            return div();
+        };
+        let Some((opened, rev, text)) = &self.room.opened else {
+            return div();
+        };
+        if self.read_denied || self.room.document != Some(id) || (*opened, *rev) != (id, revision) {
+            return div();
         }
-        let first = lib.place.map_or(0, |p| p.first);
-        let lines = lib.current_index.lines;
+        let Some(doc) = env
+            .resources
+            .iter()
+            .find(|d| d.id == id && d.revision == revision)
+        else {
+            return div();
+        };
+        let editor = self
+            .room
+            .editor
+            .as_ref()
+            .filter(|e| e.in_reader(&self.room, &self.shown));
+        let text = match editor.map(|e| &e.document) {
+            Some(DocumentEdit::Checklist(pending)) => pending,
+            _ => text,
+        };
+        let lib = &self.room.library;
+        let editable = edit.is_some();
+        let row_base = column().w_full().flex_none().px(px(reading_inset(center)));
+        let scale = reading_scale(center);
+        if let Some(n) = slot.checked_sub(1) {
+            if let Some(block) = lib.current_index.blocks.get(n + lib.skip_title()) {
+                return row_base.child(self.prose_block(block, text, origin, cx));
+            }
+            if let Some(line) = lib
+                .current_index
+                .plain
+                .get(n)
+                .and_then(|range| text.get(range.clone()))
+            {
+                return row_base.min_h(px(28.)).child(
+                    SelectableText::new(("passage", n), line.to_owned()).document_order(n as u64),
+                );
+            }
+            let mut tail = row_base.pb(px(80. + scale * 20.));
+            if text.is_empty() {
+                tail = tail.child(caption("此版本没有正文。"));
+            }
+            if editor.is_none() {
+                let mut tools = row().flex_none().flex_wrap().child(
+                    control("document-map")
+                        .child(icon(Icon::Graph, colors().accent))
+                        .child("知识图谱")
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            a.document_key("g", w, cx);
+                        })),
+                );
+                if editable && doc.media == "text/markdown" {
+                    tools = tools.child(
+                        outline("extract")
+                            .child(icon(Icon::Plus, colors().muted))
+                            .keep_text_selection("selected-passage")
+                            .child("提取工作…")
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.edit_object(Operation::Extract(id, revision), w, cx)
+                            })),
+                    );
+                }
+                tail = tail.mt(px(8.)).child(pane::rule()).child(tools);
+            }
+            return tail;
+        }
+        let actions = self.document_actions(env, id, doc.home, cx);
         let heading = lib
             .current_index
             .headings
@@ -754,109 +884,32 @@ impl Workbench {
             .map(|(_, name)| name.to_owned())
             .or_else(|| env.labels.get(&id).cloned())
             .unwrap_or_else(|| format!("资料 · {}", short(id)));
-        if let Some(editor) = editor
-            && !matches!(editor.document, DocumentEdit::Checklist(_))
-        {
-            return self.document_editor(editor, actions, center, cx);
-        }
-        // The heading occupies one child. Outline targets retain one child per source line.
-        let mut reading = note_sheet(center)
-            .id(format!("reading-{id}"))
-            .overflow_y_scroll()
-            .track_scroll(&lib.scroll)
-            .text_size(px(14.))
-            .line_height(px(28.))
+        row_base
+            .pt(px(21. + scale * 13.))
+            .child(actions)
             .child(
-                column()
-                    .flex_none()
-                    .child(actions)
-                    .child(
-                        note_title(center)
-                            .mt(px(12.))
-                            .mb(px(18.))
-                            .child(heading.clone()),
-                    )
-                    .child(
-                        caption(format!(
-                            "{}    ·    第 {} 版    ·    {} 字    ·    {}",
-                            directory::revision_label(&doc.media),
-                            doc.rev,
-                            text.chars().count(),
-                            if editable {
-                                "归属范围"
-                            } else if doc.home == self.shown.scope {
-                                "只读"
-                            } else {
-                                "收录 · 在归属范围编辑"
-                            }
-                        ))
-                        .text_size(px(11.))
-                        .line_height(px(16.)),
-                    ),
-            );
-        for (index, line) in text.lines().enumerate().skip(first).take(PAGE_LINES) {
-            // A journal may use its first plain line as the display title.
-            // Keep its original line slot for the outline and revision offsets.
-            if index == 0
-                && line == heading
-                && doc.media == "text/markdown"
-                && !line.starts_with(['-', '*', '>', '#', ' ', '\t', '`', '~'])
-            {
-                reading = reading.child(div().flex_none());
-            } else {
-                reading = reading.child(self.document_line(index, line, titles, editable, cx));
-            }
-        }
-        if text.is_empty() {
-            reading = reading.child(caption("此版本没有正文。"));
-        }
-        let mut paper = paper.child(
-            reading
-                .children(
-                    editor.is_none().then_some(
-                        column()
-                            .flex_none()
-                            .mt(px(8.))
-                            .child(pane::rule())
-                            .child(tools),
-                    ),
-                )
-                .contain_text_selection(format!("document-{id}-{rev}-{first}")),
-        );
-        if lines > PAGE_LINES {
-            let mut foot = pane::footer()
-                .pr(px(if lib.inspector.visible() { 12. } else { 54. }))
-                .flex_wrap()
-                .child(caption(format!(
-                    "第 {} – {} 行 / 共 {lines} 行",
-                    first + 1,
-                    (first + PAGE_LINES).min(lines)
-                )))
-                .child(div().flex_1());
-            for (name, next) in [
-                ("上一页", first.checked_sub(PAGE_LINES)),
-                (
-                    "下一页",
-                    (first + PAGE_LINES < lines).then_some(first + PAGE_LINES),
-                ),
-            ] {
-                if let Some(next) = next {
-                    let rev = *rev;
-                    foot = foot.child(control(name).child(name).on_click(cx.listener(
-                        move |a, _, _, cx| {
-                            if a.room.document == Some(id)
-                                && a.room.library.place.is_some_and(|p| p.revision == rev)
-                            {
-                                a.room.library.go_to_line(next);
-                                cx.notify();
-                            }
-                        },
-                    )));
-                }
-            }
-            paper = paper.child(foot);
-        }
-        paper
+                note_title(center)
+                    .mt(px(12.))
+                    .mb(px(18.))
+                    .child(heading.clone()),
+            )
+            .child(
+                caption(format!(
+                    "{}    ·    第 {} 版    ·    {} 字    ·    {}",
+                    directory::revision_label(&doc.media),
+                    doc.rev,
+                    lib.current_index.chars,
+                    if editable {
+                        "归属范围"
+                    } else if doc.home == self.shown.scope {
+                        "只读"
+                    } else {
+                        "收录 · 在归属范围编辑"
+                    }
+                ))
+                .text_size(px(11.))
+                .line_height(px(16.)),
+            )
     }
     pub(super) fn reader_can_toggle(&self) -> bool {
         !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none()
@@ -895,11 +948,7 @@ impl Workbench {
             (Some(id), Some(index), Some(map)) => {
                 self.resource_map(env, index, map, id, center, cx)
             }
-            (Some(id), Some(index), _) => self.resource_sheet(env, id, &index.titles, center, cx),
-            (Some(id), None, _) => {
-                let titles = links::titles(env, &visible_documents(env, self.shown.scope));
-                self.resource_sheet(env, id, &titles, center, cx)
-            }
+            (Some(id), _, _) => self.resource_sheet(env, id, center, cx),
             _ => self.journal_view(env, center, height, cx),
         };
         let main = column().relative().flex_1().child(tabs).child(page);
@@ -994,7 +1043,6 @@ mod tests {
             preview,
             ReadingPlace {
                 revision: preview,
-                first: 0,
                 offset: Default::default(),
             },
         );
@@ -1063,21 +1111,21 @@ mod tests {
     }
 
     #[test]
-    fn a_new_revision_never_inherits_the_previous_page_or_offset() {
+    fn a_new_revision_never_inherits_the_previous_block_or_offset() {
         let [id, rev, next] = [1, 2, 3].map(Id::from_u128);
         let mut library = Library::default();
-        let text = "正文\n".repeat(PAGE_LINES + 2);
+        let text = "正文\n\n".repeat(400);
         library.loaded(id, rev, &text, true);
-        library.go_to_line(PAGE_LINES + 1);
+        library.go_to_line(660);
         let current = library.position().unwrap();
-        assert_eq!(current.first, PAGE_LINES);
+        assert_eq!(current.offset.item_ix, 331);
         library.leave(Some(id));
         library.restore_place(Some(current));
         library.loaded(id, rev, &text, true);
-        assert_eq!(library.position().unwrap().first, PAGE_LINES);
+        assert_eq!(library.position().unwrap().offset.item_ix, 331);
         library.loaded(id, next, "短文", true);
         let reset = library.position().unwrap();
-        assert_eq!(reset.first, 0);
+        assert_eq!(reset.offset.item_ix, 0);
         assert_eq!(reset.revision, next);
         assert_eq!(reset.offset, Default::default());
     }

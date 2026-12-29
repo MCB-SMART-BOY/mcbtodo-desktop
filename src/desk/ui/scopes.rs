@@ -69,6 +69,7 @@ struct Editor {
     field: Entity<TextareaState>,
     live: live::Live,
     source_mode: bool,
+    completion: Option<usize>,
     initial: String,
     document: DocumentEdit,
     discard: bool,

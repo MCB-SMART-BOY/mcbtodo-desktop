@@ -4,7 +4,7 @@ use chrono::{NaiveDate, Utc};
 mod entry;
 pub(super) use entry::Entry;
 mod view;
-use directory::{label, markdown};
+use directory::label;
 use mcbtodo_client::model::{
     WorkItemStatus,
     workspace::{Activity, RecentKind, WorkItem},
@@ -26,6 +26,7 @@ struct Leaf {
     text: Result<String, String>,
 }
 struct Reading {
+    markdown: BTreeMap<Id, prose::Outline>,
     pages: Vec<Leaf>,
     activity: Result<Activity, String>,
     related: Vec<(Period, Sheet, Id)>,
@@ -46,6 +47,11 @@ pub(super) struct Book {
     pub(super) scroll: ScrollHandle,
     reveal: Option<Sheet>,
     restore_y: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+}
+impl Book {
+    pub(super) fn markdown(&self, id: Id) -> Option<&prose::Outline> {
+        self.reading.as_ref()?.markdown.get(&id)
+    }
 }
 impl Default for Book {
     fn default() -> Self {
@@ -362,6 +368,7 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move {
+                    let mut markdown = BTreeMap::new();
                     let pages = docs
                         .into_iter()
                         .map(|(page, rev)| {
@@ -372,6 +379,10 @@ impl Workbench {
                                     Some(rev) => desk.read_resource(period.id(scope, page), rev),
                                 })
                                 .map_err(|e| crate::workspace_client::message(&e));
+                            if let Ok(body) = &text {
+                                markdown
+                                    .insert(period.id(scope, page), prose::outline_of(body, true));
+                            }
                             Leaf {
                                 page,
                                 revision,
@@ -386,6 +397,9 @@ impl Workbench {
                             let text = desk
                                 .read_resource(entry.id, entry.revision?)
                                 .map_err(|e| crate::workspace_client::message(&e));
+                            if let Ok(body) = &text {
+                                markdown.insert(entry.id, prose::outline_of(body, true));
+                            }
                             Some((entry, text))
                         })
                         .collect();
@@ -402,6 +416,7 @@ impl Workbench {
                         });
                     }
                     Reading {
+                        markdown,
                         entries,
                         resources,
                         pages,

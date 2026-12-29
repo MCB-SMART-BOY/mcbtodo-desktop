@@ -1,0 +1,322 @@
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gpui_kit::{
+    ImageCacheError, ImageSource, Overflow, SharedUri, StyleRefinement,
+    base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView, TextViewStyle},
+};
+
+const PNG: &str = "data:image/png;base64,";
+pub(in crate::desk::ui::scopes) fn image_markup(bytes: &[u8]) -> Option<String> {
+    valid_png(bytes).then(|| format!("![图片]({PNG}{})", STANDARD.encode(bytes)))
+}
+
+fn valid_png(bytes: &[u8]) -> bool {
+    if bytes.len() < 33
+        || bytes.len() > 192 * 1024
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    {
+        return false;
+    }
+    let dim = |index| u32::from_be_bytes(bytes[index..index + 4].try_into().unwrap());
+    let (w, h) = (dim(16), dim(20));
+    w > 0 && h > 0 && w.saturating_mul(h) <= 2_097_152
+}
+
+fn image(uri: &SharedUri) -> ImageSource {
+    if let Some(encoded) = uri.as_ref().strip_prefix(PNG)
+        && encoded.len() <= 256 * 1024
+        && let Ok(bytes) = STANDARD.decode(encoded)
+        && valid_png(&bytes)
+    {
+        return Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            bytes,
+        ))
+        .into();
+    }
+    ImageSource::Custom(Arc::new(|_, _| {
+        Some(Err(ImageCacheError::Asset("未加载图片".into())))
+    }))
+}
+
+struct Inline;
+impl MarkdownPlugin for Inline {
+    fn name(&self) -> &str {
+        "inline-note"
+    }
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Link(l) = node else {
+            return None;
+        };
+        let value = node.to_string();
+        let content = match l.url.as_str() {
+            "#note-mark" => Token::Mark(value.clone()),
+            "#note-tex" => Token::Math(value.clone()),
+            _ => return None,
+        };
+        Some(MarkdownNode::new(self.name(), content).text(value))
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        match node.data::<Token>() {
+            Some(Token::Math(x)) => formula::render(x, false),
+            _ => div()
+                .rounded_sm()
+                .px_1()
+                .bg(rgb(colors().amber_fill))
+                .text_color(rgb(colors().text))
+                .child(node.as_text().to_owned()),
+        }
+    }
+}
+fn literal(value: &str) -> String {
+    let mut text = String::new();
+    for c in value.chars() {
+        if c.is_ascii_punctuation() {
+            text.push('\\');
+        }
+        text.push(c);
+    }
+    text
+}
+
+impl Block {
+    fn prepare(&self, source: &str) -> (String, Vec<String>) {
+        let mut links = Vec::new();
+        let mut text = String::new();
+        let mut cursor = self.bytes.start;
+        for (span, t) in &self.tokens {
+            let Some(prefix) = source.get(cursor..span.start) else {
+                continue;
+            };
+            text.push_str(prefix);
+            cursor = span.end;
+            let value = match t {
+                Token::Mark(v) => format!("[{}](#note-mark)", literal(v)),
+                Token::Math(v) => format!("[{}](#note-tex)", literal(v)),
+                Token::Literal(v) => literal(v),
+                Token::Jump {
+                    target,
+                    label,
+                    embed,
+                } => {
+                    let index = links.len();
+                    links.push(target.clone());
+                    let name = if *embed {
+                        format!("附件 · {label}")
+                    } else {
+                        label.clone()
+                    };
+                    format!("[{}](#note-jump-{index})", literal(&name))
+                }
+            };
+            text.push_str(&value);
+        }
+        if let Some(tail) = source.get(cursor..self.bytes.end) {
+            text.push_str(tail);
+        }
+        if let Some(kind) = &self.callout {
+            text = text.replacen(&format!("[!{kind}]"), "", 1);
+        }
+        (text, links)
+    }
+}
+
+fn style() -> TextViewStyle {
+    let c = colors();
+    let mut table = StyleRefinement::default().rounded_md();
+    table.overflow.x = Some(Overflow::Scroll);
+    TextViewStyle::default()
+        .with_dark(std::ptr::eq(c, &crate::appearance::DARK))
+        .with_foreground(rgb(c.text).into())
+        .with_muted_foreground(rgb(c.muted).into())
+        .with_border(rgb(c.border).into())
+        .with_link(rgb(c.accent).into())
+        .with_link_hover(rgb(c.accent).into())
+        .with_selection(rgb(c.select).into())
+        .with_code_background(rgb(c.field).into())
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .font_family("Maple Mono NF CN")
+                .bg(rgb(c.field))
+                .px(px(3.))
+                .rounded_sm(),
+        )
+        .with_code_block(
+            StyleRefinement::default()
+                .font_family("Maple Mono NF CN")
+                .text_size(px(13.))
+                .bg(rgb(c.field))
+                .rounded_md(),
+        )
+        .with_heading(|level| {
+            StyleRefinement::default()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(match level {
+                    1 => 24.,
+                    2 => 20.,
+                    3 => 17.,
+                    _ => 15.,
+                }))
+        })
+        .with_table(table)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::desk::ui::scopes) struct Origin {
+    pub id: Id,
+    pub revision: Id,
+    pub edit: Option<Operation>,
+}
+impl Workbench {
+    pub(in crate::desk::ui::scopes) fn prose_block(
+        &self,
+        block: &Block,
+        source: &str,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let line = block.line;
+        let Origin { id, revision, edit } = origin;
+        let mut body = column().flex_none().w_full().py(px(5.));
+        if let Some(math) = &block.math {
+            return body.child(
+                row()
+                    .id(("equation", line))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .justify_center()
+                    .py_2()
+                    .child(formula::render(math, true)),
+            );
+        }
+        let (text, links) = block.prepare(source);
+        if let Some(kind) = &block.callout {
+            let c = colors();
+            let (label, bg, fg) = match kind.to_ascii_lowercase().as_str() {
+                "tip" | "success" => ("提示", c.selected_tint, c.positive),
+                "warning" | "caution" => ("注意", c.amber_fill, c.amber),
+                "danger" | "error" => ("警告", c.error_fill, c.red),
+                "note" | "info" => ("笔记", c.info_fill, c.info),
+                _ => (kind.as_str(), c.info_fill, c.info),
+            };
+            body = body
+                .bg(rgb(bg))
+                .border_l_2()
+                .border_color(rgb(fg))
+                .rounded_sm()
+                .px_3()
+                .child(
+                    caption(label.to_owned())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(fg)),
+                );
+        }
+        let owner = cx.weak_entity();
+        let mut view = TextView::markdown(format!("note-{id}-{revision}-{line}"), text.clone())
+            .markdown_raw_html(false)
+            .plugin(Inline)
+            .image_source(image)
+            .style(style())
+            .link(|link, _| {
+                let target = link.url.as_str();
+                (target.starts_with('#')
+                    || target.starts_with("https://")
+                    || target.starts_with("http://"))
+                .then(|| link.clone())
+            })
+            .on_link_click(move |url, _, w, cx| {
+                cx.stop_propagation();
+                let _ = owner.update(cx, |a, cx| {
+                    if a.room.editing() || a.source_text(id, revision).is_none() {
+                        return;
+                    }
+                    if let Some(index) = url
+                        .strip_prefix("#note-jump-")
+                        .and_then(|i| i.parse::<usize>().ok())
+                    {
+                        if let Some(target) = links.get(index) {
+                            a.follow_note(id, revision, target, w, cx);
+                        }
+                    } else if url.starts_with("https://") || url.starts_with("http://") {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.to_string()));
+                        a.error = Some("已复制网页地址。请在浏览器核对后打开。".into());
+                        cx.notify();
+                    }
+                });
+            });
+        if let Some(op) = edit {
+            let owner = cx.weak_entity();
+            view = view.on_task_toggle(move |task, w, cx| {
+                cx.stop_propagation();
+                let Some(prefix) = text.get(..task.marker_range().start) else {
+                    return;
+                };
+                let index = line + prefix.matches('\n').count();
+                let _ = owner.update(cx, |a, cx| {
+                    a.toggle_note_check((op, id, revision), index, task.checked(), w, cx)
+                });
+            });
+        }
+        body.child(
+            view.w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .text_size(px(14.))
+                .line_height(px(26.)),
+        )
+    }
+
+    pub(in crate::desk::ui::scopes) fn journal_markdown(
+        &self,
+        text: &str,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(index) = self.room.journal.markdown(origin.id) else {
+            return div().child(text.to_owned());
+        };
+        column().flex_none().children(
+            index
+                .blocks
+                .iter()
+                .map(|block| self.prose_block(block, text, origin, cx)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_file_network_or_malformed_png_image_source() {
+        for uri in [
+            "file:///etc/hosts",
+            "https://example.org/x.png",
+            "data:image/svg+xml;base64,IA==",
+            "data:image/png;base64,IA==",
+        ] {
+            assert!(matches!(
+                image(&SharedUri::from(uri)),
+                ImageSource::Custom(_)
+            ));
+        }
+    }
+    #[test]
+    fn links_and_marks_skip_examples_and_images_preserve_alt() {
+        let s = r"看[[海报#时间|开幕]]与 ==重点== 和 $E=mc^2$，![照片](file:///x)。
+~~~md
+[[none]]
+~~~";
+        let o = outline_of(s, true);
+        let (v, targets) = o.blocks[0].prepare(s);
+        assert_eq!(targets, ["海报#时间"]);
+        assert!(
+            v.contains("[开幕](#note-jump-0)")
+                && v.contains("#note-mark")
+                && v.contains("#note-tex")
+                && v.contains("照片")
+                && !v.contains("file:///")
+        );
+        assert!(o.blocks[1].prepare(s).1.is_empty());
+    }
+}
