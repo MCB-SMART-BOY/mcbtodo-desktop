@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 const MAX_ACTIVE: usize = 3;
 const REFUSED: &str = "未发送旁问。请使用已保存的受限模型服务，并核对程序、模型和权限。";
+#[cfg(target_os = "linux")]
 const CANCELLED: &str = "已停止旁问。已发出的内容无法撤回。";
 #[cfg(target_os = "linux")]
 const UNCERTAIN: &str = "旁问未取得可核对的回答，可能已发出。请核对连接，未自动重发。";
