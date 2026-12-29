@@ -507,6 +507,18 @@ fn project_approval_reaches_only_the_current_request() -> Result<()> {
             win.paste("approve-turn")?;
             win.key("Return")?;
             win.title("会话 · 处理中")?;
+            if expected == "decline" {
+                // Back closes one layer at a time. It must not fall through
+                // to stop the turn while a question is waiting for approval.
+                win.key("ctrl+shift+f")?;
+                win.key("ctrl+f")?;
+                win.key("Escape")?;
+                win.key("Escape")?;
+                win.title("会话 · 处理中")?;
+                win.key("F4")?;
+                win.key("Escape")?;
+                win.title("会话 · 处理中")?;
+            }
             // The project path wraps, and the context pane can be pinned or
             // hidden. Require both adjacent actions in the live light frame.
             let mut point = None;
