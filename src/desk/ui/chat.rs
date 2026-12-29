@@ -903,7 +903,8 @@ impl Workbench {
             },
         ));
         if let Some(r) = self.selected() {
-            let (status, ink) = inspect::status(r);
+            let status = handoff::work_label(r);
+            let ink = inspect::status(r).1;
             let item = &r.item;
             #[cfg(all(feature = "team", target_os = "linux"))]
             if team::can_background(r, self) {
@@ -932,6 +933,10 @@ impl Workbench {
                         r.dependents.len()
                     ))),
             );
+            #[cfg(feature = "team")]
+            {
+                rail = rail.children(self.chat_attempt(r, cx));
+            }
             if item.block.is_none() {
                 rail = rail.child(caption("未安排时段"));
             }

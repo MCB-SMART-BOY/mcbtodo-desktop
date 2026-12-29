@@ -3,21 +3,78 @@ use super::*;
 pub(in crate::desk::ui::chat) struct Preview {
     reader: Observation,
     chat: Id,
-    data: Brief,
+    work: Id,
+    data: std::result::Result<Brief, String>,
+    hint: Option<&'static str>,
 }
 
 impl Preview {
+    pub(super) fn new(desk: &Desk, data: Brief) -> Self {
+        Self {
+            reader: Observation::capture(desk),
+            chat: desk.conversation_id(),
+            work: data.item,
+            data: Ok(data),
+            hint: None,
+        }
+    }
+    pub(super) fn replace(&mut self, desk: &Desk, raw: &str) {
+        self.data = Brief::parse(desk, raw).map_err(|e| e.to_string());
+        self.hint = Some("工作与轮次一致。请核对附加内容。");
+    }
+    pub(super) fn material(&self) -> Option<&Brief> {
+        self.data.as_ref().ok()
+    }
     pub(in crate::desk::ui::chat) fn current(&self, app: &Workbench) -> bool {
         !app.read_denied
             && app.page == Page::Chat
             && app.offline.is_none()
             && self.reader.is_current(&app.shown)
             && self.chat == app.shown.conversation_id()
-            && Some(self.data.item) == app.shown.focus
+            && Some(self.work) == app.shown.focus
     }
 }
 
 impl Workbench {
+    #[cfg(feature = "team")]
+    pub(in crate::desk::ui::chat) fn chat_attempt(
+        &self,
+        row: &Row,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let link = RunLink::from_row(row)?;
+        let seen = Observation::capture(&self.shown);
+        let chat = self.shown.conversation_id();
+        let n = row.item.execution.runs.len();
+        let color = run_ink(link.status);
+        let button = control("chat-run-detail")
+            .px(px(3.))
+            .gap(px(7.))
+            .flex_none()
+            .child(icons::icon_at(run_icon(link.status), color, 14.))
+            .child(
+                caption(format!("第 {n} 次执行 · {}", team::status(link.status)))
+                    .text_color(rgb(color))
+                    .flex_1(),
+            )
+            .child(icon(Icon::Right, colors().muted));
+        Some(button.on_click(cx.listener(move |app, _, w, cx| {
+            if app.page != Page::Chat || app.read_denied || app.input.read(cx).is_composing() {
+                return;
+            }
+            if let Some(key) = link.current(&app.shown)
+                && chat == app.shown.conversation_id()
+                && seen.is_current(&app.shown)
+                && app.offline.is_none()
+            {
+                app.open_chat_attempt(key, w, cx)
+            } else {
+                app.error = Some("执行记录已有变化，请在当前工作重新核对。".into());
+                cx.notify();
+            }
+        })))
+    }
+
     pub(in crate::desk::ui::chat) fn handoff_toggle(
         &self,
         r: &Row,
@@ -42,23 +99,34 @@ impl Workbench {
                         && let Some(row) = app.selected().filter(|r| r.item.id == work)
                         && let Ok(data) = Brief::new(&app.shown, row)
                     {
-                        app.chat_panels.handoff = Some(Preview {
-                            reader: obs.clone(),
-                            chat,
-                            data,
-                        });
+                        app.chat_panels.handoff = Some(Preview::new(&app.shown, data));
                     }
                     cx.notify();
                 })),
         )
     }
 
-    fn preview_brief(&self) -> Option<&Brief> {
+    fn handoff_preview(&self) -> Option<&Preview> {
         self.chat_panels
             .handoff
             .as_ref()
             .filter(|p| p.current(self))
-            .map(|p| &p.data)
+    }
+    fn preview_brief(&self) -> Option<&Brief> {
+        self.handoff_preview()?.material()
+    }
+    fn paste_brief(&mut self, cx: &mut Context<Self>) {
+        if self.handoff_preview().is_none() {
+            return;
+        }
+        let raw = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        if let Some(preview) = self.chat_panels.handoff.as_mut() {
+            preview.replace(&self.shown, &raw);
+        }
+        cx.notify();
     }
 
     pub(in crate::desk::ui::chat) fn handoff_panel(
@@ -66,15 +134,52 @@ impl Workbench {
         r: &Row,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let data = self.preview_brief()?;
+        let preview = self.handoff_preview()?;
+        let data = match &preview.data {
+            Ok(data) => data,
+            Err(message) => {
+                return Some(
+                    column()
+                        .flex_none()
+                        .gap_2()
+                        .child(section("未导入交接单"))
+                        .child(
+                            caption(message.clone())
+                                .text_color(rgb(colors().red))
+                                .whitespace_normal(),
+                        )
+                        .child(
+                            row()
+                                .child(
+                                    control("brief-retry")
+                                        .child("重新粘贴")
+                                        .on_click(cx.listener(|app, _, _, cx| app.paste_brief(cx))),
+                                )
+                                .child(control("brief-reset").child("从当前工作生成").on_click(
+                                    cx.listener(|app, _, _, cx| {
+                                        if app.handoff_preview().is_some()
+                                            && let Some(row) = app.selected()
+                                            && let Ok(data) = Brief::new(&app.shown, row)
+                                        {
+                                            app.chat_panels.handoff =
+                                                Some(Preview::new(&app.shown, data));
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                );
+            }
+        };
         let mut panel = column()
             .flex_none()
             .min_w_0()
             .gap(px(6.))
             .child(section("工作交接"))
-            .child(caption(
-                "仅复制下面的资料与工作标识。不会分配工作或沿用授权。",
-            ))
+            .child(
+                caption(preview.hint.unwrap_or("只交接资料和编号，不转交权限。"))
+                    .whitespace_normal(),
+            )
             .child(
                 column()
                     .id("brief-scroll")
@@ -84,13 +189,7 @@ impl Workbench {
                     .rounded(px(6.))
                     .px(px(8.))
                     .py(px(6.))
-                    .child(
-                        data.note()
-                            .lines()
-                            .map(|s| s.strip_prefix("> ").unwrap_or(s))
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    ),
+                    .child(data.preview()),
             );
         if let Some(hint) = &data.role {
             panel = panel.child(caption(if hint.matches(&self.shown) {
@@ -118,11 +217,13 @@ impl Workbench {
                                 && app.preview_brief().is_some()
                                 && let Some(preview) = app.chat_panels.handoff.as_mut()
                             {
-                                if preview.data.evidence {
-                                    preview.data.evidence = false;
-                                    preview.data.result = None;
-                                    preview.data.feedback = None;
-                                } else if let Err(e) = preview.data.include_result(&row) {
+                                preview.hint = None;
+                                let Ok(data) = &mut preview.data else { return };
+                                if data.evidence {
+                                    data.evidence = false;
+                                    data.result = None;
+                                    data.feedback = None;
+                                } else if let Err(e) = data.include_result(&row) {
                                     app.error = Some(e.to_string());
                                 }
                                 cx.notify();
@@ -146,10 +247,11 @@ impl Workbench {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     text,
                                                 ));
-                                                app.notice = Some(
-                                                "交接单已复制，可在绑定项目中用 check-brief 核对。"
-                                                    .into(),
-                                            );
+                                                if let Some(preview) =
+                                                    app.chat_panels.handoff.as_mut()
+                                                {
+                                                    preview.hint = Some("已复制，含完整编号。");
+                                                }
                                             }
                                             Err(error) => app.error = Some(error.to_string()),
                                         }
@@ -160,26 +262,7 @@ impl Workbench {
                         .child(
                             control("brief-import")
                                 .child("粘贴核对")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    if app.preview_brief().is_none() {
-                                        return;
-                                    }
-                                    let text = cx
-                                        .read_from_clipboard()
-                                        .and_then(|item| item.text())
-                                        .unwrap_or_default();
-                                    match Brief::parse(&app.shown, &text) {
-                                        Ok(data) => {
-                                            if let Some(p) = app.chat_panels.handoff.as_mut() {
-                                                p.data = data;
-                                            }
-                                            app.notice =
-                                                Some("工作与轮次一致。请核对附加内容。".into());
-                                        }
-                                        Err(error) => app.error = Some(error.to_string()),
-                                    }
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|app, _, _, cx| app.paste_brief(cx))),
                         ),
                 )
                 .child(

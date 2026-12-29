@@ -151,6 +151,16 @@ impl Workbench {
         self.center_for(SourceView::Scope, Segment::Mine, None, w, cx)
     }
 
+    pub(in crate::desk::ui) fn open_chat_attempt(
+        &mut self,
+        key: RunKey,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Use the normal inspector, including its review confirmation and stale-write checks.
+        self.center_for(SourceView::Scope, Segment::All, Some(key), w, cx)
+    }
+
     #[cfg(target_os = "linux")]
     pub(in crate::desk::ui) fn open_device_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.center_for(SourceView::Scope, Segment::Device, None, w, cx)

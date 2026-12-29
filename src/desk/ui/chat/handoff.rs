@@ -14,6 +14,46 @@ pub(super) use panel::Preview;
 
 const VERSION: &str = "mcbtodo.handoff.v1";
 
+// Work readiness says nothing about the state of an execution attempt.
+pub(super) fn work_label(row: &Row) -> &'static str {
+    if row.item.status == WorkItemStatus::Todo && !row.item.execution.runs.is_empty() {
+        "工作待处理"
+    } else {
+        inspect::status(row).0
+    }
+}
+
+#[cfg(feature = "team")]
+#[derive(PartialEq)]
+struct RunLink {
+    work: Id,
+    rev: u64,
+    run: Id,
+    status: RunStatus,
+}
+
+#[cfg(feature = "team")]
+impl RunLink {
+    fn from_row(row: &Row) -> Option<Self> {
+        let run = row.item.execution.runs.last()?;
+        (!row.item.inbox).then_some(Self {
+            work: row.item.id,
+            rev: row.item.rev,
+            run: run.id,
+            status: run.status,
+        })
+    }
+
+    fn current(&self, desk: &Desk) -> Option<(Id, Id)> {
+        let row = desk
+            .view
+            .rows
+            .iter()
+            .find(|r| Some(r.item.id) == desk.focus)?;
+        (Self::from_row(row).as_ref() == Some(self)).then_some((self.work, self.run))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
@@ -180,8 +220,18 @@ impl Brief {
             self.rev
         )
     }
-    fn note(&self) -> String {
-        let mut lines = vec![self.title_line(), self.stage.label().to_string()];
+    fn lines(&self, compact: bool) -> Vec<String> {
+        let title = if compact {
+            format!(
+                "{}\n#{} · 修订 {}",
+                self.title.replace(['\r', '\n'], " "),
+                &self.item.to_string()[..8],
+                self.rev
+            )
+        } else {
+            self.title_line()
+        };
+        let mut lines = vec![title, self.stage.label().to_string()];
         if let Some(role) = &self.role {
             role.lines(&mut lines);
         }
@@ -189,7 +239,11 @@ impl Brief {
             lines.push(format!("截止 {day}"));
         }
         if let Some(run) = self.run {
-            lines.push(format!("执行轮次 {run}"));
+            lines.push(if compact {
+                format!("执行轮次 #{}", &run.to_string()[..8])
+            } else {
+                format!("执行轮次 {run}")
+            });
         }
         if !self.blocked_by.is_empty() {
             lines.push(format!(
@@ -213,6 +267,14 @@ impl Brief {
             lines.push(format!("项目笔记 · 待核实\n{text}"));
         }
         lines
+    }
+
+    fn preview(&self) -> String {
+        self.lines(true).join("\n")
+    }
+
+    fn note(&self) -> String {
+        self.lines(false)
             .iter()
             .flat_map(|text| text.lines())
             .map(|line| format!("> {line}\n"))
@@ -296,6 +358,63 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "team")]
+    fn a_delivery_link_stays_on_the_observed_run_and_keeps_work_completion_separate() {
+        use mcbtodo_client::desk::{Performer, Run};
+        let mut desk = sample();
+        let stamp = "2026-12-19T12:00:00Z".parse().unwrap();
+        let actor = Id::from_u128(9);
+        let row = &mut Arc::make_mut(&mut desk.view).rows[0];
+        row.blocked_by.clear();
+        row.ready = true;
+        assert_eq!(work_label(row), "可开始");
+        assert!(RunLink::from_row(row).is_none());
+        row.item.execution.runs.push(Run {
+            id: Id::from_u128(42),
+            executor: Performer::Agent("字幕校对".into()),
+            planned: None,
+            assignment: Default::default(),
+            assigned_by: actor,
+            started: stamp,
+            started_by: actor,
+            ended: Some(stamp),
+            ended_by: Some(actor),
+            status: RunStatus::PendingReview,
+            result: "已交付".into(),
+            feedback: String::new(),
+            reviewed_by: None,
+            reviewed_with: None,
+            agent_delivery: None,
+            review_assigned_by: None,
+        });
+        let link = RunLink::from_row(row).unwrap();
+        assert_eq!(work_label(row), "工作待处理");
+        let value = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        assert!(value.preview().contains("执行轮次 #00000000"));
+        assert!(!value.preview().contains(&link.run.to_string()));
+        assert!(value.note().contains(&link.run.to_string()));
+        assert!(value.encode().unwrap().contains(&link.run.to_string()));
+        assert_eq!(
+            link.current(&desk),
+            Some((Id::from_u128(7), Id::from_u128(42)))
+        );
+        Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0].status = RunStatus::Approved;
+        assert_eq!(link.current(&desk), None);
+        let row = &desk.view.rows[0];
+        assert_eq!(work_label(row), "工作待处理");
+        assert_eq!(Stage::observe(row), Stage::AwaitCompletion);
+        let approved = RunLink::from_row(row).unwrap();
+        Arc::make_mut(&mut desk.view).rows[0].item.execution.runs[0].id = Id::from_u128(43);
+        assert_eq!(approved.current(&desk), None);
+        let changed = RunLink::from_row(&desk.view.rows[0]).unwrap();
+        Arc::make_mut(&mut desk.view).rows[0].item.rev += 1;
+        assert_eq!(changed.current(&desk), None);
+        let revised = RunLink::from_row(&desk.view.rows[0]).unwrap();
+        desk.focus = None;
+        assert_eq!(revised.current(&desk), None);
+    }
+
+    #[test]
     fn role_guidance_is_only_quoted_and_never_selects_a_route_or_a_different_worker() {
         let mut desk = sample();
         let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
@@ -334,6 +453,22 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&checked.encode().unwrap()).unwrap(),
             packet
         );
+    }
+
+    #[test]
+    fn rejected_replacement_disarms_the_previous_preview_until_a_valid_paste() {
+        let desk = sample();
+        let data = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let valid = data.encode().unwrap();
+        let mut preview = Preview::new(&desk, data);
+        assert!(preview.material().is_some());
+        preview.replace(&desk, &valid);
+        let stale = valid.replace("\"rev\":2", "\"rev\":1");
+        assert_ne!(stale, valid);
+        preview.replace(&desk, &stale);
+        assert!(preview.material().is_none());
+        preview.replace(&desk, &valid);
+        assert_eq!(preview.material().unwrap().rev, 2);
     }
 
     #[test]
