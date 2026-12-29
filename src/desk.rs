@@ -1,4 +1,4 @@
-//! One in-flight request per window. Keep the last rendered observation while
+//! One in-flight request per conversation. Keep the last rendered observation while
 //! the session is away on the background executor, including across reconnects.
 mod commands;
 mod forms;
@@ -577,6 +577,7 @@ pub struct Workbench {
     lookup_jump: Option<ui::LookupJump>,
     activity_focus: Option<FocusHandle>,
     session: WindowSession,
+    turns: session::Turns,
     shown: Arc<Desk>,
     nav: Navigation,
     #[cfg(feature = "team")]
@@ -892,6 +893,7 @@ impl Workbench {
             room: Default::default(),
             scope_scroll: Default::default(),
             session: WindowSession::default(),
+            turns: session::Turns::default(),
             notice: desk.write_notice().map(str::to_owned),
             shown: Arc::new(desk),
             nav,

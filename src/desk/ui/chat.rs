@@ -23,6 +23,12 @@ pub(in crate::desk::ui) use composer::agent_label;
 use composer::prompt_text;
 pub(in crate::desk) use picker::ModelPicker;
 
+impl Workbench {
+    pub(in crate::desk) fn aside_body(id: Id, text: &str) -> impl IntoElement + use<> {
+        rich_text::render(format!("aside-answer-{id}"), text)
+    }
+}
+
 const FLOATING_CONTEXT_MAX: f32 = 850.;
 
 fn context_width(viewport: f32, paper: f32) -> f32 {

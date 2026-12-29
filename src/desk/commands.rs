@@ -671,11 +671,27 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if self.routing_chat() {
+            return;
+        }
+        if source.changes_scope(&self.shown) && self.has_background_turns() {
+            self.error = Some("请先结束或核对后台会话，再切换工作范围。".into());
+            cx.notify();
+            return;
+        }
+        if self.has_other_chats()
+            && matches!(&source, Source::Travel(_, to) if !to.changes_scope(&self.shown) && to.changes_chat(&self.shown))
+        {
+            self.error = Some("请从会话列表切换，以保留原会话和待核对结果。".into());
+            cx.notify();
+            return;
+        }
         if self
             .last_turn
             .as_ref()
             .is_some_and(TurnReceipt::needs_check)
             && source.replaces_receipt(&self.shown)
+            && !self.safe_return(&source)
         {
             self.error = Some("请先在会话中复制或核对上一轮结果，再点“已核对”。".into());
             cx.notify();
@@ -708,6 +724,9 @@ impl Workbench {
         if self.ai_search_busy() {
             self.error = Some("AI 搜索仍在处理。请等待本轮结束再操作。".into());
             cx.notify();
+            return;
+        }
+        if self.route_chat(&source, window, cx) {
             return;
         }
         if self.sending || (source.is_edit() && !self.can_write()) {
