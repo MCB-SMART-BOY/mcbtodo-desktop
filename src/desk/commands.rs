@@ -1109,6 +1109,7 @@ mod tests {
         let desk = crate::desk::tests::desk();
         let mut receipt = TurnReceipt {
             id: Id::new_v4(),
+            delivered: false,
             state: TurnState::default(),
             only_here: true,
             plan_unknown: false,
@@ -1162,6 +1163,7 @@ mod tests {
         });
         let mut receipt = TurnReceipt {
             id: Id::new_v4(),
+            delivered: false,
             state: TurnState {
                 progress: QuestionProgress::Received,
                 ..Default::default()

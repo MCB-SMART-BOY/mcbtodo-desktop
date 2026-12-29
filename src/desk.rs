@@ -454,6 +454,9 @@ struct TurnState {
 
 struct TurnReceipt {
     id: Id,
+    /// Frozen at dispatch completion. Switching to an old tab cannot turn a
+    /// delivered reply into a new incident (or imply permission to resend).
+    delivered: bool,
     state: TurnState,
     only_here: bool,
     plan_unknown: bool,
@@ -878,6 +881,7 @@ impl Workbench {
             this.update(cx, |app, cx| app.can_close(window, cx))
                 .unwrap_or(true)
         });
+        Self::watch_conversation_alerts(window, cx);
         let mut app = Self {
             #[cfg(target_os = "android")]
             view: views::Placement::default(),

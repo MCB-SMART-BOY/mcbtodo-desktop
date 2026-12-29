@@ -17,6 +17,10 @@ impl LiveInput {
         self.paper.is_some()
     }
 
+    pub(in crate::desk) fn request_id(&self) -> Option<u64> {
+        self.paper.as_ref().map(|p| p.source.id)
+    }
+
     pub(in crate::desk) fn sample(
         &mut self,
         desk: &Desk,

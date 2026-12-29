@@ -5,6 +5,7 @@ mod aside;
 mod queue;
 mod routes;
 mod settle;
+pub(in crate::desk) mod signals;
 pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
 

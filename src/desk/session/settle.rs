@@ -30,14 +30,17 @@ impl TurnReceipt {
         } else {
             None
         };
-        Self {
+        let mut receipt = Self {
             id: live.id,
+            delivered: false,
             prompt,
             only_here,
             plan_unknown,
             copy_text,
             state: turn,
-        }
+        };
+        receipt.delivered = receipt.settled(desk, !failed).1;
+        receipt
     }
 
     pub(super) fn settled(&self, desk: &Desk, success: bool) -> (Id, bool) {

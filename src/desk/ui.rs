@@ -379,6 +379,7 @@ impl Render for Workbench {
         self.guard_sources();
         self.guard_ai_search();
         self.sync_schedule();
+        self.sync_chat_signals(window, cx);
         if self.list_key() != Some(layout::ListKey::Schedule)
             || !self.focus.is_focused(window)
             || self.form.is_some()

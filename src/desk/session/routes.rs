@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 #[derive(Default)]
 pub(in crate::desk) struct Turns {
+    pub(in crate::desk) signals: signals::Inbox,
     parked: HashMap<Id, Channel>,
     switching: Option<Id>,
     pub(super) finished: Option<(Id, bool)>,
@@ -108,6 +109,28 @@ impl Drop for Turns {
 }
 
 impl Workbench {
+    pub(in crate::desk) fn chat_events(&self) -> Vec<signals::Event> {
+        if self.read_denied || self.offline.is_some() {
+            return vec![];
+        }
+        let current = signals::Event::current(
+            self.shown.conversation_id(),
+            self.live.as_ref(),
+            self.last_turn.as_ref(),
+        );
+        self.turns
+            .parked
+            .iter()
+            .filter_map(|(&id, lane)| {
+                let event = signals::Event::current(id, lane.live.as_ref(), lane.receipt.as_ref())?;
+                Observation::capture(&lane.desk)
+                    .same_scope(&self.shown)
+                    .then_some(event)
+            })
+            .chain(current)
+            .collect()
+    }
+
     pub(in crate::desk) fn running_turn(&self) -> Option<Id> {
         self.live.as_ref().map(|live| live.id)
     }

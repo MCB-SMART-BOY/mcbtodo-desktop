@@ -1,6 +1,7 @@
 //! Current-window signals have different authority and lifetimes. In particular
 //! a request receipt never identifies a specific run or tool permission.
 use super::*;
+mod alerts;
 
 fn block(name: &str, note: impl Into<String>) -> Div {
     column()
@@ -16,6 +17,7 @@ impl Workbench {
     pub(super) fn activity_button(&self, tiny: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let blocked = self.offline.is_some() || self.shown.pending_write().is_some();
         let attention = blocked
+            || self.turns.signals.attention()
             || self
                 .last_turn
                 .as_ref()
@@ -194,8 +196,15 @@ impl Workbench {
             .id("activity-entries")
             .min_h_0()
             .overflow_y_scroll()
-            .p_2();
-        if let Some(live) = &self.live {
+            .p_2()
+            .children(self.chat_alerts(cx));
+        if let Some(live) = &self.live
+            && !self
+                .turns
+                .signals
+                .activity()
+                .any(|a| a.event.chat == self.shown.conversation_id())
+        {
             let state = if live.stopping {
                 "已请求停止，正在等待程序返回。"
             } else if self.shown.agent_approval().is_some() {
@@ -203,14 +212,11 @@ impl Workbench {
             } else {
                 "当前会话正在等待程序返回。"
             };
-            list = list.child(
-                block("本窗口会话", state).child(
-                    row().child(
-                        button("activity-reply", "回到原会话")
-                            .on_click(cx.listener(|app, _, w, cx| app.close_activity(w, cx))),
-                    ),
-                ),
-            );
+            list = list.child(block("本窗口会话", state).child(row().child(
+                button("activity-reply", "回到原会话").on_click(cx.listener(|app, _, w, cx| {
+                    app.visit_chat(app.shown.conversation_id(), w, cx);
+                })),
+            )));
         }
         #[cfg(all(feature = "team", target_os = "linux"))]
         {
@@ -318,6 +324,7 @@ impl Workbench {
                     ),
             );
         }
+        list = list.child(self.chat_notification_options(cx));
         let scope = self.shown.scope_label();
         #[cfg(feature = "team")]
         let scope = self
