@@ -166,7 +166,7 @@ pub(in crate::desk::ui::scopes) fn heading(level: u8) -> f32 {
 
 fn style() -> TextViewStyle {
     let c = colors();
-    let mut table = StyleRefinement::default().rounded_md();
+    let mut table = StyleRefinement::default().border_0().rounded_sm();
     table.overflow.x = Some(Overflow::Scroll);
     TextViewStyle::default()
         .with_dark(std::ptr::eq(c, &crate::appearance::DARK))
@@ -208,7 +208,10 @@ fn style() -> TextViewStyle {
         )
         .with_table_cell(
             StyleRefinement::default()
-                .py(px(6.))
+                // GPUI draws column dividers in the cell border color.
+                // Keep only its horizontal row rules, including on hover.
+                .border_color(gpui_kit::rgba(0))
+                .py(px(5.))
                 .px(px(12.))
                 .text_size(px(CELL))
                 .line_height(px(23.)),
@@ -255,9 +258,20 @@ impl Workbench {
                     .child(formula::render(math, true)),
             );
         }
-        let (text, links) = block.prepare(source);
+        let (mut text, links) = block.prepare(source);
         if let Some(kind) = &block.callout {
             let (label, bg, fg) = callout_style(kind);
+            let mut title = None;
+            if let Some((first, rest)) = text.split_once('\n') {
+                let first = first.trim();
+                if first.len() <= 64 && !first.contains(['[', '*', '_', '~', '\x60', '$']) {
+                    if !first.is_empty() {
+                        title = Some(first.to_owned());
+                    }
+                    // Keep line numbers for any task click in the remainder.
+                    text = format!("\n{rest}");
+                }
+            }
             body = body
                 .mt_1()
                 .mb_1()
@@ -271,10 +285,11 @@ impl Workbench {
                         .gap(px(6.))
                         .child(crate::icons::icon_at(Icon::Info, fg, 15.))
                         .child(
-                            caption(label.to_owned())
+                            caption(label)
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(fg)),
-                        ),
+                        )
+                        .children(title.map(|title| caption(title).text_color(rgb(colors().text)))),
                 );
         }
         let owner = cx.weak_entity();

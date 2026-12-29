@@ -4,6 +4,18 @@ use gpui_kit::{Div, ParentElement as _, Styled as _, div, px, rgb};
 pub(crate) enum Icon {
     #[cfg(feature = "inbox")]
     Inbox,
+    TextFormat,
+    Bold,
+    Italic,
+    Marker,
+    Strike,
+    Paperclip,
+    Picture,
+    Checklist,
+    InlineMath,
+    Equation,
+    Code,
+    Table,
     Info,
     Book,
     File,
@@ -80,6 +92,22 @@ pub(crate) fn icon_at(kind: Icon, color: u32, sz: f32) -> Div {
     let data = match kind {
         #[cfg(feature = "inbox")]
         Inbox => path!("M6 4h12l4 11v5H2v-5z M2 15h6l2 3h4l2-3h6"),
+        TextFormat => path!("M3 5h12M9 5v14M6 19h6M14 10h8M18 10v9"),
+        Bold => path!("M6 4h7a4 4 0 0 1 0 8H6V4zm0 8h8a4 4 0 0 1 0 8H6v-8z M7 4v16"),
+        Italic => path!("M11 4h8M5 20h8M15 4 9 20"),
+        Marker => path!("M4 16l11-12 5 5L9 20H4v-4zM7 13l5 5M3 21h16"),
+        Strike => path!("M18 7c-1-5-13-4-12 1 0 1 1 2 2 2M4 12h16M16 14c4 6-7 8-10 3"),
+        Paperclip => path!("M20 11 11 20a6 6 0 0 1-8-8L13 3a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"),
+        Picture => path!(
+            "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2 M3 17l6-6 4 4 3-3 5 5M17 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"
+        ),
+        Checklist => path!("M4 4h6v6H4zM14 7h7M3 17l2 2 5-5M14 17h7"),
+        InlineMath => path!("M4 10h2l5 9h2M3 19h2l6-9h2M15 6a3 3 0 0 1 6 0c0 2-6 5-6 6h6"),
+        Equation => path!("M19 7V4H5l8 8-8 8h14v-3"),
+        Code => path!("M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"),
+        Table => path!(
+            "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 9h18M3 14h18M10 9v11"
+        ),
         Info => path!("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7.5v.5 M11 11h1v5h1"),
         Book => path!("M6 3h14v18H6Q3 21 3 18V6Q3 3 6 3 M7 3v18 M11 8h5 M11 12h5"),
         File => path!("M5 3h9l5 5v13H5z M14 3v6h5 M8 12h8 M8 16h8"),

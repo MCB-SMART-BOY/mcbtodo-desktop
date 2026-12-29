@@ -57,26 +57,34 @@ impl Workbench {
         let mut sheet = note_sheet(width).min_h_0().pb_4();
         if let DocumentEdit::Body(prefix) = &edit.document {
             let name = prefix.trim().trim_start_matches("# ").to_owned();
-            head = head.child(control("edit-document-heading").child("编辑标题").on_click(
-                cx.listener(|a, _, w, cx| {
-                    let Some(e) = &mut a.room.editor else {
-                        return;
-                    };
-                    let full = e.text(cx);
-                    e.document = DocumentEdit::Raw;
-                    e.field.update(cx, |s, cx| {
-                        s.set_value(full, w, cx);
-                        s.set_cursor_position(end_of_input(""), w, cx);
-                        s.focus(w, cx);
-                    });
-                    cx.notify();
-                }),
-            ));
+            head = head.child(
+                control("edit-document-heading")
+                    .px_0()
+                    .size(px(26.))
+                    .aria_label("编辑标题")
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("编辑标题").build(w, cx)
+                    })
+                    .child(crate::icons::icon_at(Icon::Edit, colors().muted, 15.))
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        let Some(e) = &mut a.room.editor else {
+                            return;
+                        };
+                        let full = e.text(cx);
+                        e.document = DocumentEdit::Raw;
+                        e.field.update(cx, |s, cx| {
+                            s.set_value(full, w, cx);
+                            s.set_cursor_position(end_of_input(""), w, cx);
+                            s.focus(w, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
             sheet = sheet.child(head).child(
                 note_title(width)
                     .flex_none()
                     .mt(px(12.))
-                    .mb(px(18.))
+                    .mb(px(14.))
                     .child(name),
             );
         } else {

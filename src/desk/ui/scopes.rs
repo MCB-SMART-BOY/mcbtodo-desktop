@@ -69,7 +69,7 @@ struct Editor {
     field: Entity<TextareaState>,
     live: live::Live,
     source_mode: bool,
-    tool_page: usize,
+    tool_page: Option<(bool, usize)>,
     completion: Option<usize>,
     initial: String,
     document: DocumentEdit,
@@ -373,15 +373,15 @@ fn note_sheet(width: f32) -> Div {
     column()
         .flex_1()
         .px(px(reading_inset(width)))
-        .pt(px(21. + scale * 13.))
+        .pt(px(14. + scale * 16.))
         .pb(px(80. + scale * 20.))
 }
 
 fn note_title(width: f32) -> Div {
     let scale = reading_scale(width);
     div()
-        .text_size(px(23. + scale * 6.))
-        .line_height(px(32. + scale * 8.))
+        .text_size(px(22. + scale * 6.))
+        .line_height(px(30. + scale * 8.))
         .font_weight(FontWeight::SEMIBOLD)
 }
 

@@ -33,10 +33,11 @@ fn toggle(text: &str, index: usize) -> Option<String> {
 
 pub(super) type Titles<'a> = BTreeMap<&'a str, Vec<Id>>;
 pub(super) fn section(name: &str) -> Div {
-    column()
-        .flex_none()
-        .child(pane::rule())
-        .child(pane::group(name).px_0())
+    column().flex_none().mt(px(16.)).mb(px(5.)).child(
+        caption(name)
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(px(20.)),
+    )
 }
 fn action_row(id: impl Into<ElementId>, name: impl Into<String>) -> Stateful<Div> {
     control(id)
@@ -65,8 +66,9 @@ impl Workbench {
         control(key)
             .w_full()
             .px(px(3.))
-            .gap(px(7.))
-            .text_size(px(12.))
+            .gap(px(8.))
+            .h(px(29.))
+            .text_size(px(13.))
             .justify_start()
             .text_color(rgb(colors().subtle))
             .child(crate::icons::icon_at(glyph, colors().muted, 14.))
@@ -134,7 +136,11 @@ impl Workbench {
         let links = &lib.current_index.links;
         let mut result = column()
             .flex_none()
-            .child(section(&format!("提及 {} · 有效出站 {valid}", links.len())));
+            .child(section(&if valid == links.len() {
+                format!("提到的资料  {valid}")
+            } else {
+                format!("提到的资料  {}  ·  可打开 {valid}", links.len())
+            }));
         if lib.current_index.partial {
             result = result
                 .child(caption("链接索引已达上限，请核对正文。").text_color(rgb(colors().amber)));
@@ -223,9 +229,12 @@ impl Workbench {
             Some(connections)
         };
         {
-            let mut header = row()
-                .flex_none()
-                .child(title("大纲").text_size(px(12.)).flex_1());
+            let mut header = row().flex_none().child(
+                caption("大纲")
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(20.))
+                    .flex_1(),
+            );
             if lib.map.is_some() {
                 header = header.child(
                     control("read-selected")
@@ -233,7 +242,7 @@ impl Workbench {
                         .on_click(cx.listener(move |a, _, w, cx| a.open_resource(id, w, cx))),
                 );
             }
-            info = info.child(header.mb_2());
+            info = info.child(header.mb(px(5.)));
             if lib.current_index.headings.is_empty() {
                 info = info.child(caption("当前资料没有可用标题。"));
             }
@@ -254,7 +263,10 @@ impl Workbench {
             for (&index, (level, heading)) in headings.take(self.link_limit(0, id, count)) {
                 let revision = doc.revision;
                 info = info.child(
-                    action_row(("outline", index), format!("#   {heading}"))
+                    action_row(("outline", index), heading)
+                        .h(px(28.))
+                        .text_size(px(13.))
+                        .text_color(rgb(colors().text))
                         .pl(px((level.saturating_sub(2).min(3) * 12 + 4) as f32))
                         .on_click(cx.listener(move |a, _, _, cx| {
                             if a.room.document == Some(id)
@@ -286,7 +298,9 @@ impl Workbench {
             .iter()
             .filter(|item| linked.contains(&item.id))
             .collect();
-        info = info.child(section(&format!("关联工作  {}", work.len())));
+        if !work.is_empty() {
+            info = info.child(section(&format!("关联工作  {}", work.len())));
+        }
         for item in work.iter().take(self.link_limit(3, id, work.len())) {
             let work_id = item.id;
             info = info.child(
@@ -311,9 +325,6 @@ impl Workbench {
                     }
                 })),
             );
-        }
-        if work.is_empty() {
-            info = info.child(caption("未关联工作"));
         }
         info = info.children(self.more_links(3, id, work.len(), cx));
         if let Some(links) = connections {

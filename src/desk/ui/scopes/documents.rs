@@ -769,7 +769,7 @@ impl Workbench {
         }
         self.document_editor(
             editor.unwrap(),
-            self.document_actions(env, id, doc.home, cx),
+            self.document_actions(env, id, doc.home, None, cx),
             center,
             cx,
         )
@@ -797,28 +797,47 @@ impl Workbench {
         cx.notify();
     }
 
-    fn document_actions(&self, env: &Environment, id: Id, home: Id, cx: &mut Context<Self>) -> Div {
+    fn document_actions(
+        &self,
+        env: &Environment,
+        id: Id,
+        home: Id,
+        meta: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let lib = &self.room.library;
         let mut actions = row()
             .flex_none()
-            .gap(px(7.))
-            .text_size(px(12.))
-            .flex_wrap()
+            .min_w_0()
+            .gap(px(5.))
+            .child(crate::icons::icon_at(Icon::Folder, colors().muted, 14.))
             .child(
-                caption(format!(
-                    "{}　/　{}",
-                    self.document_group(id),
-                    scope_caption(&self.shown, home)
-                ))
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_size(px(11.)),
-            );
+                caption(scope_caption(&self.shown, home))
+                    .min_w_0()
+                    .max_w(gpui_kit::relative(0.35))
+                    .truncate(),
+            )
+            .child(crate::icons::icon_at(Icon::Right, colors().muted, 12.))
+            .child(
+                caption(self.document_group(id))
+                    .min_w_0()
+                    .flex_1()
+                    .truncate(),
+            )
+            .children(meta);
         let pinned = lib.shelf.pinned.contains(&id);
         actions = actions.child(
             control("pin-doc")
-                .h(px(28.))
+                .size(px(26.))
+                .px_0()
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(if pinned {
+                        "取消置顶"
+                    } else {
+                        "置顶文档"
+                    })
+                    .build(w, cx)
+                })
                 .aria_label(if pinned {
                     "取消置顶"
                 } else {
@@ -930,7 +949,16 @@ impl Workbench {
             }
             return tail;
         }
-        let actions = self.document_actions(env, id, doc.home, cx);
+        let detail = if editable {
+            format!("{} 字   ·   第 {} 版", lib.current_index.chars, doc.rev)
+        } else if doc.home == self.shown.scope {
+            format!("第 {} 版   ·   只读", doc.rev)
+        } else {
+            "收录 · 在归属范围编辑".to_owned()
+        };
+        let meta = (center >= 490. || !editable)
+            .then(|| caption(detail).min_w_0().truncate().text_size(px(12.)));
+        let actions = self.document_actions(env, id, doc.home, meta, cx);
         let heading = lib
             .current_index
             .headings
@@ -940,31 +968,9 @@ impl Workbench {
             .or_else(|| env.labels.get(&id).cloned())
             .unwrap_or_else(|| format!("资料 · {}", short(id)));
         row_base
-            .pt(px(21. + scale * 13.))
+            .pt(px(14. + scale * 16.))
             .child(actions)
-            .child(
-                note_title(center)
-                    .mt(px(12.))
-                    .mb(px(18.))
-                    .child(heading.clone()),
-            )
-            .child(
-                caption(format!(
-                    "{}    ·    第 {} 版    ·    {} 字    ·    {}",
-                    directory::revision_label(&doc.media),
-                    doc.rev,
-                    lib.current_index.chars,
-                    if editable {
-                        "归属范围"
-                    } else if doc.home == self.shown.scope {
-                        "只读"
-                    } else {
-                        "收录 · 在归属范围编辑"
-                    }
-                ))
-                .text_size(px(11.))
-                .line_height(px(16.)),
-            )
+            .child(note_title(center).mt(px(12.)).mb(px(14.)).child(heading))
     }
     pub(super) fn reader_can_toggle(&self) -> bool {
         !self.room.editing() && self.panels.journal_work.is_none() && self.form.is_none()
