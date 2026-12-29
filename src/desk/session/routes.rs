@@ -494,3 +494,6 @@ fn inaccessible(error: &anyhow::Error) -> bool {
         Some(PermissionDenied | Authentication | ContextMismatch | RootChanged)
     )
 }
+
+#[cfg(test)]
+mod tests;

@@ -86,3 +86,44 @@ impl Workbench {
                 .is_ok_and(|items| items.contains(&seal.program))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_covers_generation_chat_focus_identity_scope_board_and_permissions() {
+        let a = test_desk();
+        let access = a.agent_access();
+        let mut seal = QueueSeal {
+            chat: a.conversation_id(),
+            context: DraftContext::new(&a),
+            program: AgentProgram {
+                name: "mock".into(),
+                protocol: "text".into(),
+                program: "/unused".into(),
+            },
+            access: [access.send, access.focus, access.draft, access.tools],
+            generation: 1,
+            selection: None,
+            shown: Arc::new(a.clone()),
+        };
+        assert!(seal.permits(&a, 1));
+        assert!(!seal.permits(&a, 2));
+        assert!(!seal.permits(&a.independent_view(), 1));
+        let mut changed = a.clone();
+        changed.focus = Some(Id::new_v4());
+        assert!(!seal.permits(&changed, 1));
+        let mut changed = a.clone();
+        changed.scope = Id::new_v4();
+        assert!(!seal.permits(&changed, 1));
+        let mut changed = a.clone();
+        Arc::make_mut(&mut changed.view).cursor.root = Id::new_v4();
+        assert!(!seal.permits(&changed, 1));
+        let mut changed = a.clone();
+        Arc::make_mut(&mut changed.view).cursor.seq += 1;
+        assert!(!seal.permits(&changed, 1));
+        seal.access[3] = !seal.access[3];
+        assert!(!seal.permits(&a, 1));
+    }
+}

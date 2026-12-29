@@ -1129,3 +1129,25 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+fn test_desk() -> Desk {
+    use mcbtodo_client::model::workspace::View;
+    Desk::from_view(
+        "socket".into(),
+        "vault".into(),
+        chrono_tz::UTC,
+        None,
+        View {
+            cursor: Cursor {
+                root: Id::new_v4(),
+                epoch: Id::new_v4(),
+                seq: 1,
+                digest: "snapshot".into(),
+            },
+            date: "2026-12-29".parse().unwrap(),
+            timezone: "UTC".into(),
+            rows: vec![],
+        },
+    )
+}
