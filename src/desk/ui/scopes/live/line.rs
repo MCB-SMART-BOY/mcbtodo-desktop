@@ -1,6 +1,7 @@
 //! Shape once and share that exact layout between painting, pointer hits,
 //! vertical movement and the platform's UTF-16 geometry queries.
 use super::{
+    objects::{Content, Object},
     projection::{Fence, Projection},
     *,
 };
@@ -14,8 +15,18 @@ pub(super) struct Line {
     pub fence: Fence,
     view: Projection,
     line: WrappedLine,
-    height: Pixels,
+    line_height: Pixels,
     inset: Pixels,
+    objects: Vec<Object>,
+    cells: Vec<Cell>,
+    total: Pixels,
+}
+
+struct Cell {
+    at: usize,
+    x: Pixels,
+    width: Pixels,
+    line: Line,
 }
 
 fn rect(x: Pixels, y: Pixels, w: Pixels, h: Pixels) -> Bounds<Pixels> {
@@ -28,15 +39,72 @@ impl Line {
         active: Vec<Range<usize>>,
         fence: Fence,
         width: Pixels,
-        w: &Window,
+        w: &mut Window,
+        cx: &mut App,
     ) -> Self {
         let c = colors();
-        let view = Projection::new(&source, &active, fence);
+        let folded = active.is_empty();
+        let mut view = if folded
+            && matches!(
+                fence,
+                Fence::Grid(_) | Fence::Rule | Fence::Equation { .. } | Fence::Hidden
+            ) {
+            Projection::default()
+        } else {
+            Projection::new(&source, &active, fence)
+        };
+        let mut objects = Vec::new();
+        let scale = reading_scale(width.into());
+        let (font_size, mut height): (f32, f32) = match view.heading {
+            1 => (22. + 3. * scale, 40.),
+            2 => (19. + 2. * scale, 36.),
+            3..=6 => (16. + scale, 31.),
+            _ if view.code => (13., 24.),
+            _ => (14. + scale, 28.),
+        };
         let mut text = String::with_capacity(source.len());
         let mut runs = Vec::new();
-        for r in &view.runs {
+        for r in &mut view.runs {
+            r.start = text.len();
+            let value = if r.style.ellipsis {
+                "…"
+            } else {
+                &source[r.bytes.clone()]
+            };
+            if r.style.math {
+                let obj = Content::Math(value.into(), false).measure(width, r.bytes.start, w, cx);
+                // Reserve typographic space for a single atomic expression.
+                // It only exists in the shaped layout, never in the rope.
+                let unit = TextRun {
+                    font: w.text_style().font(),
+                    len: '\u{a0}'.len_utf8(),
+                    ..Default::default()
+                };
+                let advance = w
+                    .text_system()
+                    .shape_line(
+                        "\u{a0}".into(),
+                        px(font_size),
+                        std::slice::from_ref(&unit),
+                        None,
+                    )
+                    .width
+                    .max(px(1.));
+                let count = ((obj.bounds.size.width + px(6.)) / advance).ceil() as usize;
+                if count < 256 && advance * count < width - px(32.) {
+                    text.extend(std::iter::repeat_n('\u{a0}', count));
+                    height = height.max(f32::from(obj.bounds.size.height) + 4.);
+                    runs.push(TextRun {
+                        len: text.len() - r.start,
+                        ..unit
+                    });
+                    objects.push(obj);
+                    continue;
+                }
+                r.style.math = false;
+            }
             let s = r.style;
-            text.push_str(&source[r.bytes.clone()]);
+            text.push_str(value);
             let mut face = if s.code {
                 font("monospace")
             } else {
@@ -63,7 +131,11 @@ impl Line {
                 len: r.bytes.len(),
                 font: face,
                 color: rgb(ink).into(),
-                background_color: (s.code && !view.code).then(|| rgb(c.soft).into()),
+                background_color: if s.highlight {
+                    Some(rgb(c.amber_fill).into())
+                } else {
+                    (s.code && !view.code).then(|| rgb(c.soft).into())
+                },
                 underline: s.link.then(|| gpui_kit::UnderlineStyle {
                     thickness: px(1.),
                     ..Default::default()
@@ -74,23 +146,17 @@ impl Line {
                 }),
             });
         }
-        let inset = px(if view.check.is_some() {
-            24.
-        } else if view.bullet || view.quote {
-            15.
-        } else if view.code {
-            10.
-        } else {
-            2.
-        });
-        let scale = reading_scale(width.into());
-        let (font_size, height) = match view.heading {
-            1 => (22. + 3. * scale, 40.),
-            2 => (19. + 2. * scale, 36.),
-            3..=6 => (16. + scale, 31.),
-            _ if view.code => (13., 24.),
-            _ => (14. + scale, 28.),
-        };
+        let inset = px(9.) * view.indent
+            + px(if view.check.is_some() {
+                24.
+            } else if view.bullet || view.quote {
+                15.
+            } else if view.code {
+                10.
+            } else {
+                2.
+            });
+        view.len = text.len();
         let wrap = (width - inset - px(10.)).max(px(20.));
         let line = w
             .text_system()
@@ -98,7 +164,7 @@ impl Line {
             .ok()
             .and_then(|mut lines| lines.pop())
             .unwrap_or_default();
-        Self {
+        let mut result = Self {
             origin: Default::default(),
             start: 0,
             source,
@@ -106,14 +172,122 @@ impl Line {
             fence,
             view,
             line,
-            height: px(height),
+            line_height: px(height),
             inset,
+            objects: Vec::new(),
+            cells: Vec::new(),
+            total: px(0.),
+        };
+        result.total = result.line.size(result.line_height).height;
+        for mut obj in objects {
+            let slot = result.caret(obj.at);
+            obj.bounds.origin = point(
+                slot.left() + px(3.),
+                slot.center().y - obj.bounds.size.height * 0.5,
+            );
+            result.objects.push(obj);
+        }
+        for (uri, at) in std::mem::take(&mut result.view.images) {
+            let Some(png) = Content::png(uri) else {
+                continue;
+            };
+            let mut image = png.measure(wrap, at, w, cx);
+            image.bounds.origin = point(px(2.), result.total + px(4.));
+            result.total += image.bounds.size.height + px(8.);
+            result.objects.push(image);
+        }
+        if folded {
+            match fence {
+                Fence::Hidden => result.total = px(0.),
+                Fence::Rule => result.total = px(5.),
+                Fence::Grid(columns) => result.grid(columns, width, w, cx),
+                Fence::Equation { .. } => {
+                    let tex = result.source.trim().trim_matches('$').trim();
+                    let at = result.source.find(tex).unwrap_or(0);
+                    let mut obj = Content::Math(tex.into(), true).measure(width, at, w, cx);
+                    obj.bounds.origin =
+                        point(((width - obj.bounds.size.width) * 0.5).max(px(0.)), px(8.));
+                    result.total = obj.bounds.size.height + px(16.);
+                    result.objects.push(obj);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    fn grid(&mut self, cols: blocks::Columns, width: Pixels, w: &mut Window, cx: &mut App) {
+        let ranges = blocks::cells(&self.source);
+        let count = cols.count.max(ranges.len());
+        if count > 32 || width < px(34.) * count {
+            // Don't overlap or drop data in very wide, unfinished tables.
+            *self = Self::shape(
+                std::mem::take(&mut self.source),
+                Vec::new(),
+                Fence::None,
+                width,
+                w,
+                cx,
+            );
+            return;
+        }
+        let column = (width - px(6.)) / count as f32;
+        for (i, range) in ranges.into_iter().enumerate() {
+            let mut cell = Self::shape(
+                self.source[range.clone()].to_owned(),
+                Vec::new(),
+                Fence::None,
+                column,
+                w,
+                cx,
+            );
+            let extra = (column - cell.line.width() - px(10.)).max(px(0.));
+            let mask = 1u32.checked_shl(i as u32).unwrap_or(0);
+            cell.inset += px(3.)
+                + if cols.right & mask != 0 {
+                    extra
+                } else if cols.center & mask != 0 {
+                    extra * 0.5
+                } else {
+                    px(0.)
+                };
+            self.total = self.total.max(cell.total + px(3.));
+            self.cells.push(Cell {
+                at: range.start,
+                x: column * i,
+                width: column,
+                line: cell,
+            });
+        }
+    }
+
+    pub fn place(&mut self, origin: Point<Pixels>) {
+        self.origin = origin;
+        for cell in &mut self.cells {
+            cell.line.start = self.start + cell.at;
+            cell.line.place(origin + point(cell.x, px(1.)));
+        }
+    }
+
+    pub fn prepaint(&self, nodes: &mut Vec<gpui_kit::AnyElement>, w: &mut Window, cx: &mut App) {
+        nodes.extend(self.objects.iter().map(|o| o.prepaint(self.origin, w, cx)));
+        for cell in &self.cells {
+            cell.line.prepaint(nodes, w, cx);
         }
     }
 
     pub fn height(&self) -> Pixels {
-        self.line.size(self.height).height
+        self.total
     }
+    pub fn below_caret(&self, caret: Bounds<Pixels>) -> Pixels {
+        let text_end = self.origin.y + self.line.size(self.line_height).height;
+        if caret.bottom() >= text_end {
+            self.bottom()
+        } else {
+            caret.bottom()
+        }
+    }
+
     pub fn bottom(&self) -> Pixels {
         self.origin.y + self.height()
     }
@@ -143,20 +317,37 @@ impl Line {
     }
 
     pub fn caret(&self, at: usize) -> Bounds<Pixels> {
+        if let Some(cell) = self.cells.iter().rev().find(|cell| cell.line.start <= at) {
+            return cell.line.caret(at);
+        }
         let index = self.view.display(at.saturating_sub(self.start));
         let i = self.visual(index);
         let x = self.line.unwrapped_layout.x_for_index(index) - self.wrap(i).1;
         rect(
             self.left() + x,
-            self.origin.y + self.height * i,
+            self.origin.y + self.line_height * i,
             px(1.5),
-            self.height,
+            self.line_height,
         )
     }
 
     pub fn hit(&self, p: Point<Pixels>) -> usize {
-        let i =
-            (((p.y - self.origin.y) / self.height) as usize).min(self.line.wrap_boundaries().len());
+        if let Some(cell) = self
+            .cells
+            .iter()
+            .find(|cell| p.x < self.origin.x + cell.x + cell.width)
+        {
+            return cell.line.hit(p);
+        }
+        if let Some(obj) = self
+            .objects
+            .iter()
+            .find(|o| o.bounds.contains(&(p - self.origin)))
+        {
+            return self.start + obj.at;
+        }
+        let i = (((p.y - self.origin.y) / self.line_height) as usize)
+            .min(self.line.wrap_boundaries().len());
         let (start, x) = self.wrap(i);
         let (end, right) = self.wrap(i + 1);
         let at = p.x - self.left() + x;
@@ -190,7 +381,11 @@ impl Line {
     pub fn check(&self, p: Point<Pixels>) -> Option<usize> {
         self.view
             .check
-            .filter(|_| p.x < self.left() && p.y < self.origin.y + self.height)
+            .filter(|_| {
+                p.x >= self.left() - px(24.)
+                    && p.x < self.left()
+                    && p.y < self.origin.y + self.line_height
+            })
             .map(|at| self.start + at)
     }
 
@@ -214,9 +409,9 @@ impl Line {
             if right > left {
                 out.push(rect(
                     self.left() + left - x,
-                    self.origin.y + self.height * i,
+                    self.origin.y + self.line_height * i,
                     right - left,
-                    self.height,
+                    self.line_height,
                 ));
             }
         }
@@ -232,8 +427,51 @@ impl Line {
         cx: &mut App,
     ) {
         let c = colors();
+        if self.active.is_empty() && matches!(self.fence, Fence::Rule) {
+            w.paint_quad(fill(
+                rect(self.origin.x, self.origin.y, width - px(6.), self.total),
+                rgb(c.edge),
+            ));
+            return;
+        }
+        if let Fence::Grid(cols) = self.fence
+            && self.active.is_empty()
+        {
+            let bg = if cols.header { c.soft } else { c.field };
+            w.paint_quad(fill(
+                rect(self.origin.x, self.origin.y, width - px(6.), self.total),
+                rgb(bg),
+            ));
+            for cell in &self.cells {
+                w.paint_quad(fill(
+                    rect(self.origin.x + cell.x, self.origin.y, px(1.), self.total),
+                    rgb(c.edge),
+                ));
+                cell.line.paint(cell.width, selections, marked, w, cx);
+            }
+            w.paint_quad(fill(
+                rect(
+                    self.origin.x,
+                    self.bottom() - px(1.),
+                    width - px(6.),
+                    px(1.),
+                ),
+                rgb(c.edge),
+            ));
+            return;
+        }
         let point = point(self.left(), self.origin.y);
-        if self.view.code {
+        if self.view.rule {
+            w.paint_quad(fill(
+                rect(
+                    self.origin.x,
+                    self.origin.y + self.total * 0.5,
+                    width - px(6.),
+                    px(1.),
+                ),
+                rgb(c.edge),
+            ));
+        } else if self.view.code {
             w.paint_quad(fill(
                 rect(self.origin.x, self.origin.y, width, self.height()),
                 rgb(c.soft),
@@ -253,8 +491,8 @@ impl Line {
             w.paint_quad(
                 fill(
                     rect(
-                        self.origin.x + px(4.),
-                        self.origin.y + self.height * 0.5 - px(2.),
+                        self.left() - px(11.),
+                        self.origin.y + self.line_height * 0.5 - px(2.),
                         px(5.),
                         px(5.),
                     ),
@@ -266,8 +504,8 @@ impl Line {
         if let Some(at) = self.view.check {
             let checked = self.source.as_bytes()[at] != b' ';
             let b = rect(
-                self.origin.x + px(2.),
-                self.origin.y + self.height * 0.5 - px(7.),
+                self.left() - px(22.),
+                self.origin.y + self.line_height * 0.5 - px(7.),
                 px(14.),
                 px(14.),
             );
@@ -292,7 +530,7 @@ impl Line {
         }
         let _ = self
             .line
-            .paint_background(point, self.height, TextAlign::Left, None, w, cx);
+            .paint_background(point, self.line_height, TextAlign::Left, None, w, cx);
         for b in selections
             .iter()
             .flat_map(|(range, _)| self.fragments(range.clone()))
@@ -301,7 +539,7 @@ impl Line {
         }
         let _ = self
             .line
-            .paint(point, self.height, TextAlign::Left, None, w, cx);
+            .paint(point, self.line_height, TextAlign::Left, None, w, cx);
         if let Some(range) = marked {
             for b in self.fragments(range.clone()) {
                 w.paint_quad(fill(

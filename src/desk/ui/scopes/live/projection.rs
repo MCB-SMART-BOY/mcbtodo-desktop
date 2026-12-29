@@ -1,6 +1,6 @@
 //! Every visible run is an exact UTF-8 slice. Never reconstruct source from
 //! normalized mdast text (escapes, entities, whitespace and aliases matter).
-use super::{Range, lists, prose};
+use super::{Range, blocks, lists, prose};
 use ::markdown::mdast::Node;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -10,13 +10,23 @@ pub(super) enum Fence {
     Opening(usize),
     Code,
     Closing,
+    Grid(blocks::Columns),
+    Rule,
+    Equation {
+        first: usize,
+        last: usize,
+    },
+    Hidden,
 }
 
 // The editor parses only lines that need shapes. Carry literal block state
 // through the skipped lines, including info strings and longer code fences.
 pub(super) fn fences(text: &str) -> Vec<Fence> {
     let mut open = None;
-    text.split('\n')
+    let lines: Vec<_> = text.split('\n').collect();
+    let mut fences: Vec<_> = lines
+        .iter()
+        .copied()
         .map(|line| {
             let trimmed = line.trim_start();
             if let Some((marker, size)) = open {
@@ -39,7 +49,9 @@ pub(super) fn fences(text: &str) -> Vec<Fence> {
             }
             Fence::None
         })
-        .collect()
+        .collect();
+    blocks::structure(&lines, &mut fences);
+    fences
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -50,6 +62,9 @@ pub(super) struct Style {
     pub link: bool,
     pub code: bool,
     pub marker: bool,
+    pub highlight: bool,
+    pub math: bool,
+    pub ellipsis: bool,
 }
 
 #[derive(Debug)]
@@ -65,9 +80,12 @@ pub(super) struct Projection {
     pub heading: u8,
     pub quote: bool,
     pub bullet: bool,
+    pub indent: usize,
+    pub rule: bool,
     pub check: Option<usize>,
     pub code: bool,
-    len: usize,
+    pub images: Vec<(String, usize)>,
+    pub len: usize,
 }
 
 impl Projection {
@@ -79,7 +97,10 @@ impl Projection {
             view: Self::default(),
         };
         let mut style = Style::default();
-        if fence != Fence::None {
+        if matches!(fence, Fence::Grid(_) | Fence::Rule) {
+            // A focused table row edits the pipes and source cells in situ.
+            style.code = true;
+        } else if fence != Fence::None {
             p.view.code = true;
             style.code = true;
             match fence {
@@ -101,7 +122,11 @@ impl Projection {
             .runs
             .partition_point(|r| r.start < index || (!left && r.start == index));
         self.runs.get(i.saturating_sub(1)).map_or(0, |r| {
-            r.bytes.start + index.saturating_sub(r.start).min(r.bytes.len())
+            if r.style.math {
+                r.bytes.start
+            } else {
+                r.bytes.start + index.saturating_sub(r.start).min(r.bytes.len())
+            }
         })
     }
 
@@ -122,6 +147,50 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn push(&mut self, end: usize, style: Style) {
+        // A temporarily incomplete image (e.g. deleting its closing bracket)
+        // is just mdast Text. Protect that editing path from huge payloads too.
+        const PNG: &str = "data:image/png;base64,";
+        while let Some(at) = self.line.get(self.pos..end).and_then(|s| s.find(PNG)) {
+            let payload = self.pos + at + PNG.len();
+            let size = self.line[payload..end]
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"+/=".contains(b))
+                .count();
+            self.run(payload, style);
+            if size > 64 {
+                let stop = payload + size;
+                for caret in self
+                    .active
+                    .iter()
+                    .filter(|r| r.is_empty() && r.start >= payload && r.start <= stop)
+                {
+                    self.elide(caret.start.saturating_sub(16).max(payload));
+                    self.run((caret.start + 16).min(stop), style);
+                }
+                self.elide(stop);
+            }
+        }
+        self.run(end, style);
+    }
+
+    fn elide(&mut self, stop: usize) {
+        if self.pos + 3 < stop {
+            // Three ASCII bytes and one U+2026 have equal UTF-8 length.
+            self.run(
+                self.pos + 3,
+                Style {
+                    marker: true,
+                    ellipsis: true,
+                    ..Default::default()
+                },
+            );
+            self.pos = stop;
+        } else {
+            self.run(stop, Style::default());
+        }
+    }
+
+    fn run(&mut self, end: usize, style: Style) {
         if end <= self.pos || !self.line.is_char_boundary(end) {
             return;
         }
@@ -168,6 +237,10 @@ impl Builder<'_> {
             _ => self.touches(start, end),
         };
         match n {
+            Node::ThematicBreak(_) if self.active.is_empty() => {
+                self.view.rule = true;
+                self.marker(end, false);
+            }
             Node::Heading(h) => {
                 self.view.heading = h.depth;
                 style.bold = true;
@@ -178,18 +251,19 @@ impl Builder<'_> {
                 delimiters = true;
             }
             Node::ListItem(task) => {
-                if let Some(list) = lists::item(self.line)
-                    && list.marker.start == start
-                {
+                if let Some(list) = lists::item(self.line) {
+                    if !show {
+                        self.view.indent = list.marker.start;
+                    }
                     if task.checked.is_some() && list.check.is_some() {
                         if !show {
                             self.view.check = list.check;
                         }
                         self.marker(list.marker.end, show);
                         style.strike = task.checked == Some(true);
-                    } else if src.starts_with(['-', '*', '+']) {
+                    } else if src.trim_start().starts_with(['-', '*', '+']) {
                         self.view.bullet = !show;
-                        self.marker(start + 1, show);
+                        self.marker(list.marker.start + 1, show);
                     }
                 }
             }
@@ -209,9 +283,10 @@ impl Builder<'_> {
                 style.link = true;
                 delimiters = true;
             }
-            Node::Text(t) if !style.link && src == t.value => self.wiki(src, start, style),
+            Node::Text(t) if !style.link && src == t.value => self.inline(src, start, style),
             Node::InlineCode(_) | Node::InlineMath(_) => {
                 style.code = true;
+                style.math = !show && matches!(n, Node::InlineMath(_)) && src.len() <= 4096;
                 let mark = if matches!(n, Node::InlineMath(_)) {
                     '$'
                 } else {
@@ -230,7 +305,16 @@ impl Builder<'_> {
             }
             Node::Image(img) => {
                 style.link = true;
-                if !img.alt.is_empty() && src.get(2..2 + img.alt.len()) == Some(img.alt.as_str()) {
+                if img.url.starts_with("data:image/png;base64,")
+                    && let Some(open) = src.find("](")
+                {
+                    self.view.images.push((img.url.clone(), start + 2));
+                    self.marker(start + 2, show);
+                    self.push(start + open, style);
+                    self.marker(end, show);
+                } else if !img.alt.is_empty()
+                    && src.get(2..2 + img.alt.len()) == Some(img.alt.as_str())
+                {
                     self.marker(start + 2, show);
                     self.push(start + 2 + img.alt.len(), style);
                     self.marker(end, show);
@@ -248,6 +332,30 @@ impl Builder<'_> {
             self.marker(end, show);
         }
         self.push(end, style);
+    }
+
+    fn inline(&mut self, text: &str, base: usize, style: Style) {
+        let mut cursor = 0;
+        while let Some((before, rest)) = text[cursor..].split_once("==") {
+            let Some((marked, _)) = rest.split_once("==") else {
+                break;
+            };
+            let start = cursor + before.len();
+            let end = start + marked.len() + 4;
+            self.wiki(before, base + cursor, style);
+            self.push(base + start, style);
+            let show = self.touches(base + start, base + end);
+            self.marker(base + start + 2, show);
+            let highlight = Style {
+                highlight: true,
+                ..style
+            };
+            self.wiki(marked, base + start + 2, highlight);
+            self.push(base + end - 2, highlight);
+            self.marker(base + end, show);
+            cursor = end;
+        }
+        self.wiki(&text[cursor..], base + cursor, style);
     }
 
     fn wiki(&mut self, text: &str, base: usize, style: Style) {
@@ -279,8 +387,9 @@ impl Builder<'_> {
                 continue;
             }
             let start = from + inset + shown.len() - shown.trim_start().len();
-            let show = self.touches(from - 2, offset);
-            self.push(from - 2, style);
+            let begin = from - 2 - usize::from(self.line[..from - 2].ends_with('!'));
+            let show = self.touches(begin, offset);
+            self.push(begin, style);
             self.marker(start, show);
             self.push(
                 start + shown.trim().len(),
@@ -401,7 +510,9 @@ mod tests {
             ("[示例](https://a/[[b]])", "示例"),
             ("- [X] ~~完成~~", "完成"),
             ("> 引用 *斜体* 和 **强调**", "引用 斜体 和 强调"),
-            ("![[ 附件 ]]", "!附件"),
+            ("![[ 附件 ]]", "附件"),
+            ("  - [x] 核对", "核对"),
+            ("==字幕==、[[标题|别名]]", "字幕、别名"),
         ] {
             assert_eq!(visible(s, false).1, out, "{s}");
         }
@@ -418,14 +529,39 @@ mod tests {
                 Code,
                 Code,
                 Closing,
-                Opening(2),
-                Code,
-                Closing,
+                Equation { first: 5, last: 7 },
+                Equation { first: 5, last: 7 },
+                Equation { first: 5, last: 7 },
                 None
             ]
         );
         let p = Projection::new("- [ ] [[x]]", &[], f[2]);
         assert!(p.check.is_none());
         assert_eq!(p.runs[0].bytes, 0..11);
+    }
+}
+
+#[test]
+fn png_payload_is_bounded_in_live_mode_even_when_selecting_all() {
+    for alt in ["图标", ""] {
+        let src = format!("![{alt}](data:image/png;base64,{})", "a".repeat(8192));
+        let halfway = src.len() / 2;
+        let incomplete = Projection::new(
+            &src[..src.len() - 1],
+            std::slice::from_ref(&(halfway..halfway)),
+            Fence::None,
+        );
+        assert!(incomplete.len < 100);
+        assert_eq!(
+            incomplete.source(incomplete.display(halfway), false),
+            halfway
+        );
+        for active in [None, Some(0..src.len()), Some(halfway..halfway), Some(2..2)] {
+            let p = Projection::new(&src, active.as_slice(), Fence::None);
+            assert!(p.images.len() == 1 && p.len < 100, "{}", p.len);
+            if active == Some(halfway..halfway) {
+                assert_eq!(p.source(p.display(halfway), false), halfway);
+            }
+        }
     }
 }
