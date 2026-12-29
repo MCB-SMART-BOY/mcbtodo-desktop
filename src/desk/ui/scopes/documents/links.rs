@@ -32,16 +32,6 @@ fn toggle(text: &str, index: usize) -> Option<String> {
 }
 
 pub(super) type Titles<'a> = BTreeMap<&'a str, Vec<Id>>;
-pub(super) fn titles<'a>(env: &'a Environment, docs: &[Id]) -> Titles<'a> {
-    let mut result = Titles::new();
-    for &id in docs {
-        if let Some(name) = env.labels.get(&id) {
-            result.entry(name).or_default().push(id);
-        }
-    }
-    result
-}
-
 pub(super) fn section(name: &str) -> Div {
     column()
         .flex_none()
@@ -221,6 +211,7 @@ impl Workbench {
             .opened
             .as_ref()
             .is_some_and(|o| o.0 == id && o.1 == doc.revision)
+            && !references.checking_titles
         {
             connections = connections.child(self.outgoing(env, &references.titles, id, valid, cx));
         }
@@ -523,7 +514,11 @@ impl Workbench {
                 let name = name.trim();
                 let id = if name.is_empty() {
                     from
-                } else if let Some(id) = unique(&titles(env, &visible_documents(env, scope)), name)
+                } else if let Some(id) = self
+                    .room
+                    .library
+                    .link_titles(env, scope)
+                    .and_then(|titles| unique(&titles, name))
                 {
                     id
                 } else {
@@ -534,7 +529,7 @@ impl Workbench {
                 (id, name, anchor, None)
             }
             Destination::Backlink(id) => {
-                let Some(name) = env.labels.get(&from) else {
+                let Some(name) = self.room.library.title(env, from) else {
                     return;
                 };
                 if !self
@@ -546,7 +541,7 @@ impl Workbench {
                 {
                     return;
                 }
-                (id, name.as_str(), "", Some(name.clone()))
+                (id, name, "", Some(name.to_owned()))
             }
         };
         let Some(doc) = env.resources.iter().find(|r| r.id == id) else {
@@ -561,11 +556,16 @@ impl Workbench {
         self.room.library.spotlight = None;
         let serial = self.room.library.link_ticket;
         if self.room.document == Some(id) && mention.is_none() {
-            if let Some(line) = self.room.library.current_index.resolve(&anchor) {
+            let line = if anchor.is_empty() {
+                Some(0)
+            } else {
+                self.room.library.current_index.resolve(&anchor)
+            };
+            if let Some(line) = line {
                 self.remember();
                 self.locate_passage(line, cx);
                 self.error = None;
-            } else if !anchor.is_empty() {
+            } else {
                 self.error = Some("标题或段落不存在或有重名，仍在原处。".into());
             }
             cx.notify();
@@ -609,7 +609,10 @@ impl Workbench {
                     .iter()
                     .any(|r| r.id == id && r.revision == rev)
                     || (!name.is_empty()
-                        && unique(&titles(env, &visible_documents(env, scope)), &name)
+                        && a.room
+                            .library
+                            .link_titles(env, scope)
+                            .and_then(|titles| unique(&titles, &name))
                             != Some(expected))
                 {
                     return;

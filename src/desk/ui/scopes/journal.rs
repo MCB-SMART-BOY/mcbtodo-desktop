@@ -49,6 +49,11 @@ pub(super) struct Book {
     restore_y: Option<gpui_kit::Point<gpui_kit::Pixels>>,
 }
 impl Book {
+    pub(super) fn has_links(&self) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|r| r.markdown.values().any(|m| !m.links.is_empty()))
+    }
     pub(super) fn markdown(&self, id: Id) -> Option<&prose::Outline> {
         self.reading.as_ref()?.markdown.get(&id)
     }
