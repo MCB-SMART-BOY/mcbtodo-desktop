@@ -111,13 +111,13 @@ fn top_bar_visible(frame: &[u8]) -> bool {
 }
 
 // At 1200×780 the first item starts just below the 90px toolbar, to the
-// right of the 200px sidebar. Compare its checkbox and title in our 240×156
+// right of navigation and the range tree. Compare the checkbox and title in 240×156
 // captures. Focus, sidebar hover and repainting the exposed bottom of the
 // window must not count as observing the completion.
 fn first_row(frame: &[u8]) -> Vec<u8> {
     frame.as_chunks::<240>().0[18..27]
         .iter()
-        .flat_map(|line| &line[41..90])
+        .flat_map(|line| &line[84..133])
         .copied()
         .collect()
 }
