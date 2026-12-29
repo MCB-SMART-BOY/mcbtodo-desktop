@@ -45,6 +45,16 @@ impl Workbench {
             .collect()
     }
 
+    pub(super) fn reveal_branch(&self, index: usize) {
+        let ranges = &self.nav.ranges;
+        // A small drawer can scroll as well as the list inside it. Reveal
+        // the list after the optional calendar, heading and optional hint.
+        let tree =
+            usize::from(ranges.show_month) + 1 + usize::from(ranges.empty() || ranges.waiting());
+        ranges.viewport.scroll_to_top_of_item(tree);
+        ranges.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     pub(in crate::desk::ui) fn focus_ranges(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.list_key() != Some(layout::ListKey::Schedule) || !self.shell_ready(cx) {
             return;
@@ -53,15 +63,12 @@ impl Workbench {
             self.show_drawer(true, w, cx);
         } else {
             self.panels.hidden_lists.remove(&layout::ListKey::Schedule);
+            self.panels.drawer_target = self.range_rows().first().map(|r| r.0);
+            if self.panels.drawer_target.is_some() {
+                self.reveal_branch(0);
+            }
         }
         self.nav.ranges.keys = true;
-        self.panels.drawer_target = self.range_rows().first().map(|r| r.0);
-        if self.panels.drawer_target.is_some() {
-            self.nav
-                .ranges
-                .scroll
-                .scroll_to_item(0, ScrollStrategy::Nearest);
-        }
         self.completing = None;
         cx.notify();
     }

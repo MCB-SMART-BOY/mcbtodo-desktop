@@ -573,17 +573,15 @@ impl Workbench {
         let (target, reveal) = rows[next];
         self.panels.drawer_target = Some(target);
         match reveal {
-            Reveal::Branch(i) => self
-                .nav
-                .ranges
-                .scroll
-                .scroll_to_item(i, ScrollStrategy::Nearest),
+            Reveal::Branch(i) => self.reveal_branch(i),
             Reveal::Scope(i) => self.panels.tree.scroll_to_item(i, ScrollStrategy::Nearest),
             Reveal::Document(i) => self.reveal_document_target(i),
-            Reveal::Work(i) => self
-                .panels
-                .work_scroll
-                .scroll_to_item(i, ScrollStrategy::Nearest),
+            Reveal::Work(i) => {
+                self.nav.ranges.viewport.scroll_to_bottom();
+                self.panels
+                    .work_scroll
+                    .scroll_to_item(i, ScrollStrategy::Nearest);
+            }
             _ => (),
         }
         self.panels.drawer_scroll.scroll_to_item(match reveal {
@@ -1094,6 +1092,9 @@ impl Workbench {
         self.panels.drawer_focus = w.focused(cx);
         self.panels.drawer_scroll.set_offset(Default::default());
         self.panels.drawer_target = self.drawer_rows().first().map(|(t, _)| *t);
+        if matches!(self.panels.drawer_target, Some(DrawerTarget::Range(_))) {
+            self.reveal_branch(0);
+        }
         w.focus(&self.focus, cx);
         cx.notify();
     }
