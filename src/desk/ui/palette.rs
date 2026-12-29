@@ -156,9 +156,9 @@ impl Task {
                 Icon::Model,
             ),
             Self::Agents => (
-                "连接 Agent 与本机模型",
+                "Agent 程序与模型",
                 "",
-                "agent 登录 模型 设置 接入 终端 tui acp cli codex opencode",
+                "agent 登录 模型 设置 接入 受限连接 终端 tui acp cli codex opencode",
                 Icon::Chat,
             ),
             Self::Chat => ("独立会话", "Ctrl L", "chat agent 会话", Icon::Chat),

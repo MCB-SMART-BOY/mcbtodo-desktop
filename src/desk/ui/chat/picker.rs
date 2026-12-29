@@ -134,7 +134,7 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         if name != "local" && !composer::MODEL_EDITORS.contains(&name) {
-            self.open_programs(w, cx);
+            self.open_agent_settings(w, cx);
             return;
         }
         let Some((current, personal)) = desk
@@ -301,7 +301,7 @@ impl Workbench {
                 .flex_shrink(1.)
                 .child(icon(Icon::Model, colors().muted))
                 .child(div().min_w_0().truncate().child(name))
-                .on_click(cx.listener(|app, _, w, cx| app.open_programs(w, cx)));
+                .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx)));
         }
         let (label, help) = match self.shown.active_model() {
             Some((label, _)) if composer::MODEL_EDITORS.contains(&self.shown.agent_name()) => (

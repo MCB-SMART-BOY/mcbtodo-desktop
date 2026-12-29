@@ -214,7 +214,7 @@ impl Workbench {
                 .justify_start()
                 .gap_2()
                 .child(icon(Icon::Model, colors().accent))
-                .child("受限连接")
+                .child("Agent 程序与模型")
                 .child(div().flex_1())
                 .child(icon(Icon::Right, colors().muted))
                 .on_click(cx.listener(|app, _, w, cx| app.open_agent_settings(w, cx))),

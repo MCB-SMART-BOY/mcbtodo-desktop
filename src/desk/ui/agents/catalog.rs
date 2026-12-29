@@ -7,9 +7,13 @@ use super::{
 use crate::components::pane::{self, Role};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::BTreeMap;
+mod add;
+use add::Addition;
 
 #[derive(PartialEq, Clone)]
 enum Selected {
+    Native(&'static str),
+    Add,
     Project(&'static str),
     Installed(AgentProgram),
 }
@@ -39,7 +43,7 @@ impl Editor {
 #[derive(Default)]
 pub(in crate::desk::ui) struct ProgramSettings {
     selected: Option<Selected>,
-    other_entries: bool,
+    addition: Option<Addition>,
     saved: Option<Result<Saved, &'static str>>,
     editors: BTreeMap<&'static str, Editor>,
     scan: Option<Id>,
@@ -47,20 +51,30 @@ pub(in crate::desk::ui) struct ProgramSettings {
 }
 
 impl ProgramSettings {
+    pub(in crate::desk::ui) fn is_native(&self) -> bool {
+        matches!(self.selected, Some(Selected::Native(_)))
+    }
+    pub(in crate::desk::ui) fn native(&mut self, name: &'static str) {
+        self.selected = Some(Selected::Native(name));
+    }
     pub(in crate::desk::ui) fn selected(&self) -> bool {
         self.selected.is_some()
     }
     pub(in crate::desk::ui) fn composing(&self, cx: &App) -> bool {
-        self.editors
-            .values()
-            .filter_map(|e| e.input.as_ref())
-            .any(|f| f.read(cx).is_composing())
+        self.addition.as_ref().is_some_and(|a| a.composing(cx))
+            || self
+                .editors
+                .values()
+                .filter_map(|e| e.input.as_ref())
+                .any(|f| f.read(cx).is_composing())
     }
     pub(in crate::desk::ui) fn dirty(&self, cx: &App) -> usize {
-        self.editors
-            .values()
-            .filter(|e| e.pending.is_some() || e.typing(cx))
-            .count()
+        usize::from(self.addition.as_ref().is_some_and(|a| a.dirty(cx)))
+            + self
+                .editors
+                .values()
+                .filter(|e| e.pending.is_some() || e.typing(cx))
+                .count()
     }
     fn loaded(&self, owner: Owner) -> Option<&Saved> {
         self.saved
@@ -148,17 +162,9 @@ impl Workbench {
                     }
                 }
                 if s.programs.selected.is_none()
-                    && let Some(name) = chat::composer::MODEL_EDITORS.into_iter().find(|name| {
-                        s.programs
-                            .editors
-                            .get(name)
-                            .is_some_and(|e| e.defaults.automatic().is_some())
-                            || s.programs
-                                .loaded(owner)
-                                .is_some_and(|v| v.get(name).is_some())
-                    })
+                    && let Some(name) = app.preferred_program()
                 {
-                    app.select_entry(Selected::Project(name), false, w, cx);
+                    app.select_entry(Selected::Native(name), false, w, cx);
                 }
                 cx.notify()
             });
@@ -177,9 +183,19 @@ impl Workbench {
         if self.read_denied || self.offline.is_some() {
             return;
         }
+        if self.settings_blocked(cx) {
+            return;
+        }
+        if let Selected::Native(name) = selection {
+            if !self.select_model_provider(name) {
+                return;
+            }
+            self.refresh_provider(name, w, cx);
+        }
         let owner = self.project_owner();
         let Some(s) = &mut self.settings else { return };
         match &selection {
+            Selected::Add if owner.is_none() => return,
             Selected::Project(name) => {
                 if owner.is_none() {
                     return;
@@ -399,6 +415,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (name, glyph, id) = match &selection {
+            Selected::Native(name) => (*name, Icon::Model, format!("connect-{name}")),
+            Selected::Add => ("添加程序", Icon::Plus, "add-agent".into()),
             Selected::Project(name) => (*name, Icon::Folder, format!("project-entry-{name}")),
             Selected::Installed(p) => (
                 p.name.as_str(),
@@ -433,94 +451,72 @@ impl Workbench {
         let available = self.offline.is_none() && !self.read_denied;
         let heading = heading.when(available, |h| {
             h.child(
-                pane::rescan("refresh-programs")
-                    .on_click(cx.listener(|a, _, w, cx| a.refresh_program_catalog(w, cx))),
+                pane::rescan("refresh-programs").on_click(cx.listener(|a, _, w, cx| {
+                    if !a.settings_blocked(cx) {
+                        a.refresh_program_catalog(w, cx);
+                        a.refresh_connections(None, w, cx);
+                    }
+                })),
             )
         });
         let main = column().flex_1().min_h_0().child(heading);
         if !available {
             return main.child(note("请先恢复本机访问。").p_4());
         }
-        list = list.child(pane::group("本机程序"));
-        if let Some(owner) = self.project_owner() {
-            let state = &s.programs;
-            for name in chat::composer::MODEL_EDITORS {
-                let detail = if state.scan.is_some() {
-                    "正在查找…".into()
-                } else if let Some(saved) = state.loaded(owner) {
-                    if let Some(c) = saved.get(name) {
-                        format!(
-                            "{} · {}",
-                            if state.editors.get(name).is_some_and(|e| e.stale) {
-                                "需重新核对"
-                            } else {
-                                "手选"
-                            },
-                            c.entry.display()
-                        )
-                    } else if let Some(first) =
-                        state.editors.get(name).and_then(|e| e.defaults.automatic())
-                    {
-                        format!("自动 · {}", first.entry.display())
-                    } else {
-                        "未找到可用的默认入口".into()
-                    }
+        if self.project_owner().is_some() {
+            list = list.child(self.catalog_row(
+                Selected::Add,
+                if s.programs.addition.is_some() {
+                    "继续配置".into()
                 } else {
-                    "请重新检测本机偏好".into()
-                };
-                list = list.child(self.catalog_row(Selected::Project(name), detail, cx));
-            }
-            let desk = &self.shown;
-            let program = desk.agent_project();
-            let model = chat::agent_label(desk.agent_name());
-            list = list
-                .child(note("这里的选择只在下次核对项目时生效。").px_2().py_1())
-                .child(pane::rule())
-                .child(pane::group("此次会话"))
-                .child(
-                    pane::fact(
-                        "当前接收方",
-                        if desk.agent_name() == "local" {
-                            "本机记录".into()
-                        } else {
-                            model.to_string()
-                        },
-                    )
-                    .px_2(),
-                );
-            if let Some(program) = program {
-                list = list.child(path_text(program.program()).px_2());
-            }
-        } else {
-            list =
-                list.child(note("仅使用本机库主身份进入本地工作区时，可以查看项目程序。").px_2());
+                    "从模板或本机路径接入".into()
+                },
+                cx,
+            ));
         }
-        let expanded = s.programs.other_entries;
-        list = list.child(pane::rule()).child(
-            pane::entry(
-                "other-programs",
-                Icon::Command,
-                "其他入口",
-                Some("受限连接、自定义接收方和独立终端".into()),
-                false,
-            )
-            .aria_expanded(expanded)
-            .child(icon(
-                if expanded { Icon::Down } else { Icon::Right },
-                colors().muted,
-            ))
-            .on_click(cx.listener(|app, _, _, cx| {
-                if let Some(s) = &mut app.settings {
-                    s.programs.other_entries = !s.programs.other_entries;
-                    cx.notify();
-                }
-            })),
+        list = list.child(pane::group("会话程序"));
+        for name in self.model_editors() {
+            let subtitle = self.native_summary(name, cx);
+            list = list.child(self.catalog_row(Selected::Native(name), subtitle, cx));
+        }
+        main.child(self.installed_programs(list, cx))
+    }
+
+    pub(in crate::desk::ui) fn inspect_installed(
+        &mut self,
+        p: AgentProgram,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.model_editors().find(|name| *name == p.name);
+        self.select_entry(
+            model.map_or(Selected::Installed(p), Selected::Native),
+            true,
+            w,
+            cx,
         );
-        main.child(if expanded {
-            self.installed_programs(list, cx)
+    }
+
+    pub(in crate::desk::ui) fn inspect_project_program(
+        &mut self,
+        name: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_entry(Selected::Project(name), true, w, cx);
+    }
+    pub(in crate::desk::ui) fn inspect_current_program(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.shown.agent_name();
+        let current = self.agents.recipients().find(|p| p.name == name).cloned();
+        if let Some(p) = current {
+            self.inspect_installed(p, w, cx)
         } else {
-            list
-        })
+            self.inspect_preferred_model(w, cx);
+        }
     }
 
     pub(in crate::desk::ui) fn open_programs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -528,7 +524,8 @@ impl Workbench {
             && self.select_settings(settings::Tab::Programs, w, cx)
             && let Some(s) = &mut self.settings
         {
-            s.programs.other_entries = true;
+            s.programs.selected = None;
+            s.show_program_list();
         }
     }
 
@@ -539,15 +536,15 @@ impl Workbench {
         if let Some(error) = &self.agents.error {
             return list.child(note(error.clone()).text_color(rgb(colors().red)).px_2());
         }
-        list = list.child(pane::group("受限连接与自定义接收方"));
-        if self.agents.recipients().next().is_none() {
-            list = list.child(note("尚未检测到可用接收方。").px_2());
-        }
         let entry = |p: &AgentProgram, cx: &mut Context<Self>| {
             let protocol = programs::protocol_label(&p.protocol);
             self.catalog_row(Selected::Installed(p.clone()), protocol.into(), cx)
         };
-        for p in self.agents.recipients() {
+        for p in self
+            .agents
+            .recipients()
+            .filter(|p| !self.model_editors().any(|n| n == p.name))
+        {
             list = list.child(entry(p, cx));
         }
         let mut terminals = self
@@ -556,20 +553,21 @@ impl Workbench {
             .iter()
             .filter(|p| p.protocol == "tui")
             .peekable();
-        if terminals.peek().is_some() {
+        if self.project_owner().is_some() && terminals.peek().is_some() {
             list = list.child(pane::rule()).child(pane::group("独立终端"));
             for p in terminals {
                 list = list.child(entry(p, cx));
             }
         }
-        list.child(
-            note("自定义程序在 shell-agents.toml 配置。修改后重新检测。")
-                .px_2()
-                .py_1(),
-        )
+        list
     }
 
-    pub(in crate::desk::ui) fn program_inspector(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::desk::ui) fn program_inspector(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let Some(s) = &self.settings else {
             return div();
         };
@@ -581,7 +579,23 @@ impl Workbench {
         let mut footer = pane::footer();
         let visible = self.offline.is_none() && !self.read_denied;
         match s.programs.selected.as_ref().filter(|_| visible) {
+            Some(Selected::Native(name)) => {
+                return pane::frame(Role::Inspect, width)
+                    .child(self.native_details(name, width, height, cx));
+            }
+            Some(Selected::Add) if self.project_owner().is_some() => {
+                return self.add_program_inspector(width, cx);
+            }
             Some(Selected::Project(name)) if self.project_owner().is_some() => {
+                let client = *name;
+                content = content.child(
+                    control("back-to-models")
+                        .child(icon(Icon::Left, colors().muted))
+                        .child("连接与模型")
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            a.select_entry(Selected::Native(client), true, w, cx)
+                        })),
+                );
                 content = content.child(title(chat::agent_label(name).to_owned()).flex_none());
                 if s.programs.scan.is_some() {
                     content = content.child(note("正在查找本机程序…"));
@@ -613,7 +627,9 @@ impl Workbench {
                 }
             }
             Some(Selected::Installed(p))
-                if self.agents.loading.is_none() && self.agents.programs.contains(p) =>
+                if self.agents.loading.is_none()
+                    && self.agents.programs.contains(p)
+                    && (p.protocol != "tui" || self.project_owner().is_some()) =>
             {
                 content = content
                     .child(
@@ -631,8 +647,32 @@ impl Workbench {
                 if p.protocol == "tui" {
                     content = content.children(self.terminal_notice());
                 } else {
-                    content = content.child(note(
-                        "选择接收方会返回会话。项目程序的路径偏好不影响此连接。",
+                    content = content
+                        .child(note(match p.protocol.as_str() {
+                            "acp" => "按程序声明恢复会话。工具逐次核准，不挂载项目。",
+                            "text" | "pi" => "每次独立运行，只接收文字回复。",
+                            "json" => {
+                                "结构化回复可起草计划。普通会话以本机用户权限执行，只选择可信程序。"
+                            }
+                            _ => "按本轮输入独立运行，附上工作后可起草计划。",
+                        }))
+                        .child(note("选择程序不会发送草稿。发送时可能联网并计费。"));
+                    let expected = p.clone();
+                    content = content.child(outline("check-profile").child("核对程序").on_click(
+                        cx.listener(move |app, _, _, cx| {
+                            app.agents.program_status = Some(
+                                if app
+                                    .shown
+                                    .agent_programs()
+                                    .is_ok_and(|p| p.contains(&expected))
+                                {
+                                    Ok("程序路径和协议可用，未运行程序或发送问题。".into())
+                                } else {
+                                    Err("程序已变更，请重新检测。".into())
+                                },
+                            );
+                            cx.notify();
+                        }),
                     ));
                 }
                 footer = footer.child(self.program_action(p, cx));

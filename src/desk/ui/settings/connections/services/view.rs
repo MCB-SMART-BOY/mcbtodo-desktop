@@ -34,6 +34,8 @@ impl Workbench {
         };
         let editor = &form.editor;
         let mut card = column().flex_none().gap_2();
+        let unbound = editor.original.as_ref().is_some_and(|s| s.model.is_empty());
+        let shared = !form.peers().is_empty();
         let selected = editor.original.as_ref().map(|s| s.id);
         let mut heading = row()
             .child(section("本机服务").flex_1())
@@ -73,7 +75,15 @@ impl Workbench {
                             },
                         ))
                         .child(div().max_w(px(160.)).truncate().child(service.name.clone()))
-                        .child(caption(service.model.clone()).flex_1().truncate())
+                        .child(
+                            caption(if service.model.is_empty() {
+                                "可绑定".to_string()
+                            } else {
+                                service.model.clone()
+                            })
+                            .flex_1()
+                            .truncate(),
+                        )
                         .children(service.default.then(|| caption("本机默认")))
                         .tooltip(move |w, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
@@ -95,24 +105,55 @@ impl Workbench {
                 .h(px(38.))
                 .bg(rgb(colors().field))
         };
-        card = card
-            .child(section(if selected.is_some() {
-                "服务名称"
-            } else {
-                "新服务名称"
-            }))
-            .child(input(&editor.name, "服务名称", 0))
-            .child(section("服务地址"))
-            .child(
+        if shared {
+            let people = form
+                .peers()
+                .iter()
+                .map(|p| agent_label(p))
+                .collect::<Vec<_>>()
+                .join("、");
+            card = card.child(
+                caption(if unbound {
+                    format!(
+                        "{people} 在用 · 为 {} 单独选模型",
+                        agent_label(form.provider.name)
+                    )
+                } else {
+                    format!("与 {people} 共用 · 模型各自保存")
+                })
+                .line_height(px(20.)),
+            );
+        }
+        if let Some(row_data) = editor.original.as_ref().filter(|_| unbound) {
+            card = card.child(
                 row()
                     .child(
-                        div()
-                            .min_w_0()
+                        caption(row_data.endpoint.clone())
                             .flex_1()
-                            .child(input(&editor.endpoint, "服务地址", 1)),
+                            .whitespace_normal(),
                     )
                     .child(self.test_button(form, cx)),
-            )
+            );
+        } else {
+            card = card
+                .child(section(if selected.is_some() {
+                    "服务名称"
+                } else {
+                    "新服务名称"
+                }))
+                .child(input(&editor.name, "服务名称", 0))
+                .child(section("服务地址"))
+                .child(
+                    row()
+                        .child(div().min_w_0().flex_1().child(input(
+                            &editor.endpoint,
+                            "服务地址",
+                            1,
+                        )))
+                        .child(self.test_button(form, cx)),
+                );
+        }
+        card = card
             .child(section("模型 ID"))
             .child(input(&editor.model, "模型 ID", 2));
         if !form.choices.is_empty() {
@@ -127,7 +168,7 @@ impl Workbench {
             .is_some_and(|saved| saved.endpoint != editor.values(cx).1)
         {
             card = card.child(
-                caption("保存新地址后，已使用该服务的会话需要重新选择。")
+                caption("改址会断开旧会话，并取消其他程序对此服务的默认选择。")
                     .text_color(rgb(colors().amber)),
             );
         }
@@ -140,11 +181,15 @@ impl Workbench {
             .flex_1()
             .truncate(),
         );
-        if selected.is_some() {
+        if selected.is_some() && !unbound {
             actions = actions.child(
                 control("delete-service")
                     .text_color(rgb(colors().red))
-                    .child("删除")
+                    .child(if shared {
+                        "解除绑定"
+                    } else {
+                        "删除服务"
+                    })
                     .on_click(cx.listener(|app, _, _, cx| {
                         if let Some(form) = app.connection_mut() {
                             form.reset_status();
@@ -157,12 +202,14 @@ impl Workbench {
         if form.lookup.is_none() && (editor.dirty(cx) || selected.is_none()) {
             actions = actions.child(
                 outline("save-service")
-                    .child(if selected.is_some() {
+                    .child(if unbound {
+                        "绑定服务"
+                    } else if selected.is_some() {
                         "保存修改"
                     } else {
                         "保存服务"
                     })
-                    .on_click(cx.listener(|app, _, w, cx| app.save_local_service(w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| app.save_local_service(false, w, cx))),
             );
         }
         card.child(actions)
@@ -183,7 +230,17 @@ impl Workbench {
             .gap_2();
         if let Some(confirm) = &form.editor.confirmation {
             let (question, action) = match confirm {
-                Confirmation::Delete => ("删除此服务后，使用它的会话需重新选择。", "确认删除"),
+                Confirmation::Shared => (
+                    "共享名称和地址会同时变更。改址后其他程序需重新设默认。",
+                    "确认修改",
+                ),
+                Confirmation::Delete if !form.peers().is_empty() => {
+                    ("仅解除当前程序的绑定，其他程序可继续使用。", "确认解除")
+                }
+                Confirmation::Delete => (
+                    "这是最后一个绑定。删除本机服务后，使用它的会话需重新选择。",
+                    "确认删除",
+                ),
                 Confirmation::Replace(_) => ("切换服务会丢弃尚未保存的修改。", "放弃修改"),
             };
             return footer.child(caption(question).line_height(px(21.))).child(
@@ -240,13 +297,7 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_default_connection(cx))),
             );
         }
-        actions = actions.child(div().flex_1()).child(
-            outline("model-cancel")
-                .h(px(36.))
-                .px_3()
-                .child("返回")
-                .on_click(cx.listener(|app, _, w, cx| app.close_settings(w, cx))),
-        );
+        actions = actions.child(div().flex_1());
         if ready {
             actions = actions.child(
                 primary_button(

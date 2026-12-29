@@ -1,4 +1,4 @@
-//! A service belongs to this device, workspace generation, User and program.
+//! A service belongs to this device, workspace generation, and User. Each program has its own binding.
 //! Saving a destination and selecting the next recipient are independent actions.
 use super::*;
 
@@ -13,6 +13,7 @@ pub(super) struct Editor {
 
 enum Confirmation {
     Delete,
+    Shared,
     Replace(Option<ModelService>),
 }
 
@@ -26,7 +27,11 @@ impl Editor {
         let destination = active.as_ref().or(provider.local.as_ref());
         let service = match destination {
             Some((url, _)) => provider.services.iter().find(|s| s.endpoint == *url),
-            None => provider.services.first(),
+            None => provider
+                .services
+                .iter()
+                .find(|s| !s.model.is_empty())
+                .or(provider.services.first()),
         };
         let mut editor = Self::new(service.cloned(), w, cx);
         if service.is_none()
@@ -64,7 +69,7 @@ impl Editor {
                             s.focus(w, cx);
                             s.select_all(w, cx);
                         }),
-                        InputEvent::PressEnter { .. } => app.save_local_service(w, cx),
+                        InputEvent::PressEnter { .. } => app.save_local_service(false, w, cx),
                         InputEvent::Change => {
                             if address {
                                 form.reset_status();
@@ -149,13 +154,18 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        if let Some(old) = &self.original {
+        if self.original.is_none()
+            && !self.dirty(cx)
+            && self.prefill.is_none()
+            && self.confirmation.is_none()
+        {
+            *self = Self::initial(provider, None, w, cx);
+        } else if let Some(old) = &self.original {
             let new = provider.services.iter().find(|s| s.id == old.id);
             if new != Some(old) {
                 if self.dirty(cx) {
-                    // The original revision can no longer be edited safely.
-                    // Keep the user's input and require a fresh service name.
-                    self.original = None;
+                    // Retain the old identity: a stale row must never become a one-off route.
+                    self.confirmation = None;
                 } else {
                     *self = Self::new(new.cloned(), w, cx);
                 }
@@ -165,6 +175,14 @@ impl Editor {
 }
 
 impl Connection {
+    fn peers(&self) -> &[String] {
+        self.editor
+            .original
+            .as_ref()
+            .and_then(|s| self.provider.peers.get(&s.id))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     // Labels carry their destination. Retaining the list index across a refresh
     // could silently select a new provider when a configuration file changes.
     pub(super) fn rebind(&mut self, provider: Provider) {
@@ -243,7 +261,14 @@ impl Connection {
             return None;
         }
         match &self.editor.original {
-            Some(saved) if saved.endpoint == url => Some(AgentSelection::Service {
+            Some(saved)
+                if saved.model.is_empty()
+                    || saved.endpoint != url
+                    || !self.provider.services.contains(saved) =>
+            {
+                None
+            }
+            Some(saved) => Some(AgentSelection::Service {
                 agent: name.into(),
                 service: saved.id,
                 endpoint: url,
@@ -287,7 +312,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn save_local_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn save_local_service(&mut self, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.offline.is_some() {
             return;
         }
@@ -300,21 +325,35 @@ impl Workbench {
         }
         let (title, url, id) = form.editor.values(cx);
         let name = form.provider.name;
-        let result = desk.save_service(
-            name,
-            form.editor.original.as_ref(),
-            &title,
-            &url,
-            &id,
-            form.is_default(),
-        );
+        let draft = ModelService {
+            id: Id::nil(),
+            name: title,
+            endpoint: url,
+            model: id,
+            default: form.is_default(),
+        };
+        if !confirmed
+            && !form.peers().is_empty()
+            && form
+                .editor
+                .original
+                .as_ref()
+                .is_some_and(|old| old.name != draft.name || old.endpoint != draft.endpoint)
+        {
+            form.editor.confirmation = Some(Confirmation::Shared);
+            cx.notify();
+            return;
+        }
+        let result =
+            desk.save_service_binding(name, form.editor.original.as_ref(), &draft, form.peers());
         match result {
             Ok(service) => {
                 form.rebind(Provider::probe(&desk, name));
                 form.editor.original = Some(service);
                 form.editor.prefill = None;
-                form.status = Some("服务已保存在本机。当前会话未切换。".into());
+                form.status = Some("已保存到本机。当前会话未切换。".into());
                 form.problem = None;
+                self.refresh_connections(Some(name), w, cx);
                 w.focus(&self.focus, cx);
             }
             Err(e) => form.problem = Some(e.to_string()),
@@ -412,6 +451,7 @@ impl Workbench {
             return;
         };
         match form.editor.confirmation.take() {
+            Some(Confirmation::Shared) => return self.save_local_service(true, w, cx),
             Some(Confirmation::Replace(next)) => form.load(next, w, cx),
             Some(Confirmation::Delete) => {
                 let Some(old) = &form.editor.original else {
@@ -422,7 +462,8 @@ impl Workbench {
                     Ok(()) => {
                         form.rebind(Provider::probe(&desk, name));
                         form.load(form.provider.services.first().cloned(), w, cx);
-                        form.status = Some("已删除本机服务。会话记录和原程序配置均保留。".into());
+                        form.status = Some("此程序已解除绑定，原会话记录保留。".into());
+                        self.refresh_connections(Some(name), w, cx);
                     }
                     Err(e) => form.problem = Some(e.to_string()),
                 }

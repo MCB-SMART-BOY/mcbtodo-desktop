@@ -6,7 +6,7 @@ pub(super) struct Query {
     input: Entity<InputState>,
     connections: Vec<connections::Target>,
     #[cfg(target_os = "linux")]
-    programs: Vec<String>,
+    programs: Vec<mcbtodo_client::desk::AgentProgram>,
     matches: Vec<Hit>,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -25,7 +25,7 @@ macro_rules! destinations {
     }
 }
 destinations! {
-    Appearance, Schedule, Send, Tools, Sidebar, Inheritance, Models, Programs, OpenCode, Codex, Local,
+    Appearance, Schedule, Send, Tools, Sidebar, Inheritance, Programs, OpenCode, Codex, Local,
     Access, Rights, Grants, Recovery, Keys,
 }
 use Destination::*;
@@ -63,24 +63,19 @@ impl Destination {
                 "设置继承与覆盖",
                 "设备 用户 工作区 范围 此会话 恢复 默认值 scope vault user device override chat",
             ),
-            Models => (
-                Tab::Models,
-                "服务与默认模型",
-                "受限连接 agent 供应商 测试连接 切换 提供商 重新检测 provider model default",
-            ),
             Programs => (
                 Tab::Programs,
-                "Agent 程序与独立终端",
-                "agent 程序 路径 path 项目 手选 命令名 二进制 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
+                "Agent 程序、连接与模型",
+                "受限连接 独立终端 供应商 服务与默认模型 提供商 重新检测 provider model default 添加 agent 程序 路径 path 项目 手选 命令名 二进制 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
             ),
             OpenCode => (
-                Tab::Models,
+                Tab::Programs,
                 "OpenCode",
                 "已有配置 接入 登录 opencode open code",
             ),
-            Codex => (Tab::Models, "Codex", "已有配置 接入 登录 openai gpt"),
+            Codex => (Tab::Programs, "Codex", "已有配置 接入 登录 openai gpt"),
             Local => (
-                Tab::Models,
+                Tab::Programs,
                 "本机模型服务",
                 "本地模型 服务地址 添加服务 删除服务 编辑服务 测试连接 自定义 供应商 默认模型 服务商 local url endpoint api",
             ),
@@ -128,10 +123,11 @@ pub(in crate::desk::ui) fn setting_targets()
 
 impl Destination {
     fn available(self) -> bool {
-        cfg!(target_os = "linux") || !matches!(self, Programs | Codex | OpenCode | Local | Models)
+        cfg!(target_os = "linux") || !matches!(self, Programs | Codex | OpenCode | Local)
     }
 
     fn from_key(key: &str) -> Option<Self> {
+        let key = if key == "Models" { "Programs" } else { key };
         Self::ITEMS
             .iter()
             .copied()
@@ -142,7 +138,7 @@ impl Destination {
 fn results(input: &str) -> Vec<Destination> {
     let q = input.trim().to_lowercase().replace('+', " ");
     if q.is_empty() {
-        return [Models, Access, Send, Inheritance, Appearance, Keys]
+        return [Programs, Access, Send, Inheritance, Appearance, Keys]
             .into_iter()
             .filter(|d| d.available())
             .collect();
@@ -184,6 +180,8 @@ fn results(input: &str) -> Vec<Destination> {
 enum Hit {
     Setting(Destination),
     Connection(usize),
+    #[cfg(target_os = "linux")]
+    Program(usize),
 }
 
 impl Query {
@@ -198,16 +196,13 @@ impl Query {
             // A profile lookup opens the inventory for review. It never
             // selects a program or starts an interactive terminal.
             #[cfg(target_os = "linux")]
-            if self
-                .programs
-                .iter()
-                .any(|name| q.split_whitespace().all(|word| name.contains(word)))
-                && !self
-                    .matches
-                    .iter()
-                    .any(|hit| matches!(hit, Hit::Setting(Programs)))
-            {
-                self.matches.push(Hit::Setting(Programs));
+            for (index, p) in self.programs.iter().enumerate() {
+                let label = format!("{} {}", p.name.to_lowercase(), p.protocol);
+                if !chat::composer::MODEL_EDITORS.contains(&p.name.as_str())
+                    && q.split_whitespace().all(|word| label.contains(word))
+                {
+                    self.matches.push(Hit::Program(index));
+                }
             }
             for (index, target) in self.connections.iter().enumerate() {
                 let name = format!("{} {}", target.agent, target.title.to_lowercase());
@@ -224,6 +219,11 @@ impl Query {
                 let (tab, label, _) = item.entry();
                 let (category, icon) = tab.item();
                 (label.to_owned(), category.to_owned(), icon)
+            }
+            #[cfg(target_os = "linux")]
+            Hit::Program(i) => {
+                let p = &self.programs[i];
+                (p.name.clone(), p.protocol.clone(), Icon::Command)
             }
             Hit::Connection(i) => {
                 let target = &self.connections[i];
@@ -289,12 +289,7 @@ impl Workbench {
                 input,
                 connections: connections::targets(&self.shown),
                 #[cfg(target_os = "linux")]
-                programs: self
-                    .agents
-                    .programs
-                    .iter()
-                    .map(|p| format!("{} {}", p.name.to_lowercase(), p.protocol))
-                    .collect(),
+                programs: self.agents.programs.clone(),
                 matches: Vec::new(),
                 selected: 0,
                 scroll: Default::default(),
@@ -318,6 +313,23 @@ impl Workbench {
     fn jump_setting(&mut self, hit: Hit, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let item = match hit {
             Hit::Setting(item) => item,
+            #[cfg(target_os = "linux")]
+            Hit::Program(i) => {
+                let Some(p) = self
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.query.as_ref())
+                    .and_then(|q| q.programs.get(i))
+                    .cloned()
+                else {
+                    return false;
+                };
+                if !self.select_settings(Tab::Programs, w, cx) {
+                    return false;
+                }
+                self.inspect_installed(p, w, cx);
+                return true;
+            }
             Hit::Connection(index) => {
                 let Some(target) = self
                     .settings
@@ -349,11 +361,16 @@ impl Workbench {
         match item {
             OpenCode => {
                 self.select_model_provider("opencode");
+                self.inspect_program(w, cx);
             }
             Codex => {
                 self.select_model_provider("codex");
+                self.inspect_program(w, cx);
             }
-            Local => self.select_local_services(w, cx),
+            Local => {
+                self.inspect_preferred_model(w, cx);
+                self.select_local_services(w, cx)
+            }
             Grants | Rights if !self.lost_access() => {
                 if item == Grants {
                     self.show_grants(w, cx);
