@@ -67,6 +67,7 @@ pub(super) struct Stage {
     pub(super) target: PathBuf,
     pub(super) expected: sdk::Expected,
     pub(super) client_id: String,
+    history: bool,
 }
 
 impl Stage {
@@ -84,13 +85,14 @@ impl Stage {
         stage(root, project.path(), &client)?;
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| root.join("target/local-sdk"), |path| root.join(path));
-        let (expected, client_id) = sdk::resolve_local(project.path(), &client)?;
+        let (expected, client_id, history) = sdk::resolve_local(project.path(), &client)?;
         crate::notices::check_dag(root, project.path())?;
         Ok(Self {
             project,
             target,
             expected,
             client_id,
+            history,
         })
     }
 
@@ -98,6 +100,7 @@ impl Stage {
         let mut command = Command::new("cargo");
         command
             .current_dir(self.project.path())
+            .env("MCB_LOCAL_CHAT_API", if self.history { "1" } else { "" })
             .env("CARGO_TARGET_DIR", &self.target);
         command
     }

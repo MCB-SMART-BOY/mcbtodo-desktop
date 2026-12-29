@@ -12,6 +12,13 @@ type View = (Arc<Anchor>, Entity<TextViewState>);
 #[derive(Default)]
 pub(super) struct Views(RefCell<HashMap<usize, View>>);
 impl Views {
+    pub(super) fn for_reply(&self, key: &Anchor) -> Option<Entity<TextViewState>> {
+        self.0
+            .borrow()
+            .get(&key.index)
+            .filter(|(k, _)| k.as_ref() == key)
+            .map(|(_, v)| v.clone())
+    }
     pub(super) fn retain(&self, app: &Workbench) {
         self.0.borrow_mut().retain(|_, (key, _)| key.matches(app));
     }
@@ -61,6 +68,7 @@ impl Views {
 }
 
 pub(super) struct Find {
+    target: std::cell::Cell<Option<usize>>,
     field: Entity<InputState>,
     count: usize,
     cursor: usize,
@@ -79,7 +87,7 @@ impl Find {
     }
 }
 
-fn excerpt(text: &str, offset: usize) -> String {
+pub(in crate::desk::ui::chat) fn excerpt(text: &str, offset: usize) -> String {
     let before = &text[..offset];
     let start = before.char_indices().rev().nth(12).map_or(0, |(i, _)| i);
     let line = text[start..].chars().take(68).collect::<String>();
@@ -132,6 +140,7 @@ impl Workbench {
             .on_click(cx.listener(|app, _, w, cx| app.find_in_chat(w, cx)))
     }
     pub(in crate::desk) fn find_in_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.chat_panels.transcript.clear_quote_mark(cx);
         if self.page != Page::Chat || self.read_denied || self.input.read(cx).is_composing() {
             return;
         }
@@ -162,6 +171,7 @@ impl Workbench {
         .detach();
         field.update(cx, |s, cx| s.focus(w, cx));
         self.chat_panels.transcript.find = Some(Find {
+            target: Default::default(),
             field,
             count: 0,
             index: None,
@@ -171,7 +181,58 @@ impl Workbench {
         });
         cx.notify()
     }
+    pub(in crate::desk::ui::chat) fn find_at(
+        &mut self,
+        index: usize,
+        query: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.input.read(cx).is_composing()
+            || self
+                .chat_panels
+                .transcript
+                .find
+                .as_ref()
+                .is_some_and(|f| f.field.read(cx).is_composing())
+        {
+            return;
+        }
+        self.find_in_chat(w, cx);
+        if let Some(f) = &self.chat_panels.transcript.find {
+            f.field
+                .update(cx, |s, cx| s.set_value(query.to_owned(), w, cx));
+            f.target.set(Some(index));
+            cx.notify();
+        }
+    }
+    // Wait for the target conversation's row indices and rendered Markdown.
+    // A callback from an old editor may never change the new one's scroll.
+    pub(super) fn resolve_pending_find(&self, cx: &mut Context<Self>) {
+        let Some(f) = &self.chat_panels.transcript.find else {
+            return;
+        };
+        let Some(index) = f.target.take() else { return };
+        let field = f.field.clone();
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |app, cx| {
+                if app
+                    .chat_panels
+                    .transcript
+                    .find
+                    .as_ref()
+                    .is_some_and(|f| f.field == field)
+                {
+                    app.locate_match(0, Some(index), cx);
+                }
+            });
+        });
+    }
     fn step_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.locate_match(delta, None, cx);
+    }
+    fn locate_match(&mut self, delta: isize, target: Option<usize>, cx: &mut Context<Self>) {
         if self.page != Page::Chat || self.read_denied {
             return;
         }
@@ -214,7 +275,12 @@ impl Workbench {
                 }
             }
         }
-        let cursor = if count == 0 || delta == 0 {
+        let cursor = if let Some(target) = target {
+            counts
+                .iter()
+                .find(|(i, _, _)| *i == target)
+                .map_or(0, |(_, _, n)| *n)
+        } else if count == 0 || delta == 0 {
             0
         } else {
             (f.cursor as isize + delta).rem_euclid(count as isize) as usize

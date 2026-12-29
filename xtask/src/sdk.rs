@@ -99,18 +99,22 @@ pub fn expected(root: &Path) -> Result<Expected> {
     validate(host_graph(root, true)?)
 }
 
+fn supports_history(metadata: &Value) -> bool {
+    metadata["mcbtodo"]["conversation-api"].as_u64() == Some(1)
+}
+
 /// Only the disposable stage can update its lockfile. Capture the full Cargo ID
 /// so the build can check that it actually compiled the selected SDK.
-pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, String)> {
+pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, String, bool)> {
     let graph = host_graph(stage, false)?;
-    let id = graph
+    let package = graph
         .packages
         .iter()
         .find(|p| p.name == "mcbtodo-client")
-        .context("missing local mcbtodo-client")?
-        .id
-        .clone();
-    Ok((validate_graph(graph, Some(client))?, id))
+        .context("missing local mcbtodo-client")?;
+    let id = package.id.clone();
+    let history = supports_history(&package.metadata);
+    Ok((validate_graph(graph, Some(client))?, id, history))
 }
 
 #[cfg(target_os = "linux")]
@@ -397,6 +401,22 @@ pub fn check_pair(root: &Path, sdk: &Path, binary: &Path, core: &Path) -> Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_is_only_enabled_by_an_explicit_compatible_sdk() {
+        for (value, want) in [
+            (Value::Null, false),
+            (json!("1"), false),
+            (json!(2), false),
+            (json!(1), true),
+        ] {
+            assert_eq!(
+                supports_history(&json!({"mcbtodo":{"conversation-api":value}})),
+                want
+            );
+        }
+        assert!(!supports_history(&Value::Null));
+    }
 
     fn graph() -> Metadata {
         let package = |name: &str, version: &str| {

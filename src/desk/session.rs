@@ -202,14 +202,26 @@ impl Workbench {
         add(None, "旁问仍在回复", self.turns.aside_count());
         add(None, "会话待发", self.pending_composer_count());
         add(None, "后台会话待核对", self.turns.unresolved());
-        for &(scope, _) in self.drafts.0.keys() {
-            add(Some(scope), "会话输入", 1);
+        for (&(scope, chat), (text, _)) in &self.drafts.0 {
+            add(
+                Some(scope),
+                "会话输入",
+                usize::from(!self.saved_input(scope, chat, text)),
+            );
         }
         let state = self.input.read(cx);
         add(
             current,
             "会话输入",
-            usize::from(!state.value().is_empty() || state.is_composing()),
+            usize::from(
+                state.is_composing()
+                    || (!state.value().is_empty()
+                        && !self.saved_input(
+                            self.shown.scope,
+                            self.shown.conversation_id(),
+                            &state.value(),
+                        )),
+            ),
         );
         add(current, "会话改名", usize::from(self.chat_rename.is_some()));
         add(
@@ -267,6 +279,7 @@ impl Workbench {
     }
 
     pub(super) fn can_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.flush_checkpoint(cx);
         // The last view stays alive when the Android task goes to the background.
         #[cfg(target_os = "android")]
         if !self.view.multiple {
@@ -411,6 +424,7 @@ impl Workbench {
                 && !self.input.read(cx).is_composing()
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.flush_checkpoint(cx);
                 self.draft = None;
             }
             self.materials = Default::default();
@@ -676,6 +690,7 @@ impl Workbench {
                         )
                     {
                         app.input.update(cx, |s, cx| s.set_value("", window, cx));
+                        app.flush_checkpoint(cx);
                         app.draft = None;
                         app.materials = Default::default();
                     }
@@ -999,6 +1014,7 @@ impl Workbench {
                 }
                 app.shown = desk;
                 app.finish_branch(window, cx);
+                app.finish_archive_jump(window, cx);
                 app.notify_segments(window, cx);
                 #[cfg(feature = "team")]
                 if update_directory {

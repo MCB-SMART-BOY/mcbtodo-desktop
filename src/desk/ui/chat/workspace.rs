@@ -144,6 +144,9 @@ impl Workspace {
 
 impl Workbench {
     pub(in crate::desk) fn clear_session_workspace(&mut self) {
+        self.chat_panels.jump = None;
+        self.chat_panels.recap = None;
+        self.chat_panels.handoff = None;
         self.chat_panels.transcript = Default::default();
         self.forget_composer_context();
         self.chat_panels.workspace = Default::default();
@@ -154,6 +157,22 @@ impl Workbench {
         self.tool_overrides.clear();
     }
     pub(super) fn sync_session_workspace(&mut self) {
+        if self
+            .chat_panels
+            .recap
+            .as_ref()
+            .is_some_and(|r| !r.current(self))
+        {
+            self.chat_panels.recap = None;
+        }
+        if self
+            .chat_panels
+            .handoff
+            .as_ref()
+            .is_some_and(|p| !p.current(self))
+        {
+            self.chat_panels.handoff = None;
+        }
         if self.read_denied {
             self.clear_session_workspace();
             return;

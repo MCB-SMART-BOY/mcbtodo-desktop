@@ -10,11 +10,11 @@ use queue::Waiting;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    root: Id,
-    epoch: Id,
-    user: Id,
-    session: Option<Id>,
-    scope: Id,
+    pub root: Id,
+    pub epoch: Id,
+    pub user: Id,
+    pub session: Option<Id>,
+    pub scope: Id,
     pub chat: Id,
 }
 
@@ -45,12 +45,13 @@ pub(super) struct Edit {
 
 #[derive(Default)]
 pub(super) struct Thread {
+    pub recovery: checkpoint::Recovery,
     pub parked: Option<Entity<TextareaState>>,
     pub history: History,
     pub recalled_from: Option<Recipient>,
     pub saved_context: Option<DraftContext>,
     pub waiting: Waiting<Route, Id>,
-    pub quote: Option<String>,
+    pub quotes: quotes::Quotes,
     pub expanded: bool,
     pub edit: Option<Edit>,
     materials: Materials,
@@ -112,12 +113,13 @@ impl Workbench {
         state.completing_enter = false;
         state.selected = 0;
         for thread in state.threads.values_mut() {
+            thread.recovery = Default::default();
             thread.history = Default::default();
             thread.recalled_from = None;
             thread.saved_context = None;
             thread.materials = Default::default();
             thread.parked = None;
-            thread.quote = None;
+            thread.quotes = Default::default();
             thread.expanded = false;
             for row in &mut thread.waiting.rows {
                 row.route.seal = None;

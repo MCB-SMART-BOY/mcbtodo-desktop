@@ -1,9 +1,11 @@
 //! The recipient and any attached work are visible before sending.
 //! A turn and a tool request are separate decisions.
+mod checkpoint;
 mod delivery;
 mod history;
 mod pending;
 mod queue;
+mod quotes;
 mod state;
 mod writing;
 
@@ -240,6 +242,7 @@ impl Workbench {
             return Err("本机记录暂时无法保存。请先复制原文，检查存储后重新打开窗口。".into());
         }
         if routed.asks() {
+            handoff::check_reference(&self.shown, line, self.shown.agent_access().focus)?;
             if let Some(reason) = self.shown.agent_access().blocked(routed.shares_focus()) {
                 return Err(reason.into());
             }
@@ -869,6 +872,7 @@ impl Workbench {
                     ),
             );
         }
+        input = input.children(self.recovery_banner(cx));
         if let Some(reference) = self.quote_strip(&line, cx) {
             input = input.child(reference);
         }

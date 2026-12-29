@@ -208,13 +208,15 @@ impl Source {
     fn replaces_receipt(&self, desk: &Desk) -> bool {
         self.changes_scope(desk)
             || match self {
+                #[cfg(mcb_chat_history)]
+                Self::Fork(..) => true,
                 Self::Travel(_, target) => target.changes_chat(desk),
                 Self::Switch(_, DeskAction::Switch(_) | DeskAction::NewChat(_))
                 | Self::Form(DeskAction::Switch(_) | DeskAction::NewChat(_))
                 | Self::Button(DeskAction::Switch(_) | DeskAction::NewChat(_)) => true,
                 Self::Chat(ComposerInput::Text(line)) => matches!(
                     line.split_whitespace().next(),
-                    Some("/switch" | "/chat-new" | "/ask")
+                    Some("/switch" | "/chat-new" | "/ask" | "/fork")
                 ),
                 _ => self.chat().is_some_and(ComposerInput::asks),
             }
@@ -222,6 +224,8 @@ impl Source {
 
     fn navigate(&self) -> bool {
         match self {
+            #[cfg(mcb_chat_history)]
+            Self::Fork(..) => true,
             Self::Switch(..) | Self::Slots(..) | Self::Shift(..) | Self::OpenPlan(_) => true,
             Self::Button(
                 DeskAction::Switch(_)
@@ -234,7 +238,7 @@ impl Source {
             Self::Chat(ComposerInput::Text(text)) => {
                 matches!(
                     text.split_whitespace().next(),
-                    Some("/switch" | "/chat-new")
+                    Some("/switch" | "/chat-new" | "/fork")
                 ) || ["/day ", "/plan ", "/scope ", "/focus "]
                     .iter()
                     .any(|prefix| text.starts_with(prefix))
@@ -374,6 +378,16 @@ impl Submission {
             );
         }
         match &self.source {
+            #[cfg(mcb_chat_history)]
+            Source::Fork(old, keep, title) => {
+                anyhow::ensure!(
+                    Observation::capture(old).same_scope(desk)
+                        && desk.conversation_id() == old.conversation_id()
+                        && desk.messages == old.messages,
+                    "会话已变化，请重新选择分支位置"
+                );
+                desk.fork_conversation(*keep, title)?;
+            }
             #[cfg(feature = "inbox")]
             Source::Inbox(seen, action) => {
                 anyhow::ensure!(

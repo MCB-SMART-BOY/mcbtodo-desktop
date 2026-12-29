@@ -1,12 +1,46 @@
 use super::*;
 
-/// A branch is an explicit quote in a new editor. Do not copy the source
-/// channel, its attachments, permissions, pending messages or tool results.
+#[cfg(any(mcb_chat_history, test))]
+fn boundary(index: usize, user: bool, raw: &str) -> (usize, Option<&str>) {
+    if !user {
+        return (index + 1, None);
+    }
+    // Expanded attachments, commands and focus flags have no automatic
+    // meaning in the new conversation. Keep only editable question text.
+    let text = prompt_text(raw).trim();
+    (
+        index,
+        (!text.is_empty()
+            && text.len() <= 4096
+            && !text.contains('\0')
+            && !text.contains("\n\n【")
+            && !text.starts_with('/'))
+        .then_some(text),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_branch_retains_whole_turns_and_never_loads_a_command_as_an_edit() {
+    assert_eq!(
+        boundary(0, true, "/ask --focus 核对字幕"),
+        (0, Some("核对字幕"))
+    );
+    assert_eq!(boundary(1, false, "输出"), (2, None));
+    assert_eq!(boundary(2, true, "/done"), (2, None));
+    assert_eq!(boundary(4, true, "/ask /done"), (4, None));
+    assert_eq!(boundary(6, true, "/ask 思考"), (6, Some("思考")));
+    assert_eq!(boundary(8, true, &"字".repeat(1555)), (8, None));
+}
+
+/// Separate selected excerpts from whole-turn branches. Both get a clean lane.
 pub(super) struct Branch {
     reader: Observation,
     from: Id,
     title: String,
     quote: String,
+    prefix: usize,
+    edit: bool,
     previous: HashSet<Id>,
 }
 
@@ -16,7 +50,7 @@ impl Branch {
         self.reader.same_scope(next)
             && self.from != id
             && !self.previous.contains(&id)
-            && next.messages.is_empty()
+            && next.messages.len() == self.prefix
             && next
                 .conversations()
                 .iter()
@@ -25,6 +59,51 @@ impl Branch {
 }
 
 impl Workbench {
+    #[cfg(mcb_chat_history)]
+    pub(in crate::desk::ui::chat) fn fork_history(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_route_chat()
+            || self.live.is_some()
+            || self.page != Page::Chat
+            || self.input.read(cx).is_composing()
+            || self.parked()
+        {
+            self.error = Some("请先核对当前编辑和正在进行的请求。".into());
+            cx.notify();
+            return;
+        }
+        let Some(msg) = self.shown.messages.get(index) else {
+            return;
+        };
+        let (prefix, edit) = boundary(index, msg.user, &msg.text);
+        let from = self.shown.conversation_id();
+        let inventory = self.chat_catalog();
+        let Some(parent) = inventory.iter().find(|c| c.id == from) else {
+            return;
+        };
+        let title = format!(
+            "分支 · {}",
+            parent.title.chars().take(72).collect::<String>()
+        );
+        self.chat_panels.workspace.branch = Some(Branch {
+            reader: Observation::capture(&self.shown),
+            from,
+            title: title.clone(),
+            quote: edit.unwrap_or("").to_owned(),
+            prefix,
+            edit: true,
+            previous: inventory.into_iter().map(|c| c.id).collect(),
+        });
+        self.submit(Source::Fork(Arc::clone(&self.shown), prefix, title), w, cx);
+        if !self.sending {
+            self.chat_panels.workspace.branch = None;
+        }
+    }
+
     pub(in crate::desk::ui::chat) fn branch_chat(
         &mut self,
         text: &str,
@@ -59,6 +138,8 @@ impl Workbench {
             from,
             title: title.clone(),
             quote: text.to_owned(),
+            prefix: 0,
+            edit: false,
             previous: inventory.into_iter().map(|c| c.id).collect(),
         });
         self.submit(Source::Button(DeskAction::NewChat(title)), w, cx);
@@ -80,7 +161,17 @@ impl Workbench {
             && !self.read_denied
             && self.input.read(cx).value().is_empty()
         {
-            self.quote_chat(&branch.quote, w, cx);
+            if branch.edit {
+                if !branch.quote.is_empty() {
+                    self.append_chat_note(&branch.quote, w, cx);
+                }
+                self.notice = Some(format!(
+                    "已保留 {} 条本机记录。另选接收方后，可在上下文中挑选要带走的前文。",
+                    branch.prefix
+                ));
+            } else {
+                self.quote_chat(&branch.quote, None, w, cx);
+            }
         }
     }
 }

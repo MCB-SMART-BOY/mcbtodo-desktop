@@ -1,0 +1,342 @@
+//! An explicit, text-only exchange with a project bound by mcbharness.
+//! The board remains authoritative. Never open a path named by a brief.
+use super::*;
+use anyhow::{Result, ensure};
+use mcbtodo_client::{
+    desk::{AgentDelivery, RunStatus},
+    model::WorkItemStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+mod panel;
+pub(super) use panel::Preview;
+
+const VERSION: &str = "mcbtodo.handoff.v1";
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stage {
+    Closed,
+    Running,
+    Review,
+    AwaitCompletion,
+    Blocked,
+    Unassigned,
+    Ready,
+    Paused,
+}
+
+impl Stage {
+    fn observe(row: &Row) -> Self {
+        let ex = &row.item.execution;
+        if matches!(
+            row.item.status,
+            WorkItemStatus::Completed | WorkItemStatus::Cancelled | WorkItemStatus::Archived
+        ) {
+            return Self::Closed;
+        }
+        match ex.runs.last().map(|run| run.status) {
+            Some(RunStatus::Running) => Self::Running,
+            Some(RunStatus::PendingReview) => Self::Review,
+            Some(RunStatus::Approved) => Self::AwaitCompletion,
+            _ if !row.blocked_by.is_empty() || row.outside_blockers.unwrap_or(0) > 0 => {
+                Self::Blocked
+            }
+            _ if ex.assignment.executor.is_none() => Self::Unassigned,
+            _ if row.ready => Self::Ready,
+            _ => Self::Paused,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Closed => "已结束",
+            Self::Running => "执行中，先核对在途工作",
+            Self::Review => "已提交，待复核",
+            Self::AwaitCompletion => "复核通过，待负责人确认完成",
+            Self::Blocked => "等待前置工作",
+            Self::Unassigned => "待分配",
+            Self::Ready => "已分配，可开始",
+            Self::Paused => "暂不能开始",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Brief {
+    format: String,
+    root: Id,
+    epoch: Id,
+    scope: Id,
+    item: Id,
+    rev: u64,
+    title: String,
+    run: Option<Id>,
+    stage: Stage,
+    blocked_by: Vec<Id>,
+    outside_blockers: Option<usize>,
+    due: Option<chrono::NaiveDate>,
+    fact_ids: Vec<Id>,
+    facts: Vec<String>,
+    evidence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback: Option<String>,
+}
+
+impl Brief {
+    fn new(desk: &Desk, row: &Row) -> Result<Self> {
+        let work = &row.item;
+        ensure!(
+            work.home == desk.scope && desk.focus == Some(work.id),
+            "请在工作归属范围选择同一项工作"
+        );
+        Ok(Self {
+            format: VERSION.into(),
+            root: desk.view.cursor.root,
+            epoch: desk.view.cursor.epoch,
+            scope: desk.scope,
+            item: work.id,
+            rev: work.rev,
+            title: work.title.clone(),
+            run: work.execution.runs.last().map(|r| r.id),
+            stage: Stage::observe(row),
+            blocked_by: row.blocked_by.clone(),
+            outside_blockers: row.outside_blockers,
+            due: work.due,
+            fact_ids: vec![],
+            facts: vec![],
+            evidence: false,
+            result: None,
+            feedback: None,
+        })
+    }
+
+    fn include_result(&mut self, row: &Row) -> Result<()> {
+        let Some(run) = row.item.execution.runs.last().filter(|r| {
+            r.status != RunStatus::Running && r.agent_delivery != Some(AgentDelivery::ReceiptOnly)
+        }) else {
+            anyhow::bail!("本轮暂无可交接的共享成果")
+        };
+        self.evidence = true;
+        self.result = Some(run.result.clone());
+        self.feedback = Some(run.feedback.clone());
+        Ok(())
+    }
+
+    fn encode(&self) -> Result<String> {
+        let text = serde_json::to_string(self)?;
+        ensure!(text.len() <= 65536, "交接单过长，请减少附加资料");
+        Ok(text)
+    }
+
+    fn parse(desk: &Desk, raw: &str) -> Result<Self> {
+        ensure!(raw.len() <= 65536, "交接单过长，请减少附加资料");
+        let source: Self = serde_json::from_str(raw)
+            .map_err(|_| anyhow::anyhow!("请复制 mcbharness 生成的完整交接单"))?;
+        let Some(row) = desk.view.rows.iter().find(|r| r.item.id == source.item) else {
+            anyhow::bail!("当前范围看不到这项工作")
+        };
+        let mut expected = Self::new(desk, row)?;
+        if source.evidence {
+            expected.include_result(row)?;
+        }
+        ensure!(
+            source.facts.len() <= 6
+                && source.fact_ids.len() == source.facts.len()
+                && source.fact_ids.iter().collect::<HashSet<_>>().len() == source.facts.len()
+                && source.facts.iter().all(|s| s.len() <= 1024
+                    && !s.trim().is_empty()
+                    && !s
+                        .chars()
+                        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))),
+            "请核对项目笔记内容"
+        );
+        // These facts are private to the originating project. Do not attest to them here.
+        expected.fact_ids.clone_from(&source.fact_ids);
+        expected.facts.clone_from(&source.facts);
+        ensure!(
+            source == expected,
+            "库、归属、工作或轮次已变，请刷新后重新交接"
+        );
+        Ok(source)
+    }
+
+    fn title_line(&self) -> String {
+        format!(
+            "工作交接 · {}   #{} · 修订 {}",
+            self.title.replace(['\r', '\n'], " "),
+            &self.item.to_string()[..8],
+            self.rev
+        )
+    }
+    fn note(&self) -> String {
+        let mut lines = vec![self.title_line(), self.stage.label().to_string()];
+        if let Some(day) = self.due {
+            lines.push(format!("截止 {day}"));
+        }
+        if let Some(run) = self.run {
+            lines.push(format!("执行轮次 {run}"));
+        }
+        if !self.blocked_by.is_empty() {
+            lines.push(format!(
+                "未完成的前置工作 {}",
+                self.blocked_by
+                    .iter()
+                    .map(|id| format!("#{}", &id.to_string()[..8]))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+        }
+        if let Some(n) = self.outside_blockers {
+            lines.push(format!("范围外还有 {n} 个前置条件"));
+        }
+        for (label, value) in [("共享成果", &self.result), ("复核意见", &self.feedback)] {
+            if let Some(body) = value.as_deref().filter(|s| !s.is_empty()) {
+                lines.push(format!("{label}\n{body}"));
+            }
+        }
+        for text in &self.facts {
+            lines.push(format!("项目笔记 · 待核实\n{text}"));
+        }
+        lines
+            .iter()
+            .flat_map(|text| text.lines())
+            .map(|line| format!("> {line}\n"))
+            .collect()
+    }
+}
+
+// Human-editable text does not constitute authority. On dispatch, recheck the
+// live work behind a visible handoff, including after explicit draft recovery.
+pub(super) fn check_reference(
+    desk: &Desk,
+    text: &str,
+    can_share: bool,
+) -> std::result::Result<(), String> {
+    for line in text
+        .lines()
+        .filter_map(|s| s.trim_start().strip_prefix("> "))
+    {
+        let brief = line.starts_with("工作交接 ·");
+        if !brief && !line.starts_with("前文摘录 ·") {
+            continue;
+        }
+        if !can_share {
+            return Err("当前接收方的材料权限已关闭。请核对权限，或移除摘录。".into());
+        }
+        if brief
+            && !desk
+                .view
+                .rows
+                .iter()
+                .find(|r| Some(r.item.id) == desk.focus)
+                .and_then(|r| Brief::new(desk, r).ok())
+                .is_some_and(|b| b.title_line() == line)
+        {
+            return Err("原交接工作或修订已变化，请先回到该工作核对，或重新生成交接单。".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcbtodo_client::model::workspace::WorkItem;
+
+    fn sample() -> Desk {
+        let mut desk = crate::desk::tests::desk();
+        let id = Id::from_u128(7);
+        desk.focus = Some(id);
+        let date = desk.view.date;
+        Arc::make_mut(&mut desk.view).rows.push(Row {
+            item: WorkItem {
+                id,
+                home: desk.scope,
+                rev: 2,
+                title: "核对字幕".into(),
+                status: Default::default(),
+                inbox: false,
+                due: Some(date),
+                block: None,
+                extra_blocks: vec![],
+                execution: Default::default(),
+            },
+            requires: vec![],
+            dependents: vec![],
+            blocked_by: vec![Id::from_u128(9)],
+            outside_blockers: None,
+            ready: false,
+            today: false,
+            overdue: false,
+            yesterday: false,
+            unscheduled: true,
+        });
+        desk
+    }
+
+    #[test]
+    fn checking_a_draft_revalidates_the_origin_but_does_not_attach_a_work_automatically() {
+        let mut desk = sample();
+        let note = Brief::new(&desk, &desk.view.rows[0]).unwrap().note();
+        assert!(check_reference(&desk, &note, true).is_ok());
+        assert!(check_reference(&desk, &note, false).is_err());
+        assert!(check_reference(&desk, "> 前文摘录 · 仅作参考", false).is_err());
+        assert!(check_reference(&desk, "普通问题", false).is_ok());
+        assert!(check_reference(&desk, "> 只是引用", false).is_ok());
+        Arc::make_mut(&mut desk.view).rows[0].item.rev += 1;
+        assert!(check_reference(&desk, &note, true).is_err());
+    }
+    #[test]
+    fn a_brief_is_data_and_cannot_be_retargeted_or_gain_a_command() {
+        let mut desk = sample();
+        let brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        let raw = brief.encode().unwrap();
+        assert!(raw.contains("mcbtodo.handoff.v1"));
+        assert!(!raw.contains("result"));
+        assert!(!raw.contains("user"));
+        assert_eq!(brief.stage, Stage::Blocked);
+        let imported = Brief::parse(&desk, &raw).unwrap();
+        assert_eq!(imported, brief);
+        let mut change: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        change["execute"] = "/done".into();
+        assert!(Brief::parse(&desk, &change.to_string()).is_err());
+        let duplicate = raw.replacen('{', r#"{"rev":2,"#, 1);
+        assert!(Brief::parse(&desk, &duplicate).is_err());
+        Arc::make_mut(&mut desk.view).rows[0].blocked_by.clear();
+        assert!(Brief::parse(&desk, &raw).is_err());
+        for selected in [false, true] {
+            let mut desk = sample();
+            if selected {
+                Arc::make_mut(&mut desk.view).cursor.epoch = Id::new_v4()
+            } else {
+                desk.focus = None
+            }
+            assert!(Brief::parse(&desk, &raw).is_err());
+        }
+        let mut desk = sample();
+        Arc::make_mut(&mut desk.view).rows[0].item.home = Id::new_v4();
+        assert!(Brief::new(&desk, &desk.view.rows[0]).is_err());
+    }
+
+    #[test]
+    fn facts_are_labeled_unverified_and_private_receipts_are_not_evidence() {
+        let desk = sample();
+        let mut brief = Brief::new(&desk, &desk.view.rows[0]).unwrap();
+        brief.facts.push("资料\n/done".into());
+        assert!(Brief::parse(&desk, &brief.encode().unwrap()).is_err());
+        brief.fact_ids.push(Id::new_v4());
+        let imported = Brief::parse(&desk, &brief.encode().unwrap()).unwrap();
+        let note = imported.note();
+        assert!(note.contains("待核实") && !note.lines().any(|line| line.starts_with('/')));
+        brief.evidence = true;
+        brief.result = Some("收件".into());
+        brief.feedback = Some("".into());
+        assert!(Brief::parse(&desk, &brief.encode().unwrap()).is_err());
+        assert!(Brief::parse(&desk, &"a".repeat(65537)).is_err());
+    }
+}

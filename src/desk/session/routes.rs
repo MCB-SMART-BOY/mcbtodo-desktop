@@ -386,6 +386,7 @@ impl Workbench {
         }
         self.shown = next;
         self.finish_branch(w, cx);
+        self.finish_archive_jump(w, cx);
         self.sending = self.live.is_some();
         let submit = !self.sending && !self.chat_options.ctrl_enter;
         let hint = if self.shown.agent_name() == "local" {

@@ -12,9 +12,12 @@ pub(super) use pane::rule;
 use mcbtodo_client::desk::Conversation;
 pub(super) mod answers;
 mod approval;
+mod archive;
+mod handoff;
 use crate::components::pane::{self, Role};
 pub(super) mod composer;
 mod picker;
+mod recap;
 mod rich_text;
 mod transcript;
 mod turn;
@@ -60,6 +63,7 @@ fn list_fits(paper: f32, context: f32) -> bool {
 pub(in crate::desk) struct ChatPanels {
     question: Option<answers::Running>,
     search: Option<Entity<InputState>>,
+    jump: Option<archive::Jump>,
     session_cursor: Option<Id>,
     session_scroll: UniformListScrollHandle,
     dock_scroll: UniformListScrollHandle,
@@ -69,6 +73,8 @@ pub(in crate::desk) struct ChatPanels {
     permission: Option<vault::Panel>,
     expanded_write: Option<u64>,
     workspace: workspace::Workspace,
+    handoff: Option<handoff::Preview>,
+    recap: Option<recap::Review>,
     transcript: transcript::State,
     composer: composer::ComposerState,
     #[cfg(all(feature = "team", target_os = "linux"))]
@@ -119,6 +125,7 @@ const PROMPTS: &[(&str, &str)] = &[
     #[cfg(target_os = "linux")]
     ("/btw ", "另问一句，不写入当前会话"),
     ("/attach", "引用本轮材料"),
+    ("/compact", "预览并挑选前文，不改原记录"),
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
     ("/focus ", "选择工作项"),
@@ -135,6 +142,8 @@ const PROMPTS: &[(&str, &str)] = &[
     #[cfg(target_os = "linux")]
     ("/ask --focus ", "附上工作和日期，CLI 仅可查询"),
     ("/chat-new ", "另开会话，可指定标题"),
+    #[cfg(mcb_chat_history)]
+    ("/fork ", "从指定提问序号前分支，end 保留已确认全文"),
     ("/chat-title ", "修改会话标题"),
     ("/switch ", "切换到其他会话"),
     ("/sessions", "列出当前范围的会话"),
@@ -369,7 +378,7 @@ impl Workbench {
         self.chat_panels.toggle(true, self.viewport_width());
 
         self.chat_panels.session_scroll = UniformListScrollHandle::default();
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder("查找标题或分组，含已隐藏"));
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder(archive::LOOKUP));
         cx.subscribe_in(&input, w, |app, field, e: &InputEvent, w, cx| {
             if app.chat_panels.search.as_ref() != Some(field) || field.read(cx).is_composing() {
                 return;
@@ -425,13 +434,15 @@ impl Workbench {
     // An independent settings page hides temporary overlays but keeps the
     // pending title edit and composer alive in the original conversation.
     pub(super) fn close_chat_popovers(&mut self, window: &Window) -> bool {
+        let recap = self.chat_panels.recap.take().is_some();
+        let brief = self.chat_panels.handoff.take().is_some();
         let drawer = self.chat_drawer(window).is_some();
         self.chat_panels.drawer = None;
         self.chat_panels.context.clear_temporary();
         self.chat_panels.search = None;
         let permission = self.chat_panels.permission.take().is_some();
         let timing = self.chat_panels.cancel_timing();
-        self.model_picker.take().is_some() || drawer || permission || timing
+        self.model_picker.take().is_some() || drawer || permission || timing || brief || recap
     }
 
     pub(in crate::desk) fn dismiss_chat_controls(
@@ -574,6 +585,7 @@ impl Workbench {
                             .scope_path(self.visible_group(s.id))
                             .to_lowercase()
                             .contains(&query)
+                        || self.archive_preview(s.id, cx).is_some()
                 });
             }
         }
@@ -625,9 +637,13 @@ impl Workbench {
         if self.panels.drawer {
             self.dismiss_drawer(w, cx);
         }
+        self.remember_jump(id, cx);
         if self.shown.conversation_id() != id {
             self.dismiss_chat_controls(w, cx);
             self.submit(Source::Button(DeskAction::Switch(id)), w, cx);
+            if !self.sending && !self.routing_chat() {
+                self.chat_panels.jump = None;
+            }
         } else {
             self.reopen_chat(cx);
             if self.chat_drawer(w) == Some(true) {
@@ -635,6 +651,9 @@ impl Workbench {
             }
         }
         self.input.update(cx, |s, cx| s.focus(w, cx));
+        if self.shown.conversation_id() == id {
+            self.finish_archive_jump(w, cx);
+        }
     }
 
     fn new_chat_button(id: &'static str, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -699,9 +718,10 @@ impl Workbench {
                     .aria_label("查找会话")
                     .child(icon(Icon::Find, colors().muted))
                     .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "查找标题或分组，含已隐藏    Ctrl F",
-                        )
+                        gpui_kit::component::tooltip::Tooltip::new(format!(
+                            "{}    Ctrl F",
+                            archive::LOOKUP
+                        ))
                         .build(w, cx)
                     })
                     .on_click(cx.listener(|a, _, w, cx| a.search_conversations(w, cx))),
@@ -826,9 +846,11 @@ impl Workbench {
                         caption(desk.scope_label())
                             .flex_1()
                             .text_color(rgb(colors().subtle)),
-                    ),
+                    )
+                    .children(self.recap_toggle(cx)),
             )
-            .child(rule());
+            .child(rule())
+            .children(self.recap_panel(cx));
         if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule());
         }
@@ -909,8 +931,10 @@ impl Workbench {
                             .on_click(
                                 cx.listener(|app, _, w, cx| app.set_mode(Mode::Graph, w, cx)),
                             ),
-                    ),
+                    )
+                    .children(self.handoff_toggle(r, cx)),
             );
+            rail = rail.children(self.handoff_panel(r, cx));
         } else {
             rail = rail.child(caption("尚未选择工作")).child(
                 control("chat-select")
@@ -918,7 +942,11 @@ impl Workbench {
                     .on_click(cx.listener(|app, _, w, cx| app.set_mode(Mode::Items, w, cx))),
             );
         }
-        rail = rail.child(rule()).child(section("共享计划"));
+        rail = rail
+            .child(rule())
+            .children(self.checkpoint_control(cx))
+            .child(rule())
+            .child(section("共享计划"));
         if let Some(p) = &desk.plan {
             let n = p.rows.iter().filter(|r| r.selected).count();
             let (symbol, tint) = match p.status {
@@ -1212,6 +1240,7 @@ impl Workbench {
 
     pub(super) fn sync_chat_options(&mut self, cx: &mut Context<Self>) {
         self.sync_session_workspace();
+        self.open_checkpoint(cx);
         let options = self.preference_layers.sync(&self.shown);
         if options.ctrl_enter != self.chat_options.ctrl_enter {
             self.input

@@ -397,6 +397,11 @@ impl Workbench {
             None => "本机会话".to_owned(),
         };
         let (lead, summary) = session_summary(active, &note, s.count);
+        let summary = if picker && let Some(preview) = self.archive_preview(id, cx) {
+            format!("正文 · {preview}")
+        } else {
+            summary
+        };
         let mut tip = format!("{} · {summary}", s.title);
         if draft && state.is_some() {
             tip.push_str(" · 草稿");

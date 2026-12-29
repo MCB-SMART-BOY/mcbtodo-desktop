@@ -247,6 +247,8 @@ struct Submission {
 }
 
 enum Source {
+    #[cfg(mcb_chat_history)]
+    Fork(Arc<Desk>, usize, String),
     #[cfg(feature = "team")]
     Assign(Id, mcbtodo_client::desk::Assignment),
     #[cfg(feature = "team")]
@@ -826,6 +828,7 @@ impl Workbench {
                         if !app.view.visible {
                             return;
                         }
+                        app.flush_checkpoint(cx);
                         if app
                             .segment_alert
                             .as_ref()
@@ -1138,6 +1141,7 @@ impl Workbench {
     }
 
     fn swap_drafts(&mut self, next: &Desk, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_checkpoint(cx);
         self.last_turn = None;
         self.swap_reading(next);
         self.dismiss_chat_controls(window, cx);

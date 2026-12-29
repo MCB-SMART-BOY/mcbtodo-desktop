@@ -18,7 +18,7 @@ impl Workbench {
             && self.message_with_materials("检查").is_ok()
     }
 
-    pub(super) fn route_label(&self) -> String {
+    pub(in crate::desk::ui::chat) fn route_label(&self) -> String {
         let mut label = agent_label(self.shown.agent_name()).to_owned();
         if let Some((model, _)) = self.shown.active_model() {
             label.push_str(" · ");
@@ -60,6 +60,15 @@ impl Workbench {
             return true;
         }
         let aside = line.split_whitespace().next() == Some("/btw");
+        if line.trim() == "/compact"
+            && self.input.read(cx).value().as_str() == line
+            && !self.sending
+            && !timed
+            && self.chat_panels.composer.accepting.is_none()
+        {
+            self.compact_command(w, cx);
+            return true;
+        }
         if timed && aside {
             self.error = Some("旁问不附工作，也不能启动计时。".into());
             cx.notify();
@@ -127,6 +136,7 @@ impl Workbench {
             s.focus(w, cx);
         });
         self.input_version = self.input_version.wrapping_add(1);
+        self.flush_checkpoint(cx);
         self.draft = None;
         self.chat_panels.cancel_timing();
         self.writing_mut().history.reset();

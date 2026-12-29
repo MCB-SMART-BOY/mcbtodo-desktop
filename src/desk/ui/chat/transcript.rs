@@ -1,8 +1,11 @@
 //! Reading is local to the visible conversation. Never resolve an agent URL, file or command.
 use super::*;
 use mcbtodo_client::desk::Tool;
+mod citations;
 mod fence;
+pub(super) use citations::Origin;
 mod find;
+pub(super) use find::excerpt;
 pub(super) mod patch;
 mod tools;
 use gpui_kit::base::text::TextViewSelection;
@@ -11,7 +14,8 @@ use std::{cell::RefCell, sync::Arc};
 pub(super) struct State {
     find: Option<find::Find>,
     views: find::Views,
-    selection: Option<(Arc<Anchor>, String)>,
+    selection: Option<(Arc<Anchor>, TextViewSelection)>,
+    flashed: Option<(Id, Entity<gpui_kit::base::text::TextViewState>)>,
     fences: fence::Folds,
     groups: std::collections::HashSet<(usize, String)>,
     rows: RefCell<Vec<(usize, usize)>>,
@@ -72,13 +76,13 @@ impl Anchor {
 }
 
 impl Workbench {
-    fn picked_reply(&self, key: &Anchor) -> Option<&str> {
+    fn picked_reply(&self, key: &Anchor) -> Option<&TextViewSelection> {
         self.chat_panels
             .transcript
             .selection
             .as_ref()
             .filter(|(selected, _)| selected.as_ref() == key)
-            .map(|(_, s)| s.as_str())
+            .map(|(_, s)| s)
     }
     fn note_selection(
         &mut self,
@@ -90,7 +94,7 @@ impl Workbench {
             return;
         }
         if let Some(s) = value.filter(|s| !s.text.is_empty()) {
-            self.chat_panels.transcript.selection = Some((key, s.text.clone()));
+            self.chat_panels.transcript.selection = Some((key, s.clone()));
         } else if self.picked_reply(&key).is_some() {
             self.chat_panels.transcript.selection = None;
         } else {
@@ -103,7 +107,7 @@ impl Workbench {
         let small = self.viewport_width() < 700. || cfg!(target_os = "android");
         let height = px(if small { 44. } else { 25. });
         let mut actions = row().flex_none().gap_1();
-        let selection = self.picked_reply(&key).map(str::to_owned);
+        let selection = self.picked_reply(&key).cloned();
         let copy = key.clone();
         let selected = selection.clone();
         actions = actions.child(
@@ -118,7 +122,10 @@ impl Workbench {
                 .on_click(cx.listener(move |app, _, _, cx| {
                     if copy.matches(app) {
                         cx.write_to_clipboard(ClipboardItem::new_string(
-                            selected.clone().unwrap_or_else(|| copy.body().to_owned()),
+                            selected
+                                .as_ref()
+                                .map(|s| s.text.clone())
+                                .unwrap_or_else(|| copy.body().to_owned()),
                         ))
                     }
                 })),
@@ -134,7 +141,15 @@ impl Workbench {
                         "引用"
                     },
                 ),
-                (true, Icon::Graph, "分支"),
+                (
+                    true,
+                    Icon::Graph,
+                    if selection.is_some() || !cfg!(mcb_chat_history) {
+                        "引文分支"
+                    } else {
+                        "从此分支"
+                    },
+                ),
             ] {
                 let key = key.clone();
                 let selection = selection.clone();
@@ -158,16 +173,43 @@ impl Workbench {
                             if event.click_count() != 1 || !key.matches(app) {
                                 return;
                             }
-                            let text = selection.as_deref().unwrap_or_else(|| key.body());
+                            let text = selection
+                                .as_ref()
+                                .map(|s| s.text.as_str())
+                                .unwrap_or_else(|| key.body());
                             if branch {
+                                #[cfg(mcb_chat_history)]
+                                if selection.is_none() {
+                                    app.fork_history(key.index, w, cx);
+                                    return;
+                                }
                                 app.branch_chat(text, w, cx);
                             } else {
-                                app.quote_chat(text, w, cx);
+                                let origin =
+                                    Origin::capture(app, key.clone(), selection.as_ref(), cx);
+                                app.quote_chat(text, Some(origin), w, cx);
                             }
                         },
                     )),
                 );
             }
+        }
+        #[cfg(mcb_chat_history)]
+        if key.user && !key.raw {
+            actions = actions.child(
+                control(("branch-question", key.index))
+                    .h(height)
+                    .px_1p5()
+                    .child(icon(Icon::Graph, colors().muted))
+                    .child(caption("分支重写"))
+                    .on_click(
+                        cx.listener(move |app, event: &gpui_kit::ClickEvent, w, cx| {
+                            if event.click_count() == 1 && key.matches(app) {
+                                app.fork_history(key.index, w, cx);
+                            }
+                        }),
+                    ),
+            );
         }
         if !small && selection.is_none() {
             actions = actions
@@ -576,6 +618,7 @@ impl Workbench {
             thread = thread.child(self.chat_message(i, message, false, cx));
         }
         *self.chat_panels.transcript.rows.borrow_mut() = rows;
+        self.resolve_pending_find(cx);
         if let Some(live) = &self.live {
             let prompt = Message {
                 user: true,

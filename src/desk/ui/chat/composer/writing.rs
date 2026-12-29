@@ -45,7 +45,7 @@ impl Workbench {
                             return;
                         }
                         if input.read(cx).value().is_empty() {
-                            app.writing_mut().quote = None;
+                            app.writing_mut().quotes = Default::default();
                             app.draft = None;
                         } else if app.draft.is_none() {
                             app.draft = Some(DraftContext::new(&app.shown));
@@ -191,103 +191,5 @@ impl Workbench {
                     cx.stop_propagation();
                 }
             }))
-    }
-
-    pub(in crate::desk::ui::chat) fn quote_chat(
-        &mut self,
-        text: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let field = self.input.read(cx);
-        if self.page != Page::Chat
-            || self.read_denied
-            || self.offline.is_some()
-            || field.is_composing()
-            || text.trim().is_empty()
-        {
-            return;
-        }
-        let original = field.value();
-        if original.trim_start().starts_with('/') || text.contains('\0') || text.len() > 4096 {
-            self.error = Some("请在普通消息里引用较短段落，原草稿已保留。".into());
-            cx.notify();
-            return;
-        }
-        let mut quote = text
-            .split('\n')
-            .map(|s| format!("> {s}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let caret = field.cursor();
-        if caret > 0 && !original[..caret].ends_with('\n') {
-            quote.insert(0, '\n');
-        }
-        quote.push('\n');
-        if original.len() + quote.len() > 4096 {
-            self.error =
-                Some("加入引用后超过 4096 个 UTF-8 字节，请缩小选段。原草稿已保留。".into());
-            cx.notify();
-            return;
-        }
-        self.writing_mut().quote = Some(quote.clone());
-        self.input.update(cx, |field, cx| {
-            field.insert(quote, w, cx);
-            field.focus(w, cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn quote_strip(&self, line: &str, cx: &mut Context<Self>) -> Option<Div> {
-        let quote = self
-            .writing()?
-            .quote
-            .as_ref()
-            .filter(|q| history::unique_quote(line, q).is_some())?
-            .clone();
-        let key = state::Key::of(&self.shown);
-        let version = self.input_version;
-        Some(
-            row()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    caption(format!(
-                        "引用  {}",
-                        quote
-                            .trim()
-                            .trim_start_matches("> ")
-                            .lines()
-                            .next()
-                            .unwrap_or_default()
-                    ))
-                    .truncate()
-                    .flex_1()
-                    .min_w_0(),
-                )
-                .child(
-                    control("remove-quote")
-                        .child("移除引用")
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            if key != state::Key::of(&app.shown)
-                                || app.input_version != version
-                                || app.input.read(cx).is_composing()
-                            {
-                                return;
-                            }
-                            let body = app.input.read(cx).value();
-                            let Some(at) = history::unique_quote(&body, &quote) else {
-                                return;
-                            };
-                            app.input.update(cx, |field, cx| {
-                                field.set_selected_range(at, cx);
-                                field.replace("", w, cx);
-                                field.focus(w, cx);
-                            });
-                            app.writing_mut().quote = None;
-                            cx.notify();
-                        })),
-                ),
-        )
     }
 }
