@@ -1,33 +1,45 @@
-//! Details stay behind the receipt and in the existing context inspector.
-//! Only the current SDK snapshot can display an account's reported limits.
+//! Window-only measurements. A receipt opens the same collapsed summary as the
+//! inspector. The provider's account limits never become part of the ledger.
 use super::*;
-use crate::desk::session::usage::{Group, LIMIT, Sample, Summary};
-use composer::{
-    dialogue::{elapsed, meter},
-    state::Key,
+use crate::desk::{
+    session::usage::{Group, LIMIT, Sample, Summary},
+    ui::materials::Recipient,
 };
+use composer::dialogue::{elapsed, meter};
 use mcbtodo_client::desk::AgentTurnInfo;
 
+mod gauges;
+#[cfg(test)]
+mod tests;
+
 pub(super) struct Sheet {
-    key: Key,
+    recipient: Recipient,
     group: Group,
     inspect: Option<Id>,
     page: usize,
     clear: bool,
 }
 
+impl Sheet {
+    fn new(desk: &Desk) -> Self {
+        Self {
+            recipient: Recipient::current(desk),
+            group: Group::Thread,
+            inspect: None,
+            page: 0,
+            clear: false,
+        }
+    }
+
+    fn matches(&self, desk: &Desk) -> bool {
+        self.recipient == Recipient::current(desk)
+    }
+}
+
 const PAGE: usize = 10;
 
-fn lines(values: Vec<String>) -> Div {
-    column()
-        .flex_none()
-        .gap(px(2.))
-        .children(values.into_iter().map(|s| {
-            caption(s)
-                .whitespace_normal()
-                .line_height(px(19.))
-                .flex_none()
-        }))
+fn is_current_report(info: AgentTurnInfo, turn: u64, receipt: Id, latest: Option<Id>) -> bool {
+    info.id != 0 && info.id == turn && latest == Some(receipt)
 }
 
 fn model_label(name: &str) -> String {
@@ -37,65 +49,172 @@ fn model_label(name: &str) -> String {
     }
 }
 
-fn measure(title: &str, total: String, reports: usize, turns: usize) -> Div {
-    let legend = if reports > 0 && reports < turns {
+fn coverage(title: &str, reports: usize, turns: usize) -> String {
+    if reports > 0 && reports < turns {
         format!("{title} · {reports}/{turns} 轮")
     } else {
         title.to_owned()
-    };
-    let label = if reports == 0 {
-        "未报告".to_owned()
+    }
+}
+
+fn figure(reports: usize, value: String) -> String {
+    if reports == 0 {
+        "未报告".into()
     } else {
-        total
-    };
+        value
+    }
+}
+
+fn measure(title: &str, total: String, reports: usize, turns: usize) -> Div {
+    let label = figure(reports, total);
     column()
         .flex_1()
-        .min_w_0()
         .gap_1()
-        .child(caption(legend).whitespace_normal())
+        .child(caption(coverage(title, reports, turns)).whitespace_normal())
         .child(
             div()
-                .text_color(rgb(colors().text))
+                .text_color(rgb(if reports > 0 {
+                    colors().text
+                } else {
+                    colors().muted
+                }))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(if label.chars().count() < 13 { 15. } else { 12. }))
+                .text_size(px(match label.chars().count() {
+                    _ if reports == 0 => 14.,
+                    0..=10 => 18.,
+                    11..=14 => 15.,
+                    _ => 12.,
+                }))
+                .line_height(px(24.))
                 .whitespace_normal()
                 .child(label),
         )
 }
 
-fn totals(s: &Summary, group: Group) -> Div {
-    let mut count = format!("已返回 {} / {} 轮", s.confirmed, s.turns);
+fn totals(s: &Summary, heading: Option<String>) -> Div {
+    let single = s.turns == 1;
+    let mut count = match (s.confirmed, s.turns) {
+        (0, 1) => "待核对".to_owned(),
+        (1, 1) => "已返回".to_owned(),
+        (n, total) => format!("已返回 {n}/{total} 轮"),
+    };
     if s.retries > 0 {
-        count.push_str(&format!(" · 重试提示 {} 次", s.retries));
+        count.push_str(&format!("  ·  重试提示 {} 次", s.retries));
     }
     column()
         .flex_none()
         .gap_2()
-        .when(group != Group::Thread, |card| {
-            card.child(
-                caption(model_label(&s.label))
-                    .whitespace_normal()
-                    .text_color(rgb(colors().text)),
-            )
-        })
+        .children(heading.map(|name| {
+            caption(name)
+                .whitespace_normal()
+                .text_color(rgb(colors().text))
+                .font_weight(FontWeight::MEDIUM)
+        }))
         .child(
             row()
                 .items_start()
                 .gap_2()
                 .child(measure(
-                    "末次用量合计",
+                    if single {
+                        "末次用量"
+                    } else {
+                        "用量合计"
+                    },
                     format!("{} tokens", s.tokens),
                     s.reported,
                     s.turns,
                 ))
                 .child(measure(
-                    "整轮耗时合计",
+                    if single {
+                        "整轮耗时"
+                    } else {
+                        "耗时合计"
+                    },
                     elapsed(s.duration_ms),
                     s.durations,
                     s.turns,
                 )),
         )
         .child(caption(count).whitespace_normal())
+}
+
+// The input count sits under the context gauge. A one-turn summary already
+// shows the last total, duration, and retries. Never sum native thread totals.
+fn breakdown(info: &AgentTurnInfo, single: bool) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if let Some(t) = info.tokens {
+        if !single {
+            rows.push(("末次用量", format!("{} tokens", t.last_total)));
+        }
+        rows.push(("输入中已缓存", format!("{} tokens", t.last_cached)));
+        rows.push(("输出", format!("{} tokens", t.last_output)));
+        rows.push((
+            "原生线程累计",
+            if t.total == t.last_total {
+                "与末次相同".into()
+            } else {
+                format!("{} tokens", t.total)
+            },
+        ));
+    } else if !single {
+        rows.push(("末次用量", "未报告".into()));
+    }
+    let m = info.metrics;
+    if !single {
+        rows.push((
+            "整轮耗时",
+            m.duration_ms
+                .map(elapsed)
+                .unwrap_or_else(|| "未报告".into()),
+        ));
+        if m.retries > 0 {
+            rows.push(("重试提示", format!("{} 次", m.retries)));
+        }
+    }
+    if m.tools > 0 {
+        rows.push((
+            "工具计时",
+            format!("{}/{} 项有记录", m.timed_tools, m.tools),
+        ));
+        rows.push((
+            "工具耗时合计",
+            if m.timed_tools > 0 {
+                elapsed(m.tool_ms)
+            } else {
+                "未报告".into()
+            },
+        ));
+    }
+    if m.rerouted {
+        rows.push(("模型", "已切换，请核对接收方".into()));
+    }
+    if m.compacted {
+        rows.push(("上下文", "程序已压缩".into()));
+    }
+    rows
+}
+
+fn details(info: &AgentTurnInfo, single: bool) -> Div {
+    let rows = breakdown(info, single);
+    column()
+        .flex_none()
+        .gap_2()
+        .bg(rgb(colors().soft))
+        .rounded(px(6.))
+        .p(px(10.))
+        .when(rows.is_empty(), |d| d.child(caption("本轮没有更多明细。")))
+        .children(rows.into_iter().map(|(key, value)| {
+            row()
+                .flex_none()
+                .justify_between()
+                .flex_wrap()
+                .child(caption(key))
+                .child(
+                    caption(value)
+                        .text_color(rgb(colors().text))
+                        .whitespace_normal(),
+                )
+        }))
 }
 
 impl Workbench {
@@ -107,7 +226,7 @@ impl Workbench {
             && !self.routing_chat()
     }
 
-    fn open_usage(&mut self, id: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+    fn open_usage(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.meter_allowed()
             || self.session_composing(cx)
             || self.input.read(cx).is_composing()
@@ -118,13 +237,7 @@ impl Workbench {
         if !self.chat_panels.visible(false, self.viewport_width()) {
             self.toggle_chat_panel(false, w, cx);
         }
-        self.chat_panels.usage = Some(Sheet {
-            key: Key::of(&self.shown),
-            group: Group::Thread,
-            inspect: id,
-            page: 0,
-            clear: false,
-        });
+        self.chat_panels.usage = Some(Sheet::new(&self.shown));
         cx.notify();
     }
 
@@ -134,7 +247,7 @@ impl Workbench {
                 .chat_panels
                 .usage
                 .as_mut()
-                .filter(|s| s.key == Key::of(&self.shown))
+                .filter(|s| s.matches(&self.shown))
         {
             s.clear = false;
             f(s);
@@ -163,62 +276,104 @@ impl Workbench {
                 .text_color(rgb(colors().muted))
                 .on_click(cx.listener(move |app, _, w, cx| {
                     if app.last_turn.as_ref().is_some_and(|r| r.id == id) {
-                        app.open_usage(Some(id), w, cx)
+                        app.open_usage(w, cx)
                     }
                 })),
         )
+    }
+
+    fn current_report(&self) -> Option<AgentTurnInfo> {
+        // The SDK rechecks the program, service, model, project, and identity
+        // for every read. Do not retain a stale snapshot across render passes.
+        if !self.shown.agent_access().send || self.reconnect {
+            return None;
+        }
+        self.shown.agent_turn_info()
     }
 
     pub(super) fn usage_details(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.meter_allowed() {
             return None;
         }
-        let values = self
-            .shown
-            .agent_turn_info()
-            .as_ref()
-            .map(meter)
-            .unwrap_or_default();
-        if values.is_empty() && self.turns.ledger.recent(&self.shown).next().is_none() {
+        let info = self.current_report();
+        let report = info.as_ref().map(meter).unwrap_or_default();
+        if report.is_empty() && self.turns.ledger.recent(&self.shown).next().is_none() {
             return None;
         }
-        let mut card = column().gap_1().flex_none();
-        if !values.is_empty() {
+        let mut card = column().gap_2().flex_none();
+        if let Some(i) = info.filter(|_| !report.is_empty()) {
+            let mut line = Vec::new();
+            if let Some(t) = i.tokens {
+                line.push(format!("{} tokens", t.last_total));
+            }
+            if let Some(ms) = i.metrics.duration_ms {
+                line.push(elapsed(ms));
+            }
+            if i.metrics.retries > 0 {
+                line.push(if i.metrics.retrying {
+                    format!("正在重试 · 第 {} 次", i.metrics.retries)
+                } else {
+                    format!("重试提示 {} 次", i.metrics.retries)
+                });
+            }
             card = card
                 .child(section("本轮用量 · 程序回报"))
-                .child(lines(values));
+                .when(!line.is_empty(), |c| {
+                    c.child(caption(line.join("  ·  ")).whitespace_normal())
+                })
+                .children(i.tokens.map(gauges::model))
+                .children(gauges::account(i, &self.shown));
         }
         Some(
             card.child(
                 control("usage-window")
+                    .justify_start()
+                    .px_0()
                     .child("查看本窗口记录")
+                    .child(icon(Icon::Right, colors().info))
+                    .aria_label(format!("查看本窗口记录。{}", report.join("。")))
                     .text_color(rgb(colors().info))
-                    .on_click(cx.listener(|app, _, w, cx| app.open_usage(None, w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| app.open_usage(w, cx))),
             )
             .child(rule()),
         )
     }
 
-    fn usage_row(&self, e: &Sample, expanded: bool, cx: &mut Context<Self>) -> Div {
+    fn usage_row(
+        &self,
+        e: &Sample,
+        single: bool,
+        latest: bool,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = e.id;
         let at =
             e.at.with_timezone(&self.shown.zone)
-                .format("%m/%d %H:%M:%S");
-        let state = if e.delivered {
+                .format("%m/%d %H:%M:%S")
+                .to_string();
+        let title = if single {
+            "本轮明细"
+        } else if e.delivered {
             "已返回"
         } else {
             "待核对"
         };
-        let mut card = column()
+        let info = AgentTurnInfo {
+            metrics: e.metrics,
+            tokens: e.tokens,
+            ..Default::default()
+        };
+        column()
             .flex_none()
-            .min_w_0()
             .gap_1()
             .child(
                 control(format!("usage-sample-{id}"))
                     .px_0()
-                    .justify_start()
+                    .h(px(38.))
                     .w_full()
-                    .child(format!("{at} · {state}"))
+                    .child(section(title))
+                    .child(caption(at).flex_1())
                     .child(icon(
                         if expanded { Icon::Down } else { Icon::Right },
                         colors().muted,
@@ -227,24 +382,13 @@ impl Workbench {
                         app.usage_change(cx, |s| s.inspect = (!expanded).then_some(id))
                     })),
             )
-            .child(caption(model_label(&e.model)).whitespace_normal());
-        if expanded {
-            let current = self.shown.agent_turn_info().filter(|info| {
-                info.id == e.turn && self.last_turn.as_ref().is_some_and(|t| t.id == id)
-            });
-            let mut details = meter(&AgentTurnInfo {
-                primary: current.and_then(|v| v.primary),
-                secondary: current.and_then(|v| v.secondary),
-                tokens: e.tokens,
-                metrics: e.metrics,
-                ..Default::default()
-            });
-            if details.is_empty() {
-                details.push("这轮未收到用量或计时。".into())
-            }
-            card = card.child(lines(details));
-        }
-        card
+            .when(!single, |row| {
+                row.child(caption(model_label(&e.model)).whitespace_normal())
+            })
+            .when(expanded && !latest, |row| {
+                row.children(e.tokens.map(gauges::model))
+            })
+            .when(expanded, |row| row.child(details(&info, single)))
     }
 
     pub(super) fn usage_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -252,7 +396,7 @@ impl Workbench {
             .chat_panels
             .usage
             .as_ref()
-            .filter(|s| s.key == Key::of(&self.shown) && self.meter_allowed())?;
+            .filter(|s| s.matches(&self.shown) && self.meter_allowed())?;
         let group = sheet.group;
         let summary = self.turns.ledger.summary(&self.shown, group);
         let mut tabs = row().flex_none().gap_1();
@@ -275,7 +419,10 @@ impl Workbench {
                     })
                 }));
             if g == group {
-                button = button.bg(rgb(colors().select));
+                button = button
+                    .bg(rgb(colors().select))
+                    .text_color(rgb(colors().text))
+                    .font_weight(FontWeight::MEDIUM);
             }
             tabs = tabs.child(button);
         }
@@ -294,7 +441,14 @@ impl Workbench {
             .line_height(px(19.));
         let thread = group == Group::Thread;
         if !thread {
-            body = body.child(caption("本工作范围 · 同一项目").whitespace_normal());
+            body = body.child(
+                caption(if group == Group::Model {
+                    "同范围、同项目 · 按所选模型"
+                } else {
+                    "同范围、同项目 · 按回报日期"
+                })
+                .whitespace_normal(),
+            );
         }
         if summary.is_empty() {
             body = body.child(caption("暂时没有记录。"));
@@ -304,20 +458,50 @@ impl Workbench {
                 .turns
                 .ledger
                 .recent(&self.shown)
-                .filter(|e| e.chat == sheet.key.chat)
+                .filter(|e| e.chat == self.shown.conversation_id())
                 .collect();
-            if let Some(total) = summary.first() {
-                body = body.child(totals(total, group)).child(rule())
-            }
-            for entry in entries.iter().skip(sheet.page * PAGE).take(PAGE) {
+            let single = entries.len() == 1;
+            if let (Some(total), Some(latest)) = (summary.first(), entries.first()) {
                 body = body
-                    .child(self.usage_row(entry, sheet.inspect == Some(entry.id), cx))
+                    .child(totals(total, single.then(|| model_label(&latest.model))))
                     .child(rule());
+                if let Some(tokens) = latest.tokens {
+                    body = body.child(gauges::model(tokens)).child(rule());
+                }
+                if let Some(info) = self.current_report()
+                    && is_current_report(
+                        info,
+                        latest.turn,
+                        latest.id,
+                        self.last_turn.as_ref().map(|t| t.id),
+                    )
+                    && let Some(account) = gauges::account(info, &self.shown)
+                {
+                    body = body.child(account).child(rule());
+                }
+            }
+            for (index, entry) in entries
+                .iter()
+                .enumerate()
+                .skip(sheet.page * PAGE)
+                .take(PAGE)
+            {
+                body = body
+                    .child(self.usage_row(
+                        entry,
+                        single,
+                        index == 0,
+                        sheet.inspect == Some(entry.id),
+                        cx,
+                    ))
+                    .child(rule().my(px(4.)));
             }
             entries.len().div_ceil(PAGE)
         } else {
             for s in summary.iter().skip(sheet.page * PAGE).take(PAGE) {
-                body = body.child(totals(s, group)).child(rule());
+                body = body
+                    .child(totals(s, Some(model_label(&s.label))))
+                    .child(rule());
             }
             summary.len().div_ceil(PAGE)
         };
@@ -338,42 +522,12 @@ impl Workbench {
             }
             body = body.child(bar);
         }
-        body=body.child(caption(format!("每轮取末次回报，缺数不计。耗时可能重叠。模型按所选配置分组。仅留最近 {LIMIT} 轮，关窗清空。")).whitespace_normal());
+        body =
+            body.child(caption("用量取每轮末次回报，缺项不计。耗时可能重叠。").whitespace_normal());
+        body = body
+            .child(caption(format!("仅留本窗口最近 {LIMIT} 轮，关窗清空。")).whitespace_normal());
         if !summary.is_empty() {
-            let clear = sheet.clear;
-            if clear {
-                body = body.child(
-                    caption("清除本窗口中同范围、同项目的各会话统计。当前程序回报和会话原文保留。")
-                        .whitespace_normal(),
-                )
-            }
-            body = body.child(
-                control("clear-stats")
-                    .child(if clear {
-                        "确认清除统计"
-                    } else {
-                        "清除窗口统计…"
-                    })
-                    .text_color(rgb(if clear { colors().red } else { colors().muted }))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        if !clear {
-                            return app.usage_change(cx, |s| s.clear = true);
-                        }
-                        if app.meter_allowed()
-                            && app
-                                .chat_panels
-                                .usage
-                                .as_ref()
-                                .is_some_and(|s| s.clear && s.key == Key::of(&app.shown))
-                        {
-                            app.turns.ledger.clear(&app.shown);
-                            app.usage_change(cx, |s| {
-                                s.page = 0;
-                                s.inspect = None
-                            });
-                        }
-                    })),
-            );
+            body = body.child(self.clear_controls(sheet.clear, cx));
         }
         Some(
             column()
@@ -391,8 +545,59 @@ impl Workbench {
                     ),
                 )
                 .child(tabs.px(px(12.)).py(px(6.)))
-                .child(rule())
+                .child(rule().my_0())
                 .child(body),
         )
+    }
+
+    fn clear_controls(&self, clear: bool, cx: &mut Context<Self>) -> Div {
+        let mut buttons = row().justify_end().flex_none().gap_1();
+        if clear {
+            buttons = buttons.child(control("cancel-clear-stats").child("取消").on_click(
+                cx.listener(|app, _, _, cx| {
+                    app.usage_change(cx, |_| {});
+                }),
+            ));
+        }
+        buttons = buttons.child(
+            control("clear-stats")
+                .child(if clear {
+                    "确认清除"
+                } else {
+                    "清除统计…"
+                })
+                .text_color(rgb(if clear { colors().red } else { colors().muted }))
+                .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, _, cx| {
+                    if ev.click_count() != 1 {
+                        return;
+                    }
+                    if !clear {
+                        return app.usage_change(cx, |s| s.clear = true);
+                    }
+                    if app.meter_allowed()
+                        && app
+                            .chat_panels
+                            .usage
+                            .as_ref()
+                            .is_some_and(|s| s.clear && s.matches(&app.shown))
+                    {
+                        app.turns.ledger.clear(&app.shown);
+                        app.usage_change(cx, |s| {
+                            s.page = 0;
+                            s.inspect = None
+                        });
+                    }
+                })),
+        );
+        column()
+            .flex_none()
+            .gap_1()
+            .when(clear, |c| {
+                c.child(
+                    caption("清除本窗口同范围、同项目的各会话统计。保留当前程序回报和会话原文。")
+                        .whitespace_normal(),
+                )
+            })
+            .child(buttons)
     }
 }
