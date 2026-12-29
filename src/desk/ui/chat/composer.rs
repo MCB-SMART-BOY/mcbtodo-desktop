@@ -98,6 +98,8 @@ fn routed(line: &str, local: bool, attached: bool) -> Result<ComposerInput, Stri
         return Err("开头的 --focus 会附带工作。请点「附上工作」，或换一种问法。".into());
     }
     Ok(ComposerInput::Question {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        files: vec![],
         entered: line.into(),
         focus: attached,
         #[cfg(all(feature = "team", target_os = "linux"))]
@@ -768,35 +770,60 @@ impl Workbench {
             && let Some(input) = receipt.prompt.clone()
         {
             let key = receipt.id;
+            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            let with_files = self.offer_files(receipt);
+            #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
+            let with_files = false;
             let mut recovery = row()
                 .flex_none()
                 .child(icon(Icon::Undo, colors().muted))
-                .child(caption("上次提问未发送 · 仅恢复文字").flex_1().truncate());
+                .child(
+                    caption(if !line.is_empty() {
+                        "上次提问未发送"
+                    } else if with_files {
+                        "上次提问未发送 · 其余材料需重选"
+                    } else {
+                        "上次提问未发送 · 仅恢复文字"
+                    })
+                    .flex_1()
+                    .truncate(),
+                );
             if line.is_empty() && !self.materials.is_empty() {
                 recovery = recovery.child(caption("请先移除所选材料").truncate());
             } else if line.is_empty() {
-                recovery = recovery.child(outline("restore-prompt").child("恢复提问").on_click(
-                    cx.listener(move |app, _, w, cx| {
-                        if !app.sending
-                            && app.last_turn.as_ref().is_some_and(|turn| {
-                                turn.id == key
-                                    && turn.state.can_recover(turn.plan_unknown)
-                                    && turn.prompt.is_some()
-                            })
-                            && app.materials.is_empty()
-                            && !app.read_denied
-                            && app.input.read(cx).value().is_empty()
-                            && !app.input.read(cx).is_composing()
-                        {
-                            app.chat_share = None;
-                            #[cfg(all(feature = "team", target_os = "linux"))]
-                            app.agents.chat.clear();
-                            app.chat_panels.cancel_timing();
-                            let draft = restored(&input, app.shown.agent_name() == "local");
-                            app.complete(&draft, w, cx);
-                        }
-                    }),
-                ));
+                recovery = recovery.child(
+                    outline("restore-prompt")
+                        .child(if with_files {
+                            "恢复文字和文件"
+                        } else {
+                            "恢复提问"
+                        })
+                        .on_click(cx.listener(move |app, _, w, cx| {
+                            if !app.sending
+                                && app.last_turn.as_ref().is_some_and(|turn| {
+                                    turn.id == key
+                                        && turn.state.can_recover(turn.plan_unknown)
+                                        && turn.prompt.is_some()
+                                })
+                                && app.materials.is_empty()
+                                && !app.read_denied
+                                && app.input.read(cx).value().is_empty()
+                                && !app.input.read(cx).is_composing()
+                            {
+                                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                                if !app.take_recovery(with_files) {
+                                    return;
+                                }
+                                app.chat_share = None;
+                                #[cfg(all(feature = "team", target_os = "linux"))]
+                                app.agents.chat.clear();
+                                app.chat_panels.cancel_timing();
+                                let draft = restored(&input, app.shown.agent_name() == "local");
+                                app.error = None;
+                                app.complete(&draft, w, cx);
+                            }
+                        })),
+                );
             } else {
                 recovery = recovery.child(caption("核对后可再次发送").truncate());
             }

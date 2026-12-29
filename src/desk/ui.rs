@@ -25,6 +25,8 @@ mod materials;
 #[cfg(mcb_chat_history)]
 pub(super) use chat::LiveInput;
 pub(super) use chat::{ChatPanels, ModelPicker};
+#[cfg(all(mcb_chat_history, target_os = "linux"))]
+pub(super) use materials::FileRecovery;
 pub(super) use materials::Materials;
 mod settings;
 pub(super) use settings::Settings;

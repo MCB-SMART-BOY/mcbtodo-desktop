@@ -12,6 +12,12 @@ impl TurnReceipt {
         plan_unknown: bool,
     ) -> Self {
         let only_here = desk.conversation_warning().is_some();
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        let turn = {
+            let mut state = turn;
+            state.settle_files(plan_unknown);
+            state
+        };
         let prompt = (turn.can_recover(plan_unknown)
             || failed
             || only_here

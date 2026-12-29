@@ -101,6 +101,10 @@ pub(crate) fn message(error: &anyhow::Error) -> String {
 }
 
 fn primary_message(error: &anyhow::Error) -> String {
+    #[cfg(mcb_chat_history)]
+    if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::ImageUnsupported>() {
+        return e.to_string();
+    }
     if let Some(e) = error.downcast_ref::<WorkspaceError>() {
         return operation_message(
             e.phase,

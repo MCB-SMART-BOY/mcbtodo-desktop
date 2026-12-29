@@ -153,6 +153,8 @@ impl Workbench {
     }
 
     pub(super) fn input_keys(&self, panel: Div, cx: &mut Context<Self>) -> Div {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        let panel = self.file_gestures(panel, cx);
         panel
             .capture_action(cx.listener(|app, _: &MoveUp, w, cx| app.navigate_input(true, w, cx)))
             .capture_action(

@@ -24,6 +24,8 @@ impl Submission {
 fn failed_question_restores_the_editor_text_without_expanding_private_materials() {
     let original = "先看这份资料。\n\n【工作 · 这是我手写的正文】";
     let input = ComposerInput::Question {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        files: vec![],
         entered: format!("{original}\n\n【收件 · 邀请】\n私人摘录"),
         focus: true,
         #[cfg(all(feature = "team", target_os = "linux"))]
@@ -418,6 +420,10 @@ impl Workbench {
         {
             // The submitted question now belongs to the live turn. A fresh
             // editor remains available but never queues another operation.
+            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            if let ComposerInput::Question { files, .. } = input {
+                turn.hold_files(&desk, files);
+            }
             if self.input_version == self.submitted_version
                 && self.input.read(cx).value().as_str()
                     == submission

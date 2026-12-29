@@ -80,6 +80,10 @@ impl ComposerInput {
             anyhow::bail!(reason);
         }
         desk.validate_active_service()?;
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        if let Self::Question { files, .. } = self {
+            desk.check_attachments(files)?;
+        }
         #[cfg(all(feature = "team", target_os = "linux"))]
         if let Self::Question { skills, .. } = self
             && !skills.is_empty()
@@ -129,6 +133,12 @@ impl ComposerInput {
         };
         #[cfg(mcb_chat_history)]
         {
+            #[cfg(target_os = "linux")]
+            if let Self::Question { files, .. } = self
+                && !files.is_empty()
+            {
+                return desk.ask_with_attachments(self.ask_action(), skills, files, before);
+            }
             desk.ask_interactive(self.ask_action(), skills, before)
         }
         #[cfg(not(mcb_chat_history))]
@@ -659,6 +669,14 @@ impl Workbench {
             cx.notify();
             return;
         }
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        let input = {
+            let mut input = input;
+            if let ComposerInput::Question { files, .. } = &mut input {
+                *files = self.materials.files();
+            }
+            input
+        };
         #[cfg(all(feature = "team", target_os = "linux"))]
         let input = {
             let mut input = input;

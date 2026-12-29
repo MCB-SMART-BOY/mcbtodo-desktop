@@ -3,6 +3,11 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
+#[cfg(all(mcb_chat_history, target_os = "linux"))]
+mod files;
+#[cfg(all(mcb_chat_history, target_os = "linux"))]
+pub(in crate::desk) use files::FileRecovery;
+
 fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
     format!(
         "{} · {}",
@@ -63,6 +68,8 @@ pub(super) struct Material {
 }
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
+    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    files: Vec<files::FilePart>,
     pub(super) open: bool,
     items: Vec<Material>,
     pending: Option<Id>,
@@ -104,8 +111,14 @@ impl Recipient {
     }
 }
 impl Materials {
+    fn count(&self) -> usize {
+        let count = self.items.len();
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        let count = count + self.files.len();
+        count
+    }
     pub(in crate::desk) fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.count() == 0
     }
     fn remove(&mut self, id: Id) {
         self.items.retain(|r| r.target.source.id() != id);
@@ -232,6 +245,8 @@ impl Workbench {
         if m.recipient.as_ref() != Some(&Recipient::current(&self.shown)) {
             return Err("接收方已变化，请打开材料列表，核对接收方并确认。");
         }
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        m.verify_files(line, &self.shown)?;
         let current = self.targets();
         for item in &m.items {
             if !current.contains(&item.target)
@@ -396,6 +411,10 @@ impl Workbench {
             .gap_1()
             .flex_none()
             .max_h(px(if short { 34. } else { 74. }));
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        {
+            list = self.file_rows(list, false, cx);
+        }
         for m in &self.materials.items {
             let id = m.target.source.id();
             let label = format!("{} · {}", m.target.source.label().0, m.target.title);
@@ -595,12 +614,17 @@ impl Workbench {
                 "已选",
             ] {
                 let n = if label == "已选" {
-                    m.items.len()
+                    m.count()
                 } else {
-                    options
+                    let n = options
                         .iter()
                         .filter(|t| label.is_empty() || t.source.label().0 == label)
-                        .count()
+                        .count();
+                    if label.is_empty() {
+                        n + (m.count() - m.items.len())
+                    } else {
+                        n
+                    }
                 };
                 filters = filters.child(
                     control(format!("material-filter-{label}"))
@@ -625,7 +649,16 @@ impl Workbench {
             } else if !m.filter.is_empty() {
                 options.retain(|t| t.source.label().0 == m.filter);
             }
-            if let Some(item) = m
+            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            let preview = self.file_preview(cx);
+            #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
+            let preview: Option<Div> = None;
+            if let Some(body) = preview {
+                list = list
+                    .h_auto()
+                    .max_h(px((height - 245.).clamp(72., 495.)))
+                    .child(body);
+            } else if let Some(item) = m
                 .items
                 .iter()
                 .find(|m| Some(m.target.source.id()) == self.materials.preview)
@@ -644,6 +677,10 @@ impl Workbench {
                         },
                     )));
             } else {
+                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                {
+                    list = self.file_rows(list.children(self.file_buttons(cx)), true, cx);
+                }
                 let mut old = "";
                 for t in options.iter() {
                     let (group, glyph) = t.source.label();
@@ -679,7 +716,9 @@ impl Workbench {
                             })),
                     );
                 }
-                if options.is_empty() {
+                if options.is_empty()
+                    && (!matches!(m.filter, "" | "已选") || m.count() == m.items.len())
+                {
                     list = list.child(caption(if m.filter == "已选" {
                         "还未添加材料"
                     } else {
@@ -689,7 +728,7 @@ impl Workbench {
             }
             shell = shell
                 .child(
-                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.items.len()))
+                    caption(format!("接收方 · {recipient}　 已选 {} 项", m.count()))
                         .whitespace_normal()
                         .line_height(px(19.)),
                 )
@@ -719,6 +758,8 @@ impl Workbench {
                                     .is_some_and(|r| r != &Recipient::current(&self.shown))
                                 {
                                     "确认接收方"
+                                } else if m.warning.is_some() && m.is_empty() {
+                                    "返回"
                                 } else {
                                     "完成"
                                 },
