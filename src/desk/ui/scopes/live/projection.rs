@@ -382,7 +382,7 @@ impl Builder<'_> {
                     if !self.touches(start, limit) {
                         self.label(
                             limit,
-                            format!("↩ {}", note.identifier),
+                            prose::footnote_return(&note.identifier),
                             Style {
                                 link: true,
                                 ..style
@@ -691,7 +691,7 @@ fn note_labels_keep_reference_boundaries_and_ignore_code() {
     for (line, cursor, shown) in [
         ("现场[^1]，再看[^2]。", None, "现场①，再看[^2]。"),
         ("现场[^1]，再看[^2]。", Some(8), "现场[^1]，再看[^2]。"),
-        ("[^1]: 片尾字幕", None, "↩ 1 片尾字幕"),
+        ("[^1]: 片尾字幕", None, "↑ ① 片尾字幕"),
         ("[^1]: 片尾字幕", Some(2), "[^1]: 片尾字幕"),
         ("> [!TIP] 放映前", None, "提示 放映前"),
         ("> [!TIP] 放映前", Some(3), "> [!TIP] 放映前"),
