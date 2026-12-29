@@ -580,7 +580,23 @@ impl Workbench {
             EventKind::Pending => "pending",
         };
         let id = row.item.id;
+        // Each occurrence owns its geometry, including month cells and overlapping lanes.
+        let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measured = anchor.clone();
+        let probe = gpui_kit::canvas(
+            move |mut bounds, window, _| {
+                if cfg!(target_os = "android") {
+                    bounds.origin -= window.fully_visible_bounds().origin;
+                }
+                measured.set(Some(bounds));
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+        .size_full();
         let card = column()
+            .child(probe)
             .id(match kind {
                 EventKind::Week(b) | EventKind::Month(b) => {
                     format!("{key}-{date}-{id}-{}", b.start)
@@ -595,7 +611,7 @@ impl Workbench {
                     EventKind::Week(b) | EventKind::Month(b) => Some(b),
                     _ => None,
                 };
-                app.open_appointment(id, date, source, w, cx);
+                app.open_appointment(id, date, source, anchor.get(), w, cx);
             }));
         match kind {
             EventKind::Due => card,

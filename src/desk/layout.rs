@@ -40,7 +40,7 @@ pub(super) struct Panels {
     pub viewport: f32,
     pub schedule_detail: pane::Inspector,
     detail_setting: Option<String>,
-    pub peek: Option<(Id, gpui_kit::Point<gpui_kit::Pixels>)>,
+    pub peek: Option<(Id, gpui_kit::Bounds<gpui_kit::Pixels>)>,
     pub sidebar: bool,
     pub hidden_lists: std::collections::HashSet<ListKey>,
     pub compact: bool,

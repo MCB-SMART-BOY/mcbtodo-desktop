@@ -84,6 +84,37 @@ pub(super) fn inspector_panel(
     pane::frame(pane::Role::Inspect, width).child(pane::header(label))
 }
 
+// Leave the selected time and title unobstructed. On a single-column day
+// prefer the side with more vertical room when neither side can fit.
+fn preview_position(
+    at: gpui_kit::Bounds<gpui_kit::Pixels>,
+    width: f32,
+    height: f32,
+    w: f32,
+    h: f32,
+) -> (f32, f32) {
+    const GAP: f32 = 10.;
+    let last_x = (width - w - GAP).max(GAP);
+    let last_y = (height - h - GAP).max(GAP);
+    let top = f32::from(at.origin.y);
+    let bottom = f32::from(at.bottom());
+    let x = f32::from(at.origin.x);
+    let right = f32::from(at.right()) + GAP;
+    let left = x - GAP - w;
+    if right <= last_x || left >= GAP {
+        return (
+            if right <= last_x { right } else { left },
+            top.clamp(GAP, last_y),
+        );
+    }
+    let y = if bottom + GAP <= last_y || height - bottom > top {
+        bottom + GAP
+    } else {
+        top - GAP - h
+    };
+    (x.clamp(GAP, last_x), y.clamp(GAP, last_y))
+}
+
 impl Workbench {
     // Re-resolve the selected item on every render. A popover holds no
     // title, time or other material that could outlive its authorization.
@@ -98,18 +129,7 @@ impl Workbench {
         let tone = self.scope_tone(r.item.home);
         let w = (width - 24.).clamp(164., 312.);
         let h = (height - 24.).clamp(96., 206.);
-        let x = f32::from(at.x);
-        let left = if x + w + 28. < width {
-            x + 14.
-        } else {
-            x - w - 14.
-        };
-        let left = left.clamp(12., (width - w - 12.).max(12.));
-        let top = if width < 520. {
-            height - h - 12.
-        } else {
-            (f32::from(at.y) - 44.).clamp(12., (height - h - 12.).max(12.))
-        };
+        let (left, top) = preview_position(at, width, height, w, h);
         let cancel =
             |app: &mut Self, _: &gpui_kit::ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
                 cx.stop_propagation();
@@ -1404,6 +1424,19 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appointment_preview_avoids_the_card_even_at_a_week_boundary() {
+        use gpui_kit::{Bounds, point, size};
+        let position = |viewport, x, y, width| {
+            let at = Bounds::new(point(px(x), px(y)), size(px(width), px(52.)));
+            preview_position(at, viewport, 700., 312., 206.)
+        };
+        assert_eq!(position(1440., 640., 220., 120.), (770., 220.));
+        assert_eq!(position(1440., 1320., 620., 110.), (998., 484.));
+        assert_eq!(position(390., 50., 110., 330.), (50., 172.));
+        assert_eq!(position(390., 50., 560., 330.), (50., 344.));
+    }
 
     #[test]
     fn batch_dependency_preview_is_stable_and_never_adds_unselected_work() {

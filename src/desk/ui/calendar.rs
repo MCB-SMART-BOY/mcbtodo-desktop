@@ -929,6 +929,7 @@ impl Workbench {
         id: Id,
         date: NaiveDate,
         source: Option<TimeBlock>,
+        anchor: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -938,7 +939,7 @@ impl Workbench {
         {
             return;
         }
-        self.pick_event(id, date, w, cx);
+        self.choose_appointment(id, date, anchor, w, cx);
         self.panels.segment_focus = source.map(|b| (id, b));
         #[cfg(feature = "team")]
         if self

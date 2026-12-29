@@ -551,16 +551,31 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.choose_appointment(id, date, None, w, cx);
+    }
+
+    pub(super) fn choose_appointment(
+        &mut self,
+        id: Id,
+        date: NaiveDate,
+        anchor: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.form.is_some() || self.sending {
             return;
         }
         self.remember();
         self.select(id, cx);
         self.nav.calendar_details = CalendarDetails::Work;
-        if self.list_key() == Some(layout::ListKey::Schedule) {
-            let can_dock = !self.needs_detail_sheet(w);
-            self.panels.peek =
-                (!self.panels.schedule_detail.visible(can_dock)).then(|| (id, w.mouse_position()));
+        if let Some(anchor) = anchor
+            && self.list_key() == Some(layout::ListKey::Schedule)
+            && !self
+                .panels
+                .schedule_detail
+                .visible(!self.needs_detail_sheet(w))
+        {
+            self.panels.peek = Some((id, anchor));
         } else {
             self.request_details(w);
         }

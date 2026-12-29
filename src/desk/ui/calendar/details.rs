@@ -86,7 +86,7 @@ impl Workbench {
             return true;
         };
         if key == "enter" {
-            self.open_appointment(rows[index].item.id, date, rows[index].source, w, cx);
+            self.open_appointment(rows[index].item.id, date, rows[index].source, None, w, cx);
         } else {
             let next = if matches!(key, "j" | "down") {
                 (index + 1).min(rows.len() - 1)
@@ -595,7 +595,7 @@ impl Workbench {
             .tooltip(move |w, cx| hover_note(&tooltip).build(w, cx))
             .on_click(cx.listener(move |app, _, w, cx| {
                 cx.stop_propagation();
-                app.open_appointment(id, target, source, w, cx)
+                app.open_appointment(id, target, source, None, w, cx)
             }));
         // A deadline or a historical execution is not a scheduled block.
         if project || source.is_some() {
