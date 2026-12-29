@@ -40,7 +40,7 @@ pub(super) struct Route {
 pub(super) struct Edit {
     pub id: u64,
     pub field: Entity<TextareaState>,
-    pub discard: bool,
+    pub discard: Option<String>,
 }
 
 #[derive(Default)]
@@ -121,6 +121,9 @@ impl Workbench {
             thread.expanded = false;
             for row in &mut thread.waiting.rows {
                 row.route.seal = None;
+                if let queue::Stage::Accepted(turn) = row.stage {
+                    row.stage = queue::Stage::Check(turn);
+                }
             }
         }
     }
