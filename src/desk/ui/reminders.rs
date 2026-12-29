@@ -18,13 +18,24 @@ enum Action {
 }
 
 fn local_time(desk: &Desk, instant: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    use chrono::TimeZone as _;
     let time = instant.with_timezone(&desk.zone);
-    let date = if time.date_naive() == now.with_timezone(&desk.zone).date_naive() {
+    let today = now.with_timezone(&desk.zone).date_naive();
+    let format = if time.date_naive() == today {
         "%H:%M"
+    } else if time.year() != today.year() {
+        "%Y/%m/%d %H:%M"
     } else {
         "%m/%d %H:%M"
     };
-    time.format(date).to_string()
+    let mut text = time.format(format).to_string();
+    if matches!(
+        desk.zone.from_local_datetime(&time.naive_local()),
+        chrono::LocalResult::Ambiguous(..)
+    ) {
+        text.push_str(&time.format(" %:z").to_string());
+    }
+    text
 }
 
 fn when(desk: &Desk, block: TimeBlock) -> String {
@@ -83,8 +94,13 @@ impl Workbench {
         {
             return None;
         }
+        // Keep the exact interval even if it just disappeared. The panel
+        // then explains the stale selection instead of picking its sibling.
         let block = self
-            .selected_segment(row)
+            .panels
+            .segment_focus
+            .filter(|(owner, _)| *owner == id)
+            .map(|(_, block)| block)
             .or_else(|| row.item.blocks().find(|b| b.end > Utc::now()))
             .or(row.item.block)?;
         Some(Slot { id, block })
@@ -246,7 +262,10 @@ impl Workbench {
                 return;
             }
             Action::Before(n) => slot.block.start.checked_sub_signed(TimeDelta::minutes(n)),
-            Action::Later(n) => now.checked_add_signed(TimeDelta::minutes(n)),
+            Action::Later(n) if slot.can_snooze(state.watch(&self.shown, slot), now) => {
+                now.checked_add_signed(TimeDelta::minutes(n))
+            }
+            Action::Later(_) => return,
             Action::Dismiss => None,
         };
         if (at.is_some() || matches!(action, Action::Dismiss))
@@ -459,7 +478,7 @@ impl Workbench {
             }
         }
         let mut actions = row().flex_none().flex_wrap().gap_1();
-        if now < block.end && watch.is_none() {
+        if now < block.start && !watch.is_some_and(|w| w.due) {
             let mut choices = row().flex_none().flex_wrap().gap_1();
             for minutes in [15, 5, 0] {
                 if block.start - now > TimeDelta::minutes(minutes) {
@@ -468,8 +487,10 @@ impl Workbench {
                     } else {
                         format!("提前 {minutes} 分钟")
                     };
+                    let active =
+                        watch.is_some_and(|w| block.start - w.at == TimeDelta::minutes(minutes));
                     choices = choices.child(button_for(
-                        button(format!("watch-{minutes}"), label),
+                        action_button(format!("watch-{minutes}"), label, active),
                         Action::Before(minutes),
                         cx,
                     ));
@@ -479,7 +500,7 @@ impl Workbench {
         } else if now >= block.end {
             card = card.child(caption("此段时间已结束。"));
         }
-        if now + TimeDelta::minutes(5) < block.end {
+        if slot.can_snooze(watch, now) && now + TimeDelta::minutes(5) < block.end {
             let at = local_time(desk, now + TimeDelta::minutes(5), now);
             let again = if watch.is_some() {
                 "再提醒"
@@ -499,10 +520,12 @@ impl Workbench {
                         .px_1()
                         .aria_label("其他提醒时间")
                         .child(icon(Icon::Down, colors().muted))
-                        .on_click(cx.listener(|a, _, _, cx| {
+                        .on_click(cx.listener(move |a, _, _, cx| {
                             let state = &mut a.panels.reminders;
-                            state.later = !state.later;
-                            cx.notify();
+                            if state.focus == Some(slot) && state.watch(&a.shown, slot) == watch {
+                                state.later = !state.later;
+                                cx.notify();
+                            }
                         })),
                 );
             }

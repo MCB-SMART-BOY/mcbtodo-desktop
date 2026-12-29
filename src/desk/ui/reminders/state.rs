@@ -9,6 +9,11 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn can_snooze(self, watch: Option<Watch>, now: DateTime<Utc>) -> bool {
+        self.block.end > now
+            && (self.block.start <= now || watch.is_some_and(|w| w.slot == self && w.due))
+    }
+
     pub fn row(self, desk: &Desk) -> Option<&Row> {
         desk.view.rows.iter().find(|r| {
             r.item.id == self.id
@@ -201,6 +206,67 @@ mod tests {
         Arc::make_mut(&mut desk.view).rows[0].item.status = WorkItemStatus::Completed;
         assert!(!state.advance(&desk, b.block.start));
         assert!(state.watches(&desk).is_empty());
+    }
+
+    #[test]
+    fn snooze_belongs_to_one_due_segment_and_stops_at_its_end() {
+        let (desk, a, b) = fixture();
+        let mut state = State::default();
+        state.open(&desk, Some(a));
+        let now = a.block.start - Delta::days(5);
+        let due = a.block.start - Delta::minutes(5);
+        assert!(!a.can_snooze(None, now));
+        assert!(state.change(&desk, a, Some(due), now));
+        assert!(!a.can_snooze(state.watch(&desk, a), now));
+        assert!(state.advance(&desk, due));
+        assert!(a.can_snooze(state.watch(&desk, a), due));
+        assert!(!b.can_snooze(state.watch(&desk, a), due));
+        assert!(state.change(&desk, a, None, due));
+        assert!(!a.can_snooze(state.watch(&desk, a), due));
+        assert!(a.can_snooze(None, a.block.start));
+        assert!(!a.can_snooze(None, a.block.end));
+    }
+
+    #[test]
+    fn changing_the_lead_time_keeps_one_watch_across_midnight() {
+        let (mut desk, mut a, _) = fixture();
+        desk.zone = chrono_tz::UTC;
+        a.block.start = "2027-01-01T00:10:00Z".parse().unwrap();
+        a.block.end = a.block.start + Delta::hours(1);
+        let item = &mut Arc::make_mut(&mut desk.view).rows[0].item;
+        item.block = Some(a.block);
+        item.extra_blocks.clear();
+        let now = a.block.start - Delta::hours(1);
+        let first = a.block.start - Delta::minutes(15);
+        let second = a.block.start - Delta::minutes(5);
+        let mut state = State::default();
+        state.open(&desk, Some(a));
+        assert!(state.change(&desk, a, Some(first), now));
+        assert!(state.change(&desk, a, Some(second), now));
+        assert_eq!(state.watches(&desk).len(), 1);
+        assert_eq!(local_time(&desk, second, now), "2027/01/01 00:05");
+        assert!(!state.advance(&desk, first));
+        assert!(state.advance(&desk, second));
+        Arc::make_mut(&mut desk.view).rows[0].item.block = None;
+        assert!(!state.advance(&desk, a.block.start));
+        assert!(state.watches(&desk).is_empty());
+        assert_eq!(state.focus, Some(a));
+        assert!(a.row(&desk).is_none());
+        assert!(!state.change(&desk, a, Some(a.block.start), now));
+    }
+
+    #[test]
+    fn repeated_local_minutes_show_different_offsets() {
+        let (mut desk, a, b) = fixture();
+        desk.zone = chrono_tz::America::New_York;
+        assert_eq!(
+            local_time(&desk, a.block.start, a.block.start),
+            "01:00 -04:00"
+        );
+        assert_eq!(
+            local_time(&desk, b.block.start, a.block.start),
+            "01:00 -05:00"
+        );
     }
 
     #[test]
