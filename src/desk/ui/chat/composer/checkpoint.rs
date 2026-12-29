@@ -15,6 +15,15 @@ fn eligible(text: &str) -> bool {
     text.len() <= 4096 && !text.trim_start().starts_with('/') && !text.contains('\0')
 }
 
+fn restored_notice(desk: &Desk, text: &str) -> String {
+    // Recovery is local and restores only text. Warn immediately if the
+    // original work can no longer be verified. Recheck on actual dispatch.
+    match handoff::check_reference(desk, text, desk.agent_access().focus) {
+        Ok(()) => "只恢复了文字，请重新核对接收方与材料。".into(),
+        Err(reason) => format!("只恢复了文字。{reason}"),
+    }
+}
+
 struct Slot {
     paths: WorkspacePaths,
     file: PathBuf,
@@ -250,13 +259,13 @@ impl Workbench {
         self.dismiss_chat_controls(w, cx);
         self.draft = Some(DraftContext::new(&self.shown));
         self.input_version = self.input_version.wrapping_add(1);
+        self.notice = Some(restored_notice(&self.shown, &text));
         self.input.update(cx, |s, cx| {
             let n = text.len();
             s.set_value(text, w, cx);
             s.set_selected_range(n..n, cx);
             s.focus(w, cx);
         });
-        self.notice = Some("只恢复了文字，请重新核对接收方与材料。".into());
         cx.notify();
     }
 
@@ -374,6 +383,19 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restoring_a_handoff_warns_even_before_attempting_to_send() {
+        let desk = crate::desk::tests::desk();
+        let ordinary = restored_notice(&desk, "确认是哪一场放映");
+        assert!(ordinary.contains("重新核对接收方"));
+        let handoff = restored_notice(
+            &desk,
+            "> 工作交接 · 已经移除   #abcdef12 · 修订 3\n> 已提交，待复核",
+        );
+        assert!(handoff.contains("恢复") && !handoff.contains("已经移除"));
+        assert_ne!(ordinary, handoff);
+    }
+
     #[test]
     fn recovery_never_crosses_principals_scopes_or_epochs() {
         let dir = tempfile::tempdir().unwrap();
