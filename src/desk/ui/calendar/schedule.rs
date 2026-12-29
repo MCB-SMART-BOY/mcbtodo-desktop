@@ -335,7 +335,6 @@ impl Workbench {
             && !selected
             && let Some(at) = selected_block(local, None)
         {
-            self.request_details(w);
             self.edit(
                 "新工作",
                 FormKind::AddAt(at),
@@ -445,7 +444,6 @@ impl Workbench {
         }
         let Some(block) = place_block(at, previous, self.shown.zone) else {
             self.select(id, cx);
-            self.request_details(window);
             self.edit(
                 "指定新时段",
                 FormKind::Segment(previous),
@@ -482,7 +480,6 @@ impl Workbench {
         }
         if self.placement_hint(id, block).needs_editor(dragged) {
             self.select(id, cx);
-            self.request_details(window);
             self.edit(
                 if previous.is_some() {
                     "移动时段"
@@ -623,7 +620,6 @@ impl Workbench {
     }
 
     fn slot_at(&self, pointer: Point<Pixels>) -> Option<Slot> {
-        let scroll = &self.week_scroll;
         hit(
             self.nav.mode,
             self.shown.view.date,
@@ -649,6 +645,17 @@ impl Workbench {
             .filter_map(|d| d.axis.map(|a| a.minutes))
             .max()
             .unwrap_or(1440);
+        let hours = self.preference_layers.hours();
+        let scroll = &self.week_scroll;
+        if scroll.bounds().size.height == px(0.) && scroll.offset().y == px(0.) {
+            let first = days
+                .iter()
+                .filter_map(|d| d.events.first())
+                .map(|e| e.start)
+                .min();
+            scroll.set_offset(point(px(0.), px(-initial_offset(first, hours.start, unit))));
+        }
+        let view_top = -f32::from(scroll.offset().y);
         let ruler = column()
             .absolute()
             .left_0()
@@ -659,17 +666,22 @@ impl Workbench {
             .w(px(axis))
             .flex_none()
             .children((0..24).map(|hour| {
-                // Prototype `.hour`: 10px faint, right aligned with 7px
-                // breathing room, sitting just below the hour line.
+                // Center the label on the rule, except where it would be clipped
+                // at the top of the viewport. The grid and drag targets stay put.
+                let y = hour as f32 * unit;
+                let top = if (y - view_top).abs() < 7.75 {
+                    view_top
+                } else {
+                    (y - 7.75).max(0.)
+                };
                 caption(format!("{hour:02}:00"))
                     .absolute()
                     .right(px(7.))
-                    .top(px(hour as f32 * unit))
+                    .top(px(top))
                     .line_height(px(15.5))
                     .text_size(px(10.))
                     .text_color(rgb(colors().muted))
             }));
-        let scroll = &self.week_scroll;
         let measured = scroll.clone();
         let hours_on_screen = crate::appearance::preferences().week_hours();
         let previous_height = f32::from(measured.bounds().size.height);
@@ -701,7 +713,6 @@ impl Workbench {
             .child(div().w(px(axis)).flex_none());
         let place = self.placement_selection().is_some();
         let add = self.can_add_slot();
-        let hours = self.preference_layers.hours();
         let now = Utc::now().with_timezone(&self.shown.zone);
         for day in days {
             let date = day.date;
@@ -786,6 +797,20 @@ impl Workbench {
             if day_axis.minutes < length {
                 col = col.child(div().flex_1().bg(rgb(colors().soft)));
             }
+            // Appointments cover the rule, leaving the minute dot at the edge.
+            let now_y = (date == now.date_naive())
+                .then(|| day_axis.minute(now.to_utc()) as f32 * unit / 60.);
+            if let Some(y) = now_y {
+                col = col.child(
+                    div()
+                        .absolute()
+                        .top(px(y))
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(rgb(colors().accent)),
+                );
+            }
             let mut overflow = Vec::new();
             let mut previous = 0;
             for (i, event) in day.events.iter().enumerate() {
@@ -805,36 +830,18 @@ impl Workbench {
             for group in overflow {
                 col = col.child(self.more_events(date, group, cx));
             }
-            if date == now.date_naive() {
-                let y = day_axis.minute(now.to_utc()) as f32 * unit / 60.;
+            if let Some(y) = now_y {
                 col = col.child(
                     div()
                         .absolute()
-                        .top(px(y))
+                        .top(px(y - 2.))
                         .left_0()
-                        .w_full()
-                        .h(px(1.))
-                        .bg(rgb(colors().accent))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(-2.))
-                                .left_0()
-                                .size(px(5.))
-                                .rounded_full()
-                                .bg(rgb(colors().accent)),
-                        ),
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(colors().accent)),
                 );
             }
             timeline = timeline.child(col.id(format!("time-col-{date}")));
-        }
-        if scroll.bounds().size.height == px(0.) && scroll.offset().y == px(0.) {
-            let first = days
-                .iter()
-                .filter_map(|d| d.events.first())
-                .map(|e| e.start)
-                .min();
-            scroll.set_offset(point(px(0.), px(-initial_offset(first, hours.start, unit))));
         }
         // One target covers empty and occupied slots alike.
         crate::components::pane::scroll("timeline")

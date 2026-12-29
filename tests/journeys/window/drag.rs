@@ -122,6 +122,7 @@ fn calendar_grabs_keep_the_original_minutes_and_leave_deadlines_alone() -> Resul
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("F4")?; // Dock the inspector for the measured drag coordinates.
         win.key("ctrl+shift+b")?;
         // The Sunday continuation is a handle on the whole appointment.
         drag(&win, Source::Appointment(1026, 186), (1026, 186), false)?;
@@ -215,6 +216,7 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("F4")?; // Dock the inspector for the measured drag coordinates.
         win.key("ctrl+shift+b")?;
         drag(&win, Source::Appointment(1026, 186), (1026, 214), false)?;
         poll("move only second interval", || {
@@ -233,6 +235,7 @@ fn segments_editor_continuation_drag_undo_and_completion_keep_one_id() -> Result
         let win = Window::open(ws, gui, &["--timezone", "UTC", "--week"])?;
         win.title("工作台")?;
         win.viewport("1360", "840")?;
+        win.key("F4")?; // Dock the inspector for the measured drag coordinates.
         win.key("ctrl+shift+b")?;
         win.click("1026", "186")?;
         win.title("工作台")?;
@@ -286,6 +289,7 @@ fn drafting_moves_the_selected_second_interval_only_after_approval() -> Result<(
         win.xdo(&["key", "Escape"])?;
         win.xdo(&["key", "F6"])?;
         win.title("工作台")?;
+        win.key("F4")?; // Dock the inspector for the measured drag coordinates.
         win.key("ctrl+shift+b")?;
         win.frame()?;
         win.xdo(&[

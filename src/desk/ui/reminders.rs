@@ -50,7 +50,7 @@ impl Workbench {
             && self.shown.write_status() == WriteStatus::Ready
     }
 
-    pub(super) fn reminders_open(&self) -> bool {
+    pub(in crate::desk) fn reminders_open(&self) -> bool {
         let state = &self.panels.reminders;
         state.open && state.belongs_to(&self.shown) && self.reminders_available()
     }

@@ -846,7 +846,8 @@ impl Workbench {
                         #[cfg(feature = "team")]
                         app.poll_background(cx);
                         let now = chrono::Utc::now().timestamp().div_euclid(60);
-                        if std::mem::replace(&mut minute, now) != now && app.nav.mode == Mode::Week
+                        if std::mem::replace(&mut minute, now) != now
+                            && (app.nav.mode == Mode::Week || app.reminders_open())
                         {
                             cx.notify();
                         }

@@ -45,6 +45,7 @@ pub(super) fn run(scratch: &Path, bin: &Path) -> Result<()> {
     let date = text(&added["date"])?;
     // Keep the inspector docked while exercising the time presets.
     win.key("F8")?;
+    win.key("F4")?; // Explicitly open the schedule inspector.
     win.click("1137", "827")?; // Schedule from the inspector footer.
     // Presets edit locally. Cancel must not consume a workspace version.
     // Past hours disappear from the preset row. Choose a future date so
