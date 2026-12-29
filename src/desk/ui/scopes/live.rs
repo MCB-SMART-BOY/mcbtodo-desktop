@@ -11,9 +11,11 @@ use gpui_kit::{
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+mod blocks;
 mod ime;
 mod line;
 mod lists;
+mod objects;
 mod projection;
 mod view;
 
@@ -171,9 +173,15 @@ impl Workbench {
         let click_field = field.clone();
         let scroll = view.clone();
         let writable = self.can_write();
+        let layout = view.clone();
+        let input = field.clone();
         let canvas = gpui_kit::canvas(
-            |_, _, _| (),
-            move |bounds, _, w, cx| {
+            move |bounds, w, cx| {
+                let mut v = layout.borrow_mut();
+                input.update(cx, |s, cx| v.prepare(bounds, s, w, cx));
+                v.prepaint(w, cx)
+            },
+            move |bounds, mut nodes, w, cx| {
                 let mut handler = ime::Input {
                     inner: ElementInputHandler::new(bounds, field.clone()),
                     field: field.clone(),
@@ -192,8 +200,11 @@ impl Workbench {
                 }
                 drag(field.clone(), view.clone(), w);
                 let mut v = view.borrow_mut();
-                v.prepare(bounds, field.read(cx), w, cx);
+
                 v.paint(&field, marked, w, cx);
+                for node in &mut nodes {
+                    node.paint(w, cx);
+                }
                 if let Some(y) = v.sync_source(field.read(cx)) {
                     field.update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
                 }

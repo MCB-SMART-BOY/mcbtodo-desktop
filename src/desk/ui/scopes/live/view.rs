@@ -50,9 +50,25 @@ impl View {
         self.fences.get(row).is_some_and(|f| *f != Fence::None)
     }
 
-    fn measure(&mut self, index: usize, w: &Window) -> Pixels {
+    fn measure(&mut self, index: usize, w: &mut Window, cx: &mut App) -> Pixels {
         let start = self.snapshot.line_start_offset(index);
-        let source = self.snapshot.slice_line(index);
+        let mut fence = self.fences[index];
+        let mut source = self.snapshot.slice_line(index);
+        if let Fence::Equation { first, last } = fence {
+            let left = self.snapshot.line_start_offset(first);
+            let right = self.snapshot.line_end_offset(last);
+            if self
+                .active
+                .iter()
+                .any(|r| r.start <= right && r.end >= left)
+            {
+                fence = Fence::Code;
+            } else if index == first {
+                source = self.snapshot.slice_lines(first..last + 1);
+            } else {
+                fence = Fence::Hidden;
+            }
+        }
         let active: Vec<_> = self
             .active
             .iter()
@@ -63,7 +79,7 @@ impl View {
                     .then(|| range.start.saturating_sub(start)..range.end.min(end) - start)
             })
             .collect();
-        let fence = self.fences[index];
+
         if !self
             .rows
             .get(&index)
@@ -71,7 +87,14 @@ impl View {
         {
             self.rows.insert(
                 index,
-                Line::shape(source.to_string(), active, fence, self.bounds.size.width, w),
+                Line::shape(
+                    source.to_string(),
+                    active,
+                    fence,
+                    self.bounds.size.width,
+                    w,
+                    cx,
+                ),
             );
         }
         let row = self.rows.get_mut(&index).unwrap();
@@ -79,7 +102,13 @@ impl View {
         row.height()
     }
 
-    pub fn prepare(&mut self, bounds: Bounds<Pixels>, s: &TextareaState, w: &Window, cx: &App) {
+    pub fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        s: &TextareaState,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
         let changed = self.fences.is_empty() || self.snapshot != *s.text();
         if changed {
             self.snapshot = s.text().clone();
@@ -139,9 +168,9 @@ impl View {
         if reveal && cursor >= first {
             let mut top = y;
             for i in first..cursor {
-                top += self.measure(i, w);
+                top += self.measure(i, w, cx);
             }
-            self.measure(cursor, w);
+            self.measure(cursor, w, cx);
             let row = &self.rows[&cursor];
             let caret = row.caret(s.cursor());
             let cy = top + (caret.top() - row.origin.y);
@@ -151,22 +180,22 @@ impl View {
                 y += bounds.bottom() - cy - caret.size.height;
             }
         }
-        while first + 1 < count && y + self.measure(first, w) <= bounds.top() {
+        while first + 1 < count && y + self.measure(first, w, cx) <= bounds.top() {
             y += self.rows[&first].height();
             first += 1;
         }
         let mut last = first;
-        let mut bottom = y + self.measure(first, w);
+        let mut bottom = y + self.measure(first, w, cx);
         while bottom < bounds.bottom() && last + 1 < count {
             last += 1;
-            bottom += self.measure(last, w);
+            bottom += self.measure(last, w, cx);
         }
         if bottom < bounds.bottom() {
             y += bounds.bottom() - bottom;
         }
         while first > 0 && y > bounds.top() {
             first -= 1;
-            y -= self.measure(first, w);
+            y -= self.measure(first, w, cx);
         }
         y = y.min(bounds.top());
         self.first = first;
@@ -174,23 +203,35 @@ impl View {
         // One neighbour on either side for vertical movement and dragging.
         if first > 0 {
             first -= 1;
-            y -= self.measure(first, w);
+            y -= self.measure(first, w, cx);
         }
         if last + 1 < count {
             last += 1;
-            self.measure(last, w);
+            self.measure(last, w, cx);
         }
         self.rows.retain(|&i, _| (first..=last).contains(&i));
         for row in self.rows.values_mut() {
-            row.origin = point(bounds.left(), y);
+            row.place(point(bounds.left(), y));
             y += row.height();
         }
+    }
+
+    pub fn prepaint(&self, w: &mut Window, cx: &mut App) -> Vec<gpui_kit::AnyElement> {
+        let mut nodes = Vec::new();
+        for row in self
+            .rows
+            .values()
+            .filter(|r| r.bottom() > self.bounds.top() && r.origin.y < self.bounds.bottom())
+        {
+            row.prepaint(&mut nodes, w, cx);
+        }
+        nodes
     }
 
     pub fn line_at(&self, p: Point<Pixels>) -> Option<&Line> {
         self.rows
             .values()
-            .find(|r| p.y < r.bottom())
+            .find(|r| r.height() > px(0.) && p.y < r.bottom())
             .or_else(|| self.rows.values().next_back())
     }
 
@@ -213,7 +254,10 @@ impl View {
                 self.bounds.top() - px(1.)
             }
         } else if down {
-            cursor.bottom() + px(1.)
+            self.rows
+                .get(&self.snapshot.offset_to_point(from).row)?
+                .below_caret(cursor)
+                + px(1.)
         } else {
             cursor.top() - px(1.)
         };
