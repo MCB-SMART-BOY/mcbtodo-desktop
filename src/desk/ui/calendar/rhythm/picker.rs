@@ -235,8 +235,9 @@ impl Workbench {
         .ghost()
         .tab_stop(false)
         .tooltip("搜索或切换执行者");
+        let revision = self.nav.ranges.revision;
         let key = format!(
-            "week-picker-{compact}-{}-{}-{}-{}-{}",
+            "week-picker-{compact}-{revision}-{}-{}-{}-{}-{}",
             desk.scope,
             desk.user_id(),
             desk.view.cursor.epoch,
@@ -247,22 +248,29 @@ impl Workbench {
             let popup = cx.weak_entity();
             // Both openers share one weekly projection. Resolve it only when
             // opening a menu, never rebuild the calendar on sidebar renders.
-            w.use_keyed_state(("performer-query", compact as usize), cx, |w, cx| {
-                let actors = owner.upgrade().map_or_else(Vec::new, |owner| {
-                    let app = owner.read(cx);
-                    let desk = &app.shown;
-                    if seen != Observation::capture(desk) || app.lost_access() {
-                        return vec![];
-                    }
-                    let days = days_from(desk, monday(desk.view.date));
-                    Rhythm::new(desk, &days, app.week_actor().as_ref())
-                        .tracks
-                        .into_iter()
-                        .map(|track| track.actor)
-                        .collect()
-                });
-                Picker::new(owner.clone(), popup, seen.clone(), actors, w, cx)
-            })
+            w.use_keyed_state(
+                (
+                    "performer-query",
+                    revision.wrapping_mul(2).wrapping_add(compact as usize),
+                ),
+                cx,
+                |w, cx| {
+                    let actors = owner.upgrade().map_or_else(Vec::new, |owner| {
+                        let app = owner.read(cx);
+                        let desk = &app.shown;
+                        if seen != Observation::capture(desk) || app.lost_access() {
+                            return vec![];
+                        }
+                        let days = days_from(app.schedule(), monday(desk.view.date));
+                        Rhythm::new(app.schedule(), &days, app.week_actor().as_ref())
+                            .tracks
+                            .into_iter()
+                            .map(|track| track.actor)
+                            .collect()
+                    });
+                    Picker::new(owner.clone(), popup, seen.clone(), actors, w, cx)
+                },
+            )
         })
     }
 }

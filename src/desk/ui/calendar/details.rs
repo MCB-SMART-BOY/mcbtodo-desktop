@@ -2,16 +2,16 @@
 //! the board selection without replacing its calendar scale.
 use super::*;
 
-pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<Occurrence<'_>> {
+pub(super) fn details_rows(board: Schedule<'_>, project: Option<Id>) -> Vec<Occurrence<'_>> {
+    let desk = board.desk;
     let Some(project) = project else {
         let date = desk.view.date;
-        let week = days_from(desk, monday(date));
+        let week = days_from(board, monday(date));
         return week[date.weekday().num_days_from_monday() as usize]
             .items()
             .collect();
     };
-    let mut rows: Vec<_> = desk
-        .view
+    let mut rows: Vec<_> = board
         .rows
         .iter()
         .filter(|r| overview::on_calendar(r) && r.item.home == project)
@@ -34,13 +34,13 @@ pub(super) fn details_rows(desk: &Desk, project: Option<Id>) -> Vec<Occurrence<'
 // Match the very same clipped, filtered lanes as the timeline. An all-day
 // view contains parallel groups only, without unrelated due or actual rows.
 fn parallel_rows(
-    desk: &Desk,
+    board: Schedule<'_>,
     start: u32,
     end: u32,
     keep: impl Fn(&Row) -> bool,
 ) -> Vec<Occurrence<'_>> {
-    let date = desk.view.date;
-    let mut week = days_from(desk, monday(date));
+    let date = board.desk.view.date;
+    let mut week = days_from(board, monday(date));
     let day = &mut week[date.weekday().num_days_from_monday() as usize];
     day.retain(keep);
     day.events
@@ -81,7 +81,7 @@ impl Workbench {
         {
             return false;
         }
-        let rows = parallel_rows(&self.shown, start, end, |r| self.week_matches(r));
+        let rows = parallel_rows(self.schedule(), start, end, |r| self.week_matches(r));
         let Some(index) = parallel_index(&rows, self.panels.parallel_focus) else {
             return true;
         };
@@ -155,7 +155,7 @@ impl Workbench {
         }
         let desk = &self.shown;
         let date = desk.view.date;
-        let projects = active_projects(desk);
+        let projects = active_projects(self.schedule());
         let project = match self.nav.calendar_details {
             CalendarDetails::Work => return None,
             CalendarDetails::Date | CalendarDetails::Parallel { .. } => None,
@@ -170,9 +170,9 @@ impl Workbench {
             _ => None,
         };
         let rows = if let Some((start, end)) = parallel {
-            parallel_rows(desk, start, end, |r| self.week_matches(r))
+            parallel_rows(self.schedule(), start, end, |r| self.week_matches(r))
         } else {
-            let mut rows = details_rows(desk, project.map(|p| p.id));
+            let mut rows = details_rows(self.schedule(), project.map(|p| p.id));
             rows.retain(|r| self.week_matches(r));
             rows
         };
@@ -182,7 +182,7 @@ impl Workbench {
         if project.is_none() && parallel.is_none() {
             // A recorded run may be on another day or by a prior assignee.
             // Keep it reachable from its own cell without adding a fake plan.
-            for row in &desk.view.rows {
+            for row in self.agenda_rows() {
                 if overview::on_calendar(row)
                     && self.dated_run(row, date).is_some()
                     && !rows.iter().any(|r| r.item.id == row.item.id)
@@ -284,7 +284,8 @@ impl Workbench {
                         })),
                 );
         } else {
-            let stats = overview::totals_matching(desk, date, date, |r| self.week_matches(r));
+            let stats =
+                overview::totals_matching(self.schedule(), date, date, |r| self.week_matches(r));
             content = content
                 .child(title(format!(
                     "{} 月 {} 日   周{}",
@@ -509,7 +510,7 @@ impl Workbench {
             } else if !active || !r.ready {
                 caption(status).text_color(rgb(color))
             } else {
-                caption(agenda::scope_name(desk, r.item.home))
+                caption(agenda::scope_name(desk, r.item.home)).truncate()
             }
         };
         let label = if project {
@@ -616,7 +617,7 @@ mod tests {
         let rows = &mut Arc::make_mut(&mut desk.view).rows;
         rows[3].item.due = Some(date);
         let ids = |start, end| {
-            parallel_rows(&desk, start, end, |_| true)
+            parallel_rows((&desk).into(), start, end, |_| true)
                 .iter()
                 .map(|r| r.item.id.as_u128())
                 .collect::<Vec<_>>()
@@ -624,7 +625,7 @@ mod tests {
         assert_eq!(ids(0, 30), [10, 11]);
         assert_eq!(ids(30, 55), [11, 12]);
         assert_eq!(ids(0, 1440), [10, 11, 12]);
-        let entries = parallel_rows(&desk, 0, 1440, |_| true);
+        let entries = parallel_rows((&desk).into(), 0, 1440, |_| true);
         assert_eq!(parallel_index(&entries, None), Some(0));
         assert_eq!(
             parallel_index(&entries, Some((Id::from_u128(12), entries[2].source))),
@@ -636,6 +637,6 @@ mod tests {
         );
         assert_eq!(parallel_index(&[], None), None);
         assert!(ids(60, 120).is_empty());
-        assert!(parallel_rows(&desk, 0, 1440, |r| r.item.id.as_u128() != 11).is_empty());
+        assert!(parallel_rows((&desk).into(), 0, 1440, |r| r.item.id.as_u128() != 11).is_empty());
     }
 }

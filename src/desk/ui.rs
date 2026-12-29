@@ -370,6 +370,13 @@ impl Render for Workbench {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
         self.guard_sources();
         self.guard_ai_search();
+        self.sync_schedule();
+        if self.list_key() != Some(layout::ListKey::Schedule)
+            || !self.focus.is_focused(window)
+            || self.form.is_some()
+        {
+            self.nav.ranges.keys = false;
+        }
         #[cfg(target_os = "android")]
         {
             // Views already applies the system-safe rectangle to the whole stack.
@@ -792,16 +799,35 @@ impl Workbench {
             {
                 // Bindings dispatch before on_key_down. Never put single-letter
                 // navigation or work undo above a focused text input.
-                "DailyDesk DailyBoard"
+                if self.nav.ranges.keys {
+                    "DailyDrawer"
+                } else {
+                    "DailyDesk DailyBoard"
+                }
             } else {
                 CONTEXT
             })
             .track_focus(&self.focus)
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|a, _, _, cx| {
+                    if std::mem::take(&mut a.nav.ranges.keys) {
+                        cx.notify();
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(|_, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.is_held && event.keystroke.key == "escape" {
                     cx.stop_propagation();
                 }
             }))
+            .on_action(cx.listener(|app, _: &RangeFilter, w, cx| app.focus_ranges(w, cx)))
+            .on_action(
+                cx.listener(|app, _: &DrawerNext, w, cx| app.drawer_key("tab", false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|app, _: &DrawerPrev, w, cx| app.drawer_key("backtab", false, w, cx)),
+            )
             .capture_action(cx.listener(|app, _: &AppendSegment, w, cx| {
                 cx.stop_propagation();
                 app.edit_segment(None, w, cx);
@@ -960,6 +986,13 @@ impl Workbench {
                 }
                 // A row menu owns keyboard input until it returns focus to the board.
                 if app.page == Page::Board && !app.focus.is_focused(w) {
+                    return;
+                }
+                if app.nav.ranges.keys {
+                    if !event.keystroke.modifiers.modified() {
+                        app.drawer_key(&event.keystroke.key, event.is_held, w, cx);
+                    }
+                    cx.stop_propagation();
                     return;
                 }
                 if !event.keystroke.modifiers.modified()
@@ -1212,6 +1245,12 @@ impl Workbench {
             }))
             .on_action(cx.listener(|app, _: &ScopeEnter, w, cx| app.enter_room(w, cx)))
             .capture_action(cx.listener(move |app, _: &Back, w, cx| {
+                if app.nav.ranges.keys {
+                    app.nav.ranges.keys = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if (sessions && app.session_composing(cx))
                     || (app.page == Page::Scopes && app.room.composing(cx))
                 {

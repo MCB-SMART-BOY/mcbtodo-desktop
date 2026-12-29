@@ -415,7 +415,8 @@ impl<'a> Day<'a> {
     }
 }
 
-fn days_from(desk: &Desk, start: NaiveDate) -> [Day<'_>; COLUMNS] {
+fn days_from(board: Schedule<'_>, start: NaiveDate) -> [Day<'_>; COLUMNS] {
+    let desk = board.desk;
     let zone = desk.zone;
     let mut days = std::array::from_fn(|i| {
         let date = start + TimeDelta::days(i as i64);
@@ -426,7 +427,7 @@ fn days_from(desk: &Desk, start: NaiveDate) -> [Day<'_>; COLUMNS] {
             deadlines: vec![],
         }
     });
-    for row in desk.view.rows.iter().filter(|r| overview::on_calendar(r)) {
+    for row in board.rows.iter().filter(|r| overview::on_calendar(r)) {
         if let Some(due) = row.item.due
             && let Some(day) = days.get_mut((due - start).num_days() as usize)
         {
@@ -461,9 +462,16 @@ pub(super) fn scope_color(desk: &Desk, id: Id) -> (u32, u32) {
 
 /// A project has its own dates, even before it owns any scheduled work.
 /// Only use the server's visible directory and current board.
-pub(super) fn active_projects(desk: &Desk) -> Vec<&Scope> {
-    let mut homes: std::collections::HashSet<_> = desk
-        .view
+pub(super) fn active_projects(board: Schedule<'_>) -> Vec<&Scope> {
+    let desk = board.desk;
+    if let Some(homes) = board.homes {
+        return desk
+            .scopes
+            .iter()
+            .filter(|s| s.project.is_some() && homes.contains(&s.id))
+            .collect();
+    }
+    let mut homes: std::collections::HashSet<_> = board
         .rows
         .iter()
         .filter(|r| overview::on_calendar(r))
@@ -515,12 +523,13 @@ fn active_in_week<'a>(
 }
 
 fn strip(
-    desk: &Desk,
+    board: Schedule<'_>,
     projects: &[&Scope],
     monday: NaiveDate,
     cap: usize,
     cx: &mut Context<Workbench>,
 ) -> Option<Div> {
+    let desk = board.desk;
     let sunday = monday + TimeDelta::days(COLUMNS as i64 - 1);
     let mut tracks = column().flex_none().gap_0p5().py_0p5();
     let mut count = 0;
@@ -543,8 +552,7 @@ fn strip(
         };
         let mut total = 0;
         let mut done = 0;
-        for r in desk
-            .view
+        for r in board
             .rows
             .iter()
             .filter(|r| r.item.home == id && overview::on_calendar(r))
@@ -619,7 +627,8 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let date = day.date;
-        let stats = overview::totals_matching(&self.shown, date, date, |r| self.week_matches(r));
+        let stats =
+            overview::totals_matching(self.schedule(), date, date, |r| self.week_matches(r));
         let weekday = WEEK[date.weekday().num_days_from_monday() as usize];
         let cell = (width - WEEK_AXIS) / COLUMNS as f32;
         let shifted = day.axis.filter(|axis| axis.minutes != 1440);
@@ -727,9 +736,9 @@ impl Workbench {
         let visible = timeline_days(width, self.shown.view.date);
         let desk = &self.shown;
         let first = monday(desk.view.date);
-        let mut days = days_from(desk, first);
+        let mut days = days_from(self.schedule(), first);
         let selection = self.week_actor();
-        let rhythm = rhythm::Rhythm::new(desk, &days, selection.as_ref());
+        let rhythm = rhythm::Rhythm::new(self.schedule(), &days, selection.as_ref());
         if selection.is_some() {
             for day in &mut days {
                 day.retain(|r| self.week_matches(r));
@@ -808,7 +817,7 @@ impl Workbench {
                 self.nav.week_expanded,
                 cx,
             ));
-        let projects = active_projects(desk);
+        let projects = active_projects(self.schedule());
         let cap = if height < 555. {
             1
         } else if height < 760. {
@@ -816,7 +825,7 @@ impl Workbench {
         } else {
             3
         };
-        if let Some(bars) = strip(desk, &projects, first, cap, cx) {
+        if let Some(bars) = strip(self.schedule(), &projects, first, cap, cx) {
             grid = grid.child(
                 row()
                     .gap_0()
@@ -926,7 +935,10 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.form.is_some() || self.sending {
+        if self.form.is_some()
+            || self.sending
+            || !self.agenda_rows().iter().any(|r| r.item.id == id)
+        {
             return;
         }
         self.pick_event(id, date, w, cx);
@@ -947,7 +959,7 @@ impl Workbench {
         let mut tip = format!(
             "{}\n{}   ·   {}",
             row.item.title,
-            agenda::scope_name(desk, row.item.home),
+            scope_caption(desk, row.item.home),
             inspect::status(row).0
         );
         for block in row.item.blocks() {
@@ -1474,7 +1486,7 @@ impl Workbench {
         let start = month_start(desk.view.date);
         let rows = MONTH_WEEKS;
         let today = Utc::now().with_timezone(&desk.zone).date_naive();
-        let projects = active_projects(desk);
+        let projects = active_projects(self.schedule());
         let header_height = 56.;
         let viewport = height - header_height;
         let anchor = Some((desk.view.date, viewport.round() as u32));
@@ -1502,7 +1514,7 @@ impl Workbench {
             .overflow_y_scroll();
         for i in 0..rows {
             let first = start + TimeDelta::days(i as i64 * 7);
-            let days = days_from(desk, first);
+            let days = days_from(self.schedule(), first);
             let busiest = days
                 .iter()
                 .map(|day| {
@@ -1529,7 +1541,7 @@ impl Workbench {
                     days.iter()
                         .map(|day| self.month_cell(day, today, &projects, layout, cx)),
                 );
-            if let Some(bars) = strip(desk, &projects, first, layout.tracks, cx) {
+            if let Some(bars) = strip(self.schedule(), &projects, first, layout.tracks, cx) {
                 cells = cells.child(
                     bars.absolute()
                         .left_0()
@@ -1657,7 +1669,10 @@ mod tests {
         assert_eq!(many.visible, 1);
         assert!((150. * many.fraction * many.visible as f32 + Lanes::MORE - 150.).abs() < 0.01);
         let desk = calendar_fixture();
-        let mut day = days_from(&desk, desk.view.date).into_iter().next().unwrap();
+        let mut day = days_from((&desk).into(), desk.view.date)
+            .into_iter()
+            .next()
+            .unwrap();
         let interval = day.events[0].interval;
         for event in &mut day.events {
             event.interval = interval;
@@ -1702,7 +1717,7 @@ mod tests {
     #[test]
     fn short_adjacent_events_do_not_reserve_artificial_half_hours() {
         let desk = calendar_fixture();
-        let mut week = days_from(&desk, desk.view.date);
+        let mut week = days_from((&desk).into(), desk.view.date);
         let events = &mut week[0].events;
         let base = events[0].interval.start;
         for (i, e) in events.iter_mut().enumerate() {
@@ -1728,7 +1743,7 @@ mod tests {
     #[test]
     fn tiny_event_targets_expand_only_in_unused_space_without_shifting_the_interval() {
         let desk = calendar_fixture();
-        let mut week = days_from(&desk, desk.view.date);
+        let mut week = days_from((&desk).into(), desk.view.date);
         let event = &mut week[0].events[0];
         for unit in [MIN_HOUR, STANDARD_HOUR, 81.75] {
             for start in [0, 420, 1439] {
@@ -1866,7 +1881,7 @@ mod tests {
         let mut desk = calendar_fixture();
         desk.zone = zone;
         Arc::make_mut(&mut desk.view).rows[0].item.block = Some(block);
-        let days = days_from(&desk, day);
+        let days = days_from((&desk).into(), day);
         let event = days[0].events.iter().find(|e| e.start == s).unwrap();
         assert_eq!(event.visual_end() - s, 60);
     }
@@ -1893,7 +1908,7 @@ mod tests {
         assert_eq!(agenda::time_label(&desk, late), "01:05–01:30 -05:00");
         assert_eq!(compact_start(early.start, zone), "01:05¹");
         assert_eq!(compact_start(late.start, zone), "01:05²");
-        let days = days_from(&desk, day);
+        let days = days_from((&desk).into(), day);
         let positions: Vec<_> = days[0]
             .events
             .iter()
@@ -1908,7 +1923,7 @@ mod tests {
         };
         assert_eq!(project_minutes(crossing, day, zone), Some((90, 150)));
         Arc::make_mut(&mut desk.view).rows[2].item.block = Some(crossing);
-        let days = days_from(&desk, day);
+        let days = days_from((&desk).into(), day);
         let positions: Vec<_> = days[0]
             .events
             .iter()
@@ -2037,7 +2052,7 @@ mod tests {
             end: first.end + TimeDelta::days(1),
         };
         row.item.extra_blocks.push(added);
-        let week = days_from(&desk, desk.view.date);
+        let week = days_from((&desk).into(), desk.view.date);
         let same_day: Vec<_> = week[0]
             .events
             .iter()
@@ -2074,7 +2089,7 @@ mod tests {
         view.rows[1].item.due = Some(next);
         view.rows[4].item.due = Some(next); // inbox
         let ids = |desk: &Desk| {
-            details::details_rows(desk, None)
+            details::details_rows(desk.into(), None)
                 .into_iter()
                 .map(|r| r.item.id)
                 .collect::<Vec<_>>()
@@ -2083,17 +2098,63 @@ mod tests {
         Arc::make_mut(&mut desk.view).date = next;
         let first = month_start(next);
         let offset = (next - first).num_days() as usize;
-        let week = days_from(&desk, first + TimeDelta::weeks((offset / COLUMNS) as i64));
+        let week = days_from(
+            (&desk).into(),
+            first + TimeDelta::weeks((offset / COLUMNS) as i64),
+        );
         let cell = &week[offset % COLUMNS];
         assert_eq!(cell.date, next);
         assert_eq!(ids(&desk), [11, 15].map(Id::from_u128));
         assert_eq!(cell.items().count(), ids(&desk).len());
         assert_eq!(
-            details::details_rows(&desk, Some(Id::from_u128(1))).len(),
+            details::details_rows((&desk).into(), Some(Id::from_u128(1))).len(),
             5
         );
         Arc::make_mut(&mut desk.view).date = next.succ_opt().unwrap();
         assert!(ids(&desk).is_empty());
+    }
+
+    #[test]
+    fn filtered_week_month_and_inspector_use_only_visible_occurrences_across_years() {
+        let mut desk = calendar_fixture();
+        let end: NaiveDate = "2026-12-31".parse().unwrap();
+        let next = end.succ_opt().unwrap();
+        let view = Arc::make_mut(&mut desk.view);
+        let delta = end - view.date;
+        view.date = next;
+        for row in &mut view.rows {
+            if let Some(b) = &mut row.item.block {
+                b.start += delta;
+                b.end += delta;
+            }
+            row.item.due = Some(next);
+        }
+        let visible = &mut view.rows[5].item;
+        let mut second = visible.block.unwrap();
+        second.start += TimeDelta::hours(3);
+        second.end += TimeDelta::hours(3);
+        visible.extra_blocks.push(second);
+        let board = Schedule {
+            desk: &desk,
+            rows: &desk.view.rows[5..],
+            homes: None,
+        };
+        for start in [end, month_start(next)] {
+            let projected = days_from(board, start);
+            let day = projected.iter().find(|d| d.date == next).unwrap();
+            assert_eq!(
+                day.items().map(|r| r.row.item.id).collect::<Vec<_>>(),
+                [Id::from_u128(15); 2]
+            );
+            assert_eq!(day.deadlines.len(), 1);
+        }
+        assert!(
+            details::details_rows(board, None)
+                .iter()
+                .all(|r| r.item.id == Id::from_u128(15))
+        );
+        assert_eq!(details::details_rows(board, None).len(), 2);
+        assert_eq!(desk.view.rows.len(), 6);
     }
 
     #[test]
@@ -2105,7 +2166,7 @@ mod tests {
         view.rows[1].item.status = mcbtodo_client::model::WorkItemStatus::Completed;
         view.rows[1].item.block = None;
         view.rows[4].item.block = None; // inbox
-        assert!(schedule::pending(&desk).is_empty());
+        assert!(schedule::pending(&desk.view.rows).is_empty());
         let view = Arc::make_mut(&mut desk.view);
         view.rows[2].item.block = None;
         view.rows[3].item.block = None;
@@ -2115,7 +2176,7 @@ mod tests {
         assert_eq!(nav.item_section(&view.rows[1]).1, "已完成");
         assert_eq!(nav.item_section(&view.rows[2]).1, "待安排");
         assert_eq!(nav.item_section(&view.rows[4]).1, "收件箱");
-        let ids = schedule::pending(&desk)
+        let ids = schedule::pending(&desk.view.rows)
             .iter()
             .map(|r| r.item.id)
             .collect::<Vec<_>>();
@@ -2126,7 +2187,7 @@ mod tests {
     fn week_clips_cross_day_events_skips_inbox_and_reclaims_overlap_lanes() {
         let desk = calendar_fixture();
         let date = desk.view.date;
-        let days = days_from(&desk, date);
+        let days = days_from((&desk).into(), date);
         let layout: Vec<_> = days[0]
             .events
             .iter()

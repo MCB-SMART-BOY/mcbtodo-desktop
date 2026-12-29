@@ -210,7 +210,12 @@ impl Rhythm {
         &mut self.tracks[*index]
     }
 
-    pub(super) fn new(desk: &Desk, days: &[Day; COLUMNS], selected: Option<&Actor>) -> Self {
+    pub(super) fn new(
+        board: Schedule<'_>,
+        days: &[Day; COLUMNS],
+        selected: Option<&Actor>,
+    ) -> Self {
+        let desk = board.desk;
         let mut week = Self::default();
         let mut positions = HashMap::new();
         if let Some(actor) = selected {
@@ -228,7 +233,7 @@ impl Rhythm {
         #[cfg(feature = "team")]
         {
             let now = Utc::now();
-            for row in desk.view.rows.iter().filter(|r| overview::on_calendar(r)) {
+            for row in board.rows.iter().filter(|r| overview::on_calendar(r)) {
                 let actor = Actor::for_row(desk, row);
                 if navigation::unscheduled(row)
                     || row
@@ -304,16 +309,17 @@ fn actual(run: &Run, now: DateTime<Utc>) -> TimeBlock {
 // the original performer, independent of today's plan or reassignments.
 #[cfg(feature = "team")]
 fn actual_totals(
-    desk: &Desk,
+    board: Schedule<'_>,
     first: NaiveDate,
     last: NaiveDate,
     selection: Option<&Actor>,
     now: DateTime<Utc>,
 ) -> Option<(usize, TimeDelta)> {
+    let desk = board.desk;
     let (start, end) = date_window(DateSpan::new(first, last).ok()?, desk.zone)?;
     let mut count = 0;
     let mut total = TimeDelta::zero();
-    for row in desk.view.rows.iter().filter(|r| overview::on_calendar(r)) {
+    for row in board.rows.iter().filter(|r| overview::on_calendar(r)) {
         for run in &row.item.execution.runs {
             let span = actual(run, now);
             let left = span.start.max(start);
@@ -398,7 +404,7 @@ impl Workbench {
         #[cfg(feature = "team")]
         {
             actual_totals(
-                &self.shown,
+                self.schedule(),
                 first,
                 last,
                 self.week_actor().as_ref(),
@@ -428,7 +434,10 @@ impl Workbench {
                 }
             }
             if self.nav.calendar_details == CalendarDetails::Work
-                && self.selected().is_some_and(|r| !self.week_matches(r))
+                && self
+                    .agenda_rows()
+                    .iter()
+                    .any(|r| Some(r.item.id) == self.shown.focus && !self.week_matches(r))
             {
                 self.nav.calendar_details = CalendarDetails::Date;
             }
@@ -1054,8 +1063,8 @@ mod tests {
             execution.assignment.executor = Some(actor);
             execution.assigned_by = Some(by);
         }
-        let days = days_from(&desk, desk.view.date);
-        let week = Rhythm::new(&desk, &days, None);
+        let days = days_from((&desk).into(), desk.view.date);
+        let week = Rhythm::new((&desk).into(), &days, None);
         assert_eq!(week.len(), 3);
         assert_eq!(week.tracks[0].actor.who, Some(Performer::Me));
         assert_eq!(week.tracks[0].days[0].planned.len(), 2);
@@ -1080,8 +1089,8 @@ mod tests {
             execution.assignment.executor = Some(actor);
             execution.assigned_by = Some(user);
         }
-        let days = days_from(&desk, desk.view.date);
-        let week = Rhythm::new(&desk, &days, None);
+        let days = days_from((&desk).into(), desk.view.date);
+        let week = Rhythm::new((&desk).into(), &days, None);
         assert_eq!(
             week.tracks
                 .iter()
@@ -1090,7 +1099,7 @@ mod tests {
             [0, 1, 2, 3]
         );
         let selected = Actor::default();
-        let filtered = Rhythm::new(&desk, &days, Some(&selected));
+        let filtered = Rhythm::new((&desk).into(), &days, Some(&selected));
         assert_eq!(filtered.tracks[0].actor.rank(), 3);
         assert_eq!(week.band_count(false, false), 0);
         assert_eq!(week.band_count(false, true), 4);
@@ -1119,8 +1128,8 @@ mod tests {
         let mut desk = calendar_fixture();
         Arc::make_mut(&mut desk.view).rows[1].item.status =
             mcbtodo_client::model::WorkItemStatus::Completed;
-        let days = days_from(&desk, desk.view.date);
-        let week = Rhythm::new(&desk, &days, None);
+        let days = days_from((&desk).into(), desk.view.date);
+        let week = Rhythm::new((&desk).into(), &days, None);
         assert!(week.aggregate());
         assert_eq!(week.len(), 1);
         assert_eq!(week.band_count(false, false), 0);
@@ -1171,8 +1180,8 @@ mod tests {
             agent_delivery: None,
             review_assigned_by: None,
         }];
-        let days = days_from(&desk, day);
-        let week = Rhythm::new(&desk, &days, None);
+        let days = days_from((&desk).into(), day);
+        let week = Rhythm::new((&desk).into(), &days, None);
         let pulse = &week.tracks[0].days[0];
         assert_eq!(pulse.planned, [(90, 150)]);
         assert_eq!(pulse.actual, pulse.planned);
@@ -1221,8 +1230,8 @@ mod tests {
             attempt(90, RunStatus::Failed, 90, 3),
             attempt(91, RunStatus::PendingReview, 86400 - 5, 14),
         ];
-        let mut days = days_from(&desk, desk.view.date);
-        let week = Rhythm::new(&desk, &days, None);
+        let mut days = days_from((&desk).into(), desk.view.date);
+        let week = Rhythm::new((&desk).into(), &days, None);
         assert_eq!(week.len(), 3);
         let agent = week
             .tracks
@@ -1246,28 +1255,28 @@ mod tests {
         assert_eq!(days[0].events.len(), 1);
         assert_eq!(days[0].events[0].width, 1);
         let date = desk.view.date;
-        let stats = overview::totals_matching(&desk, date, date, |r| {
+        let stats = overview::totals_matching((&desk).into(), date, date, |r| {
             Actor::for_row(&desk, r) == person.actor
         });
         assert_eq!((stats.blocks, stats.covered, stats.parallel), (1, 60, 0));
         let next = date.succ_opt().unwrap();
         let now = planned.start + TimeDelta::days(2);
         assert_eq!(
-            actual_totals(&desk, date, next, Some(&person.actor), now),
+            actual_totals((&desk).into(), date, next, Some(&person.actor), now),
             None
         );
         assert_eq!(
-            actual_totals(&desk, date, date, Some(&agent.actor), now),
+            actual_totals((&desk).into(), date, date, Some(&agent.actor), now),
             Some((2, TimeDelta::seconds(8)))
         );
         assert_eq!(
-            actual_totals(&desk, next, next, Some(&agent.actor), now),
+            actual_totals((&desk).into(), next, next, Some(&agent.actor), now),
             Some((1, TimeDelta::seconds(9)))
         );
         // The overnight attempt appears on both days but counts only once
         // across the week, while the short failed attempt still contributes.
         assert_eq!(
-            actual_totals(&desk, date, next, None, now),
+            actual_totals((&desk).into(), date, next, None, now),
             Some((2, TimeDelta::seconds(17)))
         );
     }

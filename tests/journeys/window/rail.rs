@@ -501,3 +501,80 @@ fn global_lookup_returns_to_the_active_page_without_dispatching_a_command() -> R
         win.quit_with("ctrl+q")
     })
 }
+
+#[test]
+#[ignore = "requires mcbtodo and a private Xvfb display"]
+fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
+    scenario(|ws, binary| {
+        let root = "日程测试";
+        ws.cli(&["workspace", "init", root])?;
+        let _resident = ws.start()?;
+        let parent: Value = serde_json::from_str(&ws.cli(&["workspace", "scope", "光影节"])?)?;
+        let parent = text(&parent["created"][0])?;
+        let child: Value =
+            serde_json::from_str(&ws.cli(&["workspace", "scope", "展览", "--home", parent])?)?;
+        let child = text(&child["created"][0])?;
+        ws.cli(&["add", "主范围"])?;
+        let foreign = ws.cli(&["--scope", child, "add", "分场展览", "--ids"])?;
+        ws.cli(&[
+            "--scope",
+            child,
+            "schedule",
+            foreign.trim(),
+            "2026-12-29T10:00",
+            "11:00",
+        ])?;
+        ws.cli(&[
+            "--scope",
+            child,
+            "schedule",
+            foreign.trim(),
+            "2026-12-30T11:00",
+            "12:00",
+            "--append",
+        ])?;
+        let head = || ws.cli(&["workspace", "head"]);
+        let original = head()?;
+        let win = Window::launch(
+            ws,
+            binary,
+            &["--date", "2026-12-29", "--timezone", "UTC", "--week"],
+        )?;
+        let same = || win.window_title(&win.window, "工作台", Some(root));
+        same()?;
+        win.viewport("1360", "860")?;
+        win.click("274", "151")?; // The old directory shortcut.
+        same()?;
+        win.click("342", "277")?; // Parent, no descendants.
+        same()?;
+        win.click("325", "202")?; // Include the child's two days.
+        same()?;
+        win.key("F7")?;
+        same()?;
+        win.key("F8")?;
+        same()?;
+        win.viewport("390", "620")?;
+        win.key("ctrl+shift+f")?;
+        win.key("End")?;
+        win.key("Return")?; // Select by ID without entering the directory.
+        win.key("Escape")?;
+        same()?;
+        // X cannot complete a foreign preview or a previously
+        // selected, now hidden root row.
+        win.xdo(&["key", "x"])?;
+        win.key("F6")?;
+        same()?;
+        ensure!(head()? == original, "filtering changed the workspace");
+        win.viewport("1360", "860")?;
+        win.key("a")?;
+        win.paste("留在原处")?;
+        win.key("Return")?;
+        poll("new item in the real root", || Ok(head()? != original))?;
+        same()?;
+        let before: Value = serde_json::from_str(&original)?;
+        let row = ws.json(&["show", "留在原处"])?;
+        ensure!(row["rows"][0]["item"]["home"] == *before.get("root").context("root id")?);
+        ensure!(row["rows"][0]["item"]["title"] == "留在原处");
+        win.quit_with("ctrl+q")
+    })
+}

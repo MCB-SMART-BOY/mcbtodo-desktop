@@ -18,6 +18,7 @@ pub(super) enum DrawerTarget {
     Link(ui::DrawerLink),
     Scope(Id),
     Work(Id),
+    Range(schedule::Choice),
     Draft(Id, Id),
     Group(&'static str),
     Resource(Id),
@@ -128,7 +129,7 @@ impl Panels {
     }
 
     fn needs_sheet(&self, width: f32, mode: Mode) -> bool {
-        if matches!(mode, Mode::Week | Mode::Month) {
+        if matches!(mode, Mode::Week | Mode::Month | Mode::Items) {
             self.sheet_for(width, ListKey::Schedule)
         } else {
             width - self.rail(width) < SPLIT
@@ -204,7 +205,7 @@ impl Workbench {
         match self.page {
             #[cfg(feature = "inbox")]
             Page::Board if self.has_inbox_panel() => Some(ListKey::Inbox),
-            Page::Board if matches!(self.nav.mode, Mode::Week | Mode::Month) => {
+            Page::Board if matches!(self.nav.mode, Mode::Week | Mode::Month | Mode::Items) => {
                 Some(ListKey::Schedule)
             }
             Page::Scopes if self.room.is_journal() && !self.room.is_resource_map() => {

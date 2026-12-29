@@ -209,6 +209,7 @@ impl Workbench {
         }
         self.remember();
         self.nav.clear_marks();
+        self.reveal_work_home(id);
         if self.page == Page::Review {
             self.activate(Page::Board, w, cx);
         }
@@ -255,6 +256,7 @@ impl Workbench {
         };
         let start = block.start.with_timezone(&self.shown.zone);
         self.remember();
+        self.reveal_work_home(id);
         if self.page == Page::Review {
             self.activate(Page::Board, w, cx);
         }
@@ -304,6 +306,7 @@ impl Workbench {
             return;
         }
         self.remember();
+        self.reveal_work_home(id);
         self.select(id, cx);
         if self.page == Page::Scopes && self.room.is_journal() {
             self.panels.journal_work = Some(id);
@@ -313,7 +316,7 @@ impl Workbench {
             let indices = self.nav.indices(&self.shown);
             if let Some(n) = indices
                 .iter()
-                .position(|&i| self.shown.view.rows[i].item.id == id)
+                .position(|&i| self.agenda_rows()[i].item.id == id)
             {
                 self.nav.scroll_to(n);
             } else {
@@ -494,6 +497,65 @@ impl Workbench {
         }
         if self.page == Page::Board
             && self.form.is_none()
+            && self.nav.calendar_details == navigation::CalendarDetails::Work
+            && let Some(id) = self.shown.focus
+            && self.nav.preview(id)
+            && let Some(work) = self.agenda_rows().iter().find(|r| r.item.id == id)
+        {
+            let item = &work.item;
+            let home = item.home;
+            let mut detail = pane::scroll("range-preview")
+                .p_4()
+                .gap_3()
+                .child(div().text_size(px(19.)).child(item.title.clone()))
+                .child(pane::fact("工作范围", scope_caption(&self.shown, home)))
+                .child(pane::fact("状态", work_status(item.status)))
+                .child(pane::fact("编号", agenda::short_code(id)));
+            #[cfg(feature = "team")]
+            if let Some(executor) = &item.execution.assignment.executor {
+                let person =
+                    team::actor(executor, item.execution.assigned_by, self.shown.user_id());
+                detail = detail.child(pane::fact(
+                    "执行者",
+                    self.members.label(&self.shown, &person),
+                ));
+            }
+            if let Some(d) = item.due {
+                detail = detail.child(pane::fact("截止", d.to_string()));
+            }
+            for b in item.blocks() {
+                detail = detail.child(pane::fact(
+                    b.start
+                        .with_timezone(&self.shown.zone)
+                        .format("%-m 月 %-d 日")
+                        .to_string(),
+                    agenda::time_label(&self.shown, b),
+                ));
+            }
+            return inspector_panel("工作详情", width, cx)
+                .child(
+                    detail
+                        .child(caption(
+                            "跨范围只读预览。要修改这项工作，请先进入它的归属范围。",
+                        ))
+                        .child(
+                            button("open-work-home", "进入归属范围").on_click(cx.listener(
+                                move |a, _, w, cx| {
+                                    if a.nav.preview(id)
+                                        && a.agenda_rows()
+                                            .iter()
+                                            .any(|r| r.item.id == id && r.item.home == home)
+                                    {
+                                        a.follow_work(home, id, w, cx)
+                                    }
+                                },
+                            )),
+                        ),
+                )
+                .child(self.inspector_footer(cx));
+        }
+        if self.page == Page::Board
+            && self.form.is_none()
             && let Some(panel) = self.calendar_inspector(width, cx)
         {
             return panel;
@@ -667,11 +729,9 @@ impl Workbench {
         let Some(r) = self.selected() else {
             let date = self.shown.view.date;
             let pending = self
-                .shown
-                .view
-                .rows
+                .agenda_rows()
                 .iter()
-                .filter(|r| navigation::unscheduled(r))
+                .filter(|r| navigation::unscheduled(r) && self.week_matches(r))
                 .count();
             let mut empty = pane::scroll("work-inspector-empty")
                 .p_5()

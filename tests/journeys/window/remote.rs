@@ -457,7 +457,7 @@ exec /usr/bin/cat
     supervisor.title("远程 · 工作台")?;
     supervisor.viewport("1360", "860")?;
     supervisor.key("F8")?;
-    supervisor.click("400", "110")?;
+    supervisor.click("600", "110")?;
     supervisor.key("F4")?;
     supervisor.click("1176", "285")?;
     capture(&supervisor, "remote-management.png")?;
@@ -498,7 +498,7 @@ exec /usr/bin/cat
     win.title("远程 · 工作台")?;
     win.viewport("1360", "860")?;
     win.key("F8")?;
-    win.click("400", "110")?;
+    win.click("600", "110")?;
     win.key("F4")?;
     win.click("1176", "285")?;
     capture(&win, "remote-assigned.png")?;

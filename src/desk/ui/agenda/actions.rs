@@ -28,6 +28,7 @@ impl RowTarget {
     pub(super) fn current(&self, app: &Workbench) -> bool {
         !app.read_denied
             && self.mode == app.nav.mode
+            && app.agenda_rows().iter().any(|r| r.item.id == self.id)
             && self.seen == Observation::capture(&app.shown)
     }
     pub(super) fn apply(
@@ -131,7 +132,7 @@ impl Workbench {
         target: RowTarget,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.row_controls() {
+        if !self.row_controls() || self.nav.preview(target.id) {
             return line.into_any_element();
         }
         let target_id = target.id;

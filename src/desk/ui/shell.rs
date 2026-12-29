@@ -1,5 +1,7 @@
 //! The frame owns the layout. Opening a pane never issues a business command.
 use super::*;
+mod ranges;
+use crate::desk::schedule::Choice;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use layout::DrawerTarget;
@@ -33,6 +35,7 @@ enum Reveal {
     Navigation,
     Tree,
     Scope(usize),
+    Branch(usize),
     Document(usize),
     Work(usize),
     Footer,
@@ -77,6 +80,7 @@ impl Workbench {
     }
 
     pub(super) fn toggle_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav.ranges.keys = false;
         if self.panels.drawer {
             self.dismiss_drawer(w, cx);
             return;
@@ -423,6 +427,9 @@ impl Workbench {
 
     fn drawer_rows(&self) -> Vec<(DrawerTarget, Reveal)> {
         use DrawerTarget::Link;
+        if self.nav.ranges.keys {
+            return self.range_rows();
+        }
         if !self.panels.list_drawer {
             return NAVIGATION
                 .iter()
@@ -457,17 +464,20 @@ impl Workbench {
                     .map(|(i, t)| (t, Reveal::Document(i))),
             );
         } else {
-            rows.extend(
-                self.schedule_indices()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, index)| {
-                        (
-                            DrawerTarget::Work(self.shown.view.rows[index].item.id),
-                            Reveal::Work(i),
-                        )
-                    }),
-            );
+            rows.splice(0..0, self.range_rows());
+            if self.nav.mode != Mode::Items {
+                rows.extend(
+                    self.schedule_indices()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, index)| {
+                            (
+                                DrawerTarget::Work(self.agenda_rows()[index].item.id),
+                                Reveal::Work(i),
+                            )
+                        }),
+                );
+            }
         }
         rows
     }
@@ -479,8 +489,10 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         use DrawerTarget::Link;
-        if !matches!(target, DrawerTarget::Group(_) | Link(DrawerLink::Settings))
-            && !self.begin_shell_navigation(w, cx)
+        if !matches!(
+            target,
+            DrawerTarget::Range(_) | DrawerTarget::Group(_) | Link(DrawerLink::Settings)
+        ) && !self.begin_shell_navigation(w, cx)
         {
             return;
         }
@@ -490,16 +502,16 @@ impl Workbench {
             | DrawerTarget::Resource(_)
             | DrawerTarget::Group(_)
             | Link(DrawerLink::OpenPeriod) => self.activate_document_target(target, true, w, cx),
+            DrawerTarget::Range(c) => self.choose_range(c, cx),
             DrawerTarget::Work(id) => {
                 if self.page == Page::Board
                     && self
-                        .shown
-                        .view
-                        .rows
+                        .agenda_rows()
                         .iter()
                         .any(|r| r.item.id == id && !r.item.inbox && self.week_matches(r))
+                    && !self.nav.multi
                 {
-                    self.select(id, cx);
+                    self.pick_event(id, self.shown.view.date, w, cx);
                 }
             }
             DrawerTarget::Scope(id) if !self.room.editing() => self.pick_scope(id, w, cx),
@@ -538,7 +550,18 @@ impl Workbench {
         let index = rows
             .iter()
             .position(|(target, _)| Some(*target) == self.panels.drawer_target);
-        if key == "enter" && !held {
+        if !held && let Some(DrawerTarget::Range(Choice::Only(id))) = self.panels.drawer_target {
+            let action = match key {
+                "space" => Some(Choice::Toggle(id)),
+                "left" | "right" => Some(Choice::Expand(id, key == "right")),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.choose_range(action, cx);
+                return;
+            }
+        }
+        if matches!(key, "enter" | "space") && !held {
             if let Some(i) = index {
                 self.activate_drawer_target(rows[i].0, w, cx);
             }
@@ -550,6 +573,11 @@ impl Workbench {
         let (target, reveal) = rows[next];
         self.panels.drawer_target = Some(target);
         match reveal {
+            Reveal::Branch(i) => self
+                .nav
+                .ranges
+                .scroll
+                .scroll_to_item(i, ScrollStrategy::Nearest),
             Reveal::Scope(i) => self.panels.tree.scroll_to_item(i, ScrollStrategy::Nearest),
             Reveal::Document(i) => self.reveal_document_target(i),
             Reveal::Work(i) => self
@@ -568,7 +596,8 @@ impl Workbench {
 
     pub(super) fn drawer_mark(&self, target: DrawerTarget, button: Stateful<Div>) -> Stateful<Div> {
         button.when(
-            self.panels.drawer && self.panels.drawer_target == Some(target),
+            (self.panels.drawer || self.nav.ranges.keys)
+                && self.panels.drawer_target == Some(target),
             |b| {
                 b.border_1()
                     .border_color(rgb(colors().accent))
@@ -875,9 +904,8 @@ impl Workbench {
 
     fn schedule_indices(&self) -> Vec<usize> {
         let desk = &self.shown;
-        let mut indices = desk
-            .view
-            .rows
+        let mut indices = self
+            .agenda_rows()
             .iter()
             .enumerate()
             .filter(|(_, r)| {
@@ -890,7 +918,7 @@ impl Workbench {
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         indices.sort_by_cached_key(|&i| {
-            let row = &desk.view.rows[i];
+            let row = &self.agenda_rows()[i];
             let block = navigation::day_block(row, desk).or(row.item.block);
             (
                 !row.item.status.is_active(),
@@ -911,7 +939,7 @@ impl Workbench {
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|i| {
-                        let r = app.shown.view.rows.get(*indices.get(i)?)?;
+                        let r = app.agenda_rows().get(*indices.get(i)?)?;
                         let id = r.item.id;
                         let target = DrawerTarget::Work(id);
                         let selected = app.shown.focus == Some(id)
@@ -938,7 +966,15 @@ impl Workbench {
                             )
                         };
                         let name = r.item.title.clone();
-                        let hint = format!("{name}\n{label} · {id}");
+                        let label = if app.nav.filtering() {
+                            format!("{} · {label}", agenda::scope_name(&app.shown, r.item.home))
+                        } else {
+                            label
+                        };
+                        let hint = format!(
+                            "{name}\n{}\n{label} · {id}",
+                            scope_caption(&app.shown, r.item.home)
+                        );
                         let line = pane::entry(
                             ("schedule-work", i),
                             if r.item.status.is_active() {
@@ -999,6 +1035,11 @@ impl Workbench {
             content = content
                 .child(pane::group("工作范围"))
                 .child(self.scope_rows(cx));
+        } else if schedule {
+            content = content.child(self.range_filter(cx));
+            if self.nav.mode != Mode::Items {
+                content = content.child(pane::rule()).child(self.schedule_list(cx));
+            }
         } else {
             let target = DrawerTarget::Link(DrawerLink::Directory);
             let count = self
@@ -1021,16 +1062,12 @@ impl Workbench {
                 .child(pane::group("工作范围"))
                 .child(self.drawer_mark(target, dir))
                 .child(pane::rule());
-            content = if schedule {
-                content.child(self.schedule_list(cx))
-            } else {
-                content.child(self.resource_tree(cx))
-            };
+            content = content.child(self.resource_tree(cx));
         }
         let mut footer = pane::footer()
             .children(self.reopen_rail(cx))
             .child(self.list_toggle(true, cx));
-        if schedule {
+        if schedule && self.nav.mode != Mode::Items {
             let shown = self.panels.include_history;
             footer = footer.child(
                 button(
@@ -1061,6 +1098,7 @@ impl Workbench {
 
     fn show_drawer(&mut self, list: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.completing = None;
+        self.nav.ranges.keys = false;
         self.panels.drawer = true;
         self.panels.list_drawer = list;
         self.panels.drawer_focus = w.focused(cx);
@@ -1070,6 +1108,7 @@ impl Workbench {
         cx.notify();
     }
     pub(super) fn dismiss_drawer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav.ranges.keys = false;
         self.panels.drawer = false;
         self.panels.list_drawer = false;
         if let Some(focus) = self.panels.drawer_focus.take() {

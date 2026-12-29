@@ -712,6 +712,7 @@ impl Workbench {
     pub(in crate::desk) fn first_work(&self) -> bool {
         self.page == Page::Board
             && self.nav.mode == Mode::Week
+            && !self.nav.filtering()
             && self.shown.view.rows.is_empty()
             && self.shown.can_write_work()
             && !self.nav.multi

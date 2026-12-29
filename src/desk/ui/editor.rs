@@ -684,9 +684,14 @@ impl Workbench {
             .child(caption("工作标题"))
             .child(self.edit_input(&self.field, "工作标题".into(), 0))
             .child(pane::fact(
-                "当前范围",
-                agenda::scope_name(&self.shown, self.shown.scope),
+                "实际归属",
+                scope_caption(&self.shown, self.shown.scope),
             ));
+        if self.nav.filtering() {
+            panel=panel.child(caption(if self.schedule().homes.is_some_and(|ids|!ids.contains(&self.shown.scope)){
+                "筛选不改变归属。创建成功后，会同时显示当前范围。如需在其他范围创建，请先切换工作范围。"
+            }else{"日程筛选不改变工作归属。"}));
+        }
         if self.shown.scope != self.shown.view.cursor.root
             && self.shown.is_owner()
             && self.shown.session_id().is_none()

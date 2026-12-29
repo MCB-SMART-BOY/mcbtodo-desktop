@@ -61,11 +61,26 @@ pub(super) fn waiting(r: &Row) -> usize {
     r.blocked_by.len() + r.outside_blockers.unwrap_or_default()
 }
 pub(super) fn scope_name(desk: &Desk, id: Id) -> String {
-    desk.scopes
+    let Some(scope) = desk.scopes.iter().find(|s| s.id == id) else {
+        return "关联范围".into();
+    };
+    if desk
+        .scopes
         .iter()
-        .find(|s| s.id == id)
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| "关联范围".into())
+        .any(|other| other.id != id && other.name == scope.name)
+    {
+        let path = scope_caption(desk, id);
+        if desk.scopes.iter().any(|s| {
+            s.id != id && s.name == scope.name && (s.home.is_none() || scope.home.is_none())
+        }) {
+            path
+        } else {
+            path.split_once(" / ")
+                .map_or_else(|| path.clone(), |(_, tail)| tail.to_string())
+        }
+    } else {
+        scope.name.clone()
+    }
 }
 pub(super) fn state(r: &Row) -> Div {
     use mcbtodo_client::model::WorkItemStatus::*;
@@ -282,8 +297,8 @@ impl Workbench {
             .collect::<std::collections::HashSet<_>>();
         let mut first = None;
         for &i in &visible {
-            let item = &self.shown.view.rows[i].item;
-            if item.status.is_active() && !item.inbox {
+            let item = &self.agenda_rows()[i].item;
+            if !self.nav.preview(item.id) && item.status.is_active() && !item.inbox {
                 first.get_or_insert(item.id);
                 if selected.insert(item.id) {
                     self.nav.marked.push(item.id);
@@ -357,7 +372,8 @@ impl Workbench {
         let id = r.item.id;
         let target = RowTarget::new(self, id);
         let selection = target.clone();
-        let controls = self.row_controls();
+        let preview = self.nav.preview(id);
+        let controls = self.row_controls() && !preview;
         let focused = Some(id) == self.shown.focus;
         let active = r.item.status.is_active();
         let checked = self.nav.marked.iter().position(|&i| i == id);
@@ -383,6 +399,13 @@ impl Workbench {
                 {
                     return;
                 }
+                if preview {
+                    if app.nav.multi {
+                        return;
+                    }
+                    app.pick_event(id, app.shown.view.date, w, cx);
+                    return;
+                }
                 if app.page == Page::Review {
                     app.select(id, cx);
                     return;
@@ -396,13 +419,14 @@ impl Workbench {
                         let pos = |needle| {
                             visible
                                 .iter()
-                                .position(|&i| Some(app.shown.view.rows[i].item.id) == needle)
+                                .position(|&i| Some(app.agenda_rows()[i].item.id) == needle)
                         };
                         if let (Some(from), Some(to)) = (pos(app.shown.focus), pos(Some(id))) {
                             app.nav.multi = true;
                             for position in selection_path(from, to) {
-                                let item = &app.shown.view.rows[visible[position]].item;
+                                let item = &app.agenda_rows()[visible[position]].item;
                                 if item.status.is_active()
+                                    && !app.nav.preview(item.id)
                                     && !item.inbox
                                     && !app.nav.marked.contains(&item.id)
                                 {
@@ -467,7 +491,7 @@ impl Workbench {
                 .text_color(rgb(colors().inverse))
                 .child(checked.map_or_else(String::new, |i| (i + 1).to_string()));
             inside = inside.child(row().justify_center().flex_none().w(px(32.)).child(
-                if active && !r.item.inbox {
+                if active && !preview && !r.item.inbox {
                     tick
                 } else {
                     state(r)
@@ -636,7 +660,7 @@ impl Workbench {
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = &self.shown.view.rows;
+        let rows = self.agenda_rows();
         let mut summary = row()
             .flex_none()
             .h(px(PAGE_BAR))
@@ -830,7 +854,11 @@ impl Workbench {
             ItemSort::Title => format!("{selected} · 标题"),
         };
         let view = cx.weak_entity();
-        let can_select = self.shown.can_write_work() && !self.shown.view.rows.is_empty();
+        let can_select = self.shown.can_write_work()
+            && self
+                .agenda_rows()
+                .iter()
+                .any(|r| !self.nav.preview(r.item.id));
         div().flex_none().child(
             Button::new("work-filter")
                 .label(selected)
@@ -972,7 +1000,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(title(if self.shown.view.rows.is_empty() {
+                .child(title(if self.agenda_rows().is_empty() {
                     "还没有工作"
                 } else {
                     "没有匹配的工作"
@@ -997,12 +1025,12 @@ impl Workbench {
             }
             return pane.child(empty);
         }
-        let count = chrome::item_count(indices.len(), self.shown.view.rows.len());
+        let count = chrome::item_count(indices.len(), self.agenda_rows().len());
         // Reserve a single executor column only when this result has assignees.
         #[cfg(feature = "team")]
         let people = width >= 720.
             && indices.iter().any(|&i| {
-                self.shown.view.rows[i]
+                self.agenda_rows()[i]
                     .item
                     .execution
                     .assignment
@@ -1016,7 +1044,7 @@ impl Workbench {
                 cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|index| {
-                            let r = app.shown.view.rows.get(*indices.get(index)?)?;
+                            let r = app.agenda_rows().get(*indices.get(index)?)?;
                             Some(app.agenda_row(
                                 r,
                                 index,

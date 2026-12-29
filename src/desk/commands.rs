@@ -900,7 +900,7 @@ impl Workbench {
                     && self.nav.mode == Mode::Items
                     && desk.can_write_work()
                 {
-                    let rows = &desk.view.rows;
+                    let rows = self.nav.rows(desk);
                     let visible: std::collections::HashSet<_> = self
                         .nav
                         .indices(desk)

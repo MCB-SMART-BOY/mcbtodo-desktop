@@ -104,6 +104,15 @@ impl Workbench {
     }
 
     pub(super) fn selected(&self) -> Option<&Row> {
+        if self.page == Page::Board
+            && self.nav.filtering()
+            && !self
+                .agenda_rows()
+                .iter()
+                .any(|r| Some(r.item.id) == self.shown.focus)
+        {
+            return None;
+        }
         self.shown
             .view
             .rows

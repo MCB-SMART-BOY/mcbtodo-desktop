@@ -74,6 +74,7 @@ pub(super) enum ItemSort {
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub ranges: schedule::Ranges,
     pub mode: Mode,
     pub calendar: Scale,
     pub canvas: ui::canvas::Lens,
@@ -181,7 +182,7 @@ impl Navigation {
 
     pub fn indices(&self, desk: &Desk) -> Vec<usize> {
         let day = desk.view.date;
-        let rows = &desk.view.rows;
+        let rows = self.rows(desk);
         if self.mode == Mode::Graph {
             return (0..rows.len()).collect();
         }
@@ -284,7 +285,7 @@ impl Navigation {
         let visible = self.indices(desk);
         if let Some(i) = visible
             .iter()
-            .position(|&i| Some(desk.view.rows[i].item.id) == desk.focus)
+            .position(|&i| Some(self.rows(desk)[i].item.id) == desk.focus)
         {
             self.scroll_to(i);
         }
@@ -293,7 +294,7 @@ impl Navigation {
     pub fn reset_focus(&mut self, desk: &mut Desk) {
         self.reset_calendar();
         let indices = self.indices(desk);
-        let rows = &desk.view.rows;
+        let rows = self.rows(desk);
         let selected = indices
             .iter()
             .find(|&&i| rows[i].ready)
@@ -311,13 +312,13 @@ impl Navigation {
         let position = |id| {
             visible
                 .iter()
-                .position(|&i| desk.view.rows[i].item.id == id)
+                .position(|&i| self.rows(desk)[i].item.id == id)
         };
         let current = origin
             .and_then(position)
             .or_else(|| desk.focus.and_then(position));
         let n = current.unwrap_or(0);
-        desk.focus = visible.get(n).map(|&i| desk.view.rows[i].item.id);
+        desk.focus = visible.get(n).map(|&i| self.rows(desk)[i].item.id);
         if desk.focus.is_some() {
             self.scroll_to(n);
         }
@@ -399,9 +400,9 @@ impl Navigation {
             return None;
         }
         let mut visible = self.indices(desk);
-        let rows = &desk.view.rows;
         let mut notice = None;
         if self.filter != Filter::All || !self.query.is_empty() {
+            let rows = self.rows(desk);
             let matches: HashSet<_> = visible.iter().map(|&i| rows[i].item.id).collect();
             if desk
                 .focus
@@ -417,7 +418,7 @@ impl Navigation {
         }
         if let Some(n) = visible
             .iter()
-            .position(|&i| Some(rows[i].item.id) == desk.focus)
+            .position(|&i| Some(self.rows(desk)[i].item.id) == desk.focus)
         {
             self.scroll_to(n);
         } else if desk.focus.is_none() && !self.multi {
@@ -612,6 +613,14 @@ impl Workbench {
             return;
         }
         let enable = !self.nav.multi;
+        if enable
+            && !self
+                .agenda_rows()
+                .iter()
+                .any(|r| !self.nav.preview(r.item.id) && r.item.status.is_active() && !r.item.inbox)
+        {
+            return;
+        }
         self.nav.clear_marks();
         self.nav.multi = enable;
         if enable && let Some(id) = self.shown.focus {
@@ -627,7 +636,7 @@ impl Workbench {
         let indices = self.nav.indices(&self.shown);
         let Some(mut i) = indices
             .iter()
-            .position(|&j| Some(self.shown.view.rows[j].item.id) == self.shown.focus)
+            .position(|&j| Some(self.agenda_rows()[j].item.id) == self.shown.focus)
         else {
             return;
         };
@@ -636,12 +645,15 @@ impl Workbench {
                 break;
             };
             i = j;
-            let work = &self.shown.view.rows[indices[i]].item;
-            if work.status.is_active() && !self.nav.marked.contains(&work.id) {
+            let work = &self.agenda_rows()[indices[i]].item;
+            if !self.nav.preview(work.id)
+                && work.status.is_active()
+                && !self.nav.marked.contains(&work.id)
+            {
                 self.nav.marked.push(work.id);
             }
         }
-        self.select(self.shown.view.rows[indices[i]].item.id, cx);
+        self.select(self.agenda_rows()[indices[i]].item.id, cx);
         self.nav.scroll_to(i);
     }
 
@@ -672,11 +684,11 @@ impl Workbench {
         }
         let i = indices
             .iter()
-            .position(|&i| Some(self.shown.view.rows[i].item.id) == self.shown.focus)
+            .position(|&i| Some(self.agenda_rows()[i].item.id) == self.shown.focus)
             .map_or(0, |i| {
                 i.saturating_add_signed(offset).min(indices.len() - 1)
             });
-        self.select(self.shown.view.rows[indices[i]].item.id, cx);
+        self.select(self.agenda_rows()[indices[i]].item.id, cx);
         self.nav.scroll_to(i);
     }
     pub(super) fn details(&mut self, w: &mut Window, cx: &mut Context<Self>) {

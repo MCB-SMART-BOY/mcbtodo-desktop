@@ -87,6 +87,7 @@ impl Workbench {
     // projections and previews to be rebuilt after a successful new read.
     fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.read_denied = true;
+        self.nav.ranges = Default::default();
         #[cfg(all(target_os = "linux", feature = "inbox"))]
         if let Some(mail) = self.private_mail.take()
             && mail.busy.is_some()
@@ -544,6 +545,20 @@ impl Workbench {
                         })))
                 .then(|| app.form.as_ref()?.created_slot(&app.shown, &desk))
                 .flatten();
+                if app.page == Page::Board
+                    && (follow_creation
+                        || (changed
+                            && result.is_ok()
+                            && submission.as_ref().is_some_and(|s| {
+                                matches!(s.source, Source::Form(DeskAction::Add(_)))
+                            })))
+                {
+                    app.nav.ranges.include_created_home(desk.scope);
+                    #[cfg(feature = "team")]
+                    {
+                        app.nav.week_executor = None;
+                    }
+                }
                 if recovered {
                     app.finish_editor(window, cx);
                 }
@@ -893,10 +908,8 @@ impl Workbench {
                 {
                     app.notice = feedback;
                 }
-                if app.shown.user_id() != desk.user_id()
-                    || app.shown.view.cursor.root != desk.view.cursor.root
-                    || app.shown.view.cursor.epoch != desk.view.cursor.epoch
-                {
+                if !Observation::capture(&app.shown).same_identity(&desk) {
+                    app.nav.ranges = Default::default();
                     app.settings = None;
                     app.model_picker = None;
                 }

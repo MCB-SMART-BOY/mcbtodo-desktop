@@ -168,6 +168,9 @@ impl Observation {
             && self.cursor.epoch == desk.view.cursor.epoch
     }
 
+    pub(crate) fn is_current(&self, desk: &Desk) -> bool {
+        self.same_scope(desk) && self.cursor == desk.view.cursor && self.day == desk.view.date
+    }
     pub(crate) fn same_scope(&self, desk: &Desk) -> bool {
         self.same_identity(desk) && self.scope == desk.scope
     }

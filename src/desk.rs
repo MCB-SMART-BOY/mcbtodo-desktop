@@ -4,6 +4,8 @@ mod commands;
 mod forms;
 mod layout;
 mod navigation;
+mod schedule;
+use schedule::Schedule;
 mod segments;
 mod session;
 #[cfg(feature = "team")]
@@ -86,6 +88,7 @@ actions!(
         Find,
         ToggleDetails,
         ToggleList,
+        RangeFilter,
         SwitchRail,
         GlobalLookup,
         HistoryDown
@@ -107,6 +110,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-alt-b", SwitchRail, Some("Workspace")),
         KeyBinding::new("ctrl-shift-b", ToggleList, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-f", RangeFilter, Some(BOARD)),
         KeyBinding::new("ctrl-k", GlobalLookup, Some("Workspace")),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-k", GlobalLookup, Some("Workspace")),

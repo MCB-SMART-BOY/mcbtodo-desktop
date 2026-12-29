@@ -33,6 +33,8 @@ struct BoardPosition {
     item: Option<Id>,
     filter: Filter,
     item_sort: navigation::ItemSort,
+    selection: schedule::Selection,
+    descendants: bool,
     query: String,
     details: CalendarDetails,
     compact: bool,
@@ -67,6 +69,8 @@ impl BoardPosition {
             item: desk.focus,
             filter: nav.filter,
             item_sort: nav.item_sort,
+            selection: nav.ranges.selection.clone(),
+            descendants: nav.ranges.descendants,
             query: nav.query.clone(),
             details: nav.calendar_details,
             compact: nav.compact_details,
@@ -105,6 +109,7 @@ impl BoardPosition {
         nav.query = self.query;
         nav.filter = self.filter;
         nav.item_sort = self.item_sort;
+        nav.ranges.set(self.selection, self.descendants);
         nav.hide_details = self.hide;
         nav.detail_expanded = self.detail_expanded;
         nav.plan_timeline = self.plan_timeline;
@@ -250,7 +255,7 @@ impl Navigation {
     // this list. Polling and restoring history must not pick a substitute.
     pub(super) fn item_focus_visible(&self, desk: &Desk, indices: &[usize]) -> bool {
         desk.focus
-            .is_some_and(|id| indices.iter().any(|&i| desk.view.rows[i].item.id == id))
+            .is_some_and(|id| indices.iter().any(|&i| self.rows(desk)[i].item.id == id))
     }
 
     fn clear_filtered_focus(&mut self, desk: &mut Desk, indices: &[usize]) -> bool {
@@ -372,6 +377,23 @@ impl Workbench {
         if traveling || self.sending {
             return;
         }
+        // A day change reloads the bound board, which cannot hold a preview
+        // from another home. Carry only its ID, never a substitute row. A
+        // new inventory must still authorize it before we display any data.
+        if (refresh || retain)
+            && self.nav.filtering()
+            && let Some(id) = self.shown.focus
+            && self.nav.preview(id)
+        {
+            desk.focus = (self.shown.view.cursor == desk.view.cursor
+                && Observation::capture(&self.shown).same_scope(desk))
+            .then_some(id);
+            if desk.focus.is_none() {
+                self.nav.calendar_details = CalendarDetails::Date;
+                self.panels.segment_focus = None;
+            }
+            return;
+        }
         if !retain && self.nav.reset_for_new_day(self.shown.view.date, desk) {
             return;
         }
@@ -402,7 +424,7 @@ impl Workbench {
             let visible = self.nav.indices(desk);
             if let Some(i) = visible
                 .iter()
-                .position(|&i| Some(desk.view.rows[i].item.id) == desk.focus)
+                .position(|&i| Some(self.nav.rows(desk)[i].item.id) == desk.focus)
             {
                 if retain || self.shown.focus != desk.focus {
                     self.nav.scroll_to(i);
@@ -497,6 +519,8 @@ impl Workbench {
         let mut target = self.location();
         target.scope = scope;
         target.board.filter = Filter::All;
+        target.board.selection = Default::default();
+        target.board.descendants = false;
         #[cfg(feature = "team")]
         {
             target.board.week_executor = None;
@@ -542,7 +566,7 @@ impl Workbench {
             let visible = self.nav.indices(&self.shown);
             if let Some(i) = visible
                 .iter()
-                .position(|&i| Some(self.shown.view.rows[i].item.id) == self.shown.focus)
+                .position(|&i| Some(self.agenda_rows()[i].item.id) == self.shown.focus)
             {
                 self.nav.scroll_to(i);
             }

@@ -304,13 +304,8 @@ impl Render for Preview {
 
 // A missed block still has a time. Keep it on the grid and in the review
 // list, not in the tray for work that has never been assigned a slot.
-pub(super) fn pending(desk: &Desk) -> Vec<&Row> {
-    let mut work: Vec<_> = desk
-        .view
-        .rows
-        .iter()
-        .filter(|r| navigation::unscheduled(r))
-        .collect();
+pub(super) fn pending(rows: &[Row]) -> Vec<&Row> {
+    let mut work: Vec<_> = rows.iter().filter(|r| navigation::unscheduled(r)).collect();
     work.sort_by_key(|r| (r.item.due.is_none(), r.item.due, !r.ready));
     work
 }
@@ -374,6 +369,7 @@ impl Workbench {
 
     pub(in crate::desk::ui) fn can_place(&self, r: &Row) -> bool {
         self.page == Page::Board
+            && !self.nav.preview(r.item.id)
             && self.week_matches(r)
             && r.item.status.is_active()
             && !r.item.inbox
@@ -426,9 +422,7 @@ impl Workbench {
         }
         let id = dragged.id;
         let Some(r) = self
-            .shown
-            .view
-            .rows
+            .agenda_rows()
             .iter()
             .find(|r| r.item.id == id && self.can_place(r))
         else {
@@ -843,7 +837,7 @@ impl Workbench {
 
     pub(super) fn to_schedule(&self, width: f32, cx: &mut Context<Self>) -> Option<Div> {
         let desk = &self.shown;
-        let mut work = pending(desk);
+        let mut work = pending(self.agenda_rows());
         work.retain(|r| self.week_matches(r));
         if work.is_empty() {
             return None;

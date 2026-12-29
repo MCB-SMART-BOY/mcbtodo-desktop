@@ -119,11 +119,11 @@ fn coverage<T: Ord + Copy + std::ops::Sub<Output = chrono::TimeDelta>>(
 // several days contributes one item and only the minutes inside this period.
 #[cfg(test)]
 pub(super) fn totals(desk: &Desk, first: NaiveDate, last: NaiveDate) -> Totals {
-    totals_matching(desk, first, last, |_| true)
+    totals_matching(desk.into(), first, last, |_| true)
 }
 
 pub(super) fn totals_matching(
-    desk: &Desk,
+    board: Schedule<'_>,
     first: NaiveDate,
     last: NaiveDate,
     matches: impl Fn(&Row) -> bool,
@@ -131,17 +131,12 @@ pub(super) fn totals_matching(
     let mut total = Totals::default();
     let Some((start, end)) = DateSpan::new(first, last)
         .ok()
-        .and_then(|d| date_window(d, desk.zone))
+        .and_then(|d| date_window(d, board.desk.zone))
     else {
         return total;
     };
     let mut edges = Vec::new();
-    for r in desk
-        .view
-        .rows
-        .iter()
-        .filter(|r| on_calendar(r) && matches(r))
-    {
+    for r in board.rows.iter().filter(|r| on_calendar(r) && matches(r)) {
         for b in r.item.blocks().filter(|b| b.start < end && b.end > start) {
             let left = b.start.max(start);
             let right = b.end.min(end);

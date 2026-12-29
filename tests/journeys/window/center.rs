@@ -20,7 +20,7 @@ fn assignment_text_can_be_copied_when_the_last_work_leaves_the_scope() -> Result
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         win.key("F8")?;
-        win.click("400", "110")?;
+        win.click("600", "110")?;
         win.key("F4")?;
         win.click("1180", "285")?;
         win.click("1314", "325")?;
@@ -93,7 +93,7 @@ fn assignment_draft_survives_selecting_another_work() -> Result<()> {
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         win.key("F8")?;
-        win.click("400", "110")?;
+        win.click("600", "110")?;
         win.key("F4")?;
         win.click("1180", "285")?; // Expand the executor row.
         win.click("1314", "325")?; // Assign.
@@ -107,7 +107,7 @@ fn assignment_draft_survives_selecting_another_work() -> Result<()> {
             "1",
         ])?;
         win.paste("KeepDraftAAA")?;
-        win.click("392", "152")?;
+        win.click("592", "152")?;
         // The action that previously replaced A's draft with a fresh editor
         // for B must now return to the existing editor for A.
         win.click("1314", "325")?;
@@ -473,7 +473,7 @@ fn background_instructions_accept_typing_and_escape_protects_the_draft() -> Resu
         win.title("工作台")?;
         win.viewport("1360", "860")?;
         win.key("F8")?;
-        win.click("400", "110")?;
+        win.click("600", "110")?;
         win.key("F4")?;
         win.click("1176", "285")?;
         win.click("1125", "417")?;
