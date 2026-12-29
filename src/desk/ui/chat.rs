@@ -445,7 +445,7 @@ impl Workbench {
             self.input.update(cx, |s, cx| s.focus(window, cx));
             cx.notify();
         }
-        closed
+        closed || self.dismiss_transcript_find(window, cx)
     }
 
     fn rename_thread(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
