@@ -1,0 +1,77 @@
+use super::*;
+
+#[test]
+fn offers_ignore_fences_quotes_of_code_web_and_ambiguous_paths() {
+    let source = "
+[字幕](字幕文件/终审片尾.srt) ![](预览.png)
+![再次](预览.png) ![预览](data:image/png;base64,AAAA)
+[网址](https://example.org/test.png) [用户](~/.secret)
+[绝对](/private/file.png) [越界](../other.png)
+[编码](%2e%2e/out.png) [参数](a.md?file=x.md) [锚点](a.md#foo.md)
+[隐藏](foo/.secrets/keys.txt) [盘符](C:/win.txt)
+[脚本](data:image/svg+xml,foo) [姓名](a//b.log)
+[空格](<测试 case.txt>)
+`[字面](bad.log)`
+```
+[示范](sample.md)
+```
+";
+    let found = offers(source);
+    assert_eq!(found.len(), 4);
+    assert_eq!(found[0].name(), "字幕文件/终审片尾.srt");
+    assert_eq!(found[1].name(), "预览.png");
+    assert!(found[2].name().contains("内嵌"));
+    assert_eq!(found[3].name(), "测试 case.txt");
+    assert!(found[2].load(&crate::desk::tests::desk()).is_err());
+    assert!(offers(&"![a](image.png)".repeat(40_000)).is_empty());
+    let many = (0..30)
+        .map(|i| format!("[片段]({i}.srt) "))
+        .collect::<String>();
+    assert_eq!(offers(&many).len(), LIMIT);
+}
+
+#[test]
+fn a_markdown_reference_never_reads_an_ignored_or_linked_file() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = File::open(dir.path()).unwrap();
+    std::fs::write(dir.path().join(".gitignore"), "notes.txt\n").unwrap();
+    let safe = dir.path().join("safe.txt");
+    std::fs::write(&safe, "字节快照").unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "忽略").unwrap();
+    symlink(&safe, dir.path().join("redirect.txt")).unwrap();
+    let file = project::delivery(&root, Path::new("safe.txt")).unwrap();
+    std::fs::write(&safe, "已替换").unwrap();
+    assert_eq!(file.as_text().unwrap().1, "字节快照");
+    for name in [
+        ".gitignore",
+        "notes.txt",
+        "redirect.txt",
+        "../safe.txt",
+        "/proc/self/environ",
+    ] {
+        assert!(project::delivery(&root, Path::new(name)).is_err());
+    }
+}
+
+#[test]
+fn fit_pan_zoom_and_resize_keep_the_picture_reachable() {
+    use gpui_kit::{point, px};
+    let wide = Frame::new((960, 640), (480., 380.));
+    let mut camera = Camera::default();
+    assert_eq!(camera.scale(wide), 0.5);
+    camera.pan_by(wide, point(px(55.), px(-44.)));
+    assert_eq!(camera.offset(wide), point(px(0.), px(0.)));
+    camera.zoom_to(wide, Some(1.));
+    camera.pan_by(wide, point(px(6000.), px(-9000.)));
+    assert_eq!(camera.offset(wide), point(px(240.), px(-130.)));
+    assert_eq!(
+        camera.offset(Frame::new((960, 640), (1200., 900.))),
+        point(px(0.), px(0.))
+    );
+    camera.zoom_to(wide, Some(16.));
+    assert_eq!(camera.scale(wide), 8.);
+    camera.zoom_to(wide, None);
+    assert_eq!(camera.offset(wide), point(px(0.), px(0.)));
+    assert_eq!(camera.scale(Frame::new((80, 90), (320., 400.))), 1.);
+}

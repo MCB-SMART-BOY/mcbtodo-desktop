@@ -1,6 +1,6 @@
 //! Local, explicitly selected, ephemeral snapshots.
-//! The picker and clipboard are the only entry points. No path in chat text
-//! is opened. A long-running decoder never fills a different conversation.
+//! The picker, clipboard and deliberate previews use the same authorization.
+//! A long-running decoder never fills a different conversation.
 use super::*;
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::{ClipboardEntry, Image, ImageFormat, img};
@@ -12,6 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(super) mod gallery;
 pub(super) mod project;
 mod selection;
 mod view;
@@ -70,6 +71,7 @@ impl Workbench {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct FilePart {
     pub(super) key: Id,
     data: TurnAttachment,

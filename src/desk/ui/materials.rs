@@ -7,6 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 mod files;
 #[cfg(all(mcb_chat_history, target_os = "linux"))]
 pub(in crate::desk) use files::FileRecovery;
+#[cfg(all(mcb_chat_history, target_os = "linux"))]
+pub(super) use files::gallery::{Offer, offers};
 
 fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
     format!(
@@ -68,6 +70,8 @@ pub(super) struct Material {
 }
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
+    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    gallery: Option<files::gallery::Gallery>,
     #[cfg(all(mcb_chat_history, target_os = "linux"))]
     browser: Option<files::project::Browser>,
     #[cfg(all(mcb_chat_history, target_os = "linux"))]
@@ -381,6 +385,7 @@ impl Workbench {
     pub(super) fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         #[cfg(all(mcb_chat_history, target_os = "linux"))]
         {
+            self.materials.gallery = None;
             self.materials.browser = None;
         }
         self.materials.open = false;
@@ -463,6 +468,10 @@ impl Workbench {
         height: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        if let Some(gallery) = self.materials.gallery.as_ref() {
+            return self.delivery_sheet(gallery, body, width, height, cx);
+        }
         let mut shell = dialog_surface("context-sheet")
             .w(px(430f32.min(width - 32.)))
             .max_h(px(height - 32.))

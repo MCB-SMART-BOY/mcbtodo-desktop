@@ -20,6 +20,33 @@ fn visible(name: &str) -> bool {
         && !matches!(name, "node_modules" | "target" | "__pycache__" | "vendor" | "dist")
 }
 
+/// A reply never supplies an absolute path, URI, encoded separator, shell
+/// expansion or directory traversal. Use the same reader as the @ picker.
+pub(super) fn candidate(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 1024
+        && !name.contains(['%', '?', '#', ':', '~'])
+        && name
+            .split('/')
+            .all(|part| visible(part) && part.trim() == part && part.len() <= 255)
+        && name.split('/').count() <= 33
+        && picture_kind(Path::new(name)).is_ok()
+}
+
+pub(super) fn delivery(root: &File, path: &Path) -> Result<TurnAttachment> {
+    ensure!(
+        path.to_str().is_some_and(candidate),
+        "请在当前项目中选择文件"
+    );
+    let folder = Folder::list(root, path.parent().context("缺少项目文件夹")?)?;
+    folder
+        .entries
+        .iter()
+        .find(|entry| !entry.directory && entry.path == path)
+        .context("未在可选文件中找到此项")?
+        .read(root)
+}
+
 fn open(dir: &File, path: &Path, flags: OFlags) -> rustix::io::Result<File> {
     let flags = if flags.contains(OFlags::PATH) {
         flags

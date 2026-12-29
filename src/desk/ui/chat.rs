@@ -28,6 +28,8 @@ mod picker;
 mod recap;
 mod rich_text;
 mod transcript;
+#[cfg(all(mcb_chat_history, target_os = "linux"))]
+pub(super) use transcript::Anchor;
 pub(super) use transcript::NoteFigure;
 mod turn;
 mod vault;

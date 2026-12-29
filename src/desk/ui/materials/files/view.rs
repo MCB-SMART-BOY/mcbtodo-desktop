@@ -109,10 +109,22 @@ impl Workbench {
             let (w, h) = f.data.dimensions().unwrap();
             let height = (360. * h as f32 / w as f32).clamp(64., 330.);
             preview = preview.child(
-                img(picture.clone())
+                div()
+                    .id("inspect-attached-png")
                     .w_full()
                     .h(px(height))
-                    .object_fit(gpui_kit::ObjectFit::Contain),
+                    .flex_none()
+                    .cursor_pointer()
+                    .aria_label("放大查看图片")
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("放大查看").build(w, cx)
+                    })
+                    .on_click(cx.listener(move |a, _, w, cx| a.inspect_attachment(key, w, cx)))
+                    .child(
+                        img(picture.clone())
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    ),
             );
         } else if let Some((_, body)) = f.data.as_text() {
             preview = preview.child(

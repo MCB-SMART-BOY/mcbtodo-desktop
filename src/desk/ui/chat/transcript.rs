@@ -29,10 +29,12 @@ pub(super) struct State {
 /// Own the exact source for the action shown on screen. Message indexes
 /// alone can be reused when older conversations are pruned.
 #[derive(PartialEq)]
-struct Anchor {
+pub(in crate::desk::ui) struct Anchor {
+    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    pub(in crate::desk::ui) offers: Arc<[materials::Offer]>,
     scope: Id,
     conversation: Id,
-    index: usize,
+    pub(in crate::desk::ui) index: usize,
     raw: bool,
     text: String,
     actor: Option<String>,
@@ -57,7 +59,7 @@ impl Anchor {
             && self.refused_write == refused_write(m)
     }
 
-    fn matches(&self, app: &Workbench) -> bool {
+    pub(in crate::desk::ui) fn matches(&self, app: &Workbench) -> bool {
         app.page == Page::Chat
             && !app.read_denied
             && self.scope == app.shown.scope
@@ -309,6 +311,12 @@ impl Workbench {
                 return key;
             }
             Arc::new(Anchor {
+                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                offers: if rich {
+                    materials::offers(body)
+                } else {
+                    Arc::default()
+                },
                 scope: self.shown.scope,
                 conversation: self.shown.conversation_id(),
                 index: i,
@@ -374,6 +382,8 @@ impl Workbench {
                 .as_ref()
                 .and_then(|key| self.chat_panels.transcript.views.for_reply(key))
                 .is_some_and(|v| v.read(cx).is_parsing());
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        let delivery = anchor.as_ref().and_then(|key| self.delivery_strip(key, cx));
         let mut actions = anchor.map(|key| self.reply_actions(key, rich, cx));
         let ink = if user {
             colors().subtle
@@ -448,10 +458,12 @@ impl Workbench {
                 block = block.child(head);
             }
         } else {
-            block = block
-                .group("chat-message")
-                .w_full()
-                .child(head.child(div().flex_1()).children(actions.take()));
+            block = block.group("chat-message").w_full();
+            if self.viewport_width() < 460. && rich && actions.is_some() {
+                block = block.child(head);
+            } else {
+                block = block.child(head.child(div().flex_1()).children(actions.take()));
+            }
         }
         block = block.children(self.tool_blocks(i, &message.tools, cx));
         if !body.is_empty() {
@@ -473,6 +485,13 @@ impl Workbench {
                         .preserve(bubble, &self.history, turn, live, parsing);
             }
             block = block.child(bubble);
+        }
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        if let Some(strip) = delivery {
+            block = block.child(strip);
+        }
+        if !user {
+            block = block.children(actions.take());
         }
         // An older reply may belong to another draft. Reopen by its durable
         // identity, never by the current sidebar selection or by parsing prose.
@@ -759,6 +778,8 @@ fn identical_words_do_not_reuse_a_different_receipt_or_model() {
         tools: vec![],
     };
     let anchor = Anchor {
+        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        offers: Arc::default(),
         conversation: Id::new_v4(),
         scope: Id::new_v4(),
         index: 0,
