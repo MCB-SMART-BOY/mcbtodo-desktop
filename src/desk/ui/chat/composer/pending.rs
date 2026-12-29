@@ -238,6 +238,12 @@ impl Workbench {
         let count = entries.count() + 1;
         let height = if short { 44. } else { 32. };
         let mut panel = column().min_w_0().flex_none().gap_1().text_size(px(12.));
+        if self.shown.agent_approval().is_some() {
+            // Reserve the available height and keyboard focus for the approval.
+            return Some(panel.child(caption(format!(
+                "待手动发送 {count} 条 · 完成本轮确认后可编辑"
+            ))));
+        }
         if let Some(edit) = &t.edit {
             return self.waiting_editor(key, edit, cx);
         }

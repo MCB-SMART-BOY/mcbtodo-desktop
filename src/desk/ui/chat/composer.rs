@@ -579,12 +579,14 @@ impl Workbench {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.live.is_some() {
+        let key = state::Key::of(&self.shown);
+        let version = self.input_version;
+        if let Some(turn) = self.running_turn() {
             let line = self.input.read(cx).value();
             let aside = line.split_whitespace().next() == Some("/btw");
             let ready = !line.trim().is_empty() && self.can_take_input(cx);
             let mut action = control("enqueue-message")
-                .h(px(if compact { 44. } else { 32. }))
+                .h(px(if compact { 36. } else { 24. }))
                 .child(if aside {
                     "另问一句"
                 } else {
@@ -593,9 +595,14 @@ impl Workbench {
             if ready {
                 action = action
                     .text_color(rgb(colors().accent))
-                    .on_click(cx.listener(|app, _, w, cx| {
+                    .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
                         // A late click on the busy surface must not become an idle Send.
-                        if app.live.is_some() && app.can_take_input(cx) {
+                        if ev.click_count() == 1
+                            && app.running_turn() == Some(turn)
+                            && key == state::Key::of(&app.shown)
+                            && version == app.input_version
+                            && app.can_take_input(cx)
+                        {
                             let text = app.input.read(cx).value().to_string();
                             app.submit_chat(text, w, cx);
                         }
@@ -603,46 +610,50 @@ impl Workbench {
             } else {
                 action = action.opacity(0.5);
             }
+            let status = if aside {
+                "旁问 · 独立发送文字"
+            } else {
+                "下一条草稿 · 待手动发送"
+            };
+            let quote = self.quote_strip(&line, cx);
+            let waiting = self.waiting_strip(short, cx);
+            let reserved = 94.
+                + if waiting.is_some() { 48. } else { 0. }
+                + if quote.is_some() { 32. } else { 0. };
+            let progress = self.progress((height - reserved).max(160.), cx);
             let next = column()
                 .flex_none()
                 .min_w_0()
-                .rounded(px(11.))
-                .bg(rgb(colors().soft))
-                .border_1()
-                .border_color(rgb(colors().border))
+                .rounded_md()
+                .bg(rgb(colors().panel))
                 .px_3()
                 .py_1()
-                .children(self.quote_strip(&line, cx))
-                .child(
-                    Textarea::new(&self.input)
-                        .appearance(false)
-                        .aria_label("下一条草稿")
-                        .w_full()
-                        .min_h(px(34.))
-                        .max_h(px(if short { 46. } else { 86. })),
-                )
                 .child(
                     row()
                         .min_w_0()
                         .gap_2()
                         .text_size(px(12.))
                         .child(
-                            caption(format!(
-                                "{} · Ctrl Enter",
-                                agent_label(self.shown.agent_name())
-                            ))
-                            .truncate()
-                            .flex_1()
-                            .min_w_0(),
+                            caption(format!("{status} · Ctrl Enter"))
+                                .truncate()
+                                .flex_1()
+                                .min_w_0(),
                         )
                         .child(action),
+                )
+                .children(quote)
+                .child(
+                    Textarea::new(&self.input)
+                        .appearance(false)
+                        .aria_label("下一条草稿")
+                        .w_full()
+                        .h(px(if short { 32. } else { 46. })),
                 );
-            let progress = self.progress((height - 160.).max(160.), cx);
             return column()
                 .gap_1()
                 .flex_none()
                 .child(progress)
-                .children(self.waiting_strip(short, cx))
+                .children(waiting)
                 .child(self.input_keys(next, cx));
         }
         let desk = &self.shown;
@@ -712,16 +723,22 @@ impl Workbench {
         };
         let send = if enabled {
             send.hover(|s| s.bg(rgb(colors().ink_hover)))
-                .on_click(cx.listener(|app, _, w, cx| {
-                    let text = app.input.read(cx).value().to_string();
-                    app.submit_chat(text, w, cx)
+                .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, w, cx| {
+                    if ev.click_count() == 1
+                        && app.live.is_none()
+                        && key == state::Key::of(&app.shown)
+                        && version == app.input_version
+                    {
+                        let text = app.input.read(cx).value().to_string();
+                        app.submit_chat(text, w, cx);
+                    }
                 }))
         } else {
             send.opacity(0.35).cursor_default()
         };
         let mut area = column()
             .flex_none()
-            .gap_1()
+            .gap_2()
             .children(self.waiting_strip(short, cx));
         if !self.sending
             && let Some(receipt) = &self.last_turn
@@ -866,7 +883,7 @@ impl Workbench {
                 .appearance(false)
                 .aria_label("会话输入")
                 .w_full()
-                .min_h(px(if short { 32. } else { 47. }))
+                .min_h(px(if short { 30. } else { 76. }))
                 .max_h(px(155.))
                 .px(px(3.))
                 .py(px(2.))
