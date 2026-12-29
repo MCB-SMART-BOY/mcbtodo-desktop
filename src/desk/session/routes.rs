@@ -292,7 +292,6 @@ impl Workbench {
         );
         self.turns.finished = None;
         self.chat_panels.cancel_timing();
-        self.materials = Default::default();
         self.swap_drafts(&next, w, cx);
         self.notice = None;
         self.checking = None;
@@ -321,6 +320,9 @@ impl Workbench {
             s.set_placeholder(hint, w, cx);
         });
         self.notify_segments(w, cx);
+        if self.turns.finished.is_some() {
+            self.on_turn_settled(w, cx);
+        }
     }
 
     pub(super) fn sample_reply(&mut self, chat: Id, turn: Id, cx: &mut Context<Self>) {

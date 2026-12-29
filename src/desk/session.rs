@@ -200,6 +200,7 @@ impl Workbench {
         }
         add(None, "后台会话仍在回复", self.turns.active_count());
         add(None, "旁问仍在回复", self.turns.aside_count());
+        add(None, "会话待发", self.pending_composer_count());
         add(None, "后台会话待核对", self.turns.unresolved());
         for &(scope, _) in self.drafts.0.keys() {
             add(Some(scope), "会话输入", 1);
@@ -933,7 +934,6 @@ impl Workbench {
                     || app.shown.conversation_id() != desk.conversation_id()
                 {
                     app.turns.finished = None;
-                    app.materials = Default::default();
                     app.swap_drafts(&desk, window, cx);
                 }
                 if app.shown.agent_name() != desk.agent_name() {
@@ -1028,6 +1028,9 @@ impl Workbench {
                 }
                 // A second message can be typed while cancellation is in
                 // flight. Re-check the *current* editors after retirement.
+                if question && !app.read_denied {
+                    app.on_turn_settled(window, cx);
+                }
                 if close_requested && app.can_close(window, cx) {
                     window.remove_window();
                     return;
