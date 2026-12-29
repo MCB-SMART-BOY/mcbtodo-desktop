@@ -110,7 +110,7 @@ fn pending_statistics_clear_does_not_follow_another_chat_or_scope() {
     let mut desk = crate::desk::tests::desk();
     let mut sheet = Sheet::new(&desk);
     assert_eq!(sheet.inspect, None);
-    sheet.clear = true;
+    sheet.clear = Some(clear::Pending::capture(std::iter::once(Id::new_v4())));
     assert!(sheet.matches(&desk));
     assert!(!sheet.matches(&desk.independent_view()));
     desk.scope = Id::new_v4();
@@ -134,4 +134,17 @@ fn account_limits_require_both_the_current_turn_and_the_current_receipt() {
         id,
         Some(id)
     ));
+}
+
+#[test]
+fn returning_to_page_one_resets_the_expansion_and_scroll_offset() {
+    let desk = crate::desk::tests::desk();
+    let mut sheet = Sheet::new(&desk);
+    sheet.page = 3;
+    sheet.inspect = Some(Id::new_v4());
+    sheet.scroll.set_offset(gpui_kit::point(px(0.), px(-160.)));
+    sheet.go_to(0);
+    assert_eq!(sheet.page, 0);
+    assert_eq!(sheet.inspect, None);
+    assert_eq!(sheet.scroll.offset(), Default::default());
 }

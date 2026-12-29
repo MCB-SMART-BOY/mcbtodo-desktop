@@ -8,6 +8,7 @@ use crate::desk::{
 use composer::dialogue::{elapsed, meter};
 use mcbtodo_client::desk::AgentTurnInfo;
 
+mod clear;
 mod gauges;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,8 @@ pub(super) struct Sheet {
     group: Group,
     inspect: Option<Id>,
     page: usize,
-    clear: bool,
+    clear: Option<clear::Pending>,
+    scroll: ScrollHandle,
 }
 
 impl Sheet {
@@ -27,8 +29,15 @@ impl Sheet {
             group: Group::Thread,
             inspect: None,
             page: 0,
-            clear: false,
+            clear: None,
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    fn go_to(&mut self, page: usize) {
+        self.page = page;
+        self.inspect = None;
+        self.scroll.set_offset(Default::default());
     }
 
     fn matches(&self, desk: &Desk) -> bool {
@@ -244,7 +253,7 @@ impl Workbench {
                 .as_mut()
                 .filter(|s| s.matches(&self.shown))
         {
-            s.clear = false;
+            s.clear = None;
             f(s);
             cx.notify();
         }
@@ -416,8 +425,7 @@ impl Workbench {
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.usage_change(cx, |s| {
                         s.group = g;
-                        s.inspect = None;
-                        s.page = 0;
+                        s.go_to(0);
                     })
                 }));
             if g == group {
@@ -437,6 +445,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&sheet.scroll)
             .gap_2()
             .p(px(14.))
             .text_size(px(12.))
@@ -514,22 +523,17 @@ impl Workbench {
                     .child(caption(format!("{} / {}", sheet.page + 1, pages.max(1))));
             if sheet.page > 0 {
                 bar = bar.child(control("usage-prev").child("上一页").on_click(cx.listener(
-                    |a, _, _, cx| a.usage_change(cx, |s| s.page = s.page.saturating_sub(1)),
+                    |a, _, _, cx| a.usage_change(cx, |s| s.go_to(s.page.saturating_sub(1))),
                 )))
             }
             if sheet.page + 1 < pages {
                 bar = bar.child(control("usage-next").child("下一页").on_click(cx.listener(
-                    move |a, _, _, cx| a.usage_change(cx, |s| s.page = (s.page + 1).min(pages - 1)),
+                    move |a, _, _, cx| a.usage_change(cx, |s| s.go_to((s.page + 1).min(pages - 1))),
                 )))
             }
             body = body.child(bar);
         }
-        body = body.child(caption("每轮取末次回报，缺项不计。耗时可重叠。").whitespace_normal());
-        body = body
-            .child(caption(format!("仅留本窗口最近 {LIMIT} 轮，关窗清空。")).whitespace_normal());
-        if !summary.is_empty() {
-            body = body.child(self.clear_controls(sheet.clear, cx));
-        }
+        body = body.child(self.usage_footer(sheet, summary.is_empty(), cx));
         Some(
             column()
                 .flex_1()
@@ -549,56 +553,5 @@ impl Workbench {
                 .child(rule().my_0())
                 .child(body),
         )
-    }
-
-    fn clear_controls(&self, clear: bool, cx: &mut Context<Self>) -> Div {
-        let mut buttons = row().justify_end().flex_none().gap_1();
-        if clear {
-            buttons = buttons.child(control("cancel-clear-stats").child("取消").on_click(
-                cx.listener(|app, _, _, cx| {
-                    app.usage_change(cx, |_| {});
-                }),
-            ));
-        }
-        buttons = buttons.child(
-            control("clear-stats")
-                .child(if clear {
-                    "确认清除"
-                } else {
-                    "清除统计…"
-                })
-                .text_color(rgb(if clear { colors().red } else { colors().muted }))
-                .on_click(cx.listener(move |app, ev: &gpui_kit::ClickEvent, _, cx| {
-                    if ev.click_count() != 1 {
-                        return;
-                    }
-                    if !clear {
-                        return app.usage_change(cx, |s| s.clear = true);
-                    }
-                    if app.meter_allowed()
-                        && app
-                            .chat_panels
-                            .usage
-                            .as_ref()
-                            .is_some_and(|s| s.clear && s.matches(&app.shown))
-                    {
-                        app.turns.ledger.clear(&app.shown);
-                        app.usage_change(cx, |s| {
-                            s.page = 0;
-                            s.inspect = None
-                        });
-                    }
-                })),
-        );
-        column()
-            .flex_none()
-            .gap_1()
-            .when(clear, |c| {
-                c.child(
-                    caption("清除本窗口同范围、同项目的各会话统计。保留当前程序回报和会话原文。")
-                        .whitespace_normal(),
-                )
-            })
-            .child(buttons)
     }
 }
