@@ -1,5 +1,12 @@
 //! Own the window's in-flight read, submit, cancellation and reconnect lifecycle.
 use super::*;
+mod activity;
+mod aside;
+mod queue;
+mod routes;
+mod settle;
+pub(super) use queue::QueueSeal;
+pub(super) use routes::Turns;
 
 fn draft_matches(current: u64, submitted: u64, text: &str, sent: &str, composing: bool) -> bool {
     !composing && current == submitted && text == sent
@@ -86,6 +93,8 @@ impl Workbench {
     // Keep user input for a possible reauthentication, but require all read
     // projections and previews to be rebuilt after a successful new read.
     fn invalidate_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turns = Turns::default();
+        self.clear_session_workspace();
         self.read_denied = true;
         self.nav.ranges = Default::default();
         #[cfg(all(target_os = "linux", feature = "inbox"))]
@@ -146,10 +155,7 @@ impl Workbench {
         if let Some(live) = &mut self.live {
             // The background worker may still be checking the selected identity.
             // Retry cancellation in the poller until the turn actually starts.
-            live.cancel
-                .store(true, std::sync::atomic::Ordering::Release);
-            live.stopping = true;
-            self.shown.cancel_agent();
+            live.stop(&self.shown);
             cx.notify();
         }
     }
@@ -192,6 +198,9 @@ impl Workbench {
                 usize::from(!state.value().is_empty() || state.is_composing()),
             );
         }
+        add(None, "后台会话仍在回复", self.turns.active_count());
+        add(None, "旁问仍在回复", self.turns.aside_count());
+        add(None, "后台会话待核对", self.turns.unresolved());
         for &(scope, _) in self.drafts.0.keys() {
             add(Some(scope), "会话输入", 1);
         }
@@ -265,6 +274,11 @@ impl Workbench {
         if self.close_focus.is_some() {
             return false;
         }
+        if self.routing_chat() {
+            self.error = Some("正在切换会话，请稍后关闭窗口。".into());
+            cx.notify();
+            return false;
+        }
         if self.stop_ai_search(cx) {
             self.error = Some("正在取消 AI 搜索，请稍后关闭窗口。".into());
             return false;
@@ -308,6 +322,8 @@ impl Workbench {
         self.last_turn = None;
         self.unread_reply = false;
         let id = Id::new_v4();
+        self.turns.finished = None;
+        let chat = self.shown.conversation_id();
         self.live = Some(LiveReply {
             id,
             cancel: turn.cancel.clone(),
@@ -331,26 +347,7 @@ impl Workbench {
                         .await;
                     if this
                         .update(cx, |app, cx| {
-                            let Some(live) = app.live.as_mut().filter(|reply| reply.id == id)
-                            else {
-                                return;
-                            };
-                            if live.stopping {
-                                app.shown.cancel_agent();
-                            }
-                            // A permission request can arrive without a text delta.
-                            let approval = app.shown.agent_approval().map(|request| request.id);
-                            if live.approval != approval {
-                                live.approval = approval;
-                                cx.notify();
-                            }
-                            if let Some(part) = app.shown.streaming()
-                                && live.message.as_ref() != Some(&part)
-                            {
-                                live.message = Some(part);
-                                app.unread_reply = !app.follow_latest;
-                                cx.notify();
-                            }
+                            app.sample_reply(chat, id, cx);
                         })
                         .is_err()
                     {
@@ -417,6 +414,9 @@ impl Workbench {
             window.focus(&self.focus, cx);
             self.follow_reply(input, prompt, &turn, cx);
         }
+        let origin = self
+            .running_turn()
+            .map(|id| (self.shown.conversation_id(), id));
         let moved_segment = submission.as_ref().and_then(|s| match &s.source {
             Source::Segment(edit) => edit.to,
             _ => None,
@@ -479,6 +479,24 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
+                if let Some((chat, turn_id)) = origin
+                    && app.running_turn() != Some(turn_id)
+                {
+                    app.settle_parked(
+                        routes::Completion {
+                            chat,
+                            turn: turn_id,
+                            ticket,
+                            desk,
+                            submission,
+                            result,
+                            state: turn,
+                        },
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 let accepted = if live_read {
                     app.session.finish_live_read(&ticket)
                 } else {
@@ -615,32 +633,10 @@ impl Workbench {
                         // An error from a later phase must never erase the
                         // known return, or be suppressed by a retry label.
                         app.unread_reply = !app.follow_latest;
-                        let recover = turn.can_recover(plan_unknown);
-                        let only_here = desk.conversation_warning().is_some();
-                        let copy_text = if (only_here || plan_unknown || failed)
-                            && turn.progress == QuestionProgress::Received
-                        {
-                            // Only the typed question and reply are copyable.
-                            // Tool arguments and expanded attachments stay private.
-                            TurnReceipt::copy_for(
-                                &sent.recovery_prompt(&reply.prompt),
-                                desk.question_reply(),
-                            )
-                        } else {
-                            None
-                        };
-                        app.last_turn = Some(TurnReceipt {
-                            id: reply.id,
-                            prompt: (recover
-                                || failed
-                                || only_here
-                                || turn.progress == QuestionProgress::Unknown)
-                                .then(|| sent.recovery_prompt(&reply.prompt)),
-                            only_here,
-                            plan_unknown,
-                            copy_text,
-                            state: turn,
-                        });
+                        let receipt =
+                            TurnReceipt::complete(&sent, reply, &desk, turn, failed, plan_unknown);
+                        app.turns.finished = Some(receipt.settled(&desk, !failed));
+                        app.last_turn = Some(receipt);
                     } else if changed
                         && let Some(input) = sent.source.chat()
                         // A local note can reach the transcript without reaching disk.
@@ -913,7 +909,13 @@ impl Workbench {
                 {
                     app.notice = feedback;
                 }
+                if !Observation::capture(&app.shown).same_scope(&desk) {
+                    app.turns = Turns::default();
+                } else if reconnect || selecting_agent || was_offline != app.offline.is_some() {
+                    app.turns.generation = app.turns.generation.wrapping_add(1);
+                }
                 if !Observation::capture(&app.shown).same_identity(&desk) {
+                    app.clear_session_workspace();
                     app.nav.ranges = Default::default();
                     app.settings = None;
                     app.model_picker = None;
@@ -930,6 +932,7 @@ impl Workbench {
                 if app.shown.scope != desk.scope
                     || app.shown.conversation_id() != desk.conversation_id()
                 {
+                    app.turns.finished = None;
                     app.materials = Default::default();
                     app.swap_drafts(&desk, window, cx);
                 }
