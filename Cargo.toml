@@ -60,6 +60,8 @@ async-io = "2"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 async-channel = "2"
+mermaid-svg = "=0.8.0"
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 # Reuse the app PNG for the window and notification area.
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 

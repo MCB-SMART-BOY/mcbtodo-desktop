@@ -3,6 +3,7 @@ use super::*;
 use mcbtodo_client::desk::Tool;
 mod citations;
 mod fence;
+mod figure;
 pub(super) use citations::Origin;
 mod find;
 pub(super) use find::excerpt;
