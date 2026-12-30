@@ -206,8 +206,15 @@ impl Workbench {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move |a, e: &gpui_kit::KeyDownEvent, w, cx| {
+                // GPUI delivers printable keys to the focused input after
+                // bubbling key-down. Consume only the modal dismissal here.
                 if e.keystroke.key == "escape" {
                     close(a, w, cx);
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if a.agents.project_title().is_some() {
+                        return;
+                    }
                 }
                 cx.stop_propagation();
             }))
@@ -600,7 +607,14 @@ impl Workbench {
             Some("待核对")
         } else if self.shown.write_needs_refresh() {
             Some("刷新中")
-        } else if self.error.is_some() {
+        } else if self.error.is_some()
+            // An unconfirmed reply is shown on the receipt instead of a
+            // duplicate alert. Keep it visible in the window switcher too.
+            || (self.page == Page::Chat
+                && self.last_turn.as_ref().is_some_and(|receipt| {
+                    receipt.state.progress == QuestionProgress::Unknown
+                }))
+        {
             Some("需处理")
         } else if let Some(redo) = self.shown.pending_redo()
             && self

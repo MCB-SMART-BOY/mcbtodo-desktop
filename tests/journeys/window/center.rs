@@ -656,7 +656,24 @@ fn timed_question_does_not_send_or_erase_the_next_draft() -> Result<()> {
         win.key("Escape")?;
         win.xdo(&["key", "--delay", "40", "ctrl+a", "BackSpace"])?;
         ensure!(recorded[0]["agent_delivery"] == "receipt_only");
-        win.click("1130", &(timer + 36).to_string())?;
+        // Clearing the next draft collapses the work preview and changes
+        // composer height. Find the receipt and its two adjacent actions
+        // again, instead of reusing the old timer position.
+        let mut delivery = None;
+        poll("receipt with review and execution actions", || {
+            let frame = win.frame()?;
+            delivery = (98..130).find(|&y| {
+                let row = &frame[y * 240..(y + 1) * 240];
+                Window::painted(&row[92..150])
+                    && Window::painted(&row[193..207])
+                    && Window::painted(&row[209..222])
+                    && row[154..188].iter().all(|&v| v > 230)
+            });
+            Ok(delivery.is_some())
+        })?;
+        let review = delivery.context("missing delivery action")? * 860 / 156;
+        win.click("1130", &review.to_string())?;
+        win.title("工作台")?;
         win.paste("已逐项核对交接清单")?;
         ensure!(runs()? == recorded, "typing a draft published it");
         let share = question_action_y(&win, 110..122, 235)?;

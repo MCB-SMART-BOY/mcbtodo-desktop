@@ -1,13 +1,19 @@
 //! Only a local, interactive conversation can bind a native program to a folder.
 //! The chooser never writes a command, a path, or a prompt into the transcript.
+mod choices;
+mod view;
 use super::*;
+use choices::Choice;
 use mcbtodo_client::desk::AgentProject;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Picker {
     chat: Id,
     seen: Observation,
-    agent: &'static str,
+    choices: Vec<Choice>,
+    selected: Option<usize>,
+    loading: bool,
+    inventory_issue: Option<&'static str>,
     directory: Entity<InputState>,
     reviewing: bool,
     reviewed: Option<AgentProject>,
@@ -15,6 +21,13 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    fn choice(&self) -> Option<&Choice> {
+        self.choices.get(self.selected?)
+    }
+    fn native(&self) -> Option<&str> {
+        self.choice().filter(|p| p.project).map(|p| p.name.as_str())
+    }
+
     fn current(&self, desk: &Desk) -> bool {
         self.seen.same_scope(desk)
             && self.chat == desk.conversation_id()
@@ -35,19 +48,6 @@ impl AgentKit {
 }
 
 impl Workbench {
-    pub(in crate::desk::ui) fn open_active_project(
-        &mut self,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = if self.shown.agent_name() == "opencode" {
-            "opencode"
-        } else {
-            "codex"
-        };
-        self.open_project(name, w, cx);
-    }
-
     fn project_ready(&self) -> bool {
         self.page == Page::Chat
             && !self.sending
@@ -59,9 +59,8 @@ impl Workbench {
             && self.shown.can_select_project_agent()
     }
 
-    pub(in crate::desk::ui) fn open_project(
+    pub(in crate::desk::ui) fn open_active_project(
         &mut self,
-        name: &str,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -71,13 +70,7 @@ impl Workbench {
             return;
         }
         self.dismiss_chat_controls(w, cx);
-        let agent = if name == "opencode" {
-            "opencode"
-        } else {
-            "codex"
-        };
-        let directory =
-            cx.new(|cx| InputState::new(w, cx).placeholder("选择目录，或输入项目的绝对路径"));
+        let directory = cx.new(|cx| InputState::new(w, cx).placeholder("选择文件夹或输入绝对路径"));
         if let Some(project) = self.shown.agent_project()
             && let Some(path) = project.path().to_str()
         {
@@ -108,12 +101,148 @@ impl Workbench {
         self.agents.panel = Some(PanelState::Project(Box::new(Picker {
             chat: self.shown.conversation_id(),
             seen: Observation::capture(&self.shown),
-            agent,
-            directory,
+            choices: Vec::new(),
+            selected: None,
+            loading: true,
+            inventory_issue: None,
+            directory: directory.clone(),
             reviewing: false,
             reviewed: None,
             issue: None,
         })));
+        let desk = self.shown.clone();
+        let token = Id::new_v4();
+        self.agents.loading = Some(token);
+        cx.spawn_in(w, async move |this, cx| {
+            let (normal, hosts) = cx
+                .background_spawn(async move { (desk.agent_programs(), choices::projects(&desk)) })
+                .await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                let Some(PanelState::Project(p)) = &app.agents.panel else {
+                    if app.agents.loading == Some(token) {
+                        app.agents.loading = None;
+                    }
+                    return;
+                };
+                if p.directory != directory {
+                    return;
+                }
+                let current = p.current(&app.shown);
+                let same = app.agents.loading == Some(token);
+                let issue = match (&normal, &hosts) {
+                    _ if !same || !current => Some("程序列表已变化，请重新打开。"),
+                    (Err(_), _) => Some("会话程序读取失败，请在程序设置中检查配置。"),
+                    (_, Err(reason)) => Some(*reason),
+                    _ => None,
+                };
+                if same {
+                    app.agents.loading = None;
+                    if current {
+                        app.agents.error = normal.as_ref().err().map(ToString::to_string);
+                        app.agents.programs = normal.unwrap_or_default();
+                    }
+                }
+                let choices = if same && current {
+                    choices::inventory(&app.agents, &hosts.unwrap_or_default())
+                } else {
+                    vec![]
+                };
+                if let Some(PanelState::Project(p)) = &mut app.agents.panel {
+                    p.selected = choices::initial(&choices, app.shown.agent_name());
+                    p.choices = choices;
+                    p.loading = false;
+                    p.inventory_issue = issue;
+                    // A conversation-only choice removes the path field. Keep
+                    // Escape scoped to the sheet even after asynchronous discovery.
+                    if p.choice().is_some_and(|c| !c.project) {
+                        w.focus(&app.focus, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn select_agent(
+        &mut self,
+        choice: &Choice,
+        directory: &Entity<InputState>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(PanelState::Project(p)) = &mut self.agents.panel else {
+            return;
+        };
+        if p.reviewing || p.directory != *directory || !p.current(&self.shown) {
+            return;
+        }
+        let Some(index) = p.choices.iter().position(|c| c == choice) else {
+            return;
+        };
+        p.selected = Some(index);
+        p.reviewed = None;
+        p.issue = None;
+        if choice.project {
+            p.directory.update(cx, |s, cx| s.focus(w, cx));
+        } else {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    // Changing a recipient cannot bind the directory, attach a file or send a
+    // draft. Recheck the actual executable and protocol, including same-name
+    // replacements, before passing it through the existing recipient flow.
+    fn use_conversation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.project_ready() {
+            return;
+        }
+        let Some(PanelState::Project(p)) = &mut self.agents.panel else {
+            return;
+        };
+        if !p.current(&self.shown) || p.reviewing {
+            return;
+        }
+        let Some(choice) = p.choice().filter(|c| !c.project).cloned() else {
+            return;
+        };
+        let Some(program) = choice.recipient.clone() else {
+            return;
+        };
+        let directory = p.directory.clone();
+        p.reviewing = true;
+        p.issue = None;
+        let desk = self.shown.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let programs = cx
+                .background_spawn(async move { desk.agent_programs() })
+                .await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                let ready = app.project_ready();
+                let Some(PanelState::Project(p)) = &mut app.agents.panel else {
+                    return;
+                };
+                if p.directory != directory {
+                    return;
+                }
+                p.reviewing = false;
+                if !ready
+                    || !p.current(&app.shown)
+                    || p.choice() != Some(&choice)
+                    || !programs.as_ref().is_ok_and(|list| list.contains(&program))
+                    || !app.agents.programs.contains(&program)
+                {
+                    p.issue = Some("程序或会话已变化，请重新选择。");
+                    cx.notify();
+                    return;
+                }
+                app.dismiss_kit(w, cx);
+                app.choose_recipient(&program.name, w, cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -201,12 +330,18 @@ impl Workbench {
         }
         p.reviewing = true;
         p.issue = None;
-        let agent = p.agent;
+        let Some(agent) = p.native().map(str::to_owned) else {
+            p.reviewing = false;
+            p.issue = Some("请选择支持本机目录的程序。");
+            cx.notify();
+            return;
+        };
         let desk = self.shown.clone();
         cx.spawn(async move |this, cx| {
             let original = path.clone();
+            let name = agent.clone();
             let result = cx
-                .background_spawn(async move { location::review(&desk, agent, &path) })
+                .background_spawn(async move { location::review(&desk, &name, &path) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Some(PanelState::Project(p)) = &mut app.agents.panel else {
@@ -217,7 +352,7 @@ impl Workbench {
                 }
                 p.reviewing = false;
                 if p.current(&app.shown)
-                    && p.agent == agent
+                    && p.native() == Some(agent.as_str())
                     && directory.read(cx).value().as_str() == original.as_os_str()
                 {
                     match result {
@@ -247,123 +382,11 @@ impl Workbench {
         if !p.current(&self.shown) || p.reviewing || p.directory.read(cx).is_composing() {
             return;
         }
-        let Some(project) = p.reviewed.clone() else {
+        let Some(project) = p.reviewed.clone().filter(|v| Some(v.agent()) == p.native()) else {
             return;
         };
         self.dismiss_kit(w, cx);
         self.submit(Source::Project(Box::new(project)), w, cx);
-    }
-
-    pub(super) fn project_panel(
-        &self,
-        p: &Picker,
-        width: f32,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let panel = dialog(width)
-            .p_4()
-            .gap_3()
-            .max_h(px((height - 28.).max(170.)))
-            .child(
-                row()
-                    .justify_between()
-                    .child(title("在本机项目中工作"))
-                    .child(self.close_kit(cx)),
-            );
-        if !p.current(&self.shown) || !self.project_ready() {
-            return panel.child(caption("身份或会话已变化。请关闭后重新选择。"));
-        }
-        let mut agents = row().gap_2().child(chat::section("程序"));
-        for agent in ["codex", "opencode"] {
-            let selected = p.agent == agent;
-            agents = agents.child(
-                control(agent)
-                    .child(chat::agent_label(agent))
-                    .bg(rgb(if selected {
-                        colors().selected_tint
-                    } else {
-                        colors().panel
-                    }))
-                    .text_color(rgb(if selected {
-                        colors().accent
-                    } else {
-                        colors().text
-                    }))
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if let Some(PanelState::Project(p)) = &mut app.agents.panel
-                            && !p.reviewing
-                            && !selected
-                        {
-                            p.agent = agent;
-                            p.reviewed = None;
-                            p.issue = None;
-                            p.directory.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify();
-                        }
-                    })),
-            );
-        }
-        let folder = row()
-            .gap_2()
-            .child(div().flex_1().min_w_0().child(Input::new(&p.directory)))
-            .child(
-                button("project-folder", "浏览…")
-                    .on_click(cx.listener(|app, _, w, cx| app.browse_project(w, cx))),
-            );
-        let warning = "程序使用你的系统账号、原有登录和工具，能访问该账号可见的文件。项目目录是启动位置，操作可能修改其他目录、联网或计费。工具权限和审批沿用原程序设置。";
-        let mut detail = column()
-            .id("project-review")
-            .overflow_y_scroll()
-            .gap_2()
-            .child(agents)
-            .child(folder)
-            .child(caption(warning).line_height(px(20.)));
-        if let Some(issue) = p.issue {
-            detail = detail.child(caption(issue).text_color(rgb(colors().amber)));
-        }
-        let action = if let Some(project) = &p.reviewed {
-            detail = detail
-                .child(chat::rule())
-                .child(caption(format!(
-                    "{} · {}",
-                    chat::agent_label(project.agent()),
-                    project.program().display()
-                )))
-                .child(
-                    caption(format!("工作目录 · {}", project.path().display()))
-                        .text_color(rgb(colors().text)),
-                )
-                .child(caption("仅选择程序和项目。回到会话再发送问题。"));
-            primary_button("use-project", "使用此项目 · Ctrl+Enter")
-                .on_click(cx.listener(|app, _, w, cx| app.use_project(w, cx)))
-        } else {
-            primary_button(
-                "review-project",
-                if p.reviewing {
-                    "正在检查…"
-                } else {
-                    "核对项目 · Enter"
-                },
-            )
-            .on_click(cx.listener(|app, _, _, cx| app.review_project(cx)))
-        };
-        panel.child(detail).child(
-            row()
-                .justify_between()
-                .child(
-                    control("restricted-agent")
-                        .child("改用受限连接…")
-                        .on_click(cx.listener(|app, _, w, cx| {
-                            if let Some(PanelState::Project(p)) = &app.agents.panel {
-                                let name = p.agent;
-                                app.dismiss_kit(w, cx);
-                                app.configure_model(name, w, cx);
-                            }
-                        })),
-                )
-                .child(action),
-        )
     }
 }
 

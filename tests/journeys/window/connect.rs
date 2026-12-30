@@ -216,6 +216,12 @@ fn choosing_a_project_cannot_send_a_draft_or_substitute_another_directory() -> R
         win.key("ctrl+shift+o")?;
         win.title("选择项目")?;
         win.paste("项目目录不可用")?;
+        // A focused field accepting paste and Enter can still swallow
+        // ordinary typing when an overlay intercepts key-down.
+        win.xdo(&["key", "--delay", "40", "End", "x", "ctrl+a", "ctrl+c"])?;
+        poll("typed path and pasted text both reached the field", || {
+            win.clipboard_matches("项目目录不可用x")
+        })?;
         win.key("Return")?;
         win.title("请检查项目")?;
         win.key("Escape")?;
@@ -348,6 +354,32 @@ fn choose_project(win: &Window, project: &Path) -> Result<()> {
     Ok(())
 }
 
+// This dialog fits the available project items. Locate its filled footer
+// in the actual 1360 × 860 frame so that an extra line in the folder name
+// or the appearance of a selected item does not move a click off the row.
+fn project_material_footer(win: &Window) -> Result<usize> {
+    let mut point = None;
+    poll("project material footer", || {
+        let frame = win.frame()?;
+        let rows = frame.as_chunks::<240>().0;
+        point = (98..135).find(|&y| {
+            rows[y - 2..=y + 2].iter().all(|line| {
+                line[146..154].iter().filter(|&&v| v < 188).count() >= 6 && line[156] > 215
+            })
+        });
+        Ok(point.is_some())
+    })?;
+    Ok(point.context("missing material footer")? * 860 / 156)
+}
+
+fn pick_project_work(win: &Window) -> Result<()> {
+    // Exactly one work item and no other materials in these fixtures.
+    let row = project_material_footer(win)?
+        .checked_sub(127)
+        .context("missing project work row")?;
+    win.click("642", &row.to_string())
+}
+
 #[test]
 #[ignore = "requires paired runtime, Xvfb, rustc and xclip"]
 fn a_project_only_receives_the_reviewed_work_and_stops_on_escape() -> Result<()> {
@@ -398,7 +430,7 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("with-material @")?;
-        win.click("642", "264")?;
+        pick_project_work(&win)?;
         win.key("Escape")?;
         // Re-approve the prefilled directory without editing the name.
         win.key("ctrl+shift+o")?;
@@ -414,7 +446,8 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
             "material followed a re-selected project"
         );
         win.paste("with-material @")?;
-        win.click("830", "769")?;
+        let footer = project_material_footer(&win)?;
+        win.click("830", &footer.to_string())?;
         win.key("Return")?;
         poll("explicitly re-approved material", || {
             Ok(home.join("turn.json").exists())
@@ -442,7 +475,7 @@ fn project_rejects_a_changed_material_even_when_the_title_is_restored() -> Resul
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("stale-material @")?;
-        win.click("642", "264")?;
+        pick_project_work(&win)?;
         for name in ["复核全部初选候选影片和未完成片序记录", "核对片序"] {
             let before = win.frame()?;
             ws.cli(&["edit", id, name])?;
@@ -562,7 +595,7 @@ fn changed_project_cannot_receive_a_previous_attachment() -> Result<()> {
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
         win.paste("with-material @")?;
-        win.click("642", "264")?;
+        pick_project_work(&win)?;
         win.key("Escape")?;
         choose_project(&win, &other)?;
         win.key("Return")?;

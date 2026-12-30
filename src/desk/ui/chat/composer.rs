@@ -426,43 +426,43 @@ impl Workbench {
                 };
                 let app = view.read(cx);
                 let selected = app.shown.agent_name();
-                let recipients = std::iter::once(("local", false));
+                let recipients = std::iter::once("local");
                 #[cfg(target_os = "linux")]
-                let recipients = recipients
-                    .chain(app.agents.recipients().map(|p| (p.name.as_str(), false)))
-                    .chain(
-                        MODEL_EDITORS
-                            .into_iter()
-                            .filter(|_| app.shown.can_select_project_agent())
-                            .map(|n| (n, true)),
-                    );
-                for (name, project) in recipients {
+                let recipients = recipients.chain(app.agents.recipients().map(|p| p.name.as_str()));
+                for name in recipients {
                     let target = owner.clone();
                     let name = name.to_owned();
                     menu = menu.item(
-                        PopupMenuItem::new(if project {
-                            format!("{} · 本机项目…", agent_label(&name))
-                        } else if MODEL_EDITORS.contains(&name.as_str()) {
-                            format!("{} · 会话", agent_label(&name))
-                        } else {
-                            agent_label(&name).to_owned()
-                        })
-                        .checked(name == selected && project == app.shown.agent_project().is_some())
-                        .on_click(move |_, w, cx| {
-                            let _ = target.update(cx, |app, cx| {
-                                if app.page == Page::Chat
-                                    && !app.sending
-                                    && app.shown.conversation_id() == conversation
-                                {
-                                    #[cfg(target_os = "linux")]
-                                    if project {
-                                        app.open_project(&name, w, cx);
-                                        return;
+                        PopupMenuItem::new(agent_label(&name).to_owned())
+                            .checked(name == selected && app.shown.agent_project().is_none())
+                            .on_click(move |_, w, cx| {
+                                let _ = target.update(cx, |app, cx| {
+                                    if app.page == Page::Chat
+                                        && !app.sending
+                                        && app.shown.conversation_id() == conversation
+                                    {
+                                        app.choose_recipient(&name, w, cx)
                                     }
-                                    app.choose_recipient(&name, w, cx)
-                                }
-                            });
-                        }),
+                                });
+                            }),
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                if app.shown.can_select_project_agent() {
+                    let target = owner.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("在本机项目中工作…")
+                            .checked(app.shown.agent_project().is_some())
+                            .on_click(move |_, w, cx| {
+                                let _ = target.update(cx, |app, cx| {
+                                    if app.page == Page::Chat
+                                        && !app.sending
+                                        && app.shown.conversation_id() == conversation
+                                    {
+                                        app.open_active_project(w, cx);
+                                    }
+                                });
+                            }),
                     );
                 }
                 let target = owner.clone();

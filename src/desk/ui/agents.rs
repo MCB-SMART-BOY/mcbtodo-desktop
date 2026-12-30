@@ -163,6 +163,7 @@ impl Workbench {
         }
         strip
     }
+    #[cfg(feature = "team")]
     fn close_kit(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         control("cancel-kit")
             .child("关闭")
