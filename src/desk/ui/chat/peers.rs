@@ -29,6 +29,7 @@ impl Workbench {
         {
             let text = match stage {
                 Stage::Reply => "等候的回复已到 · F4 查看",
+                Stage::Returned => "已请求停止，仍有程序返回 · F4 查看",
                 Stage::Stopped => "等候的那一轮已停止",
                 Stage::Check => "等候的那一轮需要核对 · F4 查看",
                 Stage::Waiting => return,
@@ -108,6 +109,7 @@ impl Workbench {
         let status = match state {
             Stage::Waiting => self.running_chat(ticket.source).unwrap_or("等候中"),
             Stage::Reply => "已回复",
+            Stage::Returned => "请求停止后仍有返回",
             Stage::Stopped => "已停止",
             Stage::Check => "需核对",
         };

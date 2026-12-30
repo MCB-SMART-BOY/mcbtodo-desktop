@@ -1,5 +1,8 @@
 use super::*;
 
+mod picker;
+pub(super) use picker::PickerState;
+
 #[derive(Clone, Copy)]
 pub(super) enum Menu {
     Actions,
@@ -1098,106 +1101,12 @@ impl Workbench {
             ))
         }
         if local {
-            line = line.child(
-                control(format!("move-{id}"))
-                    .child("移动…")
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        a.room.directory_menu = None;
-                        a.room.picker = Some(Some(id));
-                        cx.notify()
-                    })),
-            )
+            line =
+                line.child(control(format!("move-{id}")).child("移动…").on_click(
+                    cx.listener(move |a, _, w, cx| a.open_object_picker(Some(id), w, cx)),
+                ))
         }
         line
-    }
-    fn picker(
-        &self,
-        env: &Environment,
-        scope: Id,
-        target: Option<Id>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let heading = if let Some(id) = target {
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(20.))
-                .truncate()
-                .child(crate::reading::decorated(
-                    "将「",
-                    &label(env, id),
-                    "」移入…",
-                ))
-        } else {
-            title("收录已有对象")
-        };
-        let mut list = pane::scroll("picker").gap_1().child(
-            row().flex_none().child(heading.flex_1().min_w_0()).child(
-                control("close-picker")
-                    .child("取消")
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        a.room.picker = None;
-                        cx.notify()
-                    })),
-            ),
-        );
-        let mut choices = Vec::new();
-        for (id, home, kind) in env
-            .scopes
-            .iter()
-            .map(|s| (s.id, s.home, "范围"))
-            .chain(env.items.iter().map(|i| (i.id, Some(i.home), "工作")))
-            .chain(
-                env.resources
-                    .iter()
-                    .map(|r| (r.id, Some(r.home), revision_label(&r.media))),
-            )
-        {
-            let (name, op) = if let Some(item) = target {
-                if kind != "范围" || id == item || id == scope {
-                    continue;
-                }
-                ("移入", ResourceEdit::Move { id: item, home: id })
-            } else {
-                if env.members.iter().any(|m| m.item == id && m.scope == scope) {
-                    continue;
-                }
-                ("收录", ResourceEdit::Collect { scope, item: id })
-            };
-            let path = home.map_or_else(|| "根".into(), |h| agenda::scope_name(&self.shown, h));
-            choices.push((id, format!("{kind} · {path}"), label(env, id), name, op));
-        }
-        let repeated = picker_namesakes(
-            choices
-                .iter()
-                .map(|(id, origin, text, ..)| (*id, origin.as_str(), text.as_str())),
-        );
-        for (id, origin, text, name, op) in choices {
-            list = list.child(
-                row()
-                    .h(px(39.))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(colors().rule))
-                    .child(caption(origin).truncate().w(px(137.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(crate::reading::inline(&text)),
-                    )
-                    .children(
-                        repeated
-                            .contains(&id)
-                            .then(|| caption(format!("#{}", short(id))).flex_none()),
-                    )
-                    .child(
-                        self.action(format!("pick-{id}"), name, op, cx)
-                            .text_color(rgb(colors().accent)),
-                    ),
-            );
-        }
-        list
     }
     pub(super) fn contents(
         &self,
@@ -1210,8 +1119,8 @@ impl Workbench {
         let home = scope.id;
         let split = width >= SPLIT_WIDTH;
         let mut pane = column().flex_1().child(tabs);
-        if let Some(target) = self.room.picker {
-            return pane.child(self.picker(env, home, target, cx).p_4());
+        if let Some(picker) = &self.room.picker {
+            return pane.child(self.object_picker(env, picker, cx));
         }
         let mut tools = pane::footer()
             .flex_wrap()
@@ -1245,10 +1154,7 @@ impl Workbench {
                     control("collect")
                         .child(icon(Icon::Layers, colors().muted))
                         .child("收录")
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.room.picker = Some(None);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|a, _, w, cx| a.open_object_picker(None, w, cx))),
                 )
                 .child(
                     control("scope-tools")

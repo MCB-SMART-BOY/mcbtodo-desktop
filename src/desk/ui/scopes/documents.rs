@@ -8,6 +8,7 @@ mod actions;
 mod index;
 mod links;
 mod map;
+mod reading;
 mod tabs;
 pub(super) use actions::{Menu, header_prefix};
 pub(super) use map::MapPlace;
@@ -44,6 +45,7 @@ pub(super) struct ReadingPlace {
     revision: Id,
     offset: ListOffset,
     target: Option<usize>,
+    hit_byte: Option<usize>,
 }
 
 #[derive(Default)]
@@ -100,6 +102,9 @@ pub(super) struct Library {
     inspector: Inspector,
     pub(super) map: Option<map::ReferenceMap>,
     current_index: Outline,
+    sections: reading::Sections,
+    find: Option<reading::Find>,
+    pending_line: Option<(Id, Id, usize)>,
     link_ticket: u64,
     pub(super) entry_dates: BTreeMap<Id, chrono::NaiveDate>,
     mentions: BTreeMap<Id, index::Mentions>,
@@ -119,14 +124,14 @@ impl Library {
             offset: self
                 .reader
                 .as_ref()
-                .map_or(p.offset, ListState::logical_scroll_top),
+                .map_or(p.offset, |r| self.source_offset(r.logical_scroll_top())),
             ..p
         })
     }
     pub(super) fn restore_place(&mut self, place: Option<ReadingPlace>) {
         self.place = place;
-        if let Some(reader) = &self.reader {
-            reader.scroll_to(place.map(|p| p.offset).unwrap_or_default());
+        if self.reader.is_some() {
+            self.scroll_source(place.map(|p| p.offset).unwrap_or_default());
         }
     }
     pub(super) fn leave(&mut self, id: Option<Id>) {
@@ -138,12 +143,29 @@ impl Library {
         self.close_map();
         self.menu = None;
         self.current_index = Outline::default();
+        self.sections = Default::default();
+        self.find = None;
+        self.pending_line = None;
         self.reader = None;
         self.spotlight = None;
     }
     pub(super) fn reconcile(&mut self, env: &Environment, scope: Id) {
         self.entry_dates = journal::entry_dates(env, scope);
         let available: BTreeMap<_, _> = env.resources.iter().map(|r| (r.id, r.revision)).collect();
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|f| available.get(&f.doc.0) != Some(&f.doc.1))
+        {
+            self.find = None;
+            self.spotlight = None;
+        }
+        if self
+            .pending_line
+            .is_some_and(|(id, rev, _)| available.get(&id) != Some(&rev))
+        {
+            self.pending_line = None;
+        }
         self.shelf
             .tabs
             .retain(|id| available.contains_key(id) || self.drafts.contains_key(&(scope, *id)));
@@ -185,37 +207,46 @@ impl Library {
                 revision,
                 offset: Default::default(),
                 target: None,
+                hit_byte: None,
             });
         self.current_index = index;
+        self.find = None;
+        self.sections = reading::Sections::new(&self.current_index, self.skip_title());
         self.spotlight = None;
         // The header replaces a leading H1. Each other row covers one complete
         // Markdown block, so arbitrary file line numbers never divide a table or fence.
-        let count = self.current_index.blocks.len() + self.current_index.plain.len() + 2
-            - self.skip_title();
-        let reader = ListState::new(count, ListAlignment::Top, px(300.));
+        let reader = ListState::new(self.sections.count, ListAlignment::Top, px(300.));
         reader.scroll_to(place.offset);
         self.reader = Some(reader);
         self.place = Some(place);
+        if let Some((doc, rev, line)) = self.pending_line.take()
+            && (doc, rev) == (id, revision)
+        {
+            self.go_to_line(line);
+            self.spotlight = self.place.and_then(|p| p.target);
+        }
         self.mentions.insert(
             id,
             index::Mentions::from_outline(revision, &self.current_index),
         );
         self.failed.remove(&id);
     }
+    fn leading_title(&self) -> Option<&str> {
+        let block = self.current_index.blocks.first()?;
+        if !block.heading || block.line != 0 {
+            return None;
+        }
+        let (depth, name) = self.current_index.headings.get(&0)?;
+        (*depth == 1).then_some(name.as_str())
+    }
+
     fn skip_title(&self) -> usize {
-        usize::from(
-            self.current_index
-                .headings
-                .get(&0)
-                .is_some_and(|(level, _)| *level == 1),
-        )
+        usize::from(self.leading_title().is_some())
     }
     fn go_to_line(&mut self, index: usize) {
-        if let Some(reader) = &self.reader {
-            let item_ix = if index == 0 {
-                0
-            } else if self.current_index.blocks.is_empty() {
-                index + 1
+        if self.reader.is_some() {
+            let item_ix = if self.current_index.blocks.is_empty() {
+                index.saturating_add(1).min(self.current_index.plain.len())
             } else {
                 let end = self
                     .current_index
@@ -223,10 +254,15 @@ impl Library {
                     .partition_point(|b| b.line <= index);
                 end.saturating_sub(self.skip_title())
             };
+            if self.sections.closed.remove(&item_ix) {
+                self.sections.rebuild();
+                self.reset_list();
+            }
             if let Some(place) = &mut self.place {
                 place.target = Some(item_ix);
+                place.hit_byte = None;
             }
-            reader.scroll_to(ListOffset {
+            self.scroll_source(ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
             });
@@ -238,12 +274,23 @@ impl Library {
             .place
             .and_then(|place| place.target)
             .filter(|ix| {
-                list.bounds_for_item(*ix)
+                self.sections
+                    .visible(*ix)
+                    .and_then(|i| list.bounds_for_item(i))
                     .is_some_and(|bounds| bounds.intersects(&list.viewport_bounds()))
             })
-            .unwrap_or_else(|| list.logical_scroll_top().item_ix);
+            .unwrap_or_else(|| self.source_offset(list.logical_scroll_top()).item_ix);
+        if let Some(place) = self.place
+            && place.target == Some(slot)
+            && let Some(byte) = place.hit_byte
+        {
+            return Some(byte);
+        }
         if slot == 0 {
             return Some(0);
+        }
+        if let Some(line) = self.current_index.plain.get(slot - 1) {
+            return Some(line.start);
         }
         let block = self
             .current_index
@@ -501,7 +548,11 @@ impl Workbench {
         cx.notify();
         true
     }
-    pub(super) fn dismiss_document_layer(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn dismiss_document_layer(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.room.is_journal() {
             return false;
         }
@@ -514,6 +565,9 @@ impl Workbench {
             lib.inspector.overlay = false;
         } else if lib.map.is_some() {
             lib.close_map();
+        } else if lib.find.take().is_some() {
+            lib.spotlight = None;
+            w.focus(&self.focus, cx);
         } else {
             return false;
         }
@@ -530,6 +584,11 @@ impl Workbench {
             return false;
         };
         match key {
+            "f" if !self.room.is_resource_map() => {
+                if let Some(place) = self.room.library.place {
+                    self.start_find(id, place.revision, w, cx);
+                }
+            }
             "o" => self.open_room_tab(Tab::Journal, w, cx),
             "e" => self.revise_document(id, w, cx),
             "w" => {
@@ -586,6 +645,7 @@ impl Workbench {
             return;
         }
         self.room.library.close_map();
+        self.room.library.find = None;
         if let Some(editor) = self.room.library.drafts.remove(&(self.shown.scope, id)) {
             editor.field.update(cx, |s, cx| s.focus(w, cx));
             self.room.editor = Some(editor);
@@ -750,6 +810,11 @@ impl Workbench {
             };
             return column()
                 .flex_1()
+                .children(
+                    editor
+                        .is_none()
+                        .then(|| self.reading_tools(id, revision, center, cx)),
+                )
                 .text_size(px(14.))
                 .line_height(px(28.))
                 .child(
@@ -902,6 +967,9 @@ impl Workbench {
         };
         let lib = &self.room.library;
         let editable = edit.is_some();
+        let Some(slot) = lib.sections.source(slot) else {
+            return div();
+        };
         let mut row_base = column().w_full().flex_none().px(px(reading_inset(center)));
         if lib.spotlight == Some(slot) {
             row_base = row_base.bg(rgb(colors().selected_tint));
@@ -909,7 +977,16 @@ impl Workbench {
         let scale = reading_scale(center);
         if let Some(n) = slot.checked_sub(1) {
             if let Some(block) = lib.current_index.blocks.get(n + lib.skip_title()) {
-                return row_base.child(self.prose_block(block, text, origin, cx));
+                let content = self.prose_block(block, text, origin, cx);
+                if lib.sections.ends.contains_key(&slot) && editor.is_none() {
+                    return row_base.child(
+                        row()
+                            .gap_1()
+                            .child(self.section_button(id, revision, slot, cx))
+                            .child(content.flex_1().min_w_0()),
+                    );
+                }
+                return row_base.child(content);
             }
             if let Some(line) = lib
                 .current_index
@@ -960,11 +1037,8 @@ impl Workbench {
             .then(|| caption(detail).min_w_0().truncate().text_size(px(12.)));
         let actions = self.document_actions(env, id, doc.home, meta, cx);
         let heading = lib
-            .current_index
-            .headings
-            .get(&0)
-            .filter(|(level, _)| *level == 1)
-            .map(|(_, name)| name.to_owned())
+            .leading_title()
+            .map(str::to_owned)
             .or_else(|| env.labels.get(&id).cloned())
             .unwrap_or_else(|| format!("资料 · {}", short(id)));
         row_base.pt(px(14. + scale * 16.)).child(actions).child(
@@ -1108,6 +1182,7 @@ mod tests {
                 revision: preview,
                 offset: Default::default(),
                 target: None,
+                hit_byte: None,
             },
         );
         shelf.open(edited, false);

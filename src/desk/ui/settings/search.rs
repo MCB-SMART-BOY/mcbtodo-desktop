@@ -1,10 +1,12 @@
 //! Search only actions and a snapshot of available model/service names.
 //! Never index addresses, credentials or chat history.
+use super::chat::composer::{LOCAL_MODEL_EDITORS, MODEL_EDITORS};
 use super::*;
 
 pub(super) struct Query {
     input: Entity<InputState>,
     connections: Vec<connections::Target>,
+    local_models: Vec<&'static str>,
     #[cfg(target_os = "linux")]
     programs: Vec<mcbtodo_client::desk::AgentProgram>,
     matches: Vec<Hit>,
@@ -15,17 +17,20 @@ pub(super) struct Query {
 macro_rules! destinations {
     ($($item:ident),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq)]
-        enum Destination { $($item),+ }
+        enum Destination { $($item),+, ModelEditor(&'static str) }
         impl Destination {
             const ITEMS: &'static [Self] = &[$(Self::$item),+];
-            const fn key(self) -> &'static str {
-                match self { $(Self::$item => stringify!($item)),+ }
+            fn key(self) -> &'static str {
+                match self {
+                    $(Self::$item => stringify!($item),)+
+                    Self::ModelEditor(name) => agent_label(name),
+                }
             }
         }
     }
 }
 destinations! {
-    Appearance, Schedule, Send, Tools, Sidebar, Inheritance, Programs, OpenCode, Codex, Local,
+    Appearance, Schedule, Send, Tools, Sidebar, Inheritance, Programs, Local,
     Access, Rights, Grants, Recovery, Keys,
 }
 use Destination::*;
@@ -66,14 +71,18 @@ impl Destination {
             Programs => (
                 Tab::Programs,
                 "Agent 程序、连接与模型",
-                "受限连接 独立终端 供应商 服务与默认模型 提供商 重新检测 provider model default 添加 agent 程序 路径 path 项目 手选 命令名 二进制 接入 自制 自定义 shell-agents.toml tui cli acp pi json text",
+                "受限连接 独立终端 供应商 服务与默认模型 提供商 重新检测 provider model default 添加 agent 程序 路径 path 项目 手选 命令名 二进制 接入 自制 自定义 shell-agents.toml tui cli acp json text",
             ),
-            OpenCode => (
+            ModelEditor(name) => (
                 Tab::Programs,
-                "OpenCode",
-                "已有配置 接入 登录 opencode open code",
+                agent_label(name),
+                match name {
+                    "opencode" => "已有配置 接入 登录 open code",
+                    "codex" => "已有配置 接入 登录 openai gpt",
+                    "omp" => "本机模型 文字对话 rpc oh my pi",
+                    _ => "本机模型 文字对话 rpc",
+                },
             ),
-            Codex => (Tab::Programs, "Codex", "已有配置 接入 登录 openai gpt"),
             Local => (
                 Tab::Programs,
                 "本机模型服务",
@@ -109,33 +118,42 @@ impl Destination {
 }
 // The workspace picker gets static destinations only. Dynamic connection
 // and program names stay in the window-local Ctrl+F query.
-pub(in crate::desk::ui) fn setting_targets()
--> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
-    Destination::ITEMS
-        .iter()
-        .copied()
-        .filter(|d| d.available())
-        .map(|d| {
-            let (_, title, aliases) = d.entry();
-            (d.key(), title, aliases)
-        })
+pub(in crate::desk::ui) fn setting_targets(
+    local_models: &[&'static str],
+) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    Destination::listed(local_models).map(|d| {
+        let (_, title, aliases) = d.entry();
+        (d.key(), title, aliases)
+    })
 }
 
 impl Destination {
     fn available(self) -> bool {
-        cfg!(target_os = "linux") || !matches!(self, Programs | Codex | OpenCode | Local)
+        cfg!(target_os = "linux") || !matches!(self, Programs | ModelEditor(_) | Local)
+    }
+
+    fn listed(local_models: &[&'static str]) -> impl Iterator<Item = Self> {
+        // Never admit an arbitrary profile name to the global index. The
+        // service editor registry supplies the public titles and stable keys.
+        let models = MODEL_EDITORS.into_iter().chain(
+            LOCAL_MODEL_EDITORS
+                .into_iter()
+                .filter(|name| local_models.contains(name)),
+        );
+        Self::ITEMS
+            .iter()
+            .copied()
+            .chain(models.map(ModelEditor))
+            .filter(|d| d.available())
     }
 
     fn from_key(key: &str) -> Option<Self> {
         let key = if key == "Models" { "Programs" } else { key };
-        Self::ITEMS
-            .iter()
-            .copied()
-            .find(|d| d.key() == key && d.available())
+        Self::listed(&LOCAL_MODEL_EDITORS).find(|d| d.key() == key)
     }
 }
 
-fn results(input: &str) -> Vec<Destination> {
+fn results(input: &str, local_models: &[&'static str]) -> Vec<Destination> {
     let q = input.trim().to_lowercase().replace('+', " ");
     if q.is_empty() {
         return [Programs, Access, Send, Inheritance, Appearance, Keys]
@@ -145,10 +163,7 @@ fn results(input: &str) -> Vec<Destination> {
     }
     let words = q.split_whitespace().collect::<Vec<_>>();
     let mut matches = Vec::new();
-    for &item in Destination::ITEMS {
-        if !item.available() {
-            continue;
-        }
+    for item in Destination::listed(local_models) {
         let (tab, title, aliases) = item.entry();
         let label = title.to_lowercase();
         let haystack = format!("{} {label} {aliases}", tab.item().0.to_lowercase());
@@ -190,7 +205,10 @@ impl Query {
     }
     fn filter(&mut self, text: &str) {
         self.selected = 0;
-        self.matches = results(text).into_iter().map(Hit::Setting).collect();
+        self.matches = results(text, &self.local_models)
+            .into_iter()
+            .map(Hit::Setting)
+            .collect();
         let q = text.trim().to_lowercase();
         if !q.is_empty() {
             // A profile lookup opens the inventory for review. It never
@@ -198,9 +216,15 @@ impl Query {
             #[cfg(target_os = "linux")]
             for (index, p) in self.programs.iter().enumerate() {
                 let label = format!("{} {}", p.name.to_lowercase(), p.protocol);
-                if !chat::composer::MODEL_EDITORS.contains(&p.name.as_str())
-                    && q.split_whitespace().all(|word| label.contains(word))
+                if chat::composer::model_program(&p.name, &p.protocol)
+                    && (MODEL_EDITORS.contains(&p.name.as_str())
+                        || self.local_models.contains(&p.name.as_str()))
                 {
+                    continue;
+                }
+                if p.name.eq_ignore_ascii_case(&q) {
+                    self.matches.insert(0, Hit::Program(index));
+                } else if q.split_whitespace().all(|word| label.contains(word)) {
                     self.matches.push(Hit::Program(index));
                 }
             }
@@ -237,6 +261,25 @@ impl Query {
     }
 }
 impl Workbench {
+    pub(in crate::desk::ui) fn searchable_local_models(&self) -> Vec<&'static str> {
+        #[cfg(target_os = "linux")]
+        {
+            LOCAL_MODEL_EDITORS
+                .into_iter()
+                .filter(|&name| {
+                    self.model_editors().any(|editor| editor == name)
+                        || self
+                            .agents
+                            .programs
+                            .iter()
+                            .any(|p| p.name == name && p.protocol == name)
+                })
+                .collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        Vec::new()
+    }
+
     pub(in crate::desk::ui) fn visit_setting(
         &mut self,
         key: &str,
@@ -250,6 +293,7 @@ impl Workbench {
     }
 
     pub(super) fn start_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let local_models = self.searchable_local_models();
         let Some(state) = &mut self.settings else {
             return;
         };
@@ -288,6 +332,7 @@ impl Workbench {
             let mut query = Query {
                 input,
                 connections: connections::targets(&self.shown),
+                local_models,
                 #[cfg(target_os = "linux")]
                 programs: self
                     .agents
@@ -365,12 +410,12 @@ impl Workbench {
             }
         }
         match item {
-            OpenCode => {
-                self.select_model_provider("opencode");
-                self.inspect_program(w, cx);
-            }
-            Codex => {
-                self.select_model_provider("codex");
+            ModelEditor(name) => {
+                if !self.select_model_provider(name) {
+                    self.error = Some("程序已变化，请重新检测。".into());
+                    cx.notify();
+                    return false;
+                }
                 self.inspect_program(w, cx);
             }
             Local => {
@@ -512,7 +557,7 @@ mod tests {
     #[test]
     fn shared_destinations_are_stable_and_have_no_configuration_data() {
         let mut keys = std::collections::HashSet::new();
-        for (key, title, aliases) in setting_targets() {
+        for (key, title, aliases) in setting_targets(&LOCAL_MODEL_EDITORS) {
             assert!(keys.insert(key));
             assert_eq!(Destination::from_key(key).unwrap().entry().1, title);
             assert!(!aliases.is_empty());
@@ -525,13 +570,34 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_native_model_name_takes_priority_over_an_alias_like_api() {
+        assert!(!setting_targets(&[]).any(|(_, title, _)| matches!(title, "Pi" | "OMP")));
+        assert!(!setting_targets(&["personal-alias"]).any(|(key, _, _)| key == "personal-alias"));
+        for name in ["pi", "omp", "opencode", "codex"] {
+            let q = format!(" {} ", name.to_uppercase());
+            let matches = results(&q, &LOCAL_MODEL_EDITORS);
+            assert_eq!(
+                matches.first().map(|item| item.entry().1),
+                Some(agent_label(name))
+            );
+            assert_eq!(
+                setting_targets(&LOCAL_MODEL_EDITORS)
+                    .filter(|(_, label, _)| *label == agent_label(name))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn search_routes_by_action_category_or_shortcut() {
         assert_eq!(Destination::from_key("Models"), Some(Programs));
         for (q, target) in [
             ("受限连接", Programs),
             ("共享服务", Local),
-            (" codEX ", Codex),
-            ("OpenCode", OpenCode),
+            (" codEX ", ModelEditor("codex")),
+            ("OpenCode", ModelEditor("opencode")),
             ("自制 Agent", Programs),
             ("PATH", Programs),
             ("程序 路径", Programs),
@@ -554,9 +620,9 @@ mod tests {
             ("偏好排期时段", Schedule),
             ("并行 空档", Schedule),
         ] {
-            assert_eq!(results(q).first(), Some(&target), "{q}");
+            assert_eq!(results(q, &[]).first(), Some(&target), "{q}");
         }
-        assert!(results("nothing-here").is_empty());
-        assert!(!results("  ").is_empty());
+        assert!(results("nothing-here", &[]).is_empty());
+        assert!(!results("  ", &[]).is_empty());
     }
 }

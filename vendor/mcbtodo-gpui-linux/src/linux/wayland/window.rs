@@ -1,3 +1,4 @@
+mod text;
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
@@ -126,6 +127,7 @@ pub struct WaylandWindowState {
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
+    pending_text: Option<(gpui::FocusId, String)>,
     decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
@@ -631,6 +633,7 @@ impl WaylandWindowState {
             bounds,
             scale: 1.0,
             input_handler: None,
+            pending_text: None,
             decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
@@ -1500,6 +1503,7 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn handle_ime(&self, ime: ImeInput) {
+        self.flush_text();
         if self.is_blocked() {
             return;
         }
@@ -1616,10 +1620,48 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    // GPUI redraws a dirty window before the next key (including key-up).
+    // Keep dispatching every key, but commit consecutive ordinary characters
+    // together before other input or when this Wayland dispatch returns.
+    pub(super) fn handle_text_key(&self, input: PlatformInput) {
+        let key = match &input {
+            PlatformInput::KeyDown(e) => &e.keystroke,
+            PlatformInput::KeyUp(e) => &e.keystroke,
+            _ => return self.handle_input(input),
+        };
+        if key.modifiers == Modifiers::default()
+            && key.key_char.as_deref().is_some_and(text::plain_character)
+        {
+            self.dispatch_input(input, true);
+        } else {
+            self.handle_input(input);
+        }
+    }
+
+    pub(super) fn flush_text(&self) {
+        let mut state = self.state.borrow_mut();
+        let Some((focus, text)) = state.pending_text.take() else {
+            return;
+        };
+        if let Some(mut handler) = state.input_handler.take() {
+            drop(state);
+            if handler.focus_id() == Some(focus) && handler.query_accepts_focused_text_input() {
+                handler.replace_text_in_range(None, &text);
+            }
+            self.state.borrow_mut().input_handler = Some(handler);
+        }
+    }
+
     pub fn handle_input(&self, input: PlatformInput) {
+        self.flush_text();
+        self.dispatch_input(input, false);
+    }
+
+    fn dispatch_input(&self, input: PlatformInput, plain: bool) {
         if self.is_blocked() {
             return;
         }
+        crate::TEXT_TARGET.set(None);
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -1633,6 +1675,21 @@ impl WaylandWindowStatePtr {
             && let Some(key_char) = &event.keystroke.key_char
         {
             let mut state = self.state.borrow_mut();
+            if plain
+                && crate::TEXT_TARGET.take() == Some(state.handle.window_id())
+                && let Some(focus) = state
+                    .input_handler
+                    .as_ref()
+                    .and_then(PlatformInputHandler::focus_id)
+                && text::push(&mut state.pending_text, focus, key_char)
+            {
+                return;
+            }
+            if state.pending_text.is_some() {
+                drop(state);
+                self.flush_text();
+                state = self.state.borrow_mut();
+            }
             if let Some(mut input_handler) = state.input_handler.take() {
                 drop(state);
                 input_handler.replace_text_in_range(None, key_char);
@@ -1642,6 +1699,7 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn set_focused(&self, focus: bool) {
+        self.flush_text();
         self.state.borrow_mut().active = focus;
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {

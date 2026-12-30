@@ -101,16 +101,26 @@ impl ComposerInput {
     }
 }
 
+fn is_reference(line: &str) -> bool {
+    line.starts_with("工作交接 ·") || line.starts_with(role::ROUTE) || recap::excerpt_heading(line)
+}
+
+// Presentation only. The send path validates the reference, target and
+// revision on the worker even if a material chip is no longer attached.
+pub(in crate::desk::ui::chat) fn has_reference(prompt: &str) -> bool {
+    prompt.contains('>') && prompt.lines().filter_map(quote).any(is_reference)
+}
+
 fn validate(desk: &Desk, text: &str, can_share: bool) -> std::result::Result<bool, String> {
     let mut referenced = false;
     let mut lines = text.lines().peekable();
     while let Some(raw) = lines.next() {
         let Some(line) = quote(raw) else { continue };
-        let brief = line.starts_with("工作交接 ·");
-        let route = line.strip_prefix(role::ROUTE);
-        if route.is_none() && !brief && !recap::excerpt_heading(line) {
+        if !is_reference(line) {
             continue;
         }
+        let brief = line.starts_with("工作交接 ·");
+        let route = line.strip_prefix(role::ROUTE);
         referenced = true;
         if !can_share {
             return Err("当前接收方的材料权限已关闭。请核对权限，或移除摘录。".into());

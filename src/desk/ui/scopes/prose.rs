@@ -62,7 +62,7 @@ pub(super) struct Block {
     tokens: Vec<(Range<usize>, Token)>,
     math: Option<String>,
     callout: Option<String>,
-    heading: bool,
+    pub(super) heading: bool,
 }
 pub(super) fn footnote(id: &str) -> String {
     id.parse::<usize>()
@@ -307,3 +307,6 @@ mod tests {
         assert!(o.links.is_empty());
     }
 }
+
+#[cfg(test)]
+pub(super) mod samples;

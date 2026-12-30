@@ -89,6 +89,7 @@ pub(super) fn label(person: &Performer) -> String {
                 "codex" => "Codex",
                 "opencode" => "OpenCode",
                 "pi" => "Pi",
+                "omp" => "OMP",
                 _ => name,
             };
             format!("Agent · {program}")
@@ -483,7 +484,7 @@ pub(super) fn timed_turn(
     let date = desk.view.date;
     let zone = desk.zone;
     let seq = desk.view.cursor.seq;
-    let reply = input.send_checked(desk, |desk| {
+    let reply = input.send_checked(desk, true, |desk| {
         turn.check_cancel()?;
         turn.timing = Some(Timing {
             scope: desk.scope,

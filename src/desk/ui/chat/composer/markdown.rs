@@ -8,7 +8,10 @@ mod format;
 mod tests;
 
 const WRITING: &str = "DailyChatWriting";
-actions!(chat_writing, [DraftBold, DraftItalic, DraftSource]);
+actions!(
+    chat_writing,
+    [DraftBold, DraftItalic, DraftSource, SuggestDraft]
+);
 
 pub(in crate::desk) fn bind_keys(cx: &mut App) {
     cx.bind_keys(shortcuts());
@@ -16,6 +19,7 @@ pub(in crate::desk) fn bind_keys(cx: &mut App) {
 
 fn shortcuts() -> impl IntoIterator<Item = KeyBinding> {
     [
+        KeyBinding::new("ctrl-j", SuggestDraft, Some(WRITING)),
         KeyBinding::new("ctrl-b", DraftBold, Some(WRITING)),
         KeyBinding::new("ctrl-i", DraftItalic, Some(WRITING)),
         KeyBinding::new("ctrl-e", DraftSource, Some(WRITING)),
@@ -36,6 +40,7 @@ pub(super) struct Markdown {
 
 #[derive(Clone, Copy)]
 enum Command {
+    Suggest,
     Source(bool),
     Format(Format),
 }
@@ -77,6 +82,13 @@ impl Target {
             return;
         }
 
+        if matches!(command, Command::Suggest) {
+            if self.field == app.input && self.field.read(cx).is_editable() {
+                self.field.update(cx, |s, cx| s.focus(w, cx));
+                app.toggle_suggestions(w, cx);
+            }
+            return;
+        }
         // A popup can outlive either the selected conversation or the queued
         // entry that opened it. Never redirect a key or a late click.
         let markdown = if self.field == app.input {
@@ -108,7 +120,7 @@ impl Target {
                     s.set_selected_range_with_direction(change.selection, reversed, cx);
                     w.notify_text_input_changed(&s.focus_handle(cx));
                 }
-                Command::Format(_) => {}
+                Command::Format(_) | Command::Suggest => {}
             }
             s.focus(w, cx);
         });
@@ -161,6 +173,11 @@ impl Target {
                     .item(item("实时排版", Command::Source(false)).checked(!source))
                     .item(item("源码", Command::Source(true)).checked(source))
                     .separator();
+                if !waiting {
+                    menu = menu
+                        .item(item("写作建议    Ctrl+J", Command::Suggest))
+                        .separator();
+                }
                 for (label, format) in menu_formats(waiting) {
                     menu = menu.item(item(label, Command::Format(format)));
                 }

@@ -1,7 +1,7 @@
 //! Device-only connection inspector. Discovery is explicit and never dispatches a prompt.
-use super::chat::composer::MODEL_EDITORS;
+use super::chat::composer::{LOCAL_MODEL_EDITORS, MODEL_EDITORS, model_program};
 use super::*;
-use mcbtodo_client::desk::ModelService;
+use mcbtodo_client::desk::{AgentProgram, ModelService};
 mod services;
 
 /// A settings search result can navigate to a connection, never activate it.
@@ -20,8 +20,10 @@ enum SourceRow {
 
 pub(super) fn targets(desk: &Desk) -> Vec<Target> {
     let mut rows = Vec::new();
-    for agent in MODEL_EDITORS.into_iter().chain(["pi"]) {
-        if let Ok(labels) = desk.existing_models(agent) {
+    for agent in MODEL_EDITORS.into_iter().chain(LOCAL_MODEL_EDITORS) {
+        if MODEL_EDITORS.contains(&agent)
+            && let Ok(labels) = desk.existing_models(agent)
+        {
             rows.extend(labels.into_iter().map(|label| {
                 let title = short_model(&label).to_owned();
                 Target {
@@ -114,13 +116,24 @@ struct Provider {
 
 impl Provider {
     fn probe(desk: &Desk, name: &'static str) -> Self {
-        let program_error = if name == "pi" {
-            (!desk.agent_programs().is_ok_and(|programs| {
-                programs
-                    .iter()
-                    .any(|p| p.name == "pi" && p.protocol == "pi")
-            }))
-            .then(|| "未检测到可用的 Pi".into())
+        let programs = if LOCAL_MODEL_EDITORS.contains(&name) {
+            desk.agent_programs().unwrap_or_default()
+        } else {
+            vec![]
+        };
+        Self::inspect(desk, name, &programs)
+    }
+
+    fn installed(name: &str, programs: &[AgentProgram]) -> bool {
+        programs
+            .iter()
+            .any(|p| p.name == name && model_program(name, &p.protocol))
+    }
+
+    fn inspect(desk: &Desk, name: &'static str, programs: &[AgentProgram]) -> Self {
+        let program_error = if LOCAL_MODEL_EDITORS.contains(&name) {
+            (!Self::installed(name, programs))
+                .then(|| format!("未检测到可用的 {}", agent_label(name)))
         } else {
             desk.native_program(name).err().map(|e| e.to_string())
         };
@@ -131,7 +144,9 @@ impl Provider {
             .map(|e| e.to_string())
             .or(program_error);
         let account = match &program_error {
-            None if name == "pi" => Existing::Unavailable("仅使用本机服务".into()),
+            None if LOCAL_MODEL_EDITORS.contains(&name) => {
+                Existing::Unavailable("仅使用本机服务".into())
+            }
             None => Existing::discover(
                 desk.existing_model(name).map_err(|e| e.to_string()),
                 desk.existing_models(name).unwrap_or_default(),
@@ -140,10 +155,16 @@ impl Provider {
         };
         Self {
             name,
+            local: program_error
+                .is_none()
+                .then(|| desk.local_model(name))
+                .flatten(),
             program_error,
             account,
-            local: desk.local_model(name),
-            preferred: desk.default_existing(name),
+            preferred: MODEL_EDITORS
+                .contains(&name)
+                .then(|| desk.default_existing(name))
+                .flatten(),
             peers: services
                 .as_ref()
                 .ok()
@@ -157,6 +178,17 @@ impl Provider {
                 .map(|(s, _)| s)
                 .collect(),
         }
+    }
+
+    // Only a service bound to this client counts. A shared endpoint
+    // that belongs to another program cannot stand in for an installation.
+    fn local_client(desk: &Desk, name: &'static str, programs: &[AgentProgram]) -> Option<Self> {
+        let provider = Self::inspect(desk, name, programs);
+        provider.available_locally(programs).then_some(provider)
+    }
+
+    fn available_locally(&self, programs: &[AgentProgram]) -> bool {
+        Self::installed(self.name, programs) || self.services.iter().any(|s| !s.model.is_empty())
     }
 
     fn stale_default(&self) -> Option<&str> {
@@ -302,10 +334,12 @@ impl Workbench {
             .into_iter()
             .map(|name| Provider::probe(&self.shown, name))
             .collect::<Vec<_>>();
-        let pi = Provider::probe(&self.shown, "pi");
-        if pi.program_error.is_none() {
-            providers.push(pi);
-        }
+        let programs = self.shown.agent_programs().unwrap_or_default();
+        providers.extend(
+            LOCAL_MODEL_EDITORS
+                .into_iter()
+                .filter_map(|name| Provider::local_client(&self.shown, name, &programs)),
+        );
         let selected = preferred(&providers, current);
 
         let forms = providers
@@ -335,7 +369,14 @@ impl Workbench {
             return;
         }
         if self.select_settings(Tab::Programs, window, cx) {
-            self.select_model_provider(requested);
+            if !self.select_model_provider(requested) && LOCAL_MODEL_EDITORS.contains(&requested) {
+                self.refresh_connections(None, window, cx);
+                if !self.select_model_provider(requested) {
+                    self.error = Some("程序已变化，请重新检测。".into());
+                    cx.notify();
+                    return;
+                }
+            }
             self.inspect_program(window, cx);
         }
     }
@@ -454,6 +495,9 @@ impl Workbench {
             return;
         }
         if let Some(form) = self.connection_mut() {
+            if personal && !MODEL_EDITORS.contains(&form.provider.name) {
+                return;
+            }
             if form.personal != personal {
                 form.personal = personal;
                 form.reset_status();
@@ -489,7 +533,7 @@ impl Workbench {
             None
         };
         let active = active.filter(|_| invalid.is_none());
-        let personal = provider.name != "pi"
+        let personal = MODEL_EDITORS.contains(&provider.name)
             && active.map_or_else(
                 || {
                     provider.preferred.is_some()
@@ -549,23 +593,26 @@ impl Workbench {
         let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) else {
             return;
         };
+        let programs = self.shown.agent_programs().unwrap_or_default();
         for form in &mut panel.forms {
             let name = form.provider.name;
             if Some(name) == except || form.editor.blocked(cx) {
                 continue;
             }
-            let provider = Provider::probe(&self.shown, name);
+            let provider = Provider::inspect(&self.shown, name, &programs);
             form.reset_status();
             form.editor.refresh(&provider, w, cx);
             form.rebind(provider);
         }
-        if !panel.forms.iter().any(|f| f.provider.name == "pi") {
-            let pi = Provider::probe(&self.shown, "pi");
-            if pi.program_error.is_none() {
-                let form = self.connection_form(pi, w, cx);
-                if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
-                    panel.forms.push(form);
-                }
+        let missing = LOCAL_MODEL_EDITORS
+            .into_iter()
+            .filter(|name| !panel.forms.iter().any(|f| f.provider.name == *name))
+            .filter_map(|name| Provider::local_client(&self.shown, name, &programs))
+            .collect::<Vec<_>>();
+        for provider in missing {
+            let form = self.connection_form(provider, w, cx);
+            if let Some(panel) = self.settings.as_mut().and_then(|s| s.connections.as_mut()) {
+                panel.forms.push(form);
             }
         }
         cx.notify();
@@ -741,7 +788,7 @@ impl Workbench {
         let inset = agents::program_inset(width);
         let header = pane::header(agent_label(name))
             .when(
-                name != "pi" && self.shown.can_select_project_agent(),
+                MODEL_EDITORS.contains(&name) && self.shown.can_select_project_agent(),
                 |bar| {
                     bar.child(
                         control("program-project")
@@ -776,7 +823,8 @@ impl Workbench {
         if let Some(program) = program {
             let protocol = match name {
                 "codex" => "App Server",
-                "pi" => "单轮文字 · 不调用工具",
+                "pi" => "仅文字 · 默认单轮 · 不调用工具",
+                "omp" => "原生 RPC · 仅文字 · 默认单轮 · 不调用工具",
                 _ => "ACP",
             };
             let path = program.program.display().to_string();
@@ -796,6 +844,16 @@ impl Workbench {
                     ),
             );
         }
+        if LOCAL_MODEL_EDITORS.contains(&name)
+            && self.shown.agent_name() == name
+            && provider.program_error.is_none()
+            && crate::desk::session::protocol::continuity(&self.shown).is_some()
+        {
+            content = content.child(
+                caption("可在会话的接收方菜单开启「保留本次对话」。程序仅在内存保留普通文字上下文。附工作、技能或资料时独立发送。停止、切换程序、身份或服务变化、空闲 15 分钟后，旧上下文不再复用。")
+                    .line_height(px(21.)),
+            );
+        }
         if let Some(problem) = &provider.program_error {
             content = content
                 .child(
@@ -804,7 +862,7 @@ impl Workbench {
                         .line_height(px(21.)),
                 )
                 .child(caption("安装后请在程序列表点击「重新检测」。").line_height(px(21.)));
-            if problem.contains(&format!("/usr/bin/{name}")) {
+            if MODEL_EDITORS.contains(&name) && problem.contains(&format!("/usr/bin/{name}")) {
                 let site = if name == "codex" {
                     "https://developers.openai.com/codex/cli/"
                 } else {
@@ -843,7 +901,7 @@ impl Workbench {
                     app.switch_source(personal, w, cx);
                 })));
             }
-            if name != "pi" {
+            if MODEL_EDITORS.contains(&name) {
                 content = content.child(modes);
             }
             if settings.personal {
@@ -985,6 +1043,34 @@ mod tests {
             services: vec![],
             peers: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_service_editor_requires_the_exact_local_program() {
+        let mut programs = vec![AgentProgram {
+            name: "omp".into(),
+            protocol: "acp".into(),
+            program: "/fake".into(),
+        }];
+        let mut local = provider("omp", false);
+        local.services.push(ModelService {
+            id: Id::new_v4(),
+            name: "shared".into(),
+            endpoint: "http://127.0.0.1:1234/v1".into(),
+            model: String::new(),
+            default: false,
+        });
+        assert!(!local.available_locally(&programs));
+        local.services[0].model = "independent".into();
+        assert!(local.available_locally(&[]));
+        assert!(!Provider::installed("omp", &programs));
+        programs[0].protocol = "omp".into();
+        assert!(Provider::installed("omp", &programs));
+        assert!(!Provider::installed("pi", &programs));
+        assert_eq!(
+            preferred(&[provider("pi", false), provider("omp", false)], "omp"),
+            1
+        );
     }
 
     #[test]

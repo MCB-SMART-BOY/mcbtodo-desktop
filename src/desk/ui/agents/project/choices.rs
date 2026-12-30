@@ -12,6 +12,9 @@ pub(super) struct Choice {
 pub(super) fn inventory(kit: &AgentKit, native: &[&str]) -> Vec<Choice> {
     let mut entries = Vec::new();
     for &name in native {
+        if chat::composer::LOCAL_MODEL_EDITORS.contains(&name) {
+            continue;
+        }
         entries.push(Choice {
             name: name.to_owned(),
             project: true,
@@ -20,7 +23,10 @@ pub(super) fn inventory(kit: &AgentKit, native: &[&str]) -> Vec<Choice> {
     }
     entries.extend(
         kit.recipients()
-            .filter(|p| !native.contains(&p.name.as_str()))
+            .filter(|p| {
+                !native.contains(&p.name.as_str())
+                    || chat::composer::LOCAL_MODEL_EDITORS.contains(&p.name.as_str())
+            })
             .map(|p| Choice {
                 name: p.name.clone(),
                 project: false,
@@ -102,6 +108,19 @@ mod tests {
         );
         assert_eq!(initial(&choices, "missing"), None);
         assert_eq!(initial(&choices, "local"), None);
+    }
+
+    #[test]
+    fn local_model_clients_never_inherit_a_project_directory() {
+        let kit = AgentKit {
+            programs: vec![program("pi", "pi"), program("omp", "omp")],
+            ..Default::default()
+        };
+        let choices = inventory(&kit, &["pi", "omp"]);
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().all(|c| !c.project && c.recipient.is_some()));
+        assert_eq!(initial(&choices, "local"), None);
+        assert_eq!(initial(&choices, "omp"), Some(1));
     }
 
     #[test]

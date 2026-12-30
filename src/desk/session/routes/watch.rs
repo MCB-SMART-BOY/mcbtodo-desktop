@@ -16,6 +16,7 @@ pub(in crate::desk) struct Ticket {
 pub(in crate::desk) enum Stage {
     Waiting,
     Reply,
+    Returned,
     Stopped,
     Check,
 }
@@ -54,12 +55,11 @@ impl Book {
         }
     }
     pub(in crate::desk::session) fn settle(&mut self, chat: Id, r: &TurnReceipt) {
-        let stage = if r.delivered {
-            Stage::Reply
-        } else if r.state.cancel.load(Ordering::Acquire) && !r.needs_check() {
-            Stage::Stopped
-        } else {
-            Stage::Check
+        let stage = match r.outcome() {
+            Outcome::Replied => Stage::Reply,
+            Outcome::ReturnedAfterStop => Stage::Returned,
+            Outcome::Stopped => Stage::Stopped,
+            Outcome::Check => Stage::Check,
         };
         self.finish(chat, r.id, stage);
     }
@@ -133,6 +133,47 @@ mod tests {
             source: Id::new_v4(),
             turn: Id::new_v4(),
         }
+    }
+
+    #[test]
+    fn subscription_and_alerts_do_not_treat_an_interrupt_request_as_an_ack() {
+        let mut r = TurnReceipt {
+            id: Id::new_v4(),
+            delivered: false,
+            state: TurnState::default(),
+            prompt: None,
+            only_here: false,
+            plan_unknown: false,
+            copy_text: None,
+        };
+        r.state.cancel.store(true, Ordering::Release);
+        let observe = |receipt: &TurnReceipt| {
+            let t = Ticket {
+                turn: receipt.id,
+                ..request()
+            };
+            let mut book = Book::default();
+            assert!(book.arm(t));
+            book.settle(t.source, receipt);
+            let alert = signals::Event::current(t.source, None, Some(receipt));
+            (book.get(t.home).unwrap().1, alert.map(|e| e.channel()))
+        };
+        assert_eq!(observe(&r), (Stage::Stopped, None));
+        r.state.progress = QuestionProgress::Received;
+        assert_eq!(
+            observe(&r),
+            (Stage::Returned, Some(signals::Channel::Finished))
+        );
+        r.state.progress = QuestionProgress::Unknown;
+        r.state.interruption = Some(Interruption::InterruptUnconfirmed);
+        assert_eq!(observe(&r), (Stage::Check, Some(signals::Channel::Failed)));
+        r.state.interruption = Some(Interruption::InterruptConfirmed);
+        assert_eq!(observe(&r), (Stage::Stopped, None));
+        r.plan_unknown = true;
+        assert_eq!(observe(&r), (Stage::Check, Some(signals::Channel::Failed)));
+        r.plan_unknown = false;
+        r.state.interruption = Some(Interruption::WriteUnconfirmed);
+        assert_eq!(observe(&r), (Stage::Check, Some(signals::Channel::Failed)));
     }
 
     #[test]

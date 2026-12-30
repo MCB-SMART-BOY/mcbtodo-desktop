@@ -13,6 +13,7 @@ mod pending;
 mod queue;
 mod quotes;
 pub(super) mod state;
+pub(super) mod suggest;
 mod writing;
 
 use super::*;
@@ -28,19 +29,46 @@ pub(super) use state::ComposerState;
 // Native, multi-turn clients with both project and personal configurations.
 // Conversation recipients come from device discovery, independently.
 pub(in crate::desk::ui) const MODEL_EDITORS: [&str; 2] = ["opencode", "codex"];
+// These clients bind their own model to a shared local endpoint. They
+// never inherit a personal login or qualify as project launchers.
+pub(in crate::desk::ui) const LOCAL_MODEL_EDITORS: [&str; 2] = ["pi", "omp"];
+
+pub(in crate::desk::ui) fn model_program(name: &str, protocol: &str) -> bool {
+    name == protocol && (MODEL_EDITORS.contains(&name) || LOCAL_MODEL_EDITORS.contains(&name))
+}
+
+fn continuity_status(enabled: bool, active: bool) -> &'static str {
+    match (enabled, active) {
+        (false, _) => "默认单轮 · 开启后仅保留文字上下文",
+        (true, false) => "从下一次纯文字提问开始",
+        (true, true) => "文字对话已连接 · 空闲 15 分钟后结束",
+    }
+}
+
 const LOCAL_ONLY: &str = "此平台可使用本机记录和工作区命令。外部 Agent 仅能在 Linux 运行。";
+
+// A validated local endpoint or an existing personal model, combined with
+// support for structured edits, excludes plain text and unbound ACP profiles.
+pub(super) fn restricted(desk: &Desk) -> bool {
+    desk.agent_project().is_none()
+        && desk.accepts_focus_edits()
+        && (desk.active_endpoint().is_some()
+            || desk.active_model().is_some_and(|(_, personal)| personal))
+}
+
+pub(super) fn vault_eligible(desk: &Desk) -> bool {
+    restricted(desk)
+        && desk.agent_access().send
+        && desk.is_owner()
+        && desk.session_id().is_none()
+        && desk.scope == desk.view.cursor.root
+}
 
 // ACP permission requests do not grant use of the native CLI. Vault and CLI
 // grants are checked separately at dispatch, so the preview stays conditional.
 pub(super) fn cli_eligible(desk: &Desk) -> bool {
     let access = desk.agent_access();
-    desk.agent_project().is_none()
-        && MODEL_EDITORS.contains(&desk.agent_name())
-        && access.tools
-        && access.focus
-        && desk.is_owner()
-        && desk.session_id().is_none()
-        && desk.scope == desk.view.cursor.root
+    vault_eligible(desk) && desk.active_endpoint().is_some() && access.tools && access.focus
 }
 
 // Keep old conversations readable on a different host. Never silently turn
@@ -56,6 +84,7 @@ pub(in crate::desk::ui) fn agent_label(id: &str) -> &str {
         "local" => "本机记录",
         "codex" => "Codex",
         "pi" => "Pi",
+        "omp" => "OMP",
         "opencode" => "OpenCode",
         _ => id,
     }
@@ -166,21 +195,45 @@ fn submit_label(line: &str, local: bool, drafting: bool, sending: bool) -> &'sta
 fn question_hint(attached: bool, structured: bool, draft: bool) -> &'static str {
     if attached && structured && draft {
         "本机会话 · 可为所附工作起草最多 3 项共享修改"
+    } else if attached {
+        "本机会话 · 已附工作，不起草共享计划"
     } else {
-        "本机会话 · 本轮不起草共享计划"
+        "本机会话"
     }
 }
 
-fn question_notice(restricted: bool, hint: Option<&str>, narrow: bool) -> String {
+fn text_route_hint(continuity: (bool, bool), expired: bool, separate: bool) -> &'static str {
+    match (continuity, expired, separate) {
+        ((false, _), _, _) => "本机会话 · 每轮独立发送",
+        (_, _, true) => "本轮独立发送 · 不加入连续对话",
+        (_, true, _) => "对话连接已结束 · 请在接收方菜单重新开启或关闭保留",
+        ((true, true), _, _) => "本机会话 · 接续文字对话",
+        ((true, false), _, _) => "本机会话 · 从本轮开始保留文字上下文",
+    }
+}
+
+fn question_notice(
+    restricted: bool,
+    hint: Option<&str>,
+    narrow: bool,
+    vault: bool,
+    cli: bool,
+) -> String {
     if !restricted {
         return hint.unwrap_or_default().to_owned();
     }
-    let mut text = String::from("受限模式 · ");
+    let mut text = String::from("受限模式");
     if let Some(note) = hint {
+        text.push_str(" · ");
         text.push_str(note);
-        text.push(if narrow { '\n' } else { '。' });
     }
-    text.push_str("Vault 与 CLI 另行授权。授权内容可发往模型。");
+    text.push(if narrow { '\n' } else { '。' });
+    if cli {
+        text.push_str("Vault 与 CLI 另行授权。");
+    } else if vault {
+        text.push_str("Vault 文件另行授权。");
+    }
+    text.push_str("授权内容可发往模型。");
     text
 }
 
@@ -349,11 +402,12 @@ impl Workbench {
             return;
         }
         #[cfg(target_os = "linux")]
-        if name == "pi"
-            && self.agents.protocol(name) == Some("pi")
-            && self.shown.local_model(name).is_none()
-        {
-            self.configure_model(name, w, cx);
+        if LOCAL_MODEL_EDITORS.contains(&name) && self.agents.protocol(name) == Some(name) {
+            if self.shown.agent_name() == name || self.shown.local_model(name).is_none() {
+                self.configure_model(name, w, cx);
+            } else {
+                self.pick_recipient(name, w, cx);
+            }
             return;
         }
         if !MODEL_EDITORS.contains(&name)
@@ -377,6 +431,22 @@ impl Workbench {
         } else {
             self.configure_model(name, w, cx);
         }
+    }
+
+    // Read through the adapter every time. Neither a parked tab nor a
+    // reselected program should inherit a checkmark from the UI.
+    fn text_continuity(&self) -> Option<(bool, bool)> {
+        if self.page != Page::Chat
+            || self.read_denied
+            || self.offline.is_some()
+            || self.reconnect
+            || self.parked()
+            || self.shown.agent_project().is_some()
+            || !LOCAL_MODEL_EDITORS.contains(&self.shown.agent_name())
+        {
+            return None;
+        }
+        crate::desk::session::protocol::continuity(&self.shown)
     }
 
     fn recipient_menu(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -446,6 +516,48 @@ impl Workbench {
                                 });
                             }),
                     );
+                }
+                if app.shown.conversation_id() == conversation
+                    && let Some((enabled, active)) = app.text_continuity()
+                {
+                    let target = owner.clone();
+                    let recipient = crate::desk::ui::materials::Recipient::current(&app.shown);
+                    menu = menu
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("保留本次对话")
+                                .checked(enabled)
+                                .disabled(app.sending || app.shown.agent_running())
+                                .on_click(move |_, _, cx| {
+                                    let _ = target.update(cx, |app, cx| {
+                                        if app.sending
+                                            || app.shown.agent_running()
+                                            || app.text_continuity() != Some((enabled, active))
+                                            || crate::desk::ui::materials::Recipient::current(
+                                                &app.shown,
+                                            ) != recipient
+                                        {
+                                            return;
+                                        }
+                                        if let Err(error) =
+                                            crate::desk::session::protocol::set_continuity(
+                                                &app.shown, !enabled,
+                                            )
+                                        {
+                                            app.error = Some(error.to_string());
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .label(
+                            if enabled && crate::desk::session::protocol::expired(&app.shown) {
+                                "连接已结束 · 关闭后可重新开启"
+                            } else {
+                                continuity_status(enabled, active)
+                            },
+                        )
+                        .label("附工作、技能或资料时独立发送");
                 }
                 #[cfg(target_os = "linux")]
                 if app.shown.can_select_project_agent() {
@@ -789,23 +901,37 @@ impl Workbench {
         } else {
             None
         };
+        let blocked = blocked.or_else(|| if slash { None } else { self.passage_warning() });
+        let budget = self.materials.budget(&line);
+        let limit = budget.and_then(|b| b.reason());
         let ctrl_enter = self.chat_options.ctrl_enter;
         let enabled = !self.sending
             && !self.checking_vault_permission()
             && blocked.is_none()
+            && limit.is_none()
             && self.offline.is_none()
             && !line.trim().is_empty()
             && !(ask && local)
             && (slash || !local || desk.conversation_warning().is_none())
             && (slash || local || !self.attachment_is_stale());
-        let label = submit_label(&line, local, desk.drafting(), self.sending);
+        let fill = self.filling_command(&line, w, cx);
+        let label = if fill {
+            "补全"
+        } else {
+            submit_label(&line, local, desk.drafting(), self.sending)
+        };
         let sharing = !local
             && (Desk::shares_focus(&line)
                 || (!slash && self.chat_share.is_some() && !self.attachment_is_stale()));
         let layout = ComposerLayout::new(width, short, sharing);
         let c = colors();
         let foreground = if enabled { c.inverse } else { c.muted };
-        let send = clickable("send")
+        // Losing input focus on mouse-down would dismiss the suggestion
+        // panel before mouse-up and dispatch the unfinished text instead.
+        let send = clickable(if fill { "fill-command" } else { "send" })
+            .when(fill, |button| {
+                button.on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
+            })
             .h(px(if layout.split_route { 36. } else { 30. }))
             .px(px(10.))
             .gap(px(4.))
@@ -816,14 +942,16 @@ impl Workbench {
             .text_color(rgb(foreground))
             .aria_label(label)
             .tooltip(move |w, cx| {
-                let shortcut = if ctrl_enter {
+                let shortcut = if fill {
+                    "Tab 只填入草稿"
+                } else if ctrl_enter {
                     "Ctrl Enter 提交，Enter 换行"
                 } else {
                     "Enter 提交，Shift Enter 换行"
                 };
                 gpui_kit::component::tooltip::Tooltip::new(format!(
                     "{label} · {}",
-                    blocked.unwrap_or(shortcut)
+                    blocked.or(limit).unwrap_or(shortcut)
                 ))
                 .build(w, cx)
             });
@@ -841,8 +969,12 @@ impl Workbench {
                         && key == state::Key::of(&app.shown)
                         && version == app.input_version
                     {
-                        let text = app.input.read(cx).value().to_string();
-                        app.submit_chat(text, w, cx);
+                        if fill {
+                            app.complete_selected(true, w, cx);
+                        } else {
+                            let text = app.input.read(cx).value().to_string();
+                            app.submit_chat(text, w, cx);
+                        }
                     }
                 }))
         } else {
@@ -920,11 +1052,15 @@ impl Workbench {
                 recovery = recovery.child(caption("核对后可再次发送").truncate());
             }
             area = area.child(recovery);
-        } else if self.last_turn.is_none() && desk.interrupted_prompt().is_some() {
-            area = area.child(caption(
-                "上次提问未完成。请在对话记录中核对原文、工具和计划，勿重复发送。",
-            ));
+        } else if self.last_turn.is_none()
+            && self.finished_turn().is_none()
+            && desk.interrupted_prompt().is_some()
+        {
+            // Restored history has no current turn to acknowledge. An explicit
+            // acknowledgement clears the notice for the active turn only.
+            area = area.child(caption("上次提问可能已发出，未自动重发。可查看原始记录。"));
         }
+        let tight = height < 380.;
         let mut input = column()
             .flex_none()
             .capture_action(cx.listener(
@@ -958,8 +1094,20 @@ impl Workbench {
             }))
             .rounded(px(11.))
             .px(px(12.))
-            .py(px(if !short && sharing { 12. } else { 8. }))
-            .gap(px(if sharing { 6. } else { 4. }));
+            .py(px(if tight {
+                4.
+            } else if !short && sharing {
+                12.
+            } else {
+                8.
+            }))
+            .gap(px(if tight {
+                2.
+            } else if sharing {
+                6.
+            } else {
+                4.
+            }));
         if sharing && let Some(work) = self.selected() {
             let due = work
                 .item
@@ -1008,7 +1156,7 @@ impl Workbench {
         if let Some(reference) = self.quote_strip(&line, cx) {
             input = input.child(reference);
         }
-        if line.len() > 4096 {
+        if budget.is_none() && line.len() > 4096 {
             input = input.child(
                 caption(format!(
                     "{} 个 UTF-8 字节 · 请分段核对，原文未截断",
@@ -1025,7 +1173,7 @@ impl Workbench {
                     .aria_label("会话输入")
                     .w_full()
                     .min_h(px(layout.editor_floor))
-                    .max_h(px(155.))
+                    .max_h(px(if tight { 45. } else { 155. }))
                     .px(px(3.))
                     .py(px(2.))
                     .text_size(px(13.))
@@ -1060,9 +1208,20 @@ impl Workbench {
             );
         }
         let question = cfg!(target_os = "linux") && !local && (!slash || ask);
-        let restricted =
-            question && desk.agent_project().is_none() && MODEL_EDITORS.contains(&agent);
+        let restricted = question && restricted(desk);
         let hint = (question && !self.sending).then(|| {
+            if let Some(state) = self.text_continuity() {
+                if sharing {
+                    return "本轮独立发送 · 已附工作，不起草共享计划";
+                }
+                let separate =
+                    !self.materials.is_empty() || handoff::has_reference(prompt_text(&line));
+                #[cfg(all(feature = "team", target_os = "linux"))]
+                let separate = separate || !self.agents.chat.is_empty();
+                let expired =
+                    state == (true, false) && crate::desk::session::protocol::expired(desk);
+                return text_route_hint(state, expired, separate);
+            }
             question_hint(
                 sharing,
                 desk.accepts_focus_edits(),
@@ -1099,7 +1258,13 @@ impl Workbench {
                 .flex_none()
                 .gap(px(5.))
                 .when(!layout.split_route, |bar| bar.px_1());
-            let text = question_notice(restricted, hint, layout.split_route);
+            let text = question_notice(
+                restricted,
+                hint,
+                layout.split_route && !tight,
+                vault_eligible(desk),
+                cli_eligible(desk),
+            );
             if restricted {
                 notice = notice.child(icon(Icon::Lock, colors().muted));
             }
@@ -1114,7 +1279,7 @@ impl Workbench {
             );
         }
         if !self.materials.is_empty() {
-            input = input.child(self.material_strip(short, cx));
+            input = input.child(self.material_strip(short, budget, cx));
         }
         if let Some(reason) = blocked {
             input = input.child(caption(reason).text_color(rgb(colors().amber)));
@@ -1163,6 +1328,32 @@ impl Workbench {
 mod tests {
     use super::*;
     #[test]
+    fn text_context_is_announced_only_for_questions_that_can_join_it() {
+        assert!(text_route_hint((false, false), false, false).contains("每轮独立"));
+        assert!(text_route_hint((true, false), false, false).contains("本轮开始"));
+        assert!(text_route_hint((true, true), false, false).contains("接续"));
+        assert!(text_route_hint((true, false), true, false).contains("已结束"));
+        for (active, expired) in [(true, false), (false, false), (false, true)] {
+            assert!(text_route_hint((true, active), expired, true).contains("不加入"));
+        }
+        assert!(handoff::has_reference(prompt_text(
+            "/ask > 工作交接 · 排练"
+        )));
+        assert!(!handoff::has_reference("a > b 或者 > 普通引文"));
+    }
+
+    #[test]
+    fn retention_status_distinguishes_opt_in_from_a_live_connection() {
+        assert!(continuity_status(false, false).contains("单轮"));
+        assert_eq!(
+            continuity_status(false, true),
+            continuity_status(false, false)
+        );
+        assert!(continuity_status(true, false).contains("下一次"));
+        assert!(continuity_status(true, true).contains("15 分钟"));
+    }
+
+    #[test]
     fn composer_uses_the_actual_message_width_and_reserves_a_separate_narrow_route() {
         let left = 254.;
         let right = 278.;
@@ -1184,14 +1375,19 @@ mod tests {
     #[test]
     fn narrow_composer_keeps_both_permission_boundaries_and_the_work_action() {
         let hint = question_hint(false, false, false);
-        let text = question_notice(true, Some(hint), true);
+        let text = question_notice(true, Some(hint), true, true, true);
         let (scope, permissions) = text.split_once('\n').unwrap();
         assert!(permissions.contains("Vault 与 CLI 另行授权"));
         assert!(permissions.contains("授权内容可发往模型"));
         assert!(scope.contains("受限模式"));
-        assert!(scope.contains("不起草共享计划"));
-        assert_eq!(question_notice(false, Some(hint), true), hint);
-        assert!(!question_notice(true, Some(hint), false).contains('\n'));
+        assert!(!scope.contains("计划"));
+        assert!(question_hint(true, false, true).contains("不起草共享计划"));
+        let files = question_notice(true, None, true, true, false);
+        assert!(files.contains("Vault") && !files.contains("CLI"));
+        let plain = question_notice(true, Some(hint), false, false, false);
+        assert!(!plain.contains("Vault") && !plain.contains("CLI") && plain.contains("发往模型"));
+        assert_eq!(question_notice(false, Some(hint), true, false, false), hint);
+        assert!(!question_notice(true, Some(hint), false, true, true).contains('\n'));
         for width in [294., 311., 364., 532., 594.] {
             assert!(!ComposerLayout::new(width, false, false).icon_only_work);
         }

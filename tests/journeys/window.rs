@@ -1507,19 +1507,43 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
             }
             Ok(())
         };
+        // The 1040 px paper is centered beside the rail. The toolbar
+        // shrinks after the first choice. Find the title and deadline text
+        // on the same painted row before each click, including after a fold.
+        let row_y = |rows: std::ops::Range<usize>| -> Result<usize> {
+            let mut at = None;
+            poll("weekly work and deadline on the same row", || {
+                let frame = win.frame()?;
+                let lines = frame.as_chunks::<240>().0;
+                at = rows.clone().find(|&y| {
+                    Window::painted(&lines[y][71..93]) && Window::painted(&lines[y][212..227])
+                });
+                Ok(at.is_some())
+            })?;
+            Ok((at.context("missing weekly row")? * 860 + 430) / 156)
+        };
+        win.window_title(&win.window, "我的一周", Some("工作室"))?;
+        let top = row_y(38..46)?;
         capture("week.png")?;
-        win.click("267", "232")?; // Open and close the home scope selector without navigating.
-        win.click("267", "232")?;
-        win.click("1290", "210")?;
+        // Open and close the first home scope, without navigating.
+        win.click("909", &top.to_string())?;
+        win.click("909", &top.to_string())?;
+        win.click("326", "200")?; // Fold and reopen the unscheduled group.
+        win.click("326", "200")?;
+        let top = row_y(38..46)?;
+        win.click("1240", &top.to_string())?;
         capture("week-a.png")?;
-        win.click("371", "253")?;
-        win.click("1290", "362")?;
-        win.click("439", "348")?;
+        win.click("398", &(top + 33).to_string())?; // Monday
+        win.click("1240", &row_y(38..46)?.to_string())?; // Close the expanded target row.
+        let bottom = row_y(46..55)?;
+        win.click("1240", &bottom.to_string())?;
+        win.click("485", &(bottom + 33).to_string())?; // Tuesday
         capture("week-b.png")?;
-        win.click("309", "823")?;
+        win.click("356", "823")?;
         capture("groups.png")?;
+        win.window_title(&win.window, "我的一周", Some("工作室"))?;
         ensure!(ws.cli(&["workspace", "head"])? == head);
-        win.click("319", "250")?;
+        win.click("358", "238")?;
         win.title("共享计划 · 草案")?;
         capture("week-drafted.png")?;
         let (first, second) = if course < project {
@@ -1547,6 +1571,19 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
                 } else {
                     poster.trim()
                 }
+        );
+        // With no blocks or deadlines, the two Chinese titles sort report
+        // then poster. Scope grouping, independently, follows scope UUIDs.
+        let due = if first == &course {
+            "2026-12-14"
+        } else {
+            "2026-12-15"
+        };
+        ensure!(
+            list(&preview["rows"])?.len() == 1
+                && preview["rows"][0]["edit"]["action"] == "due"
+                && preview["rows"][0]["edit"]["date"] == due,
+            "the grouped draft did not retain its selected deadline"
         );
         let after = ws.json(&["week", "--date", DATE])?;
         ensure!(after["rows"] == week["rows"], "draft should not apply");

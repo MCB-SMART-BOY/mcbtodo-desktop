@@ -14,6 +14,17 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.browse_project_query(path, String::new(), None, w, cx);
+    }
+
+    pub(in crate::desk::ui::materials) fn browse_project_query(
+        &mut self,
+        path: PathBuf,
+        query: String,
+        mention: Option<PendingMention>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pending) = self.pick_snapshot(w, cx) else {
             return;
         };
@@ -34,7 +45,12 @@ impl Workbench {
                 }
                 app.materials.pending = None;
                 match result {
-                    Ok(folder) => app.show_project_folder(folder, pending.recipient, w, cx),
+                    Ok(folder) => {
+                        if let Some(edit) = mention {
+                            edit.clear(app, w, cx);
+                        }
+                        app.show_project_folder(folder, pending.recipient, query, w, cx);
+                    }
                     Err(_) => {
                         app.materials.warning =
                             Some("目录、权限或忽略规则已变化，请核对项目。".into())
@@ -50,10 +66,14 @@ impl Workbench {
         &mut self,
         folder: Folder,
         recipient: Recipient,
+        query: String,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let field = cx.new(|cx| InputState::new(w, cx).placeholder("在此文件夹中查找"));
+        if !query.is_empty() {
+            field.update(cx, |s, cx| s.set_value(query, w, cx));
+        }
         cx.subscribe_in(&field, w, |app, field, event: &InputEvent, w, cx| {
             let Some(browser) = app.materials.browser.as_ref() else {
                 return;
@@ -100,12 +120,22 @@ impl Workbench {
             self.browse_attached_project(entry.path, w, cx);
             return;
         }
+        self.preview_project_file(entry, None, w, cx);
+    }
+
+    pub(in crate::desk::ui::materials) fn preview_project_file(
+        &mut self,
+        entry: Entry,
+        mention: Option<PendingMention>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pending) = self.pick_snapshot(w, cx) else {
             return;
         };
         let desk = Arc::clone(&self.shown);
         w.focus(&self.focus, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     entry
@@ -113,11 +143,17 @@ impl Workbench {
                         .map(|file| vec![file])
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, w, cx| {
                 let result = result.map_err(|_: anyhow::Error| {
                     anyhow::anyhow!("文件或权限已变化，也可能超出大小限制。请重新选择。")
                 });
+                let before = app.materials.files.len();
                 app.receive_files(pending, result, cx);
+                if let Some(edit) = mention
+                    && app.materials.files.len() > before
+                {
+                    edit.clear(app, w, cx);
+                }
             });
         })
         .detach();

@@ -4,6 +4,7 @@ use mcbtodo_client::desk::Tool;
 mod citations;
 mod fence;
 mod figure;
+mod omp_report;
 mod receipt;
 pub(super) use citations::Origin;
 pub(in crate::desk::ui) use figure::NoteFigure;
@@ -18,6 +19,7 @@ pub(super) use timeline::message_count;
 #[derive(Default)]
 pub(super) struct State {
     find: Option<find::Find>,
+    pub(super) access_for: Option<Id>,
     expanded_brief: Option<Arc<Anchor>>,
     views: find::Views,
     streaming: find::Streaming,
@@ -42,6 +44,7 @@ pub(in crate::desk::ui) struct Anchor {
     actor: Option<String>,
     model: Option<String>,
     plan: Option<Id>,
+    has_tools: bool,
     refused_write: bool,
     user: bool,
 }
@@ -50,6 +53,34 @@ fn refused_write(m: &Message) -> bool {
         && m.tools
             .iter()
             .any(|tool| tool.name == "mcbtodo · 变更确认" && tool.status == "denied")
+}
+
+// The SDK stores a provisional record before dispatch and a different marker
+// on an interrupted stream. Match those envelopes before stripping actor names:
+// a normal answer quoting the warning is still a normal answer. Never change
+// the underlying record, copy source, or the authority to retry.
+fn interruption_text(m: &Message, raw: bool, live: bool) -> Option<std::borrow::Cow<'_, str>> {
+    if raw || live || m.user || m.actor.is_none() || m.plan.is_some() {
+        return None;
+    }
+    let (line, body) = m.text.split_once('\n').unwrap_or((&m.text, ""));
+    match line {
+        "本轮未完成 · 未收到完整结果，请先核对工具和共享计划。" if body.is_empty() =>
+            {}
+        crate::desk::session::STREAM_INTERRUPTED => {}
+        _ => return None,
+    }
+    let notice = match (m.tools.is_empty(), body.is_empty()) {
+        (true, true) => "未收到完整回复。",
+        (true, false) => "仅收到部分回复。",
+        (false, true) => "未收到完整回复。请先核对工具记录，避免重复执行。",
+        (false, false) => "仅收到部分回复。请先核对工具记录，避免重复执行。",
+    };
+    Some(if body.is_empty() {
+        std::borrow::Cow::Borrowed(notice)
+    } else {
+        std::borrow::Cow::Owned(format!("{notice}\n\n{body}"))
+    })
 }
 
 /// Presentation and available actions are independent. In particular a
@@ -74,6 +105,7 @@ impl Anchor {
             && self.user == m.user
             && self.model == m.model
             && self.plan == m.plan
+            && self.has_tools != m.tools.is_empty()
             && self.refused_write == refused_write(m)
     }
 
@@ -101,6 +133,29 @@ impl Anchor {
 }
 
 impl Workbench {
+    pub(super) fn inline_receipt(&self, cx: &App) -> bool {
+        if self.chat_details
+            || !self.follow_latest
+            || self.read_denied
+            || self.sending
+            || self.live.is_some()
+            || self.offline.is_some()
+            || self.error.is_some()
+            || self.chat_panels.transcript.find.is_some()
+            || self.shown.drafting()
+            || self.shown.confirm
+            || !self.input.read(cx).value().is_empty()
+            || self.input.read(cx).is_composing()
+        {
+            return false;
+        }
+        let Some(last) = &self.last_turn else {
+            return false;
+        };
+        self.finished_turn() == Some((last.id, false))
+            && last.matches_plain_interruption(&self.shown)
+    }
+
     fn picked_reply(&self, key: &Anchor) -> Option<&TextViewSelection> {
         self.chat_panels
             .transcript
@@ -305,7 +360,9 @@ impl Workbench {
         };
         // A refused write has a definitive decision even if the outer
         // command was interrupted. Never extrapolate it to other actions.
-        let text = if !self.chat_details
+        let text = if let Some(text) = interruption_text(message, self.chat_details, live) {
+            text
+        } else if !self.chat_details
             && !user
             && !live
             && body == "本轮未完成 · 已拒绝写入"
@@ -323,7 +380,11 @@ impl Workbench {
         };
         let rich = formatted(message, self.chat_details);
         let agent_reply = rich && !user && actor.is_some();
-        let anchor = (!live && !text.is_empty() && !self.read_denied).then(|| {
+        // An empty interrupted answer has one diagnostic with recovery
+        // actions. Do not display the placeholder as a second Agent reply.
+        let inline =
+            !user && !live && i + 1 == self.shown.messages.len() && self.inline_receipt(cx);
+        let anchor = (!inline && !live && !text.is_empty() && !self.read_denied).then(|| {
             if rich && let Some(key) = self.chat_panels.transcript.views.key(i, self) {
                 return key;
             }
@@ -342,6 +403,7 @@ impl Workbench {
                 actor: message.actor.clone(),
                 model: message.model.clone(),
                 plan: message.plan,
+                has_tools: !message.tools.is_empty(),
                 refused_write: refused_write(message),
                 user,
             })
@@ -500,7 +562,7 @@ impl Workbench {
             }
         }
         block = block.children(self.tool_blocks(i, &message.tools, cx));
-        if !body.is_empty() {
+        if !body.is_empty() && !inline {
             let mut bubble = div()
                 .id(format!("bubble-{}-{i}", self.shown.conversation_id()))
                 .min_w_0()
@@ -519,6 +581,9 @@ impl Workbench {
                         .preserve(bubble, &self.history, turn, live, parsing);
             }
             block = block.child(bubble);
+        }
+        if inline {
+            block = block.children(self.turn_receipt_card(cx));
         }
         #[cfg(target_os = "linux")]
         if let Some(strip) = delivery {
@@ -639,7 +704,8 @@ impl Workbench {
         let mut rows = Vec::new();
         // Scope and provider occupy the first child of the history.
         let mut row_index = 1;
-        if desk.messages.is_empty() && !desk.confirm && !self.sending && self.model_picker.is_none()
+        let mut visible = timeline::rows(&desk.messages, self.chat_details).peekable();
+        if visible.peek().is_none() && !desk.confirm && !self.sending && self.model_picker.is_none()
         {
             if let Some(intro) = self.handoff_intro(compact || short, cx) {
                 return thread.child(intro);
@@ -725,13 +791,13 @@ impl Workbench {
             }
             thread = thread.child(empty);
         }
-        for (i, message, event) in timeline::rows(&desk.messages, self.chat_details) {
+        for (i, message, event) in visible {
             let position = row_index;
             row_index += 1;
             rows.push((i, position));
             if let Some(label) = event {
                 rows.pop();
-                let work = message.text.trim_start().starts_with("/focus ");
+                let work = timeline::selects_work(&message.text);
                 let action = if work { "已选工作" } else { "已切换至" };
                 thread = thread.child(
                     row()
@@ -843,6 +909,7 @@ fn identical_words_do_not_reuse_a_different_receipt_or_model() {
         actor: m.actor.clone(),
         model: None,
         plan: None,
+        has_tools: false,
         refused_write: false,
     };
     assert!(anchor.same_message(&m));
@@ -859,4 +926,43 @@ fn identical_words_do_not_reuse_a_different_receipt_or_model() {
         detail: String::new(),
     });
     assert!(!anchor.same_message(&m));
+}
+
+#[test]
+fn interrupted_turn_only_rephrases_sdk_envelopes_and_preserves_partial_text() {
+    let marker = "本轮未完成 · 请先核对工具和共享计划。";
+    let mut m = Message {
+        user: false,
+        text: marker.into(),
+        actor: Some("example".into()),
+        model: None,
+        plan: None,
+        tools: vec![],
+    };
+    let shown = |m: &Message| interruption_text(m, false, false).map(|s| s.into_owned());
+    assert_eq!(shown(&m).as_deref(), Some("未收到完整回复。"));
+    assert_eq!(m.text, marker);
+    assert!(interruption_text(&m, true, false).is_none());
+    assert!(interruption_text(&m, false, true).is_none());
+    m.user = true;
+    assert!(shown(&m).is_none());
+    m.user = false;
+    m.plan = Some(Id::new_v4());
+    assert!(shown(&m).is_none());
+    m.plan = None;
+    m.text = format!("example · {marker}");
+    assert!(shown(&m).is_none());
+    m.text = "本轮未完成 · 未收到完整结果，请先核对工具和共享计划。".into();
+    assert_eq!(shown(&m).as_deref(), Some("未收到完整回复。"));
+    let body = "  `片段`\n第二行";
+    m.text = format!("{marker}\n{body}");
+    assert_eq!(shown(&m).unwrap(), format!("仅收到部分回复。\n\n{body}"));
+    m.tools.push(Tool {
+        id: "1".into(),
+        name: "工作".into(),
+        status: "unknown".into(),
+        detail: String::new(),
+    });
+    let text = shown(&m).unwrap();
+    assert!(text.contains("工具记录") && text.ends_with(body) && !text.contains("计划"));
 }

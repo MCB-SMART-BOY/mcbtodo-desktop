@@ -24,8 +24,23 @@ impl Workbench {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
                 .submit_on_enter(!ctrl_enter)
-                .placeholder("输入消息，/ 使用命令，@ 添加材料")
+                .placeholder(draft_hint("local"))
         });
+        // Edits carry the actual byte ranges, including full replacements
+        // for IME commits. A parked editor must not advance the active cache.
+        cx.subscribe(
+            &input,
+            |app: &mut Self, input, event: &gpui_kit::component::input::InputEditsEvent, cx| {
+                if input == app.input {
+                    app.chat_panels.composer.suggest.note_edits(
+                        event,
+                        input.read(cx),
+                        app.input_version,
+                    );
+                }
+            },
+        )
+        .detach();
         cx.subscribe_in(
             &input,
             window,
@@ -45,20 +60,18 @@ impl Workbench {
                         && app.chat_drawer(w).is_none()
                         && !input.read(cx).is_composing() =>
                     {
-                        app.submit_chat(input.read(cx).value().to_string(), w, cx)
+                        app.submit_chat(input.read(cx).text().to_string(), w, cx)
                     }
                     InputEvent::Change => {
                         app.input_version = app.input_version.wrapping_add(1);
                         app.chat_panels.cancel_timing();
-                        app.chat_panels.composer.selected = 0;
+                        let empty = input.read(cx).text().len() == 0;
+                        app.prepare_suggestions(w, cx);
                         let thread = app.writing_mut();
                         thread.history.reset();
                         thread.saved_context = None;
-                        if !input.read(cx).is_composing() && app.intercept_material_command(w, cx) {
-                            return;
-                        }
-                        if input.read(cx).value().is_empty() {
-                            app.writing_mut().quotes = Default::default();
+                        if empty {
+                            thread.quotes = Default::default();
                             app.draft = None;
                             DraftContext::dismiss_hint(&mut app.error);
                         } else if app.draft.is_none() {
@@ -74,29 +87,6 @@ impl Workbench {
         input
     }
 
-    pub(in crate::desk::ui::chat) fn completion_index(&self, line: &str) -> usize {
-        self.chat_panels
-            .composer
-            .selected
-            .min(completions(line).count().saturating_sub(1))
-    }
-
-    fn complete_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let field = self.input.read(cx);
-        if field.is_composing() || self.sending || !field.selected_range().is_empty() {
-            return false;
-        }
-        let line = field.value();
-        let Some((command, _)) = completions(&line).nth(self.completion_index(&line)) else {
-            return false;
-        };
-        if field.cursor() != line.len() {
-            return false;
-        }
-        self.complete(command, w, cx);
-        true
-    }
-
     fn navigate_input(&mut self, up: bool, w: &mut Window, cx: &mut Context<Self>) {
         let field = self.input.read(cx);
         if field.is_composing()
@@ -105,17 +95,13 @@ impl Workbench {
         {
             return;
         }
-        let line = field.value();
-        let n = completions(&line).count();
-        let state = &mut self.chat_panels.composer;
-        let repeated = state.held.replace(up) == Some(up);
-        if n > 0 && !self.sending && field.cursor() == line.len() {
-            let previous = state.selected.min(n - 1);
-            state.selected = (previous + if up { n - 1 } else { 1 }) % n;
+        if self.step_suggestions(up, cx) {
             cx.stop_propagation();
-            cx.notify();
             return;
         }
+        let field = self.input.read(cx);
+        let state = &mut self.chat_panels.composer;
+        let repeated = state.held.replace(up) == Some(up);
         if self.chat_share.is_some() || !self.materials.is_empty() || self.materials.open {
             return;
         }
@@ -129,6 +115,7 @@ impl Workbench {
         if thread.recalled_from.as_ref() != Some(&Recipient::current(&self.shown)) {
             return;
         }
+        let line = field.text().to_string();
         let caret = field.cursor();
         let browsing = thread.history.browsing(&line);
         let edge = if up { 0 } else { line.len() };
@@ -139,12 +126,10 @@ impl Workbench {
                     .zip(field.range_to_bounds(&(edge..edge)))
                     .is_some_and(|(a, b)| a.origin.y == b.origin.y)
             });
-        let Some(next) = thread.history.arrow(
-            up,
-            Snapshot::caret(line.to_string(), caret),
-            repeated,
-            at_edge,
-        ) else {
+        let Some(next) = thread
+            .history
+            .arrow(up, Snapshot::caret(line, caret), repeated, at_edge)
+        else {
             return;
         };
         cx.stop_propagation();
@@ -154,14 +139,13 @@ impl Workbench {
     }
 
     pub(super) fn return_to_draft_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let text = self.input.read(cx).value();
-        let history = &self.writing()?.history;
-        if !history.browsing(&text) {
-            return None;
-        }
+        let draft = self
+            .writing()?
+            .history
+            .parked_draft(self.input.read(cx).text())?;
         let key = state::Key::of(&self.shown);
         let version = self.input_version;
-        let label = if history.draft_text(&text).is_empty() {
+        let label = if draft.is_empty() {
             "退出回看"
         } else {
             "回到草稿"
@@ -183,7 +167,7 @@ impl Workbench {
                     {
                         return;
                     }
-                    let visible = app.input.read(cx).value();
+                    let visible = suggest::draft_text(app.input.read(cx).text());
                     if let Some(next) = app.writing_mut().history.resume(&visible) {
                         app.show_history_entry(next, true, w, cx);
                     }
@@ -217,7 +201,7 @@ impl Workbench {
             .history
             .exchange_editor(&mut self.input, || Self::new_composer_input(!submit, w, cx));
         state.markdown.live = Default::default();
-        state.selected = 0;
+        state.suggest = Default::default();
         self.chat_panels.cancel_timing();
         self.input_version = self.input_version.wrapping_add(1);
         self.input.update(cx, |s, cx| {
@@ -233,22 +217,33 @@ impl Workbench {
         cx.notify();
     }
 
+    // The window can receive key-up after focus leaves the composer.
+    pub(in crate::desk::ui) fn release_input_key(&mut self, key: &str) {
+        match key {
+            "enter" => self.chat_panels.composer.completing_enter = false,
+            "up" | "down" => self.chat_panels.composer.held = None,
+            _ => {}
+        }
+    }
+
     pub(super) fn input_keys(&self, panel: Div, cx: &mut Context<Self>) -> Div {
         #[cfg(target_os = "linux")]
-        let panel = self.file_gestures(panel, cx);
+        let panel = self.file_gestures(panel, cx).on_key_down(cx.listener(
+            |app, _: &gpui_kit::KeyDownEvent, w, cx| {
+                if app.input.focus_handle(cx).is_focused(w) && !app.input.read(cx).is_composing() {
+                    gpui_kit::coalesce_text_key(w);
+                }
+            },
+        ));
         panel
+            .capture_action(cx.listener(|app, _: &markdown::SuggestDraft, w, cx| {
+                app.toggle_suggestions(w, cx);
+                cx.stop_propagation();
+            }))
             .capture_action(cx.listener(|app, _: &MoveUp, w, cx| app.navigate_input(true, w, cx)))
             .capture_action(
                 cx.listener(|app, _: &MoveDown, w, cx| app.navigate_input(false, w, cx)),
             )
-            .on_key_up(cx.listener(|app, key: &gpui_kit::KeyUpEvent, _, _| {
-                if key.keystroke.key == "enter" {
-                    app.chat_panels.composer.completing_enter = false;
-                }
-                if matches!(key.keystroke.key.as_str(), "up" | "down") {
-                    app.chat_panels.composer.held = None;
-                }
-            }))
             // The live canvas consumes the press when setting a selection.
             .capture_any_mouse_down(cx.listener(|app, e: &gpui_kit::MouseDownEvent, _, _| {
                 if e.button == gpui_kit::MouseButton::Left {
@@ -258,7 +253,7 @@ impl Workbench {
                 }
             }))
             .capture_action(cx.listener(|app, _: &IndentInline, w, cx| {
-                if app.complete_selected(w, cx) {
+                if app.complete_selected(false, w, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -268,9 +263,12 @@ impl Workbench {
                     || (!action.secondary
                         && !action.shift
                         && !app.chat_options.ctrl_enter
-                        && app.complete_selected(w, cx))
+                        && app.complete_selected(true, w, cx))
                 {
-                    app.chat_panels.composer.completing_enter = true;
+                    // A picker can own the release. Do not consume the first
+                    // independent Enter after the user comes back from it.
+                    app.chat_panels.composer.completing_enter =
+                        !app.materials.open && app.input.focus_handle(cx).is_focused(w);
                     cx.stop_propagation();
                 }
             }))

@@ -9,6 +9,7 @@ fn lane(desk: Desk) -> Channel {
             id: Id::new_v4(),
             cancel: Arc::new(AtomicBool::new(false)),
             attached: false,
+            has_materials: false,
             #[cfg(all(feature = "team", target_os = "linux"))]
             skills: vec![],
             prompt: "question".into(),

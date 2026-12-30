@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const MAX_ACTIVE: usize = 3;
 const REFUSED: &str = "未发送旁问。请使用已保存的受限模型服务，并核对程序、模型和权限。";
 #[cfg(target_os = "linux")]
-const CANCELLED: &str = "已停止旁问。已发出的内容无法撤回。";
+const CANCELLED: &str = "已取消，旁问未发出。";
+#[cfg(target_os = "linux")]
+const STOP_UNKNOWN: &str = "已请求停止旁问，未收到完整答复。请核对程序记录，未自动重发。";
 #[cfg(target_os = "linux")]
 const UNCERTAIN: &str = "旁问未取得可核对的回答，可能已发出。请核对连接，未自动重发。";
 
@@ -57,8 +59,7 @@ fn prepare(source: &Desk, route: AgentSelection) -> anyhow::Result<Arc<Desk>> {
         source
             .agent_programs()?
             .iter()
-            .any(|p| p.name == source.agent_name()
-                && matches!(p.protocol.as_str(), "codex" | "opencode" | "pi")),
+            .any(|p| p.name == source.agent_name() && ui::AgentKit::supports_service(p)),
         REFUSED
     );
     let mut fresh = source.independent_view();
@@ -92,18 +93,29 @@ fn question(
             Ok(text.clone())
         },
     );
-    let turn = desk.review_for_agent(&input).map_err(|_| REFUSED)?;
+    let turn = desk.review_for_agent(&input).map_err(|_| {
+        if stop.load(Ordering::Acquire) {
+            CANCELLED
+        } else {
+            REFUSED
+        }
+    })?;
     if stop.load(Ordering::Acquire) {
         return Err(CANCELLED);
     }
     let answer = turn.ask("请仅用文字回答材料中的问题。不执行操作，不调用工具。");
-    if stop.load(Ordering::Acquire) {
-        return Err(CANCELLED);
-    }
+    aside_outcome(answer.ok(), stop.load(Ordering::Acquire))
+}
+
+#[cfg(target_os = "linux")]
+fn aside_outcome(answer: Option<String>, stop_requested: bool) -> Result<String, &'static str> {
     answer
-        .ok()
         .filter(|s| !s.trim().is_empty())
-        .ok_or(UNCERTAIN)
+        .ok_or(if stop_requested {
+            STOP_UNKNOWN
+        } else {
+            UNCERTAIN
+        })
 }
 
 impl Turns {
@@ -221,7 +233,11 @@ impl Workbench {
                         Some(())
                     });
                     if !matches!(admitted, Ok(Some(()))) {
-                        Err(REFUSED)
+                        Err(if stop.load(Ordering::Acquire) {
+                            CANCELLED
+                        } else {
+                            REFUSED
+                        })
                     } else {
                         cx.background_spawn(async move { question(desk, id, text, stop) })
                             .await
@@ -237,11 +253,19 @@ impl Workbench {
                     .and_then(|a| a.iter_mut().find(|a| a.id == id))
                 {
                     row.desk = None;
-                    row.result = Some(if row.stop.load(Ordering::Acquire) {
-                        Err(CANCELLED)
-                    } else {
-                        answer
-                    });
+                    // A stop request racing an authenticated reply must not
+                    // destroy that reply. Never reveal it to a different owner.
+                    row.result = Some(
+                        if app.read_denied
+                            || generation != app.turns.generation
+                            || agent != app.turns.selection.get(&chat).copied()
+                            || app.offline.is_some()
+                        {
+                            Err("工作区或连接已变化，旁问内容已隐藏。请核对原程序记录。")
+                        } else {
+                            answer
+                        },
+                    );
                     cx.notify();
                 }
             });
@@ -266,6 +290,10 @@ impl Workbench {
             let id = item.id;
             let pending = item.result.is_none();
             let body = match &item.result {
+                Some(Ok(reply)) if item.stop.load(Ordering::Acquire) => column()
+                    .child(caption("已请求停止，仍收到回复"))
+                    .child(Self::aside_body(id, reply))
+                    .into_any_element(),
                 Some(Ok(reply)) => Self::aside_body(id, reply).into_any_element(),
                 Some(Err(problem)) => caption(*problem)
                     .text_color(rgb(colors().amber))
@@ -367,4 +395,15 @@ impl Workbench {
         }
         Some(div().min_h(px(0.)).child(panel))
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn side_answers_are_never_overwritten_by_stop_intent() {
+    assert_eq!(
+        aside_outcome(Some("答复".to_owned()), true).as_deref(),
+        Ok("答复")
+    );
+    assert_eq!(aside_outcome(None, true), Err(STOP_UNKNOWN));
+    assert_eq!(aside_outcome(Some(" ".to_owned()), false), Err(UNCERTAIN));
 }

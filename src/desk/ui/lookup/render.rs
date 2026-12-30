@@ -127,16 +127,36 @@ impl Workbench {
             .px_1()
             .h(px(40.))
             .child(
-                div()
+                control("lookup-scope")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(if self.shown.is_owner() {
-                        "全部可见范围".to_owned()
-                    } else {
-                        self.shown.scope_label()
-                    }),
+                    .justify_start()
+                    .px_1()
+                    .aria_label("切换全局搜索与本范围及可见子范围文档搜索")
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(if p.branch_docs {
+                                format!("{}及子范围文档", self.shown.scope_label())
+                            } else if self.shown.is_owner() {
+                                "全部可见范围".to_owned()
+                            } else {
+                                self.shown.scope_label()
+                            }),
+                    )
+                    .child(icon(Icon::Down, colors().muted))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if app.lookup_composing(cx) || app.ai_search_open() {
+                            return;
+                        }
+                        if let Some(p) = app.lookup.as_mut().filter(|p| p.generation == generation)
+                        {
+                            p.branch_docs = !p.branch_docs;
+                            app.query_lookup(Request::Search, cx);
+                        }
+                    })),
             );
         if p.offers_ai() {
             let count = p.chosen.len();

@@ -5,6 +5,7 @@ use crate::desk::schedule::Choice;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use layout::DrawerTarget;
+use scope_folds::Tree;
 
 // The same command drives the painted row and keyboard activation. Keep the
 // scroll position in the transient projection, never in the target identity.
@@ -451,11 +452,17 @@ impl Workbench {
         }
         if self.page == Page::Scopes && !self.room.is_journal() {
             return self
-                .shown
-                .scopes
-                .iter()
+                .panels
+                .directory_folds
+                .rows(&self.shown.scopes)
+                .into_iter()
                 .enumerate()
-                .map(|(i, s)| (DrawerTarget::Scope(s.id), Reveal::Scope(i)))
+                .map(|(i, source)| {
+                    (
+                        DrawerTarget::Scope(self.shown.scopes[source].id),
+                        Reveal::Scope(i),
+                    )
+                })
                 .collect();
         }
         let mut rows = vec![(Link(DrawerLink::Directory), Reveal::Navigation)];
@@ -541,6 +548,25 @@ impl Workbench {
         }
     }
 
+    pub(super) fn drawer_keystroke(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let key = if key == "space" && modifiers.shift {
+            modifiers.shift = false;
+            "shift-space"
+        } else {
+            key
+        };
+        if !modifiers.modified() && key != "tab" {
+            self.drawer_key(key, event.is_held, w, cx);
+        }
+    }
+
     pub(super) fn drawer_key(
         &mut self,
         key: &str,
@@ -552,10 +578,29 @@ impl Workbench {
         let index = rows
             .iter()
             .position(|(target, _)| Some(*target) == self.panels.drawer_target);
-        if !held && let Some(DrawerTarget::Range(Choice::Only(id))) = self.panels.drawer_target {
+        if !held
+            && index.is_some()
+            && matches!(key, "left" | "right")
+            && let Some(DrawerTarget::Scope(id)) = self.panels.drawer_target
+        {
+            Tree::Directory.key(self, id, key, cx);
+            return;
+        }
+        if !held
+            && index.is_some()
+            && let Some(DrawerTarget::Range(Choice::Only(id))) = self.panels.drawer_target
+        {
             let action = match key {
                 "space" => Some(Choice::Toggle(id)),
-                "left" | "right" => Some(Choice::Expand(id, key == "right")),
+                "shift-space" => Some(Choice::ToggleHome(id)),
+                "left" | "right" => {
+                    let expand = key == "right";
+                    self.nav
+                        .ranges
+                        .folds
+                        .branch_for_key(&self.shown.scopes, id, expand)
+                        .map(|branch| Choice::Expand(Some(branch), expand))
+                }
                 _ => None,
             };
             if let Some(action) = action {
@@ -840,41 +885,32 @@ impl Workbench {
     }
 
     fn scope_rows(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let depths = self.scope_depths();
-        // The resident already returns visible scopes in tree order. The
-        // menu's pending keyboard cursor must never select a row in this tree.
-        // Count work, not resource links or unfiled captures. Ownership and
-        // collection membership may point to the same item in a scope.
-        let mut counts = std::collections::HashMap::<Id, usize>::new();
-        if let Some(env) = self.room.visible_env(&self.shown) {
-            let work = env
-                .items
-                .iter()
-                .filter(|item| !item.inbox)
-                .map(|item| (item.id, item.home))
-                .collect::<std::collections::HashMap<_, _>>();
-            for &home in work.values() {
-                *counts.entry(home).or_default() += 1;
-            }
-            for member in &env.members {
-                if work
-                    .get(&member.item)
-                    .is_some_and(|&home| home != member.scope)
-                {
-                    *counts.entry(member.scope).or_default() += 1;
-                }
-            }
-        }
+        let indices = self.panels.directory_folds.rows(&self.shown.scopes);
+        let branches = Tree::Directory.branches(self, false);
+        let counts = self
+            .room
+            .visible_env(&self.shown)
+            .map(|env| {
+                scope_tree::counts(
+                    &self.shown.scopes,
+                    env.items
+                        .iter()
+                        .filter(|item| !item.inbox)
+                        .map(|item| (item.id, item.home)),
+                    env.members.iter().map(|m| (m.scope, m.item)),
+                )
+            })
+            .unwrap_or_default();
         uniform_list(
             "scope-tree",
-            self.shown.scopes.len(),
+            indices.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|i| {
+                        let i = *indices.get(i)?;
                         let scope = app.shown.scopes.get(i)?;
                         let id = scope.id;
                         let selected = id == app.shown.scope;
-                        let indent = depths.get(i).copied().unwrap_or_default().min(4) as f32 * 12.;
                         let mut entry = pane::entry(
                             ("tree-scope", i),
                             Icon::Folder,
@@ -882,14 +918,14 @@ impl Workbench {
                             None,
                             selected,
                         )
-                        .pl(px(9. + indent))
                         .on_click(cx.listener(move |app, _, w, cx| {
                             app.activate_drawer_target(DrawerTarget::Scope(id), w, cx)
                         }));
                         entry = app.drawer_mark(DrawerTarget::Scope(id), entry);
-                        if let Some(n) = counts.get(&id) {
-                            entry =
-                                entry.child(caption(n.to_string()).text_size(px(11.)).flex_none());
+                        let count = counts.get(&id).copied();
+                        if let Some(n) = count {
+                            entry = entry
+                                .child(caption(n.total.to_string()).text_size(px(11.)).flex_none());
                         }
                         if !selected && app.has_draft(id, cx) {
                             entry = entry.child(
@@ -899,7 +935,7 @@ impl Workbench {
                                     .text_color(rgb(colors().amber)),
                             );
                         }
-                        Some(div().h(px(pane::ROW_HEIGHT)).child(entry))
+                        Some(branches.line(app, i, entry, count, cx))
                     })
                     .collect::<Vec<_>>()
             }),
@@ -1032,7 +1068,13 @@ impl Workbench {
         let mut content = column().flex_1().min_h_0().pt(px(8.)).px(px(9.));
         if directory {
             content = content
-                .child(pane::group("工作范围"))
+                .child(
+                    row()
+                        .flex_none()
+                        .justify_between()
+                        .child(pane::group("工作范围"))
+                        .children(Tree::Directory.actions(self, cx)),
+                )
                 .child(self.scope_rows(cx));
         } else if schedule {
             content = content.child(self.range_filter(cx));
@@ -1100,8 +1142,17 @@ impl Workbench {
         self.panels.drawer_focus = w.focused(cx);
         self.panels.drawer_scroll.set_offset(Default::default());
         self.panels.drawer_target = self.drawer_rows().first().map(|(t, _)| *t);
-        if matches!(self.panels.drawer_target, Some(DrawerTarget::Range(_))) {
-            self.reveal_branch(0);
+        match self.panels.drawer_target {
+            Some(DrawerTarget::Range(_)) => self.reveal_branch(0),
+            Some(DrawerTarget::Scope(_)) => {
+                let anchor = self
+                    .panels
+                    .directory_folds
+                    .anchor(&self.shown.scopes, self.shown.scope);
+                self.panels.drawer_target = Some(DrawerTarget::Scope(anchor));
+                self.scroll_directory(anchor);
+            }
+            _ => (),
         }
         w.focus(&self.focus, cx);
         cx.notify();
@@ -1387,9 +1438,7 @@ impl Workbench {
                 }
             }))
             .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
-                if !event.keystroke.modifiers.modified() && event.keystroke.key != "tab" {
-                    app.drawer_key(&event.keystroke.key, event.is_held, w, cx);
-                }
+                app.drawer_keystroke(event, w, cx);
                 cx.stop_propagation();
             }))
             .child(self.header(width, cx))

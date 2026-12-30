@@ -20,6 +20,9 @@ pub(super) struct Documents {
     pub(super) titles: Vec<(Id, String)>,
     pub(super) excerpts: HashMap<Target, String>,
     pub(super) extra: Vec<Hit>,
+    pub(super) literal: String,
+    positions: HashMap<Id, (usize, usize)>,
+    passages: HashMap<Id, Passage>,
     homes: HashMap<Id, String>,
     readable: HashSet<Id>,
     pub(super) options: HashMap<Target, Choice>,
@@ -29,12 +32,138 @@ impl Documents {
     fn document(&mut self, q: &Query, id: Id, title: Option<&str>, body: Option<&str>) {
         self.titles
             .push((id, materials::note_title(id, title, body)));
-        if body.is_some() {
+        if let Some(text) = body {
             self.readable.insert(id);
+            self.match_body(q, id, text);
         }
-        if let Some(hit) = body.and_then(|s| q.excerpt(s)) {
+    }
+
+    fn match_body(&mut self, q: &Query, id: Id, text: &str) {
+        if let Some(hit) = q.excerpt(text) {
+            // The reader uses zero-based source lines, never folded row numbers.
+            // A fuzzy match has no reliable literal position.
+            if !self.literal.is_empty() {
+                let mut matches = text.match_indices(&self.literal);
+                if let Some((at, _)) = matches.next() {
+                    let line = text[..at].bytes().filter(|&b| b == b'\n').count();
+                    self.positions.insert(id, (line, 1 + matches.count()));
+                }
+            }
             self.excerpts.insert(Target::Resource(id), hit);
         }
+    }
+
+    // scan_materials has already counted local documents, including formats
+    // for which it returns only metadata. Never extend a ticket's Notes budget.
+    pub(super) fn complete_inventory(
+        &mut self,
+        desk: &Desk,
+        env: &Environment,
+        q: &Query,
+        coverage: &mut Coverage,
+        branch_docs: bool,
+        mut read: impl FnMut(Id, Id) -> anyhow::Result<Option<String>>,
+    ) -> anyhow::Result<()> {
+        use mcbtodo_client::model::workspace::RelationKind;
+        // The authorized forest is parent-first. Never bridge an absent
+        // ancestor through a saved fold, collection or description link.
+        let mut branch = HashSet::new();
+        if branch_docs {
+            for scope in &env.scopes {
+                if scope.id == desk.scope || scope.home.is_some_and(|id| branch.contains(&id)) {
+                    branch.insert(scope.id);
+                }
+            }
+            let ids: HashSet<_> = env
+                .resources
+                .iter()
+                .filter(|r| branch.contains(&r.home))
+                .map(|r| r.id)
+                .collect();
+            self.titles.retain(|(id, _)| ids.contains(id));
+            self.readable.retain(|id| ids.contains(id));
+            self.excerpts
+                .retain(|target, _| matches!(target, Target::Resource(id) if ids.contains(id)));
+            coverage.documents = self.titles.len();
+            coverage.bodies = self.readable.len();
+        }
+        let mut local: HashSet<_> = self.titles.iter().map(|(id, _)| *id).collect();
+        let scopes: HashSet<_> = env.scopes.iter().map(|s| s.id).collect();
+        let mut descriptions = HashMap::new();
+        for link in &env.relations {
+            if link.kind == RelationKind::Describes {
+                let kind = if scopes.contains(&link.source) {
+                    "范围说明"
+                } else {
+                    "工作说明"
+                };
+                descriptions.entry(link.target).or_insert(kind);
+            }
+        }
+        let mut names = HashMap::new();
+        for doc in &env.resources {
+            if branch_docs && !branch.contains(&doc.home) {
+                continue;
+            }
+            let id = doc.id;
+            let target = Target::Resource(id);
+            let media = doc.media.split(';').next().unwrap_or_default().trim();
+            let typst = matches!(media, "text/typst" | "text/x-typst" | "application/typst");
+            let missing = env.editable && local.insert(id);
+            if missing {
+                coverage.documents += 1;
+                let title = env.labels.get(&id).map(String::as_str);
+                let body = if matches!(media, "text/plain" | "text/markdown") {
+                    read(id, doc.revision)?
+                } else {
+                    None
+                };
+                coverage.bodies += usize::from(body.is_some());
+                self.document(q, id, title, body.as_deref());
+            }
+            let home = names
+                .entry(doc.home)
+                .or_insert_with(|| agenda::scope_name(desk, doc.home));
+            let context = descriptions
+                .get(&id)
+                .map_or_else(|| home.clone(), |kind| format!("{home} · {kind}"));
+            self.homes.insert(id, context);
+            // Never infer Markdown headings from Typst, evaluate source,
+            // or offer it as an AI attachment.
+            if typst
+                && env.editable
+                && !self.readable.contains(&id)
+                && let Some(text) = read(id, doc.revision)?
+            {
+                coverage.bodies += 1;
+                self.match_body(q, id, &text);
+            }
+            if let Some((line, count)) = self.positions.remove(&id) {
+                self.passages.insert(
+                    id,
+                    Passage {
+                        revision: doc.revision,
+                        line,
+                        count,
+                    },
+                );
+            }
+            if branch_docs || typst {
+                continue;
+            }
+            let option = if doc.home != desk.scope {
+                Choice::OtherScope
+            } else if !self.readable.contains(&id) {
+                Choice::NoText
+            } else {
+                Choice::Ready(SearchSource::Note {
+                    id,
+                    revision: doc.revision,
+                })
+            };
+            self.options.insert(target, option);
+        }
+        Ok(())
     }
 
     fn detail(&mut self, q: &Query, scope: Id, p: &DayPlan) {
@@ -60,6 +189,8 @@ impl Documents {
 }
 
 pub(super) struct Sources {
+    pub(super) branch_docs: bool,
+    pub(super) local_models: Vec<&'static str>,
     pub(super) desk: Arc<Desk>,
     pub(super) docs: Documents,
     #[cfg(feature = "team")]
@@ -88,6 +219,7 @@ impl Matches<'_> {
                 _ => note.to_owned(),
             };
             self.hits.push(Hit {
+                passage: None,
                 target,
                 title: title.to_owned(),
                 note,
@@ -221,6 +353,8 @@ impl Sources {
     pub(super) fn new(desk: Arc<Desk>) -> Self {
         Self {
             desk,
+            branch_docs: false,
+            local_models: Vec::new(),
             docs: Documents::default(),
             #[cfg(feature = "team")]
             actors: HashMap::new(),
@@ -252,14 +386,41 @@ impl Sources {
         cancelled: impl Fn() -> bool,
     ) -> anyhow::Result<(Environment, String, bool)> {
         let q = Query::new(query);
-        let mut docs = Documents::default();
+        let mut docs = Documents {
+            literal: query.trim().to_owned(),
+            ..Default::default()
+        };
         let desk = &self.desk;
         // ScopeNotes decides the exact per-revision body budget for members.
         // It must never be supplemented by a raw owner or filesystem read.
         let (env, mut coverage) = desk.scan_materials(&cancelled, |source| match source {
             Material::Document { id, title, text } => docs.document(&q, id, title, text),
-            Material::Plan(p) => docs.detail(&q, desk.scope, p),
+            Material::Plan(p) if !self.branch_docs => docs.detail(&q, desk.scope, p),
+            Material::Plan(_) => (),
         })?;
+        docs.complete_inventory(
+            desk,
+            &env,
+            &q,
+            &mut coverage,
+            self.branch_docs,
+            |id, revision| {
+                ensure!(!cancelled(), "查找已取消");
+                Ok(desk.read_resource(id, revision).ok())
+            },
+        )?;
+        if self.branch_docs {
+            ensure!(
+                !cancelled() && desk.environment()?.cursor == env.cursor,
+                "权限或资料已变化"
+            );
+            let partial = coverage.notes_denied
+                || coverage.omitted > 0
+                || coverage.documents > coverage.bodies;
+            let status = coverage_text(&coverage, true);
+            self.docs = docs;
+            return Ok((env, status, partial));
+        }
         let mut extra = Matches {
             q: &q,
             hits: vec![],
@@ -287,40 +448,6 @@ impl Sources {
                 Err(_) => true,
             }
         };
-        let local: HashSet<_> = docs.titles.iter().map(|(id, _)| *id).collect();
-        for doc in env
-            .resources
-            .iter()
-            .filter(|r| env.editable && !local.contains(&r.id))
-        {
-            ensure!(!cancelled(), "查找已取消");
-            let body = matches!(doc.media.as_str(), "text/plain" | "text/markdown")
-                .then(|| desk.read_resource(doc.id, doc.revision).ok())
-                .flatten();
-            coverage.documents += 1;
-            coverage.bodies += usize::from(body.is_some());
-            docs.document(
-                &q,
-                doc.id,
-                env.labels.get(&doc.id).map(String::as_str),
-                body.as_deref(),
-            );
-        }
-        for doc in &env.resources {
-            docs.homes
-                .insert(doc.id, agenda::scope_name(desk, doc.home));
-            let option = if doc.home != desk.scope {
-                Choice::OtherScope
-            } else if !docs.readable.contains(&doc.id) {
-                Choice::NoText
-            } else {
-                Choice::Ready(SearchSource::Note {
-                    id: doc.id,
-                    revision: doc.revision,
-                })
-            };
-            docs.options.insert(Target::Resource(doc.id), option);
-        }
         // Build from the full inventory. The view can be a collected subset
         // and has no inbox. Preserve its readiness only for rows it includes.
         let here: HashSet<_> = desk
@@ -410,7 +537,7 @@ impl Sources {
             "{} 个范围 · 工作 {} · {}",
             env.scopes.len(),
             env.items.iter().filter(|i| !i.inbox).count(),
-            coverage_text(&coverage)
+            coverage_text(&coverage, false)
         );
         #[cfg(feature = "inbox")]
         status.push_str(&format!(
@@ -444,15 +571,17 @@ impl Sources {
             q: &q,
             hits: vec![],
         };
-        for row in &self.desk.view.rows {
-            if !row.item.inbox {
-                hits.work(&self, &row.item, inspect::status(row).0);
+        if !self.branch_docs {
+            for row in &self.desk.view.rows {
+                if !row.item.inbox {
+                    hits.work(&self, &row.item, inspect::status(row).0);
+                }
             }
+            for p in &self.desk.plans {
+                hits.plan(self.desk.scope, &self.desk.scope_label(), p, &self.docs);
+            }
+            hits.conversations(&self.desk);
         }
-        for p in &self.desk.plans {
-            hits.plan(self.desk.scope, &self.desk.scope_label(), p, &self.docs);
-        }
-        hits.conversations(&self.desk);
         for (id, title) in self.docs.titles {
             let target = Target::Resource(id);
             let fragment = self.docs.excerpts.get(&target).cloned();
@@ -467,6 +596,20 @@ impl Sources {
                 .get(&id)
                 .map_or_else(|| what.to_owned(), |home| format!("{home} · {what}"));
             hits.add(target, &title, &note, fragment);
+            if let Some(passage) = self.docs.passages.get(&id)
+                && let Some(hit) = hits.hits.last_mut().filter(|h| h.target == target)
+            {
+                hit.passage = Some(*passage);
+                hit.note = format!(
+                    "第 {} 行 · {} 处 · {}",
+                    passage.line + 1,
+                    passage.count,
+                    hit.note
+                );
+            }
+        }
+        if self.branch_docs {
+            return page(hits.hits, limit);
         }
         #[cfg(feature = "inbox")]
         for (id, title) in self.inbox {
@@ -478,7 +621,7 @@ impl Sources {
                     hits.add(Target::Page(place), title, "打开页面", q.excerpt(aliases));
                 }
             }
-            for (key, title, aliases) in settings::setting_targets() {
+            for (key, title, aliases) in settings::setting_targets(&self.local_models) {
                 hits.add(Target::Setting(key), title, "前往设置", q.excerpt(aliases));
             }
         }

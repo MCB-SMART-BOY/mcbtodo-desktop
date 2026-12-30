@@ -2,6 +2,11 @@
 //! for search, selections, attachment anchoring and branch boundaries.
 use super::*;
 
+// Call only after navigation() has matched the command and its SDK reply.
+pub(super) fn selects_work(command: &str) -> bool {
+    command.split_whitespace().next() == Some("/focus")
+}
+
 pub(super) fn rows(
     log: &[Message],
     raw: bool,
@@ -28,6 +33,10 @@ pub(super) fn rows(
         }
         Some((index, message, event))
     })
+    // The recipient is already shown in the header and composer. Before
+    // the first real message, switching agents should leave a fresh prompt.
+    // A later switch is meaningful. Raw mode keeps every original index.
+    .skip_while(|(_, message, event)| event.is_some() && !selects_work(&message.text))
 }
 
 pub(in crate::desk::ui::chat) fn message_count(log: &[Message]) -> usize {
@@ -49,6 +58,51 @@ mod tests {
             plan: None,
             tools: vec![],
         }
+    }
+
+    #[test]
+    fn navigation_receipt_and_caption_use_the_same_word_boundaries() {
+        let id = Id::new_v4();
+        let log = [
+            message(true, &format!(" \t/focus\t{id}")),
+            message(false, &format!("当前工作 海报 · {id}")),
+        ];
+        let (_, entry, label) = rows(&log, false).next().unwrap();
+        assert_eq!(label, Some("海报"));
+        assert!(selects_work(&entry.text));
+        assert!(!selects_work("/agent\tlocal"));
+        assert!(navigation(&format!("/focus2 {id}"), &log[1].text).is_none());
+    }
+
+    #[test]
+    fn initial_agent_choices_preserve_the_prompt_screen_and_raw_positions() {
+        let mut log = vec![
+            message(true, "/agent codex"),
+            message(false, "已选择 codex · 主体 owner。"),
+            message(true, "/agent pi"),
+            message(false, "已选择 pi · 主体 owner。"),
+        ];
+        assert!(rows(&log, false).next().is_none());
+        assert_eq!(rows(&log, true).count(), 4);
+        log.extend([
+            message(true, "普通问题"),
+            message(false, "答复"),
+            message(true, "/agent codex"),
+            message(false, "已选择 codex · 主体 owner。"),
+        ]);
+        assert_eq!(
+            rows(&log, false).map(|(i, _, _)| i).collect::<Vec<_>>(),
+            [4, 5, 6]
+        );
+        assert_eq!(message_count(&log), 2);
+        // An unsuccessful choice, AI reply or literal question stays visible.
+        log[1].actor = Some("pi".into());
+        assert_eq!(rows(&log, false).next().unwrap().0, 0);
+        log[1].actor = None;
+        log[0].text = "/ask /agent codex".into();
+        assert_eq!(rows(&log, false).next().unwrap().0, 0);
+        log[0].text = "/agent unknown".into();
+        assert_eq!(rows(&log, false).next().unwrap().0, 0);
     }
 
     #[test]

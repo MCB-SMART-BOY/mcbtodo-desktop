@@ -370,6 +370,11 @@ fn scope_picker_owns_end_and_enter_above_a_drawer() -> Result<()> {
         // The direct shortcut must deliver End to the same picker.
         win.key("ctrl+shift+s")?;
         win.key("End")?;
+        // Left at a leaf folds its parent. Reopen before choosing by ID.
+        win.key("Left")?;
+        win.key("Right")?;
+        win.window_title(&win.window, "工作台", Some("范围隔离"))?;
+        win.key("End")?;
         win.key("Return")?;
         poll("switched to a child scope", || {
             Ok(win
@@ -515,6 +520,8 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
             serde_json::from_str(&ws.cli(&["workspace", "scope", "展览", "--home", parent])?)?;
         let child = text(&child["created"][0])?;
         ws.cli(&["add", "主范围"])?;
+        // Make the Shift-only toggle observable in the work list too.
+        ws.cli(&["--scope", parent, "add", "联系放映员"])?;
         let foreign = ws.cli(&["--scope", child, "add", "分场展览", "--ids"])?;
         ws.cli(&[
             "--scope",
@@ -543,17 +550,59 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
         let same = || win.window_title(&win.window, "工作台", Some(root));
         same()?;
         win.viewport("1360", "860")?;
-        win.click("274", "147")?; // Hide even the last selected range.
+        // Only the grandchild owns scheduled blocks. Sample the week itself,
+        // away from the tree and its focus ring, to detect a cosmetic toggle.
+        let grid = || -> Result<Vec<u8>> {
+            let frame = win.frame()?;
+            Ok(frame.as_chunks::<240>().0[24..139]
+                .iter()
+                .flat_map(|row| &row[100..166])
+                .copied()
+                .collect())
+        };
+        let initial = grid()?;
+        let has_blocks = || -> Result<bool> {
+            Ok(grid()?
+                .iter()
+                .zip(&initial)
+                .filter(|(a, b)| a.abs_diff(**b) > 4)
+                .count()
+                > 20)
+        };
+        win.click("274", "147")?; // Mixed root fills both lower levels.
+        same()?;
+        poll("grandchild blocks after checking the root", has_blocks)?;
+        win.click("274", "147")?; // A checked root now hides the whole tree.
         same()?;
         win.click("415", "145")?; // Recover via the empty state.
         same()?;
+        poll("grandchild blocks after showing all", has_blocks)?;
         win.click("259", "176")?; // Collapse without toggling the parent.
         same()?;
+        ensure!(has_blocks()?, "folding a range hid its scheduled work");
         win.click("259", "176")?;
         same()?;
-        win.click("327", "174")?; // Hide only the parent.
+        win.point("327", "174")?;
+        let before = win.frame()?;
+        win.xdo(&["keydown", "Shift_L", "click", "1", "keyup", "Shift_L"])?;
+        win.transition(&before, "toggle only the parent")?;
         same()?;
-        win.click("439", "112")?; // Re-include subranges via the menu.
+        ensure!(has_blocks()?, "Shift also hid the grandchild");
+        win.click("327", "174")?; // Fill the now mixed parent.
+        same()?;
+        win.click("327", "174")?; // Clear the whole branch.
+        same()?;
+        poll("grandchild hidden with parent", || Ok(!has_blocks()?))?;
+        win.key("ctrl+shift+f")?;
+        win.key("Down")?; // Parent.
+        win.key("Left")?;
+        win.key("space")?; // Include the grandchild even though folded.
+        same()?;
+        poll("keyboard toggle of folded parent", has_blocks)?;
+        win.key("Right")?;
+        win.key("Escape")?;
+        same()?;
+        win.click("439", "112")?; // Restore the current range via the menu.
         win.click("474", "205")?;
         same()?;
         win.key("F7")?;

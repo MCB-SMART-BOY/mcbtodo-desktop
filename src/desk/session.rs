@@ -3,14 +3,27 @@ use super::*;
 use gpui_kit::Focusable as _;
 mod activity;
 mod aside;
+mod interruption;
+pub(super) use interruption::{Interruption, PlainQuestion, STREAM_INTERRUPTED};
+pub(in crate::desk) mod protocol;
 mod queue;
 mod routes;
 mod settle;
+use settle::Outcome;
 pub(in crate::desk) mod signals;
 pub(in crate::desk) mod usage;
 pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
 pub(in crate::desk) use routes::watch;
+
+// Known launch failures have an actionable explanation on the matching
+// turn. A generic workspace banner would obscure it, including in parked tabs.
+fn turn_error(error: &anyhow::Error, turn: Option<&TurnState>) -> Option<String> {
+    if turn.is_some_and(|t| t.progress == QuestionProgress::NotSent && t.interruption.is_some()) {
+        return None;
+    }
+    crate::workspace_client::with_receipt(error, turn.map(|t| t.progress))
+}
 
 fn draft_matches(
     current: u64,
@@ -348,6 +361,7 @@ impl Workbench {
         &mut self,
         input: &ComposerInput,
         prompt: String,
+        has_materials: bool,
         turn: &TurnState,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -365,6 +379,7 @@ impl Workbench {
             id,
             cancel: turn.cancel.clone(),
             attached: input.shares_focus(),
+            has_materials,
             #[cfg(all(feature = "team", target_os = "linux"))]
             skills: match input {
                 ComposerInput::Question { skills, .. } => {
@@ -472,7 +487,11 @@ impl Workbench {
                     .titles
                     .insert(self.shown.conversation_id(), title);
             }
-            self.follow_reply(input, prompt, &turn, window, cx);
+            // The submitted text has a separate original exactly when the
+            // composer included materials. The new editor is a different draft.
+            let has_materials = submission.as_ref().is_some_and(|s| s.original.is_some());
+            turn.plain_question = PlainQuestion::capture(&desk, input, has_materials);
+            self.follow_reply(input, prompt, has_materials, &turn, window, cx);
         }
         let origin = self
             .running_turn()
@@ -507,6 +526,19 @@ impl Workbench {
                             cmd.apply_with(Arc::make_mut(&mut desk), &mut turn, &mut import)
                         }
                     };
+                    // Capture a safe reason before foreground and parked tabs diverge.
+                    if origin.is_some()
+                        && let Err(error) = &result
+                    {
+                        turn.interruption = match turn.progress {
+                            QuestionProgress::Unknown => Some(Interruption::classify(
+                                error,
+                                desk.agent_project().is_some(),
+                            )),
+                            QuestionProgress::NotSent => Interruption::before_send(error),
+                            QuestionProgress::Received => None,
+                        };
+                    }
                     // Follow the date of the acknowledged block only. A failed
                     // read must never turn a successful save into a retry.
                     let mut move_error = None;
@@ -543,7 +575,7 @@ impl Workbench {
                     && let Some((chat, turn_id)) = origin
                     && app.running_turn_in(chat) == Some(turn_id)
                 {
-                    app.settle_extra(&desk);
+                    app.settle_extra(turn_id, &desk);
                 }
                 if let Some((chat, turn_id)) = origin
                     && app.running_turn() != Some(turn_id)
@@ -677,12 +709,7 @@ impl Workbench {
                         .is_err_and(crate::workspace_client::plan_unknown);
                     app.error = result
                         .err()
-                        .and_then(|e| {
-                            crate::workspace_client::with_receipt(
-                                &e,
-                                live.as_ref().map(|_| turn.progress),
-                            )
-                        })
+                        .and_then(|e| turn_error(&e, live.as_ref().map(|_| &turn)))
                         .or(move_error);
                     #[cfg(target_os = "linux")]
                     if failed && matches!(sent.source, Source::Project(_)) {
@@ -1023,11 +1050,7 @@ impl Workbench {
                     app.swap_drafts(&desk, window, cx);
                 }
                 if app.shown.agent_name() != desk.agent_name() {
-                    let hint = if desk.agent_name() == "local" {
-                        "写下想法…"
-                    } else {
-                        "输入问题…"
-                    };
+                    let hint = crate::desk::ui::chat::draft_hint(desk.agent_name());
                     app.input
                         .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
                 }

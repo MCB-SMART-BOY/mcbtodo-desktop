@@ -255,8 +255,10 @@ impl Workbench {
                 .current_index
                 .headings
                 .iter()
-                .filter(|(n, (level, _))| {
-                    !(**n == 0 && *level == 1 && lib.current_index.headings.len() > 1)
+                .filter(|(n, _)| {
+                    !(**n == 0
+                        && lib.leading_title().is_some()
+                        && lib.current_index.headings.len() > 1)
                 })
                 .take(OUTLINE_LIMIT);
             let count = headings.clone().count();
@@ -268,14 +270,13 @@ impl Workbench {
                         .text_size(px(13.))
                         .text_color(rgb(colors().text))
                         .pl(px((level.saturating_sub(2).min(3) * 12 + 4) as f32))
-                        .on_click(cx.listener(move |a, _, _, cx| {
+                        .on_click(cx.listener(move |a, _, w, cx| {
                             if a.room.document == Some(id)
                                 && a.room.library.place.is_some_and(|p| p.revision == revision)
                             {
                                 if a.room.is_resource_map() {
-                                    a.remember();
-                                    a.room.library.close_map();
-                                    a.room.library.shelf.fix(id);
+                                    a.open_resource_at_line(id, revision, index, w, cx);
+                                    return;
                                 }
                                 let lib = &mut a.room.library;
                                 lib.inspector.overlay = false;

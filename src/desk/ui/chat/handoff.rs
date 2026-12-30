@@ -14,7 +14,7 @@ mod panel;
 mod reference;
 mod role;
 pub(super) use panel::Preview;
-pub(super) use reference::{check_reference, excerpt_source};
+pub(super) use reference::{check_reference, excerpt_source, has_reference};
 
 const VERSION: &str = "mcbtodo.handoff.v1";
 

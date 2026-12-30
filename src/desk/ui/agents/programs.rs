@@ -2,12 +2,14 @@
 //! The SDK decides which programs can run. An interactive terminal is never
 //! a recipient of questions, skills or background work.
 use super::*;
+use chat::composer::{LOCAL_MODEL_EDITORS, model_program};
 
 fn receives(protocol: &str) -> bool {
-    matches!(
-        protocol,
-        "codex" | "opencode" | "acp" | "cli" | "pi" | "text" | "json"
-    )
+    LOCAL_MODEL_EDITORS.contains(&protocol)
+        || matches!(
+            protocol,
+            "codex" | "opencode" | "acp" | "cli" | "text" | "json"
+        )
 }
 
 pub(super) fn protocol_label(protocol: &str) -> &'static str {
@@ -17,6 +19,7 @@ pub(super) fn protocol_label(protocol: &str) -> &'static str {
         "acp" => "ACP · 流式回复 · 可配置工具审批",
         "cli" => "命令行 · 单轮回复与草稿",
         "pi" => "Pi · 本机模型 · 仅文字",
+        "omp" => "OMP 原生 RPC · 本机模型 · 仅文字",
         "text" => "标准输入与输出 · 仅文字",
         "json" => "JSON · 自定义适配器",
         "tui" => "交互式终端",
@@ -25,10 +28,16 @@ pub(super) fn protocol_label(protocol: &str) -> &'static str {
 }
 
 impl AgentKit {
+    pub(in crate::desk) fn supports_service(p: &AgentProgram) -> bool {
+        model_program(&p.name, &p.protocol)
+    }
+
     pub(in crate::desk::ui) fn recipients(&self) -> impl Iterator<Item = &AgentProgram> {
-        self.programs
-            .iter()
-            .filter(|p| receives(&p.protocol) && p.name != "local")
+        self.programs.iter().filter(|p| {
+            receives(&p.protocol)
+                && p.name != "local"
+                && (!LOCAL_MODEL_EDITORS.contains(&p.name.as_str()) || Self::supports_service(p))
+        })
     }
     pub(in crate::desk::ui) fn protocol(&self, name: &str) -> Option<&str> {
         self.recipients()
@@ -120,7 +129,7 @@ impl Workbench {
             "打开终端"
         } else if chosen {
             "本会话在用"
-        } else if chat::composer::MODEL_EDITORS.contains(&name.as_str()) {
+        } else if AgentKit::supports_service(p) {
             "配置模型"
         } else {
             "用于会话"
@@ -158,8 +167,8 @@ impl Workbench {
                     app.launch_terminal(selected.clone(), cx);
                     return;
                 }
-                if let Some(&editor) = chat::composer::MODEL_EDITORS.iter().find(|n| **n == name) {
-                    app.configure_model(editor, w, cx);
+                if AgentKit::supports_service(&selected) {
+                    app.configure_model(&name, w, cx);
                 } else {
                     app.submit(
                         Source::Button(DeskAction::Agent(AgentSelection::Select(name.clone()))),
@@ -194,6 +203,33 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_clients_require_a_discovered_matching_protocol_for_service_controls() {
+        let mut kit = AgentKit::default();
+        for name in LOCAL_MODEL_EDITORS {
+            assert_eq!(kit.protocol(name), None);
+            for protocol in ["acp", "cli", "opencode", "text"] {
+                kit.programs.push(AgentProgram {
+                    name: name.into(),
+                    protocol: protocol.into(),
+                    program: "/fake".into(),
+                });
+                assert_eq!(kit.protocol(name), None);
+            }
+            kit.programs.push(AgentProgram {
+                name: name.into(),
+                protocol: name.into(),
+                program: "/fake".into(),
+            });
+            assert_eq!(kit.protocol(name), Some(name));
+            assert!(!chat::composer::MODEL_EDITORS.contains(&name));
+        }
+        assert_eq!(kit.recipients().count(), 2);
+        assert!(kit.recipients().all(AgentKit::supports_service));
+        assert_eq!(chat::agent_label("omp"), "OMP");
+        assert!(protocol_label("omp").contains("RPC"));
+        assert!(!model_program("writer", "omp"));
+    }
 
     #[test]
     fn terminal_and_unknown_protocols_never_receive_questions_or_jobs() {

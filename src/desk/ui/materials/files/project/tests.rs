@@ -70,3 +70,31 @@ fn per_folder_results_are_capped_after_matching_and_ignore_files_are_bounded() -
     assert!(Folder::list(&root, Path::new("")).is_err());
     Ok(())
 }
+
+#[test]
+fn mention_path_is_only_a_relative_folder_and_a_name_filter() {
+    assert_eq!(
+        mention_path("素材/片尾.srt"),
+        Some((PathBuf::from("素材"), "片尾.srt".into()))
+    );
+    assert_eq!(
+        mention_path("src/"),
+        Some((PathBuf::from("src"), String::new()))
+    );
+    assert_eq!(mention_path("doc"), Some((PathBuf::new(), "doc".into())));
+    for query in [
+        "../x",
+        "/tmp",
+        "/tmp/a",
+        "./src",
+        "src//",
+        "src/.local",
+        "target/x",
+        "x%2Fy",
+        "a\\b",
+        "smb://a",
+        "a/b/..",
+    ] {
+        assert!(mention_path(query).is_none(), "{query}");
+    }
+}

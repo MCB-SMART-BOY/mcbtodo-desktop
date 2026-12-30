@@ -99,6 +99,8 @@ impl Views {
         let (_, state) = views.entry(key.index).or_insert_with(|| {
             let text = if key.user {
                 rich_text::written_source(source)
+            } else if let Some(report) = omp_report::display(&app.shown.messages, key.index) {
+                report
             } else {
                 rich_text::display_source(source)
             };
@@ -320,6 +322,7 @@ impl Workbench {
                 .filter(|(k, _)| k.matches(self))
                 .map(|(_, v)| v.clone());
             let rendered = view.as_ref().map(|v| v.read(cx).rendered_text());
+            let interruption;
             let text = if let Some(rendered) = &rendered {
                 rendered.as_str()
             } else if self.chat_details {
@@ -327,7 +330,12 @@ impl Workbench {
             } else if m.user {
                 request_text(&m.text)
             } else {
-                reply_text(m.actor.as_deref(), &m.text)
+                interruption = interruption_text(m, false, false).or_else(|| {
+                    omp_report::display(&self.shown.messages, i).map(std::borrow::Cow::Owned)
+                });
+                interruption
+                    .as_deref()
+                    .unwrap_or_else(|| reply_text(m.actor.as_deref(), &m.text))
             };
             let (count, hit) = occurrences(text, &needle, nth);
             Some((

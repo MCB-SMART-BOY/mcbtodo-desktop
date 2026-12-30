@@ -28,7 +28,7 @@ const CHOICES: &[Choice] = &[
         label: "信任此 Vault…",
         command: "/agent-root trust",
         confirm: Some(
-            "请核对上方的目录。Codex 和 OpenCode 可读取普通文件、AGENTS.md 和 .agents/skills 的只读副本。即使未附上工作，文件也可能发往模型。",
+            "请核对上方目录。信任后，支持目录访问的受限程序可在根范围读取普通文件、AGENTS.md 和 .agents/skills 的只读副本。即使未附工作，文件也可能发往模型。",
         ),
     },
     Choice {
@@ -116,7 +116,7 @@ impl Workbench {
         Button::new("vault-permissions")
             .ghost()
             .accessibility_label("Vault 权限")
-            .tooltip("核对本机 Codex 和 OpenCode 的文件和 CLI 权限，仅本机库主在根范围可修改")
+            .tooltip("核对本机受限程序的 Vault 文件与 CLI 权限，仅本机库主可在根范围修改")
             .child(icon(Icon::Lock, colors().muted))
             .child(if compact { "权限" } else { "Vault 权限" })
             .child(icon(Icon::Down, colors().muted))

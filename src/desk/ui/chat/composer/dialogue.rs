@@ -155,6 +155,7 @@ pub(in crate::desk::ui::chat) fn meter(info: &AgentTurnInfo) -> Vec<String> {
 }
 
 pub(super) struct Extra {
+    live: Id,
     recipient: Recipient,
     turn: u64,
     key: u64,
@@ -170,10 +171,26 @@ pub(super) fn receipt(info: Option<AgentTurnInfo>, turn: u64, key: u64) -> Suppl
 }
 
 impl Extra {
+    pub(super) fn permits_follow_up(&self, round: Id, desk: &Desk) -> bool {
+        allow_after_steer(
+            self.live == round,
+            self.recipient == Recipient::current(desk),
+            self.settled,
+        )
+    }
+
     fn status(&self, desk: &Desk) -> Supplement {
         self.settled
             .unwrap_or_else(|| receipt(desk.agent_turn_info(), self.turn, self.key))
     }
+}
+
+pub(super) fn allow_after_steer(
+    this_round: bool,
+    same_target: bool,
+    status: Option<Supplement>,
+) -> bool {
+    !this_round || (same_target && status == Some(Supplement::Accepted))
 }
 
 pub(super) fn settled(state: Supplement) -> Option<Supplement> {
@@ -269,6 +286,7 @@ impl Workbench {
                         }
                         if let Some(id) = app.shown.steer_agent(turn, &line) {
                             let extra = Extra {
+                                live,
                                 turn,
                                 key: id,
                                 recipient: Recipient::current(&app.shown),
@@ -342,7 +360,10 @@ impl Workbench {
                         .aria_label("收起这条补充及回执")
                         .child(icon(Icon::Close, colors().muted))
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            if a.current_extra(key).is_some() {
+                            if let Some(extra) = a.current_extra(key) {
+                                if !extra.permits_follow_up(extra.live, &a.shown) {
+                                    a.disarm_continuation();
+                                }
                                 a.writing_mut().extra = None;
                                 cx.notify();
                             }
@@ -360,18 +381,23 @@ impl Workbench {
         })
     }
 
-    pub(in crate::desk) fn settle_extra(&mut self, desk: &Desk) {
+    pub(in crate::desk) fn settle_extra(&mut self, round: Id, desk: &Desk) {
         if let Some(extra) = self
             .chat_panels
             .composer
             .threads
             .get_mut(&Key::of(desk))
             .and_then(|w| w.extra.as_mut())
+            && extra.live == round
             && extra.settled.is_none()
         {
             // Called only on final completion, never on a live board poll.
             // A missing final response must still be recoverable after a switch.
-            extra.settled = Some(settled(extra.status(desk)).unwrap_or(Supplement::Unconfirmed));
+            extra.settled = Some(if extra.recipient == Recipient::current(desk) {
+                settled(extra.status(desk)).unwrap_or(Supplement::Unconfirmed)
+            } else {
+                Supplement::Unconfirmed
+            });
         }
     }
 }

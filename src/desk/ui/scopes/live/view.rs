@@ -99,11 +99,14 @@ impl View {
             })
             .collect();
 
-        if !self
-            .rows
-            .get(&index)
-            .is_some_and(|r| r.active == active && r.fence == fence && source == r.source.as_str())
+        if let Some(row) = self.rows.get_mut(&index)
+            && row.fence == fence
+            && source == row.source.as_str()
+            && (row.active == active || projection::plain(&row.source, fence))
         {
+            // A plain paragraph still paints the current caret row.
+            row.active = active;
+        } else {
             self.rows.insert(
                 index,
                 Line::shape(

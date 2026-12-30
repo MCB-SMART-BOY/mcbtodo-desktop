@@ -12,6 +12,8 @@ pub(super) enum Activity {
     Asking,
     Stopping,
     Finished,
+    Returned,
+    Stopped,
     Failed,
 }
 
@@ -33,6 +35,8 @@ impl Activity {
             Self::Asking => "待回答",
             Self::Stopping => "正在停止",
             Self::Finished => "已回复",
+            Self::Returned => "请求停止后仍有返回",
+            Self::Stopped => "已停止",
             Self::Failed => "需核对",
         }
     }

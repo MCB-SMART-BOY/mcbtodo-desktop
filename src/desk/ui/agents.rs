@@ -21,6 +21,9 @@ pub(in crate::desk) struct AgentKit {
     pub(in crate::desk) chat: Vec<VaultSkill>,
     #[cfg(feature = "team")]
     pub(super) jobs: Vec<VaultSkill>,
+    // Only names from an explicit, authorized review, never the skill body.
+    #[cfg(feature = "team")]
+    skill_names: Option<(materials::Recipient, Vec<String>)>,
     loading: Option<Id>,
     launching: Option<Id>,
     pub(super) program_status: Option<Result<String, String>>,
@@ -36,12 +39,37 @@ enum PanelState {
 struct Selection {
     token: Id,
     jobs: bool,
+    recipient: materials::Recipient,
+    // A preview only owns a pending edit. Closing the sheet drops it.
+    mention: Option<materials::PendingMention>,
     skills: Vec<VaultSkill>,
     selected: Vec<VaultSkill>,
     preview: usize,
     loading: bool,
     error: Option<String>,
 }
+#[cfg(feature = "team")]
+#[derive(PartialEq, Eq, Debug)]
+enum SkillChange {
+    Unchanged,
+    Removal,
+    Addition,
+}
+
+#[cfg(feature = "team")]
+impl SkillChange {
+    // Re-selecting the same set in a different order is not an attachment.
+    fn between<T: PartialEq>(before: &[T], after: &[T]) -> Self {
+        if after.iter().any(|skill| !before.contains(skill)) {
+            Self::Addition
+        } else if before.iter().any(|skill| !after.contains(skill)) {
+            Self::Removal
+        } else {
+            Self::Unchanged
+        }
+    }
+}
+
 impl AgentKit {
     pub(in crate::desk) fn showing(&self) -> bool {
         self.panel.is_some()
@@ -51,6 +79,7 @@ impl AgentKit {
         self.panel = None;
         self.chat.clear();
         self.jobs.clear();
+        self.skill_names = None;
     }
     #[cfg(feature = "team")]
     fn attachments(&mut self, jobs: bool) -> &mut Vec<VaultSkill> {
@@ -66,7 +95,7 @@ impl AgentKit {
 }
 
 #[cfg(feature = "team")]
-fn skill_name(name: &str) -> &str {
+pub(super) fn skill_name(name: &str) -> &str {
     match name {
         "mcbtodo-daily-review" => "每日复盘",
         "mcbtodo-replan" => "智能排期",
@@ -76,17 +105,75 @@ fn skill_name(name: &str) -> &str {
         other => other,
     }
 }
+#[cfg(feature = "team")]
+fn skill_preview(
+    skills: &[VaultSkill],
+    selected: &[VaultSkill],
+    query: &str,
+    exact: bool,
+) -> Option<usize> {
+    // A stale named selection must not silently open a different skill.
+    if exact {
+        return skills.iter().position(|s| s.name == query);
+    }
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return skills
+            .iter()
+            .position(|s| selected.contains(s))
+            .or_else(|| (!skills.is_empty()).then_some(0));
+    }
+    skills
+        .iter()
+        .position(|s| s.name.to_lowercase() == query)
+        .or_else(|| {
+            skills.iter().position(|s| {
+                skill_name(&s.name).to_lowercase().contains(&query)
+                    || s.name.to_lowercase().contains(&query)
+                    || s.description.to_lowercase().contains(&query)
+            })
+        })
+}
+
 impl Workbench {
     #[cfg(feature = "team")]
+    pub(super) fn visible_skill_names(&self) -> &[String] {
+        let Some((owner, names)) = &self.agents.skill_names else {
+            return &[];
+        };
+        if *owner == materials::Recipient::current(&self.shown) {
+            names
+        } else {
+            &[]
+        }
+    }
+
+    #[cfg(feature = "team")]
     fn open_skills(&mut self, jobs: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.review_skills(jobs, None, w, cx);
+    }
+
+    #[cfg(feature = "team")]
+    pub(super) fn review_skills(
+        &mut self,
+        jobs: bool,
+        mention: Option<(String, materials::PendingMention)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sending {
             return;
         }
         let token = Id::new_v4();
+        let exact = mention
+            .as_ref()
+            .is_some_and(|(name, _)| self.visible_skill_names().contains(name));
         let selected = self.agents.attachments(jobs).clone();
         self.agents.panel = Some(PanelState::Skills(Box::new(Selection {
             token,
             jobs,
+            recipient: materials::Recipient::current(&self.shown),
+            mention: None,
             skills: vec![],
             selected,
             preview: 0,
@@ -105,16 +192,35 @@ impl Workbench {
                     return;
                 };
                 s.loading = false;
-                match result {
-                    Ok(skills) => {
-                        s.selected.retain(|v| skills.contains(v));
-                        s.preview = skills
-                            .iter()
-                            .position(|v| s.selected.contains(v))
-                            .unwrap_or(0);
-                        s.skills = skills;
+                let recipient = materials::Recipient::current(&app.shown);
+                if s.recipient != recipient
+                    || app.read_denied
+                    || app.offline.is_some()
+                    || app.shown.agent_access().blocked(true).is_some()
+                {
+                    s.error = Some("接收方或权限已变化，请重新选择技能。".into());
+                    app.agents.skill_names = None;
+                } else {
+                    match result {
+                        Ok(skills) => {
+                            s.selected.retain(|v| skills.contains(v));
+                            let query = mention.as_ref().map_or("", |(q, _)| q.as_str());
+                            let preview = skill_preview(&skills, &s.selected, query, exact);
+                            if let Some(index) = preview {
+                                s.preview = index;
+                                s.mention = mention.map(|(_, edit)| edit);
+                            } else if !skills.is_empty() {
+                                s.error = Some("没有匹配的技能。请关闭后修改关键词。".into());
+                            }
+                            let names = skills.iter().map(|s| s.name.clone()).collect();
+                            s.skills = skills;
+                            app.agents.skill_names = Some((recipient, names));
+                        }
+                        Err(e) => {
+                            s.error = Some(format!("{e:#}"));
+                            app.agents.skill_names = None;
+                        }
                     }
-                    Err(e) => s.error = Some(format!("{e:#}")),
                 }
                 cx.notify();
             });
@@ -200,6 +306,13 @@ impl Workbench {
             .child(caption(format!(
                 "本次接收方 · {target}　发送所选文件全文，不会额外开放文件或工具权限。"
             )));
+        if s.recipient != materials::Recipient::current(&self.shown)
+            || self.read_denied
+            || self.offline.is_some()
+            || self.shown.agent_access().blocked(true).is_some()
+        {
+            return panel.child(caption("接收方或权限已变化，请关闭后重新核对。"));
+        }
         if s.loading {
             return panel.child(caption("正在读取技能…"));
         }
@@ -211,6 +324,8 @@ impl Workbench {
                 "在 Vault 的 .agents/skills/技能名/SKILL.md 中添加技能。",
             ));
         };
+        let token = s.token;
+        let preview = s.preview;
         let mut rail = column()
             .id("skill-list")
             .w(px((width * 0.29).min(178.)))
@@ -243,7 +358,7 @@ impl Workbench {
                     .text_color(rgb(colors().accent));
             }
             rail = rail.child(item.on_click(cx.listener(move |app, _, _, cx| {
-                if let Some(selection) = app.agents.selection() {
+                if let Some(selection) = app.agents.selection().filter(|s| s.token == token) {
                     selection.preview = idx;
                 }
                 cx.notify();
@@ -268,9 +383,11 @@ impl Workbench {
                                 "选用这项"
                             },
                         )
-                        .on_click(cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(s) = app.agents.selection()
-                                && let Some(skill) = s.skills.get(s.preview)
+                                && s.token == token
+                                && s.preview == preview
+                                && let Some(skill) = s.skills.get(preview)
                             {
                                 if s.selected.contains(skill) {
                                     s.selected.retain(|v| v != skill);
@@ -322,9 +439,30 @@ impl Workbench {
                             "本次附上"
                         },
                     )
-                    .on_click(cx.listener(|app, _, w, cx| {
-                        if let Some(PanelState::Skills(s)) = app.agents.panel.take() {
-                            *app.agents.attachments(s.jobs) = s.selected;
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if app.agents.selection().is_none_or(|s| s.token != token) {
+                            return;
+                        }
+                        if let Some(PanelState::Skills(s)) = app.agents.panel.take()
+                            && !s.loading
+                            && s.error.is_none()
+                            && s.recipient == materials::Recipient::current(&app.shown)
+                            && !app.sending
+                            && !app.read_denied
+                            && app.offline.is_none()
+                            && app.shown.agent_access().blocked(true).is_none()
+                        {
+                            let change =
+                                SkillChange::between(app.agents.attachments(s.jobs), &s.selected);
+                            if change == SkillChange::Addition
+                                && let Some(edit) = s.mention
+                                && !edit.clear(app, w, cx)
+                            {
+                                app.error = Some("输入已变化，未附上技能。请重新选择。".into());
+                            } else if change != SkillChange::Unchanged {
+                                app.chat_panels.cancel_timing();
+                                *app.agents.attachments(s.jobs) = s.selected;
+                            }
                         }
                         app.dismiss_kit(w, cx);
                     })),
@@ -345,4 +483,18 @@ impl Workbench {
         };
         self.reading_overlay(body, width, panel, cx, Self::dismiss_kit)
     }
+}
+
+#[cfg(all(test, feature = "team"))]
+#[test]
+fn skill_mention_requires_a_newly_confirmed_attachment() {
+    use SkillChange::{Addition, Removal, Unchanged};
+    let before = ["one", "two"];
+    assert_eq!(SkillChange::between::<&str>(&[], &[]), Unchanged);
+    assert_eq!(SkillChange::between(&before, &before), Unchanged);
+    assert_eq!(SkillChange::between(&before, &["two", "one"]), Unchanged);
+    assert_eq!(SkillChange::between(&before, &["one"]), Removal);
+    assert_eq!(SkillChange::between(&before, &[]), Removal);
+    assert_eq!(SkillChange::between(&[], &["one"]), Addition);
+    assert_eq!(SkillChange::between(&before, &["one", "three"]), Addition);
 }

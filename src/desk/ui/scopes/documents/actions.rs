@@ -288,6 +288,16 @@ impl Workbench {
             }
             panel = panel
                 .child(
+                    item("附选段到会话", Icon::Paperclip)
+                        .keep_text_selection("attach-document-passage")
+                        .on_click(cx.listener(move |a, _, w, cx| {
+                            a.room.library.menu = None;
+                            if a.room.document == Some(id) {
+                                a.attach_document_passage(id, rev, w, cx);
+                            }
+                        })),
+                )
+                .child(
                     item("在会话中讨论", Icon::Chat)
                         .on_click(cx.listener(move |a, _, w, cx| a.ask_document(id, w, cx))),
                 )

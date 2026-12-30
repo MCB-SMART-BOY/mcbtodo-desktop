@@ -203,13 +203,16 @@ impl Workbench {
                     .child(self.project_selector(p, width, height, cx)),
             );
         let message = if recipient {
-            if p.choice()
+            match p
+                .choice()
                 .and_then(|c| c.recipient.as_ref())
-                .is_some_and(|p| p.protocol == "json")
+                .map(|p| p.protocol.as_str())
             {
-                "自定义程序可在本机直接运行。不会绑定目录，请核对发送内容。"
-            } else {
-                "此程序仅用于会话。可以手动添加材料，不会绑定项目目录。"
+                Some("json") => "自定义程序可在本机直接运行。不会绑定目录，请核对发送内容。",
+                Some(protocol) if chat::composer::LOCAL_MODEL_EDITORS.contains(&protocol) => {
+                    "仅使用本机模型收发文字，不读取个人配置、不绑定项目目录、不调用工具。"
+                }
+                _ => "此程序仅用于会话。可以手动添加材料，不会绑定项目目录。",
             }
         } else {
             body = body.child(self.folder_input(p, cx));

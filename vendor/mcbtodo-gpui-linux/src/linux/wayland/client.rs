@@ -1234,7 +1234,16 @@ impl WaylandConnection {
         client.register_source(
             handle.insert_source(WaylandSource::new(conn, event_queue), {
                 let mut client = pointer;
-                move |_, queue, _| queue.dispatch_pending(&mut client)
+                move |_, queue, _| {
+                    let result = queue.dispatch_pending(&mut client);
+                    let focused = client
+                        .try_get_client()
+                        .and_then(|c| c.borrow().keyboard_focused_window.clone());
+                    if let Some(window) = focused {
+                        window.flush_text();
+                    }
+                    result
+                }
             }),
             "failed to register Wayland connection source",
         )?;
@@ -2260,7 +2269,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             .unwrap();
 
                         drop(state);
-                        focused_window.handle_input(input);
+                        focused_window.handle_text_key(input);
                     }
                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
                         let input = PlatformInput::KeyUp(KeyUpEvent {
@@ -2272,7 +2281,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         }
 
                         drop(state);
-                        focused_window.handle_input(input);
+                        focused_window.handle_text_key(input);
                     }
                     _ => {}
                 }

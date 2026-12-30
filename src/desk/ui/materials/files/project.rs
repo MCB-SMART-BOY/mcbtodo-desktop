@@ -8,7 +8,9 @@ use rustix::fs::{Dir, FileType};
 use std::os::unix::fs::MetadataExt;
 
 mod browser;
+mod completion;
 pub(in crate::desk::ui::materials) use browser::Browser;
+pub(in crate::desk::ui::materials) use completion::Hints;
 
 const INSPECT: usize = 4096;
 const DISPLAY: usize = 100;
@@ -124,10 +126,10 @@ impl CheckedDirectory {
     }
 }
 
-#[derive(Clone)]
-struct Entry {
-    path: PathBuf,
-    directory: bool,
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::desk::ui::materials) struct Entry {
+    pub(in crate::desk::ui::materials) path: PathBuf,
+    pub(in crate::desk::ui::materials) directory: bool,
     inode: u64,
     stamp: (i64, i64),
 }
@@ -223,6 +225,23 @@ impl Folder {
             .take(DISPLAY)
             .collect()
     }
+}
+
+/// Never interpret an inline filename as permission to read its contents.
+/// Only filter the authorized folder, then require the ordinary file click.
+pub(in crate::desk::ui::materials) fn mention_path(query: &str) -> Option<(PathBuf, String)> {
+    let query = query.trim();
+    if query.len() > 1024 || query.starts_with('/') || query.contains(['%', '?', '#', ':', '~']) {
+        return None;
+    }
+    let (folder, needle) = query.rsplit_once('/').unwrap_or(("", query));
+    let valid = |s: &str| s.len() <= 255 && s.trim() == s && visible(s);
+    if (!folder.is_empty() && (folder.split('/').count() > 32 || !folder.split('/').all(valid)))
+        || (!needle.is_empty() && !valid(needle))
+    {
+        return None;
+    }
+    Some((PathBuf::from(folder), needle.to_owned()))
 }
 
 #[cfg(test)]

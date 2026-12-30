@@ -1,6 +1,7 @@
 //! Filtering is a board operation. Only the separate directory command navigates.
 use super::*;
 use crate::desk::schedule::{Choice, Selection};
+use gpui_kit::accesskit::{Role, Toggled};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use std::collections::HashSet;
 
@@ -17,19 +18,7 @@ const ROW: f32 = if cfg!(target_os = "android") {
 
 impl Workbench {
     fn visible_branches(&self) -> Vec<usize> {
-        let mut hidden = HashSet::new();
-        let mut rows = vec![];
-        for (i, scope) in self.shown.scopes.iter().enumerate() {
-            if scope.home.is_some_and(|p| hidden.contains(&p)) {
-                hidden.insert(scope.id);
-            } else {
-                if self.nav.ranges.collapsed.contains(&scope.id) {
-                    hidden.insert(scope.id);
-                }
-                rows.push(i);
-            }
-        }
-        rows
+        self.nav.ranges.folds.rows(&self.shown.scopes)
     }
 
     pub(super) fn range_rows(&self) -> Vec<(DrawerTarget, Reveal)> {
@@ -95,45 +84,58 @@ impl Workbench {
         self.completing = None;
         let desk = &self.shown;
         match choice {
-            Choice::None => r.set(Selection::Homes(HashSet::new()), false),
-            Choice::All => r.set(Selection::All, false),
-            Choice::Reset => r.set(Selection::Current, false),
-            Choice::Children => {
-                if r.selection != Selection::All {
-                    r.set(r.selection.clone(), !r.descendants);
+            Choice::None => r.set(Selection::all(false)),
+            Choice::All => r.set(Selection::all(true)),
+            Choice::Reset => r.set(Selection::Current),
+            Choice::Expand(branch, expand) => {
+                let scopes = &desk.scopes;
+                if branch.is_some_and(|id| !scopes.iter().any(|s| s.id == id)) {
+                    return;
                 }
+                let focus = match self.panels.drawer_target {
+                    Some(DrawerTarget::Range(Choice::Only(id))) => Some(id),
+                    _ => None,
+                };
+                if let Some(anchor) = r.fold(desk, branch, expand, focus) {
+                    self.panels.drawer_target = Some(DrawerTarget::Range(Choice::Only(anchor)));
+                    if (r.keys || self.panels.drawer)
+                        && (branch.is_none() || Some(anchor) != focus)
+                        && let Some(index) = r
+                            .folds
+                            .rows(scopes)
+                            .iter()
+                            .position(|&i| scopes[i].id == anchor)
+                    {
+                        self.reveal_branch(index);
+                    }
+                }
+                cx.notify();
+                return;
             }
-            Choice::Only(id) | Choice::Toggle(id) | Choice::Expand(id, _) => {
+            Choice::Only(id) | Choice::Toggle(id) | Choice::ToggleHome(id) => {
                 if !desk.scopes.iter().any(|s| s.id == id) {
                     return;
                 }
                 match choice {
-                    Choice::Expand(_, true) => {
-                        r.collapsed.remove(&id);
-                    }
-                    Choice::Expand(_, false) => {
-                        r.collapsed.insert(id);
-                    }
-                    Choice::Only(_) => r.set(Selection::Homes(HashSet::from([id])), false),
+                    Choice::Only(_) => r.set(Selection::only(id)),
+                    Choice::ToggleHome(_) => r.toggle_home(id, desk),
                     _ => r.toggle(id, desk),
                 }
             }
         }
-        if !matches!(choice, Choice::Expand(..)) {
-            self.sync_schedule();
-            let keep = self.shown.focus.is_some_and(|id| {
-                self.agenda_rows()
-                    .iter()
-                    .any(|r| r.item.id == id && self.week_matches(r))
-            });
-            if !keep {
-                Arc::make_mut(&mut self.shown).focus = None;
-                self.panels.segment_focus = None;
-            }
-            self.panels.parallel_focus = None;
-            if !keep || self.nav.calendar_details != navigation::CalendarDetails::Work {
-                self.nav.calendar_details = navigation::CalendarDetails::Date;
-            }
+        self.sync_schedule();
+        let keep = self.shown.focus.is_some_and(|id| {
+            self.agenda_rows()
+                .iter()
+                .any(|r| r.item.id == id && self.week_matches(r))
+        });
+        if !keep {
+            Arc::make_mut(&mut self.shown).focus = None;
+            self.panels.segment_focus = None;
+        }
+        self.panels.parallel_focus = None;
+        if !keep || self.nav.calendar_details != navigation::CalendarDetails::Work {
+            self.nav.calendar_details = navigation::CalendarDetails::Date;
         }
         cx.notify();
     }
@@ -145,10 +147,8 @@ impl Workbench {
             menu::{DropdownMenu as _, PopupMenuItem},
         };
         let owner = cx.weak_entity();
-        let r = &self.nav.ranges;
-        let children = r.descendants;
-        let month = r.show_month;
-        let include = !r.empty() && r.selection != Selection::All;
+        let month = self.nav.ranges.show_month;
+        let fold_all = self.nav.ranges.folds.expand_all_action(&self.shown.scopes);
         div().flex_none().child(
             Button::new("range-actions")
                 .small()
@@ -166,24 +166,18 @@ impl Workbench {
                     for (choice, label) in [
                         (Choice::All, "显示全部"),
                         (Choice::None, "隐藏全部"),
-                        (Choice::Children, "包含所选范围的下级"),
                         (Choice::Reset, "还原当前范围"),
                     ] {
-                        if !include && choice == Choice::Children {
-                            continue;
-                        }
                         let view = owner.clone();
-                        let mut item = PopupMenuItem::new(label);
-                        if choice == Choice::Children {
-                            item = item.checked(children);
-                        }
+                        let item = PopupMenuItem::new(label);
                         menu = menu.item(item.on_click(move |_, _, cx| {
                             let _ = view.update(cx, |app, cx| app.choose_range(choice, cx));
                         }));
                     }
                     let calendar = owner.clone();
                     let view = owner.clone();
-                    menu.separator()
+                    menu = menu
+                        .separator()
                         .item(PopupMenuItem::new("管理目录…").on_click(move |_, w, cx| {
                             let _ = view.update(cx, |app, cx| {
                                 app.activate_drawer_target(
@@ -200,9 +194,25 @@ impl Workbench {
                                     cx.notify();
                                 });
                             },
-                        ))
-                        .separator()
-                        .label("Alt 点按名称只看一项")
+                        ));
+                    if let Some(expand) = fold_all {
+                        let label = if expand {
+                            "全部展开"
+                        } else {
+                            "全部收起"
+                        };
+                        let view = owner.clone();
+                        menu = menu.separator().item(PopupMenuItem::new(label).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |app, cx| {
+                                    app.choose_range(Choice::Expand(None, expand), cx)
+                                });
+                            },
+                        ));
+                    }
+                    menu.separator()
+                        .label("勾选包含所有下级")
+                        .label("Shift 只切换本级 · Alt 只看本级")
                 }),
         )
     }
@@ -210,6 +220,7 @@ impl Workbench {
     pub(super) fn range_filter(&self, cx: &mut Context<Self>) -> Div {
         let ranges = &self.nav.ranges;
         let rows = self.visible_branches();
+        let marks = ranges.selection.marks(&self.shown);
         let depths = self.scope_depths();
         let branches = self
             .shown
@@ -304,9 +315,7 @@ impl Workbench {
                             let s = app.shown.scopes.get(j)?;
                             let id = s.id;
                             let r = &app.nav.ranges;
-                            let checked = r.selection.contains(id, app.shown.scope)
-                                || (r.descendants
-                                    && app.schedule().homes.is_some_and(|set| set.contains(&id)));
+                            let checked = *marks.get(&id)?;
                             let color = app.scope_tone(id).line;
                             let arrow = if cfg!(target_os = "android") {
                                 32.
@@ -319,13 +328,14 @@ impl Workbench {
                                 .gap_0()
                                 .pl(px(depths[j].min(5) as f32 * 11.));
                             if branches.contains(&id) {
-                                let closed = r.collapsed.contains(&id);
+                                let closed = r.folds.closed(id);
                                 line = line.child(
                                     control(("expand-range", j))
                                         .w(px(arrow))
                                         .px_0()
                                         .h(px(ROW))
                                         .justify_center()
+                                        .aria_expanded(!closed)
                                         .aria_label(format!(
                                             "{} {}",
                                             if closed { "展开" } else { "折叠" },
@@ -337,7 +347,7 @@ impl Workbench {
                                             12.,
                                         ))
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.choose_range(Choice::Expand(id, closed), cx);
+                                            app.choose_range(Choice::Expand(Some(id), closed), cx);
                                             cx.stop_propagation()
                                         })),
                                 );
@@ -345,6 +355,11 @@ impl Workbench {
                                 line = line.child(div().w(px(arrow)).flex_none());
                             }
                             let path = scope_caption(&app.shown, id);
+                            let action = if !branches.contains(&id) {
+                                "Alt 点按只看此项"
+                            } else {
+                                "勾选联动下级 · Shift 只切换本级 · Alt 只看本级"
+                            };
                             let button = control(("pick-range", j))
                                 .flex_1()
                                 .h(px(ROW))
@@ -354,7 +369,8 @@ impl Workbench {
                                 // Reserve the thumb and a text gap even when the tree fits.
                                 .pr(px(16.))
                                 .gap(px(8.))
-                                .aria_selected(checked)
+                                .role(Role::CheckBox)
+                                .aria_toggled(checked)
                                 .aria_label(path.clone())
                                 .child(tick(checked, color))
                                 .child(
@@ -367,8 +383,7 @@ impl Workbench {
                                         .child(s.name.clone()),
                                 )
                                 .tooltip(move |w, cx| {
-                                    calendar::hover_note(&format!("{path}\nAlt 点按只看此项"))
-                                        .build(w, cx)
+                                    calendar::hover_note(&format!("{path}\n{action}")).build(w, cx)
                                 })
                                 .on_click(cx.listener(
                                     move |app, event: &gpui_kit::ClickEvent, _, cx| {
@@ -376,6 +391,8 @@ impl Workbench {
                                         app.choose_range(
                                             if event.modifiers().alt {
                                                 Choice::Only(id)
+                                            } else if event.modifiers().shift {
+                                                Choice::ToggleHome(id)
                                             } else {
                                                 Choice::Toggle(id)
                                             },
@@ -413,7 +430,7 @@ impl Workbench {
     }
 }
 
-fn tick(selected: bool, color: u32) -> Div {
+fn tick(selected: Toggled, color: u32) -> Div {
     div()
         .size(px(14.))
         .flex_none()
@@ -423,9 +440,13 @@ fn tick(selected: bool, color: u32) -> Div {
         .rounded(px(4.))
         .border_1()
         .border_color(rgb(color))
-        .when(selected, |d| {
+        .when(selected == Toggled::True, |d| {
             d.bg(rgb(color))
                 .child(crate::icons::icon_at(Icon::Check, 0xffffff, 12.))
+        })
+        .when(selected == Toggled::Mixed, |d| {
+            d.bg(rgb(color))
+                .child(div().w(px(8.)).h(px(2.)).rounded(px(1.)).bg(rgb(0xffffff)))
         })
 }
 

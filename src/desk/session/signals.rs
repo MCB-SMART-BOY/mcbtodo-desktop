@@ -78,13 +78,10 @@ impl Event {
             });
         }
         let receipt = receipt?;
-        if receipt.state.cancel.load(Ordering::Acquire) {
-            return None;
-        }
-        let kind = if receipt.delivered {
-            Kind::Finished
-        } else {
-            Kind::Failed
+        let kind = match receipt.outcome() {
+            Outcome::Stopped => return None,
+            Outcome::Replied | Outcome::ReturnedAfterStop => Kind::Finished,
+            Outcome::Check => Kind::Failed,
         };
         Some(Self {
             chat,

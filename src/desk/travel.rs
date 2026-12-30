@@ -34,7 +34,6 @@ struct BoardPosition {
     filter: Filter,
     item_sort: navigation::ItemSort,
     selection: schedule::Selection,
-    descendants: bool,
     query: String,
     details: CalendarDetails,
     compact: bool,
@@ -70,7 +69,6 @@ impl BoardPosition {
             filter: nav.filter,
             item_sort: nav.item_sort,
             selection: nav.ranges.selection.clone(),
-            descendants: nav.ranges.descendants,
             query: nav.query.clone(),
             details: nav.calendar_details,
             compact: nav.compact_details,
@@ -109,7 +107,7 @@ impl BoardPosition {
         nav.query = self.query;
         nav.filter = self.filter;
         nav.item_sort = self.item_sort;
-        nav.ranges.set(self.selection, self.descendants);
+        nav.ranges.set(self.selection);
         nav.hide_details = self.hide;
         nav.detail_expanded = self.detail_expanded;
         nav.plan_timeline = self.plan_timeline;
@@ -526,7 +524,6 @@ impl Workbench {
         target.scope = scope;
         target.board.filter = Filter::All;
         target.board.selection = Default::default();
-        target.board.descendants = false;
         #[cfg(feature = "team")]
         {
             target.board.week_executor = None;

@@ -106,3 +106,28 @@ fn starting_another_question_retires_success_but_keeps_unconfirmed_text() {
         assert!(!retire_on_new_question(unresolved));
     }
 }
+
+#[test]
+fn an_unconfirmed_steer_consumes_only_the_auto_send_arm() {
+    use super::queue::Waiting;
+    use Supplement::*;
+    for status in [
+        None,
+        Some(Queued),
+        Some(Sending),
+        Some(NotSent),
+        Some(Rejected),
+        Some(Unconfirmed),
+    ] {
+        let mut waiting = Waiting::default();
+        waiting.push("保持原文".to_owned(), ()).unwrap();
+        assert!(waiting.arm(1, 42));
+        let permitted = allow_after_steer(true, true, status);
+        assert_eq!(waiting.continuation(42, permitted), None);
+        assert_eq!(waiting.armed(), None);
+        assert_eq!(waiting.find(1).unwrap().text, "保持原文");
+        assert!(allow_after_steer(false, true, status));
+    }
+    assert!(allow_after_steer(true, true, Some(Accepted)));
+    assert!(!allow_after_steer(true, false, Some(Accepted)));
+}

@@ -354,6 +354,17 @@ fn choose_project(win: &Window, project: &Path) -> Result<()> {
     Ok(())
 }
 
+// A bare @ opens inline suggestions. Let the asynchronous project entries
+// settle, then wrap from the first suggestion to “浏览全部材料…”. A changed
+// recipient can leave that as the only row, so Up need not repaint anything.
+fn browse_project_materials(win: &Window, draft: &str) -> Result<()> {
+    let before = win.frame()?;
+    win.paste(&format!("{draft} @"))?;
+    win.settled_frame(&before, 0, "project material suggestions", true)?;
+    win.xdo(&["key", "--delay", "30", "Up"])?;
+    win.key("Tab")
+}
+
 // This dialog fits the available project items. Locate its filled footer
 // in the actual 1360 × 860 frame so that an extra line in the folder name
 // or the appearance of a selected item does not move a click off the row.
@@ -429,7 +440,7 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
         win.title("会话")?;
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
-        win.paste("with-material @")?;
+        browse_project_materials(&win, "with-material")?;
         pick_project_work(&win)?;
         win.key("Escape")?;
         // Re-approve the prefilled directory without editing the name.
@@ -445,7 +456,7 @@ fn a_project_reselection_needs_another_material_review() -> Result<()> {
             !home.join("started").exists(),
             "material followed a re-selected project"
         );
-        win.paste("with-material @")?;
+        browse_project_materials(&win, "with-material")?;
         let footer = project_material_footer(&win)?;
         win.click("830", &footer.to_string())?;
         win.key("Return")?;
@@ -474,7 +485,7 @@ fn project_rejects_a_changed_material_even_when_the_title_is_restored() -> Resul
         win.title("会话")?;
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
-        win.paste("stale-material @")?;
+        browse_project_materials(&win, "stale-material")?;
         pick_project_work(&win)?;
         for name in ["复核全部初选候选影片和未完成片序记录", "核对片序"] {
             let before = win.frame()?;
@@ -594,7 +605,7 @@ fn changed_project_cannot_receive_a_previous_attachment() -> Result<()> {
         win.title("会话")?;
         win.viewport("1360", "860")?;
         choose_project(&win, &project)?;
-        win.paste("with-material @")?;
+        browse_project_materials(&win, "with-material")?;
         pick_project_work(&win)?;
         win.key("Escape")?;
         choose_project(&win, &other)?;

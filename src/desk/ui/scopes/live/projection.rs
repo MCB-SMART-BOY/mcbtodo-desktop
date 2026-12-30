@@ -65,7 +65,7 @@ pub(super) fn fences(text: &str) -> Vec<Fence> {
     fences
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Style {
     pub bold: bool,
     pub italic: bool,
@@ -78,7 +78,7 @@ pub(super) struct Style {
     pub ellipsis: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Run {
     pub bytes: Range<usize>,
     pub start: usize,
@@ -86,7 +86,7 @@ pub(super) struct Run {
     pub label: Option<String>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Projection {
     pub runs: Vec<Run>,
     pub heading: u8,
@@ -100,6 +100,25 @@ pub(super) struct Projection {
     pub len: usize,
 }
 
+// Only admit a nonempty paragraph whose shape is independent of selection.
+// ASCII punctuation is opt-in: e.g. dots can start GFM www links or lists,
+// colons can introduce URLs or embedded PNG data, and ^ marks paragraph IDs.
+pub(super) fn plain(line: &str, fence: Fence) -> bool {
+    if fence != Fence::None
+        || line.is_empty()
+        || line.starts_with([' ', '\u{feff}'])
+        || line.ends_with(' ')
+    {
+        return false;
+    }
+    line.bytes().enumerate().all(|(i, b)| match b {
+        0x80..=0xff | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => true,
+        b' ' | b',' | b'!' | b'?' | b'\'' | b'"' => true,
+        b'.' if i > 0 => !matches!(line.as_bytes()[i - 1], b'0'..=b'9' | b'w' | b'W'),
+        _ => false,
+    })
+}
+
 impl Projection {
     #[cfg(test)]
     pub fn new(line: &str, active: &[Range<usize>], fence: Fence) -> Self {
@@ -107,6 +126,27 @@ impl Projection {
     }
 
     pub fn with_notes(
+        line: &str,
+        active: &[Range<usize>],
+        fence: Fence,
+        notes: &BTreeSet<String>,
+    ) -> Self {
+        if plain(line, fence) {
+            return Self {
+                runs: vec![Run {
+                    bytes: 0..line.len(),
+                    start: 0,
+                    style: Style::default(),
+                    label: None,
+                }],
+                len: line.len(),
+                ..Self::default()
+            };
+        }
+        Self::parse_line(line, active, fence, notes)
+    }
+
+    fn parse_line(
         line: &str,
         active: &[Range<usize>],
         fence: Fence,
@@ -525,6 +565,103 @@ impl Builder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_matches_parser_and_preserves_utf8_boundaries() {
+        let long = "汉".repeat(1353);
+        let notes = BTreeSet::from(["note".to_owned()]);
+        for line in [
+            &long[..],
+            "中文，English  123！👩‍🔧e\u{301}",
+            "What's up, world?",
+            "中",
+            "Hello. This is a sentence.",
+            "全角　空格",
+        ] {
+            assert!(plain(line, Fence::None));
+            let end = line.len();
+            for active in [
+                vec![],
+                vec![0..0, end..end],
+                std::iter::once(0..end).collect(),
+            ] {
+                let view = Projection::with_notes(line, &active, Fence::None, &notes);
+                assert_eq!(
+                    view,
+                    Projection::parse_line(line, &active, Fence::None, &notes)
+                );
+                for i in (0..=end).filter(|&i| line.is_char_boundary(i)) {
+                    assert_eq!(view.display(i), i);
+                    assert_eq!(view.source(i, true), i);
+                    assert_eq!(view.source(i, false), i);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn syntax_and_context_stay_on_the_parser_path() {
+        for line in [
+            "",
+            "    code",
+            "a  ",
+            "\tcode",
+            "\u{feff}# h",
+            "a\rb",
+            "1. item",
+            "- [ ] task",
+            "> q",
+            "**b**",
+            "_i_",
+            "~~s~~",
+            "==h==",
+            "`c`",
+            "$x$",
+            "[[p]]",
+            "a ^id",
+            "[^note]",
+            "www.example.org",
+            "visit WWW.example.org",
+            "a@b.com",
+            "https://example.org",
+            "data:image/png;base64,abc",
+            "&amp;",
+            "a|b",
+        ] {
+            assert!(!plain(line, Fence::None), "{line:?}");
+        }
+        for fence in [
+            Fence::Code,
+            Fence::Cell { header: true },
+            Fence::Hidden,
+            Fence::BeforeHeading,
+        ] {
+            assert!(!plain("普通文字", fence));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual projection timing only, excludes shaping and painting"]
+    fn measure_plain_typing() {
+        use std::{hint::black_box, time::Instant};
+        let text = "汉".repeat(1353);
+        let notes = BTreeSet::new();
+        for fast in [true, false] {
+            let start = Instant::now();
+            for end in (3..=text.len()).step_by(3) {
+                let line = &text[..end];
+                let caret = end..end;
+                let active = std::slice::from_ref(&caret);
+                black_box(if fast {
+                    Projection::with_notes(line, active, Fence::None, &notes)
+                } else {
+                    Projection::parse_line(line, active, Fence::None, &notes)
+                });
+            }
+            eprintln!("fast={fast} {:?}", start.elapsed());
+        }
+    }
+
     fn visible(s: &str, active: bool) -> (Projection, String) {
         let p = Projection::new(s, active.then_some(0..s.len()).as_slice(), Fence::None);
         let display: String = p.runs.iter().map(|r| &s[r.bytes.clone()]).collect();

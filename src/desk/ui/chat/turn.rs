@@ -1,8 +1,55 @@
 //! Explain the actual scope of one question. The public SDK exposes the
 //! applicable policy, not a final packet or a guarantee of provider history.
 use super::*;
+use crate::desk::session::Interruption;
 
 impl TurnReceipt {
+    pub(in crate::desk) const CHECK_FIRST: &'static str =
+        "请先核对上一轮记录，必要时复制内容，再点“已核对”。";
+
+    // Do not clear a later receipt or an unrelated failure that appeared
+    // while the user was reading this turn. No queue or draft is involved.
+    fn acknowledge(slot: &mut Option<Self>, key: Id, error: &mut Option<String>) -> bool {
+        let Some(last) = slot.as_ref().filter(|r| r.id == key) else {
+            return false;
+        };
+        if last.needs_check() && error.as_deref() == Some(Self::CHECK_FIRST) {
+            *error = None;
+        }
+        *slot = None;
+        true
+    }
+
+    pub(super) fn matches_plain_interruption(&self, desk: &Desk) -> bool {
+        #[cfg(feature = "team")]
+        if self.state.timing.is_some() {
+            return false;
+        }
+        !self.plan_unknown
+            && !self.only_here
+            && !self.delivered
+            && self.state.progress == QuestionProgress::Unknown
+            && !self.state.cancel.load(std::sync::atomic::Ordering::Acquire)
+            && self.state.interruption.is_some_and(|reason| {
+                reason.check_connection()
+                    || matches!(
+                        reason,
+                        Interruption::Limit
+                            | Interruption::Stopped
+                            | Interruption::Quota
+                            | Interruption::RateLimit
+                            | Interruption::Refusal
+                            | Interruption::ContextWindow
+                    )
+            })
+            && self
+                .state
+                .plain_question
+                .as_ref()
+                .zip(self.prompt.as_deref())
+                .is_some_and(|(original, prompt)| original.matches(desk, prompt))
+    }
+
     /// A prior success is secondary to a warning on the current draft.
     /// Never hide uncertain outcomes or an action the user may still need.
     pub(in crate::desk) fn visible_with_feedback(&self, warning: bool) -> bool {
@@ -19,7 +66,8 @@ impl TurnReceipt {
     }
 
     pub(in crate::desk) fn needs_check(&self) -> bool {
-        let uncertain = self.state.progress == QuestionProgress::Unknown;
+        let uncertain = self.state.progress == QuestionProgress::Unknown
+            || self.state.interruption == Some(Interruption::WriteUnconfirmed);
         #[cfg(feature = "team")]
         let uncertain =
             uncertain
@@ -45,6 +93,9 @@ impl TurnReceipt {
 
     fn reply_status(&self) -> &'static str {
         use std::sync::atomic::Ordering;
+        if self.state.interruption == Some(Interruption::WriteUnconfirmed) {
+            return Interruption::WriteUnconfirmed.hint();
+        }
         match (
             self.state.progress,
             self.state.cancel.load(Ordering::Acquire),
@@ -52,26 +103,62 @@ impl TurnReceipt {
             (QuestionProgress::Received, true) => "已请求停止，仍收到程序返回",
             (QuestionProgress::Received, false) if self.delivered => "上一轮已回复",
             (QuestionProgress::Received, false) => "已收到程序返回",
-            (QuestionProgress::NotSent, _) => "未发送提问",
-            (QuestionProgress::Unknown, true) => "已请求停止 · 程序终态待核对",
-            (QuestionProgress::Unknown, false) => "整轮结果未确认，请先核对，勿重发",
+            (QuestionProgress::NotSent, true) => "已取消，提问未发出",
+            (QuestionProgress::NotSent, false) => "未发送提问",
+            (QuestionProgress::Unknown, true) => match self.state.interruption {
+                Some(
+                    reason
+                    @ (Interruption::InterruptConfirmed | Interruption::InterruptUnconfirmed),
+                ) => reason.hint(),
+                _ => "已请求停止。请先核对程序记录，已执行的操作不会自动撤回。",
+            },
+            (QuestionProgress::Unknown, _) if self.plan_unknown => "提问可能已发出，未自动重发。",
+            (QuestionProgress::Unknown, _) => self
+                .state
+                .interruption
+                .unwrap_or(Interruption::Unknown)
+                .hint(),
         }
     }
 }
 
 impl Workbench {
     pub(super) fn turn_receipt(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.inline_receipt(cx) {
+            return None;
+        }
+        self.turn_receipt_card(cx)
+    }
+
+    pub(super) fn turn_receipt_card(&self, cx: &mut Context<Self>) -> Option<Div> {
         let receipt = self
             .last_turn
             .as_ref()
             .filter(|r| r.visible_with_feedback(self.error.is_some() || self.offline.is_some()))?;
         let key = receipt.id;
+        // The answer itself is the success acknowledgement. Keep the usage
+        // shortcut when available and never remove unsettled actions.
+        // A failed turn can still carry a provider duration and retry count.
+        // The badge checks the exact receipt and access before showing either.
+        let usage = if !receipt.needs_check() || self.inline_receipt(cx) {
+            self.usage_badge(key, cx)
+        } else {
+            None
+        };
+        if !receipt.visible_with_feedback(true) && usage.is_none() {
+            return None;
+        }
         let mut status = vec![receipt.reply_status()];
+        if receipt.state.progress == QuestionProgress::NotSent
+            && let Some(reason) = receipt.state.interruption
+        {
+            status.push(reason.hint());
+        }
         if receipt.plan_unknown {
-            status.push("计划回执待核对 · 请勿重复提问");
+            status.push("计划变更未确认，请先查计划，勿重复提问");
         }
         if receipt.only_here {
-            status.push("本机留存未确认，请先复制可见内容");
+            status.push("未确认对话已保存，请先复制可见内容");
         }
         #[cfg(feature = "team")]
         let observed = receipt.state.timing.as_ref().and_then(|timing| {
@@ -104,6 +191,7 @@ impl Workbench {
             .bg(rgb(colors().panel))
             .child(
                 caption(status.join("　·　"))
+                    .whitespace_normal()
                     .text_color(rgb(if receipt.needs_check() {
                         colors().amber
                     } else {
@@ -212,13 +300,11 @@ impl Workbench {
                     })),
             );
         }
-        if !receipt.needs_check() {
-            card = card.children(self.usage_badge(key, cx));
-        }
+        card = card.children(usage);
         if receipt.prompt.is_some() && !receipt.state.can_recover(receipt.plan_unknown) {
             card = card.child(
                 control("copy-original-question")
-                    .child("复制提问文字")
+                    .child("复制提问")
                     .text_color(rgb(colors().accent))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if !app.read_denied
@@ -230,6 +316,37 @@ impl Workbench {
                                 prompt_text(prompt).to_owned(),
                             ));
                             app.flash(FeedbackLine::Info("已复制提问，不含工作或材料"), cx);
+                        }
+                    })),
+            );
+        }
+        if cfg!(target_os = "linux")
+            && !self.sending
+            && !self.read_denied
+            && !receipt.plan_unknown
+            && (receipt.state.progress == QuestionProgress::Unknown
+                || (receipt.state.progress == QuestionProgress::NotSent
+                    && receipt.state.interruption.is_some()))
+            && !receipt
+                .state
+                .cancel
+                .load(std::sync::atomic::Ordering::Acquire)
+            && receipt
+                .state
+                .interruption
+                .unwrap_or(Interruption::Unknown)
+                .check_connection()
+        {
+            card = card.child(
+                control("check-turn-connection")
+                    .child("连接设置")
+                    .text_color(rgb(colors().accent))
+                    .on_click(cx.listener(move |app, _, w, cx| {
+                        if !app.sending
+                            && !app.read_denied
+                            && app.last_turn.as_ref().is_some_and(|last| last.id == key)
+                        {
+                            app.open_agent_settings(w, cx);
                         }
                     })),
             );
@@ -253,8 +370,7 @@ impl Workbench {
                     )
                     .children((!receipt.needs_check()).then(|| icon(Icon::Close, colors().muted)))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if app.last_turn.as_ref().is_some_and(|last| last.id == key) {
-                            app.last_turn = None;
+                        if TurnReceipt::acknowledge(&mut app.last_turn, key, &mut app.error) {
                             cx.notify();
                         }
                     })),
@@ -269,11 +385,15 @@ impl Workbench {
         let local = agent == "local";
         let slash = line.trim_start().starts_with('/');
         let ask = line.split_whitespace().next() == Some("/ask");
+        let live = self.live.as_ref();
+        let aside = live.is_none() && line.split_whitespace().next() == Some("/btw");
         let mut card = column()
-            .gap_2()
+            .gap_1()
             .flex_none()
-            .child(section(if self.live.is_some() {
+            .child(section(if live.is_some() {
                 "正在处理的提问"
+            } else if aside {
+                "另问一句"
             } else if slash && !ask {
                 "工作台命令"
             } else if local {
@@ -281,7 +401,19 @@ impl Workbench {
             } else {
                 "本轮发送范围"
             }));
-        if self.live.is_none() && (local || slash && !ask) {
+        if aside {
+            return card.child(
+                caption(
+                    if desk.active_service_id().is_some() && desk.agent_project().is_none() {
+                        "仅发送旁问文字，不附工作或历史，不启用工具，不写入本机会话。"
+                    } else {
+                        "旁问需先选择已保存的受限模型服务。"
+                    },
+                )
+                .line_height(px(20.)),
+            );
+        }
+        if live.is_none() && (local || slash && !ask) {
             return card.child(
                 caption(if ask {
                     "先选择接收提问的 Agent，当前不会发送。"
@@ -295,7 +427,7 @@ impl Workbench {
                 .line_height(px(20.)),
             );
         }
-        let attached = self.live.as_ref().map_or_else(
+        let attached = live.map_or_else(
             || {
                 if ask {
                     Desk::shares_focus(&line)
@@ -305,66 +437,39 @@ impl Workbench {
             },
             |live| live.attached,
         );
+        let materials = live.map_or_else(|| !self.materials.is_empty(), |live| live.has_materials);
         let access = desk.agent_access();
         let model = desk.active_model();
-        card = card
-            .child(rule())
-            .child(section("接收方"))
-            .child(caption(agent_label(agent)).text_color(rgb(colors().subtle)));
-        if let Some((name, _)) = model {
-            card = card.child(caption(picker::display_name(name).to_owned()).line_height(px(19.)));
-        }
-        if let Some(project) = desk.agent_project() {
-            card = card
-                .child(caption(format!("本机项目 · {}", project.path().display())))
-                .child(caption(format!("程序 · {}", project.program().display())));
-        }
-        let connection = match model {
-            Some((_, true)) => "已有配置 · 最终上游由外部配置决定，可能联网、计费。",
-            Some((_, false)) if desk.active_service_id().is_some() => {
-                "已选择本机服务 · 地址已隐藏。程序与模型匹配仍需核验。"
-            }
-            Some((_, false)) if desk.active_endpoint().is_some() => {
-                "本机模型配置 · 实际连接由程序启动时核验。"
-            }
-            Some((_, false)) => "模型由程序配置，实际服务需核实，可能联网、计费。",
-            None => "由程序配置决定 · 未核验最终模型与上游。",
-        };
-        card = card.child(caption(connection).line_height(px(20.)));
-        #[cfg(target_os = "linux")]
-        let protocol = self.agents.protocol(agent);
-        #[cfg(not(target_os = "linux"))]
-        let protocol: Option<&str> = None;
-        let text_only = !desk.accepts_focus_edits();
-        let protocol_status = match protocol {
-            _ if desk.agent_project().is_some() => "使用原生配置和登录。项目切换后重新选择。",
-            Some("pi") => "已发现 Pi · 本轮仅文字",
-            Some("text") => "已发现文字程序 · 本轮仅文字",
-            Some("json") => "已发现自定义 JSON 程序",
-            Some("cli") => "命令行 · 隔离的单轮请求",
-            Some("acp") => "ACP · 仅在程序声明支持时尝试续接会话",
-            Some("codex" | "opencode") => "已发现程序 · 握手与模型仍需核验",
-            _ if !cfg!(target_os = "linux") => "此平台不支持外部提问",
-            _ => "程序状态未核验 · 请查看连接设置",
-        };
-        card = card.child(caption(protocol_status).line_height(px(20.)));
-        if let Some(reason) = access.blocked(attached) {
-            card = card.child(caption(reason).text_color(rgb(colors().amber)));
-        }
-        card = card.child(rule()).child(section("将发送的材料")).child(
-            caption(if attached {
-                format!(
-                    "提问、{} · {}、工作标题、计划时段、截止日和就绪状态。",
-                    desk.view.date, desk.zone
-                )
-            } else {
-                "本轮提问，不主动附工作字段。".into()
-            })
-            .line_height(px(20.)),
+        let project = desk.agent_project();
+        let chat = desk.conversation_id();
+        let expanded = self.chat_panels.transcript.access_for == Some(chat);
+        let receiver = model.map_or_else(
+            || agent_label(agent).to_string(),
+            |(name, _)| format!("{} · {}", agent_label(agent), picker::display_name(name)),
         );
+        let connection = match model {
+            _ if project.is_some() => "本机项目",
+            Some((_, true)) => "已有配置",
+            _ if desk.active_endpoint().is_some() => "本机服务",
+            _ => "程序配置",
+        };
+        let mut parts = vec![connection, "提问文字"];
+        if attached {
+            parts.push("所选工作");
+        }
+        if materials {
+            parts.push("所附材料");
+        }
+        card = card
+            .child(
+                caption(receiver)
+                    .line_height(px(19.))
+                    .text_color(rgb(colors().text)),
+            )
+            .child(caption(parts.join(" · ")).line_height(px(19.)));
         #[cfg(all(feature = "team", target_os = "linux"))]
         {
-            let names = self.live.as_ref().map_or_else(
+            let names = live.map_or_else(
                 || {
                     self.agents
                         .chat
@@ -376,58 +481,93 @@ impl Workbench {
             );
             if !names.is_empty() {
                 card = card.child(
-                    caption(format!("附上所选技能全文 · {}", names.join("、")))
-                        .line_height(px(20.)),
+                    caption(format!("附技能全文 · {}", names.join("、"))).line_height(px(19.)),
                 );
             }
         }
-        let history = if composer::MODEL_EDITORS.contains(&agent) || protocol == Some("acp") {
-            "程序可能附加说明、尝试复用历史。界面记录与程序历史独立，未确认是否恢复。"
-        } else {
-            "程序可能附加说明。外部历史与转发由程序决定。"
+        #[cfg(target_os = "linux")]
+        let detected = self.agents.protocol(agent).is_some();
+        #[cfg(not(target_os = "linux"))]
+        let detected = false;
+        let blocked = access.blocked(attached || materials);
+        let draft = blocked.is_none() && attached && desk.accepts_focus_edits() && access.draft;
+        let amber = |text: &'static str| {
+            caption(text)
+                .text_color(rgb(colors().amber))
+                .line_height(px(19.))
         };
-        let tools = if desk.agent_project().is_some() {
-            "以你的系统账号工作。原程序可以访问账号可见的文件、配置和工具，可能修改文件或联网。请核对原程序和工作台显示的审批请求。"
-        } else if !access.tools {
-            "当前程序、连接或权限未开放工作台工具。"
-        } else if protocol == Some("acp") {
-            "ACP 工具请求需逐次核对。工作台不提供 Vault 根目录或原生 CLI。"
-        } else if !composer::cli_eligible(desk) {
-            "可请求工具审批，当前范围或身份不提供原生 CLI。"
-        } else if attached {
-            "可请求工具审批。若已授权原生 CLI，本轮仅可查询。"
-        } else {
-            "可请求工具审批。若已单独授权原生 CLI，也可能逐次请求写入。"
-        };
-        let draft = if !attached || text_only || protocol.is_none() || !access.draft {
-            "本轮不提供附件转共享草案。"
-        } else {
-            "仅能为所附工作建议标题、截止日和时段等修改，最多 3 项。建议进入当前范围的计划，具备该计划查看权限的成员可读。"
-        };
-        card.child(caption(history).line_height(px(20.)))
-            .child(rule())
-            .child(section("还可能访问"))
-            .child(caption(tools).line_height(px(20.)))
-            .child(
-                caption(
-                    if desk.agent_project().is_some() {
-                        "项目目录仅决定启动位置。工作台不传递私有会话票据。停止请求不会回滚文件更改。"
-                    } else {
-                        "目录与 CLI 需另核授权。独立 MCP 与自定义程序可能依照自身配置访问其他内容。"
-                    },
-                )
-                .line_height(px(20.)),
-            )
-            .child(rule())
-            .child(section("记录去向"))
-            .child(caption(draft).line_height(px(20.)))
-            .child(
-                caption("会话留在本机，可能只含差异摘要。计时会把起止与收件写给工作读者。成果摘要由发起人单独核对、提交。")
-                    .line_height(px(20.)),
-            )
-            .child(rule())
-            .child(section("其他入口"))
-            .child(caption("后台仅接收文字，结果写入共享工作，工作读者可见。独立 MCP 按其授权可起草最多 24 行计划，包括新工作和依赖。").line_height(px(20.)))
+        if let Some(reason) = blocked {
+            card = card.child(amber(reason));
+        } else if project.is_some() && !access.tools {
+            card = card.child(amber("本机项目需要工具权限，请先核对权限设置。"));
+        } else if project.is_some() {
+            card = card.child(amber("使用你的系统账号，可改文件和联网。停止不会回滚。"));
+        } else if !detected {
+            card = card.child(amber(if cfg!(target_os = "linux") {
+                "程序状态待核对，请检查连接设置。"
+            } else {
+                "此平台不支持外部提问。"
+            }));
+        } else if desk.active_endpoint().is_none() {
+            card = card.child(amber("上游由程序配置决定，可能联网、计费。"));
+        }
+        if draft {
+            card = card.child(caption("可为所附工作起草最多 3 项共享修改。").line_height(px(19.)));
+        }
+        card = card.child(
+            control("turn-permissions")
+                .aria_expanded(expanded)
+                .child(icon(
+                    if expanded { Icon::Down } else { Icon::Right },
+                    colors().muted,
+                ))
+                .child("权限与记录")
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    if !app.read_denied && app.shown.conversation_id() == chat {
+                        app.chat_panels.transcript.access_for = (!expanded).then_some(chat);
+                        cx.notify();
+                    }
+                })),
+        );
+        if !expanded {
+            return card;
+        }
+
+        let note = |s: &'static str| caption(s).line_height(px(19.));
+        if attached {
+            card = card.child(
+                caption(format!(
+                    "附工作标题、时段、截止日、就绪状态和工作日 {} · {}。",
+                    desk.view.date, desk.zone
+                ))
+                .line_height(px(19.)),
+            );
+        }
+        if let Some(project) = project {
+            card = card
+                .child(caption(format!("项目 · {}", project.path().display())))
+                .child(caption(format!("程序 · {}", project.program().display())))
+                .child(note("目录只决定启动位置。程序可使用账号可见的文件、配置和工具，请逐项核对审批。工作台不传递私有会话票据。"));
+        } else if blocked.is_none() {
+            if composer::vault_eligible(desk) {
+                card = card.child(note("若已信任 Vault，未附工作时也可读取普通文件，内容可能发往模型。在「权限」核对目录与授权。"));
+            }
+            if access.tools {
+                card = card.child(note(if !composer::cli_eligible(desk) {
+                    "程序可请求工具审批，需逐次核对。"
+                } else if attached {
+                    "工具请求需逐次核对。若已授权 CLI，本轮仅可查询。"
+                } else {
+                    "工具请求需逐次核对。CLI 另行授权，写入须逐次批准。"
+                }));
+            }
+        }
+        if draft {
+            card = card.child(note("草稿进入当前范围的计划，有计划查看权限的成员可读。"));
+        }
+        card.child(note(
+            "会话记录保存在本机。程序的上下文、历史与上游转发由其配置决定。",
+        ))
     }
 }
 
@@ -546,3 +686,143 @@ mod timing {
 }
 #[cfg(all(feature = "team", target_os = "linux"))]
 pub(super) use timing::Confirmation;
+
+#[cfg(test)]
+mod interrupted_turn {
+    use super::*;
+
+    fn unknown() -> TurnReceipt {
+        TurnReceipt {
+            id: Id::new_v4(),
+            state: TurnState {
+                progress: QuestionProgress::Unknown,
+                ..Default::default()
+            },
+            delivered: false,
+            only_here: false,
+            plan_unknown: false,
+            prompt: Some("普通问题".into()),
+            copy_text: None,
+        }
+    }
+
+    #[test]
+    fn acknowledgement_clears_only_the_matching_turn_and_its_own_warning() {
+        let original = unknown();
+        let key = original.id;
+        let mut receipt = Some(original);
+        let mut notice = Some(TurnReceipt::CHECK_FIRST.to_owned());
+        assert!(!TurnReceipt::acknowledge(
+            &mut receipt,
+            Id::new_v4(),
+            &mut notice
+        ));
+        assert!(notice.is_some() && receipt.is_some());
+        assert!(TurnReceipt::acknowledge(&mut receipt, key, &mut notice));
+        assert!(notice.is_none() && receipt.is_none());
+        let new = unknown();
+        let mut other = Some("另一次请求待核对".into());
+        let id = new.id;
+        assert!(TurnReceipt::acknowledge(&mut Some(new), id, &mut other));
+        assert_eq!(other.as_deref(), Some("另一次请求待核对"));
+    }
+
+    #[test]
+    fn a_failed_greeting_keeps_its_diagnosis_and_never_authorizes_replay() {
+        let mut r = unknown();
+        r.prompt = Some("/ask 你好".into());
+        for reason in [
+            Interruption::ProviderUnknown,
+            Interruption::Authentication,
+            Interruption::RateLimit,
+            Interruption::Quota,
+            Interruption::Service,
+            Interruption::Refusal,
+            Interruption::ContextWindow,
+        ] {
+            r.state.interruption = Some(reason);
+            assert!(r.needs_check() && !r.state.can_recover(false));
+            assert_eq!(r.reply_status(), reason.hint());
+            for unrelated in ["工具", "计划", "已发送", "未发送"] {
+                assert!(!r.reply_status().contains(unrelated));
+            }
+        }
+    }
+
+    #[test]
+    fn stop_or_plan_warnings_do_not_mask_an_unconfirmed_write() {
+        let mut r = unknown();
+        r.state.interruption = Some(Interruption::WriteUnconfirmed);
+        r.state
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        for plan in [false, true] {
+            r.plan_unknown = plan;
+            assert!(r.needs_check());
+            assert!(r.reply_status().contains("工作区写入回执"));
+            assert!(!r.state.can_recover(plan));
+        }
+    }
+
+    #[test]
+    fn stopped_turn_needs_matching_confirmation_and_never_allows_replay() {
+        let mut receipt = unknown();
+        receipt
+            .state
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!receipt.reply_status().contains("已确认停止"));
+        for reason in [
+            Interruption::InterruptConfirmed,
+            Interruption::InterruptUnconfirmed,
+        ] {
+            receipt.state.interruption = Some(reason);
+            assert_eq!(receipt.reply_status(), reason.hint());
+            assert!(receipt.needs_check() && !receipt.state.can_recover(false));
+        }
+        receipt.state.progress = QuestionProgress::Received;
+        assert!(receipt.reply_status().contains("仍收到"));
+    }
+
+    #[test]
+    fn diagnostics_never_enable_retry_or_override_stop_and_plan_warnings() {
+        let mut r = unknown();
+        for reason in [
+            Interruption::Denied,
+            Interruption::ToolAccess,
+            Interruption::ToolOutcome,
+            Interruption::ProgramExit,
+            Interruption::Incomplete,
+        ] {
+            r.state.interruption = Some(reason);
+            assert_eq!(r.reply_status(), reason.hint());
+            assert!(r.needs_check() && !r.state.can_recover(false));
+        }
+        r.plan_unknown = true;
+        assert!(r.reply_status().contains("未自动重发"));
+        r.state
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(r.reply_status().contains("已请求停止"));
+        r.state.progress = QuestionProgress::Received;
+        assert!(r.reply_status().contains("仍收到"));
+        r.state.progress = QuestionProgress::NotSent;
+        assert_eq!(r.reply_status(), "已取消，提问未发出");
+        r.state
+            .cancel
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(r.reply_status(), "未发送提问");
+    }
+
+    #[test]
+    fn plain_unknown_asks_for_a_connection_check_without_promising_delivery() {
+        let r = unknown();
+        assert!(r.needs_check() && !r.state.can_recover(false));
+        let hint = r.reply_status();
+        assert!(
+            hint.contains("连接") && hint.contains("可能已发出") && hint.contains("未自动重发"),
+            "{hint}"
+        );
+        assert!(!hint.contains("工具") && !hint.contains("计划"));
+    }
+}

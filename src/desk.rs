@@ -5,6 +5,7 @@ mod forms;
 mod layout;
 mod navigation;
 mod schedule;
+mod scope_tree;
 use schedule::Schedule;
 mod segments;
 mod session;
@@ -175,6 +176,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", Find, Some("DailySettings")),
         KeyBinding::new("ctrl-shift-b", ToggleList, Some("DailySettings")),
         KeyBinding::new("ctrl-f", Find, Some("DailyChat")),
+        KeyBinding::new("ctrl-f", Find, Some("DailyScopes")),
         KeyBinding::new("f4", ToggleDetails, Some("DailySettings")),
         KeyBinding::new("up", PickPrev, Some("SettingsQuery")),
         KeyBinding::new("down", PickNext, Some("SettingsQuery")),
@@ -444,6 +446,8 @@ impl ComposerDrafts {
 // validating a timed start, before the SDK exposes an active turn.
 #[derive(Default)]
 struct TurnState {
+    interruption: Option<session::Interruption>,
+    plain_question: Option<Box<session::PlainQuestion>>,
     #[cfg(target_os = "linux")]
     recovery: Option<ui::FileRecovery>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -469,6 +473,7 @@ struct LiveReply {
     id: Id,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     attached: bool,
+    has_materials: bool,
     #[cfg(all(feature = "team", target_os = "linux"))]
     skills: Vec<String>,
     prompt: String,
@@ -727,7 +732,15 @@ impl Workbench {
                 }
                 match event {
                     InputEvent::Change => {
-                        app.move_scope(isize::MIN, cx);
+                        if field.read(cx).value().trim().is_empty() {
+                            app.picker_scope = app
+                                .panels
+                                .picker_folds
+                                .anchor(&app.shown.scopes, app.picker_scope);
+                            app.move_scope(0, cx);
+                        } else {
+                            app.move_scope(isize::MIN, cx);
+                        }
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => app.accept_scope(w, cx),
@@ -1188,9 +1201,6 @@ impl Workbench {
         self.form = saved.form;
         self.panels.fold_form = false;
         self.panels.journal_work = None;
-        if let Some(i) = next.scopes.iter().position(|s| s.id == next.scope) {
-            self.panels.tree.scroll_to_item(i, ScrollStrategy::Nearest);
-        }
         if let Some(form) = &self.form
             && !form.slots.is_empty()
         {
@@ -1445,7 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_numbers_only_disambiguate_siblings_even_with_subtrees_in_between() {
+    fn scope_numbers_disambiguate_siblings_even_with_subtrees_in_between() {
         let mut desk = desk();
         let scope = |id, home: Option<u128>, name: &str| Scope {
             id: Id::from_u128(id),

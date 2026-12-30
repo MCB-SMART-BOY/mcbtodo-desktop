@@ -114,6 +114,29 @@ impl<E> Recall<E> {
         self.entries.push_back(input);
     }
 
+    // Only explicitly entered, single-line prompts from this editor's own history.
+    // Never turn recalling a prefix into an attachment or a slash command.
+    pub fn continuation(&self, prefix: &str) -> Option<&str> {
+        let trimmed = prefix.trim_start();
+        if self.visit.is_some()
+            || trimmed.chars().take(2).count() < 2
+            || trimmed.starts_with(['/', '@', '$'])
+            || prefix.contains(['\n', '\r'])
+        {
+            return None;
+        }
+        self.entries
+            .iter()
+            .rev()
+            .map(|item| item.text.as_str())
+            .find(|candidate| {
+                candidate.len() > prefix.len()
+                    && candidate.len() <= 512
+                    && candidate.starts_with(prefix)
+                    && !candidate.chars().any(char::is_control)
+            })
+    }
+
     pub fn reset(&mut self) {
         self.navigation = HistoryNavigation::Editing;
         self.cursor = None;
@@ -146,9 +169,19 @@ impl<E> Recall<E> {
     // The caret is free to move while inspecting a recalled entry. Compare
     // actual text as well: set_value (including a successful send clearing
     // the editor) does not emit InputEvent::Change.
-    fn recalled_draft(&self, visible: &str) -> Option<&Snapshot> {
+    fn recalled_draft<T: ?Sized>(&self, visible: &T) -> Option<&Snapshot>
+    where
+        String: PartialEq<T>,
+    {
         let visit = self.visit.as_ref()?;
-        (self.entries[visit.index].text == visible).then_some(&visit.draft)
+        (self.entries[visit.index].text.eq(visible)).then_some(&visit.draft)
+    }
+
+    // Check for a visit before touching the rope. Even on a visit, compare
+    // chunks directly so the return button never needs a flattened document.
+    pub(super) fn parked_draft(&self, visible: &gpui_kit::component::input::Rope) -> Option<&str> {
+        self.recalled_draft(visible)
+            .map(|draft| draft.text.as_str())
     }
 
     pub fn browsing(&self, visible: &str) -> bool {
@@ -277,6 +310,27 @@ mod tests {
         let pair = "> 甲\n> 甲\n";
         assert_eq!(unique_quote(pair, "\n> 甲\n"), None);
         assert_eq!(unique_quote(&format!("{pair}{block}"), pair), None);
+    }
+
+    #[test]
+    fn parked_draft_requires_a_visit_and_the_actual_visible_rope() {
+        use gpui_kit::component::input::Rope;
+        let mut h = Recall::<()>::default();
+        let text = "正文".repeat(2048);
+        let visible = Rope::from(text.as_str());
+        h.record(Snapshot::caret(text, 0));
+        assert_eq!(h.parked_draft(&visible), None);
+        let draft = Snapshot::caret("未发送".into(), 0);
+        assert_eq!(h.arrow(true, draft.clone(), false, true), Some(None));
+        assert_eq!(h.parked_draft(&visible), None);
+        h.arrow(true, draft, false, true).unwrap().unwrap();
+        assert_eq!(h.parked_draft(&visible), Some("未发送"));
+        let mut changed = visible.clone();
+        changed.remove(0..3);
+        changed.insert(0, "改");
+        assert_eq!(h.parked_draft(&changed), None);
+        h.reset();
+        assert_eq!(h.parked_draft(&visible), None);
     }
 
     #[test]

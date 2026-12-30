@@ -76,6 +76,7 @@ impl Place {
 }
 
 pub(in crate::desk) struct LookupJump {
+    passage: Option<Passage>,
     seen: Observation,
     scope: Id,
     target: Target,
@@ -83,7 +84,12 @@ pub(in crate::desk) struct LookupJump {
 }
 
 impl Target {
-    fn destination(self, desk: &Desk, env: &Environment) -> Option<Id> {
+    pub(super) fn destination(
+        self,
+        desk: &Desk,
+        env: &Environment,
+        passage: Option<Passage>,
+    ) -> Option<Id> {
         let here = desk.scope;
         let scope = match self {
             Self::Work(id) => {
@@ -107,7 +113,11 @@ impl Target {
                 }
             }
             Self::Resource(id) => {
-                let doc = env.resources.iter().find(|d| d.id == id)?;
+                // Reject stale line targets before changing the active scope.
+                let doc = env
+                    .resources
+                    .iter()
+                    .find(|d| d.id == id && passage.is_none_or(|p| p.revision == d.revision))?;
                 if mcbtodo_client::desk::environment::visible_documents(env, here).contains(&id) {
                     here
                 } else {
@@ -148,6 +158,11 @@ impl Workbench {
             cx.notify();
             return;
         }
+        let passage = p
+            .hits
+            .iter()
+            .find(|h| h.target == target)
+            .and_then(|h| h.passage);
         let input = p.input.clone();
         let generation = p.generation;
         let desk = self.shown.clone();
@@ -156,8 +171,9 @@ impl Workbench {
             let checked = cx
                 .background_spawn(async move {
                     let env = desk.environment().ok()?;
-                    let scope = target.destination(&desk, &env)?;
+                    let scope = target.destination(&desk, &env, passage)?;
                     Some(LookupJump {
+                        passage,
                         seen: Observation::capture(&desk),
                         scope,
                         target,
@@ -227,6 +243,7 @@ impl Workbench {
 
     fn open_destination(&mut self, jump: LookupJump, w: &mut Window, cx: &mut Context<Self>) {
         let LookupJump {
+            passage,
             scope,
             seen,
             target,
@@ -249,7 +266,7 @@ impl Workbench {
             // A scope can restore a different pinned date. The inventory's
             // 'today' flags belong to the day it was read for.
             if inventory.date != self.shown.view.date && target.needs_inventory() {
-                self.reload_lookup_target(target, w, cx);
+                self.reload_lookup_target(target, passage, w, cx);
                 return;
             }
             self.room.accept_inventory(&self.shown, *inventory);
@@ -266,7 +283,11 @@ impl Workbench {
                 self.inspect_visible_work(id, w, cx)
             }
             Target::Resource(id) if self.resource_titles().iter().any(|r| r.0 == id) => {
-                self.open_resource(id, w, cx)
+                if let Some(at) = passage {
+                    self.open_resource_at_line(id, at.revision, at.line, w, cx);
+                } else {
+                    self.open_resource(id, w, cx);
+                }
             }
             Target::Plan(_, id) if self.shown.plans.iter().any(|p| p.id == id) => {
                 self.open_plan(id, w, cx)
@@ -293,7 +314,13 @@ impl Workbench {
         cx.notify();
     }
 
-    fn reload_lookup_target(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
+    fn reload_lookup_target(
+        &mut self,
+        target: Target,
+        passage: Option<Passage>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let desk = self.shown.clone();
         let seen = Observation::capture(&desk);
         cx.spawn_in(w, async move |this, cx| {
@@ -311,6 +338,7 @@ impl Workbench {
                 match result {
                     Ok(env) => app.open_destination(
                         LookupJump {
+                            passage,
                             seen,
                             scope: app.shown.scope,
                             target,

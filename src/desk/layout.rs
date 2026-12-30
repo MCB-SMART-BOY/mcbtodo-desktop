@@ -60,6 +60,9 @@ pub(super) struct Panels {
     pub review_folded: bool,
     pub journal_work: Option<Id>,
     pub tree: UniformListScrollHandle,
+    pub directory_folds: scope_tree::Folds,
+    pub picker_folds: scope_tree::Folds,
+    pub scope_seen: Option<Observation>,
 
     pub work_scroll: UniformListScrollHandle,
     pub include_history: bool,
@@ -110,6 +113,9 @@ impl Default for Panels {
             review_folded: false,
             journal_work: None,
             tree: Default::default(),
+            directory_folds: Default::default(),
+            picker_folds: Default::default(),
+            scope_seen: None,
 
             work_scroll: UniformListScrollHandle::new(),
             include_history: false,

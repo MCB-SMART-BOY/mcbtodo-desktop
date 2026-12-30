@@ -20,7 +20,7 @@ mod calendar;
 pub(super) mod canvas;
 mod editor;
 pub(super) use mcbtodo_client::desk::place_block;
-mod chat;
+pub(super) mod chat;
 pub(super) use chat::composer::bind_keys as bind_chat_writing;
 mod materials;
 pub(super) use chat::LiveInput;
@@ -46,6 +46,7 @@ pub(super) mod mail;
 mod overview;
 pub(super) mod reminders;
 mod reschedule;
+mod scope_folds;
 pub(super) mod scopes;
 mod shell;
 pub(super) mod weekly;
@@ -102,11 +103,11 @@ pub(super) fn scope_caption(desk: &Desk, id: Id) -> String {
         return path;
     };
     // A whole subtree may separate namesakes. Use the visible /scope number.
-    if desk
-        .scopes
-        .iter()
-        .any(|s| s.id != id && s.home == scope.home && s.name == scope.name)
-    {
+    if desk.scopes.iter().any(|s| {
+        s.id != id
+            && s.name == scope.name
+            && (s.home == scope.home || desk.scope_path(s.id) == path)
+    }) {
         format!("{path}  ·  #{}", i + 1)
     } else {
         path
@@ -386,6 +387,7 @@ impl Render for Workbench {
         self.guard_sources();
         self.guard_ai_search();
         self.sync_schedule();
+        self.sync_scope_folds();
         self.sync_chat_signals(window, cx);
         if self.list_key() != Some(layout::ListKey::Schedule)
             || !self.focus.is_focused(window)
@@ -861,6 +863,10 @@ impl Workbench {
             {
                 if self.room.editing() {
                     "DailyScopeEditor"
+                } else if self.in_document_find(window, cx) {
+                    // The input owns Enter, arrows and undo during a find.
+                    // DailyScopes would open the document editor on Enter.
+                    CONTEXT
                 } else if self.room.tab() == scopes::Tab::References {
                     "DailyDesk DailyScopes DailyReferences"
                 } else {
@@ -898,6 +904,9 @@ impl Workbench {
                 if event.is_held && event.keystroke.key == "escape" {
                     cx.stop_propagation();
                 }
+            }))
+            .capture_key_up(cx.listener(|app, event: &gpui_kit::KeyUpEvent, _, _| {
+                app.release_input_key(&event.keystroke.key);
             }))
             .on_action(cx.listener(|app, _: &RangeFilter, w, cx| app.focus_ranges(w, cx)))
             .on_action(
@@ -1028,6 +1037,13 @@ impl Workbench {
                 } else if app.page == Page::Chat && app.shell_ready(cx) {
                     cx.stop_propagation();
                     app.search_conversations(w, cx);
+                } else if app.page == Page::Scopes
+                    && !app.nav.finding
+                    && app.form.is_none()
+                    && !app.sending
+                    && app.find_open_document(w, cx)
+                {
+                    cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|app, event: &gpui_kit::KeyDownEvent, w, cx| {
@@ -1040,6 +1056,13 @@ impl Workbench {
                     }
                     let key = event.keystroke.key.as_str();
                     match key {
+                        "left" | "right"
+                            if !event.is_held
+                                && app.focus.is_focused(w)
+                                && app.scope_filter.read(cx).value().trim().is_empty() =>
+                        {
+                            scope_folds::Tree::Picker.key(app, app.picker_scope, key, cx);
+                        }
                         "home" => app.move_scope(isize::MIN, cx),
                         "end" => app.move_scope(isize::MAX, cx),
                         "up" | "k" => app.move_scope(-1, cx),
@@ -1062,14 +1085,17 @@ impl Workbench {
                 {
                     return;
                 }
+                // Leave character input to GPUI. Stopping KeyDown propagation
+                // also prevents the platform from committing text to Input.
+                if app.page == Page::Scopes && app.in_document_find(w, cx) {
+                    return;
+                }
                 // A row menu owns keyboard input until it returns focus to the board.
                 if app.page == Page::Board && !app.focus.is_focused(w) {
                     return;
                 }
                 if app.nav.ranges.keys {
-                    if !event.keystroke.modifiers.modified() {
-                        app.drawer_key(&event.keystroke.key, event.is_held, w, cx);
-                    }
+                    app.drawer_keystroke(event, w, cx);
                     cx.stop_propagation();
                     return;
                 }

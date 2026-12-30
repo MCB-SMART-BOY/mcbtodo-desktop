@@ -5,6 +5,7 @@ use chrome::{control, outline};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use mcbtodo_client::desk::environment::Environment;
 use mcbtodo_client::model::workspace::{Cursor, RelationKind, Scope};
+use scope_folds::Tree;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod boundary;
 mod compose;
@@ -132,7 +133,7 @@ pub(in crate::desk) struct Room {
     observed_scope: Option<Id>,
     pub(in crate::desk) load: u64,
     editor: Option<Editor>,
-    picker: Option<Option<Id>>,
+    picker: Option<directory::PickerState>,
     directory_menu: Option<directory::Menu>,
     directory_focus: Option<(Id, Id)>,
     directory_folded: bool,
@@ -292,9 +293,15 @@ impl Room {
             || self.active_draft(cx) == Some(scope)
     }
     pub(super) fn composing(&self, cx: &App) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|e| e.field.read(cx).is_composing())
+        self.library.find_composing(cx)
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.field.read(cx).is_composing())
+            || self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.search.read(cx).is_composing())
     }
     pub(in crate::desk) fn editing(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "vault-sources"))]
@@ -414,6 +421,12 @@ impl Workbench {
         }
         !self.read_denied
             && (self.materials.open
+                || (self.page == Page::Chat
+                    && self
+                        .materials
+                        .preparing
+                        .as_ref()
+                        .is_some_and(|seen| seen.is_current(&self.shown)))
                 || !self.materials.is_empty()
                 || wants_inventory(
                     self.page,
@@ -620,7 +633,7 @@ impl Workbench {
             cx.notify();
             return true;
         }
-        if !self.room.editing() && self.dismiss_document_layer(cx) {
+        if !self.room.editing() && self.dismiss_document_layer(w, cx) {
             return true;
         }
         if let Some(edit) = &mut self.room.editor
@@ -695,11 +708,19 @@ impl Workbench {
     }
     fn select_neighbor(&mut self, by: isize, w: &mut Window, cx: &mut Context<Self>) {
         let scopes = &self.shown.scopes;
-        if let Some(index) = scopes.iter().position(|s| s.id == self.shown.scope)
-            && let Some(scope) = scopes.get(index.saturating_add_signed(by))
-            && scope.id != self.shown.scope
-        {
-            self.choose_scope(scope.id, Page::Scopes, w, cx);
+        let next = if self.room.is_journal() {
+            scopes
+                .iter()
+                .position(|s| s.id == self.shown.scope)
+                .and_then(|index| scopes.get(index.checked_add_signed(by)?))
+                .map(|s| s.id)
+        } else {
+            self.panels
+                .directory_folds
+                .neighbor(scopes, self.shown.scope, by)
+        };
+        if let Some(id) = next {
+            self.choose_scope(id, Page::Scopes, w, cx);
         }
     }
     pub(super) fn room_step(&mut self, by: isize, w: &mut Window, cx: &mut Context<Self>) {
@@ -783,6 +804,9 @@ impl Workbench {
             "3" => self.open_room_tab(Tab::References, w, cx),
             #[cfg(all(target_os = "linux", feature = "vault-sources"))]
             "4" => self.open_room_tab(Tab::Sources, w, cx),
+            "left" | "right" if self.room.tab == Tab::Directory && self.room.picker.is_none() => {
+                Tree::Directory.key(self, self.shown.scope, key, cx);
+            }
             "j" | "k" => self.room_step(if key == "j" { 1 } else { -1 }, w, cx),
             "r" if !self.room.browsing() => {
                 self.room.sets = sets::Lens::default();
@@ -995,7 +1019,10 @@ impl Workbench {
             self.dismiss_drawer(w, cx);
         }
         self.scope_filter.update(cx, |s, cx| s.set_value("", w, cx));
-        self.picker_scope = self.shown.scope;
+        self.picker_scope = self
+            .panels
+            .picker_folds
+            .anchor(&self.shown.scopes, self.shown.scope);
         self.scope_picker = true;
         self.completing = None;
         self.move_scope(0, cx);
@@ -1019,6 +1046,7 @@ impl Workbench {
         }
         self.dismiss_scopes(w, cx);
         if id == self.shown.scope {
+            self.reveal_scope();
             return;
         }
         let target = if self.page == Page::Scopes {
@@ -1034,13 +1062,9 @@ impl Workbench {
         self.open_room_tab(Tab::Directory, w, cx);
     }
     pub(in crate::desk) fn filtered_scopes(&self, cx: &App) -> Vec<usize> {
-        let q = self.scope_filter.read(cx).value().trim().to_lowercase();
-        self.shown
-            .scopes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| (q.is_empty() || s.name.to_lowercase().contains(&q)).then_some(i))
-            .collect()
+        self.panels
+            .picker_folds
+            .filtered(&self.shown.scopes, &self.scope_filter.read(cx).value())
     }
     pub(in crate::desk) fn accept_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.scope_picker
@@ -1055,6 +1079,12 @@ impl Workbench {
     }
     pub(super) fn scope_menu(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let indices = self.filtered_scopes(cx);
+        let searching = !self.scope_filter.read(cx).value().trim().is_empty();
+        let actions = if searching {
+            None
+        } else {
+            Tree::Picker.actions(self, cx)
+        };
         let choices = if indices.is_empty() {
             column()
                 .flex_1()
@@ -1062,7 +1092,8 @@ impl Workbench {
                 .child(caption("当前范围树中没有匹配的名称"))
                 .into_any_element()
         } else {
-            self.scope_options(indices, cx).into_any_element()
+            self.scope_options(indices, searching, cx)
+                .into_any_element()
         };
         let panel = crate::components::dialog_surface("scope-picker")
             .w(px((width - 32.).min(430.)))
@@ -1073,7 +1104,8 @@ impl Workbench {
             .gap_0()
             .child(
                 pane::header("切换范围")
-                    .child(caption("↑ ↓ 选择    ↵ 进入"))
+                    .children((width >= 430.).then(|| caption("↑ ↓ 选择    ↵ 进入")))
+                    .children(actions)
                     .child(
                         control("dismiss-scope-picker")
                             .aria_label("关闭范围选择器")
@@ -1107,12 +1139,17 @@ impl Workbench {
             );
         Self::dismissible(panel, cx, Self::dismiss_scopes)
     }
-    fn scope_option(&self, index: usize, depth: usize, cx: &mut Context<Self>) -> Div {
+    fn scope_option(
+        &self,
+        index: usize,
+        branches: &scope_folds::Branches,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let desk = &self.shown;
         let scope = &desk.scopes[index];
         let id = scope.id;
         let selected = id == self.picker_scope;
-        let indent = depth.min(5) as f32 * 18.;
         let mut entry = pane::entry(
             ("scope-entry", index),
             if scope.home.is_none() {
@@ -1121,10 +1158,10 @@ impl Workbench {
                 Icon::Folder
             },
             scope.name.clone(),
-            None,
+            searching.then(|| scope_caption(desk, id)),
             selected,
         )
-        .pl(px(12. + indent))
+        .h(px(if searching { 46. } else { pane::ROW_HEIGHT }))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, w, cx| {
             app.pick_scope(id, w, cx);
         }));
@@ -1137,23 +1174,24 @@ impl Workbench {
         } else if scope.project.is_some() {
             entry = entry.child(icon(Icon::Calendar, colors().muted));
         }
-        div().h(px(46.)).px(px(9.)).child(entry)
+        branches.line(self, index, entry, None, cx)
     }
 
     fn scope_options(
         &self,
         indices: Vec<usize>,
+        searching: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let depths = self.scope_depths();
+        let branches = Tree::Picker.branches(self, searching);
         uniform_list(
             "scope-options",
             indices.len(),
             cx.processor(move |app, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|i| indices.get(i).copied())
-                    .filter(|&i| i < app.shown.scopes.len() && i < depths.len())
-                    .map(|i| app.scope_option(i, depths[i], cx))
+                    .filter(|&i| i < app.shown.scopes.len())
+                    .map(|i| app.scope_option(i, &branches, searching, cx))
                     .collect::<Vec<_>>()
             }),
         )

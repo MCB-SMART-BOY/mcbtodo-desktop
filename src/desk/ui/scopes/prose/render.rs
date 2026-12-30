@@ -430,4 +430,70 @@ mod tests {
             assert_eq!(block.prepare(&source).0.trim_end(), expected.trim_end());
         }
     }
+
+    #[test]
+    fn formulas_round_trip_through_inline_markup_and_code_is_literal() {
+        use super::super::samples::{GUIDE, LOG};
+        let guide = outline_of(GUIDE, true);
+        assert_eq!(
+            guide
+                .blocks
+                .iter()
+                .filter_map(|b| b.math.as_deref())
+                .collect::<Vec<_>>(),
+            [r"\int_0^1 2x\,dx=1"]
+        );
+        let log = outline_of(LOG, true);
+        assert_eq!(log.headings.len(), 4);
+        for (text, model, expected) in [
+            (GUIDE, &guide, vec![r"\lambda=2\pi/k"]),
+            (LOG, &log, vec!["a_1=2", "a_2=4", "2^3", r"\frac{1}{"]),
+        ] {
+            let mut actual = Vec::new();
+            for block in &model.blocks {
+                let raw = &text[block.bytes.clone()];
+                let prepared = block.prepare(text).0;
+                if raw.starts_with("```") || raw.contains("`$x^2$`") {
+                    assert_eq!(prepared, raw);
+                    assert!(block.math.is_none());
+                }
+                if !prepared.contains("#note-tex") {
+                    continue;
+                }
+                let parsed = super::super::parse(&prepared).unwrap();
+                let mut stack = vec![&parsed];
+                while let Some(node) = stack.pop() {
+                    if matches!(node, Node::Link(l) if l.url == "#note-tex") {
+                        actual.push(node.to_string());
+                    }
+                    if let Some(children) = node.children() {
+                        stack.extend(children.iter().rev());
+                    }
+                }
+                if raw.contains("晚潮未退") {
+                    assert!(prepared.contains("晚潮未退"));
+                }
+            }
+            assert_eq!(actual, expected);
+            // Exercise the same offline TeX parser without constructing a window.
+            for source in actual
+                .iter()
+                .map(String::as_str)
+                .chain(model.blocks.iter().filter_map(|b| b.math.as_deref()))
+            {
+                let storage = pulldown_latex::Storage::new();
+                let events = pulldown_latex::Parser::new(source, &storage).collect::<Vec<_>>();
+                if source == r"\frac{1}{" {
+                    assert!(events.iter().any(Result::is_err));
+                    continue;
+                }
+                assert!(events.iter().all(Result::is_ok), "{source}");
+                let mut xml = String::new();
+                pulldown_latex::push_mathml(&mut xml, events.into_iter(), Default::default())
+                    .unwrap();
+                let doc = roxmltree::Document::parse(&xml).unwrap();
+                assert!(!doc.descendants().any(|node| node.has_tag_name("merror")));
+            }
+        }
+    }
 }

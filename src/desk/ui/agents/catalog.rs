@@ -214,7 +214,7 @@ impl Workbench {
         match &selection {
             Selected::Add if owner.is_none() => return,
             Selected::Project(name) => {
-                if owner.is_none() {
+                if owner.is_none() || !chat::composer::MODEL_EDITORS.contains(name) {
                     return;
                 }
                 let editor = s.programs.editors.entry(name).or_default();
@@ -522,7 +522,9 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let model = self.model_editors().find(|name| *name == p.name);
+        let model = self
+            .model_editors()
+            .find(|name| *name == p.name && AgentKit::supports_service(&p));
         self.select_entry(
             model.map_or(Selected::Installed(p), Selected::Native),
             true,
@@ -674,7 +676,11 @@ impl Workbench {
             Some(Selected::Installed(p))
                 if self.agents.loading.is_none()
                     && self.agents.programs.contains(p)
-                    && (p.protocol != "tui" || self.project_owner().is_some()) =>
+                    && (if p.protocol == "tui" {
+                        self.project_owner().is_some()
+                    } else {
+                        self.agents.recipients().any(|entry| entry == p)
+                    }) =>
             {
                 content = content
                     .child(
@@ -696,7 +702,10 @@ impl Workbench {
                     content = content
                         .child(note(match p.protocol.as_str() {
                             "acp" => "按程序声明恢复会话。工具逐次核准，不挂载项目。",
-                            "text" | "pi" => "每次独立运行，只接收文字回复。",
+                            protocol if chat::composer::LOCAL_MODEL_EDITORS.contains(&protocol) => {
+                                "仅本机模型文字回复，不挂载个人配置、项目目录或工具。"
+                            }
+                            "text" => "每次独立运行，只接收文字回复。",
                             "json" => {
                                 "结构化回复可起草计划。普通会话以本机用户权限执行，只选择可信程序。"
                             }

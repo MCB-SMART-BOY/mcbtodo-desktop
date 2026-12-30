@@ -230,7 +230,7 @@ impl Workbench {
             && !self.routing_chat()
     }
 
-    fn open_usage(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_usage(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.meter_allowed()
             || self.session_composing(cx)
             || self.chat_input_composing(cx)

@@ -22,6 +22,12 @@ const SDK_FEATURES: [&str; 6] = [
     "vault-service",
 ];
 const RENDERER: &str = "mcbtodo-gpui-linux";
+const LINUX_AGENTS: [&str; 4] = [
+    "mcbtodo-agent-codex",
+    "mcbtodo-agent-omp",
+    "mcbtodo-agent-opencode",
+    "mcbtodo-agent-pi",
+];
 const LIBRARIES: [&str; 5] = [
     "mcbtodo-domain",
     "mcbtodo-platform",
@@ -349,10 +355,8 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
         .nodes
         .into_iter()
         .filter(|node| node.id == sdk.id);
-    let mut features = nodes
-        .next()
-        .context("missing resolved SDK features")?
-        .features;
+    let sdk_node = nodes.next().context("missing resolved SDK features")?;
+    let mut features = sdk_node.features;
     features.sort_unstable();
     ensure!(
         nodes.next().is_none() && features == SDK_FEATURES,
@@ -363,8 +367,32 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
         .filter(|p| p.id != sdk.id && p.name != RENDERER && p.name.starts_with("mcbtodo"))
         .collect();
     libs.sort_unstable_by_key(|p| &p.name);
+    // This SDK revision moves Linux native transports out of the client.
+    // The published 0.16 SDK does not yet have these dependencies. Accept
+    // exactly the graph declared by the SDK, never a partial or mixed set.
+    let native = match sdk.metadata["mcbtodo"].get("native-adapters") {
+        None => false,
+        Some(v) if v.as_u64() == Some(1) => cfg!(target_os = "linux"),
+        _ => anyhow::bail!("unknown SDK native-adapters version"),
+    };
+    #[cfg(target_os = "linux")]
+    if native {
+        for package in libs
+            .iter()
+            .filter(|p| LINUX_AGENTS.contains(&p.name.as_str()))
+        {
+            ensure!(
+                sdk_node.dependencies.contains(&package.id),
+                "native adapter {} is outside the SDK",
+                package.name
+            );
+        }
+    }
+    let adapters = LINUX_AGENTS.into_iter().filter(|_| native);
     ensure!(
-        libs.iter().map(|p| p.name.as_str()).eq(LIBRARIES),
+        libs.iter()
+            .map(|p| p.name.as_str())
+            .eq(adapters.chain(LIBRARIES)),
         "unexpected first-party dependencies in desktop"
     );
     Ok(Expected {
@@ -687,6 +715,53 @@ mod tests {
         reject("missing resolved Desktop features", |g| {
             g.resolve.nodes.pop();
         });
+    }
+
+    #[test]
+    fn reject_unknown_agent_layout_versions() {
+        for version in [json!(0), json!(2), json!("1"), json!(null)] {
+            let mut g = graph();
+            g.packages[1].metadata["mcbtodo"]["native-adapters"] = version;
+            assert!(validate(g).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn require_the_complete_set_of_sdk_owned_agent_adapters() -> Result<()> {
+        let paired = || {
+            let mut g = graph();
+            g.packages[1].metadata["mcbtodo"]["native-adapters"] = json!(1);
+            for name in LINUX_AGENTS {
+                g.packages.push(Package {
+                    id: name.into(),
+                    name: name.into(),
+                    version: "0.9.1".into(),
+                    source: Some(REGISTRY.into()),
+                    manifest_path: format!("registry/{name}/Cargo.toml").into(),
+                    metadata: Value::Null,
+                    dependencies: vec![],
+                });
+                g.resolve.nodes[0].dependencies.push(name.into());
+            }
+            g
+        };
+        validate(graph())?;
+        validate(paired())?;
+        let mut legacy = paired();
+        legacy.packages[1].metadata = graph().packages.remove(1).metadata;
+        assert!(validate(legacy).is_err());
+        for name in LINUX_AGENTS {
+            let mut missing = paired();
+            missing.packages.retain(|p| p.name != name);
+            assert!(validate(missing).is_err());
+            let mut indirect = paired();
+            indirect.resolve.nodes[0]
+                .dependencies
+                .retain(|id| id != name);
+            assert!(validate(indirect).is_err());
+        }
+        Ok(())
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(super) struct Thread {
 pub(in crate::desk::ui::chat) struct ComposerState {
     pub(super) threads: HashMap<Key, Thread>,
     pub(super) markdown: markdown::Markdown,
-    pub(super) selected: usize,
+    pub(super) suggest: suggest::State,
     pub(super) held: Option<bool>,
     pub(super) completing_enter: bool,
     pub(super) accepting: Option<u64>,
@@ -115,7 +115,7 @@ impl Workbench {
         state.markdown = Default::default();
         state.held = None;
         state.completing_enter = false;
-        state.selected = 0;
+        state.suggest = Default::default();
         for thread in state.threads.values_mut() {
             thread.recovery = Default::default();
             thread.history = Default::default();
@@ -162,11 +162,12 @@ impl Workbench {
         state.markdown.live = Default::default();
         state.held = None;
         state.completing_enter = false;
-        state.selected = 0;
+        state.suggest = Default::default();
         let old = state.threads.entry(current).or_default();
         old.parked = Some(std::mem::replace(&mut self.input, restored));
         // Never restore an unfinished picker or a delayed resource lookup.
         if !self.materials.open {
+            self.materials.park();
             old.materials = std::mem::take(&mut self.materials);
         }
         self.materials = incoming_materials;

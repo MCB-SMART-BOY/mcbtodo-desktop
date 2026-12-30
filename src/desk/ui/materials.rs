@@ -2,6 +2,9 @@
 //! synthesized slash command, and a delayed read cannot attach to another conversation.
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
+mod mentions;
+#[cfg(target_os = "linux")]
+pub(super) use mentions::PendingMention;
 
 #[cfg(target_os = "linux")]
 mod files;
@@ -9,6 +12,13 @@ mod files;
 pub(in crate::desk) use files::FileRecovery;
 #[cfg(target_os = "linux")]
 pub(super) use files::gallery::{Offer, offers};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desk::ui) struct Mention {
+    pub(in crate::desk::ui) key: String,
+    pub(in crate::desk::ui) title: String,
+    pub(in crate::desk::ui) detail: String,
+}
 
 fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
     format!(
@@ -85,9 +95,16 @@ pub(in crate::desk) struct Materials {
     #[cfg(target_os = "linux")]
     browser: Option<files::project::Browser>,
     #[cfg(target_os = "linux")]
+    project_hints: Option<files::project::Hints>,
+    #[cfg(target_os = "linux")]
+    project_lookup: Option<gpui_kit::Task<()>>,
+    #[cfg(target_os = "linux")]
     files: Vec<files::FilePart>,
     pub(super) open: bool,
+    pub(super) preparing: Option<Observation>,
+    mentions: std::cell::RefCell<Option<mentions::Batch>>,
     items: Vec<Material>,
+    passages: HashMap<Id, std::ops::Range<usize>>,
     pending: Option<Id>,
     warning: Option<String>,
     recipient: Option<Recipient>,
@@ -128,6 +145,18 @@ impl Recipient {
     }
 }
 impl Materials {
+    /// Only finalized attachments can follow the draft to a parked tab.
+    pub(in crate::desk::ui) fn park(&mut self) {
+        self.pending = None;
+        self.preparing = None;
+        self.mentions.take();
+        #[cfg(target_os = "linux")]
+        {
+            self.project_hints = None;
+            self.project_lookup = None;
+        }
+    }
+
     fn count(&self) -> usize {
         let count = self.items.len();
         #[cfg(target_os = "linux")]
@@ -139,6 +168,7 @@ impl Materials {
     }
     fn remove(&mut self, id: Id) {
         self.items.retain(|r| r.target.source.id() != id);
+        self.passages.remove(&id);
         self.preview = None;
         self.warning = None;
         if self.is_empty() {
@@ -156,6 +186,69 @@ impl Materials {
     }
 }
 
+const CHANGED_PASSAGE: &str = "文档版本或可见范围已变化，请移除旧选段，重新核对原文后再附加。";
+
+impl Materials {
+    // Preserve the exact selection, including indentation. Never substitute
+    // the document prefix when rich-text rendering changed the selected text.
+    fn passage(
+        target: Target,
+        body: &str,
+        selection: &str,
+    ) -> Result<(Material, std::ops::Range<usize>), &'static str> {
+        let SearchSource::Note { .. } = target.source else {
+            return Err(CHANGED_PASSAGE);
+        };
+        if selection.trim().is_empty() || selection.contains('\0') {
+            return Err("请先在文档正文中选中一段文字。");
+        }
+        if selection.len() >= MATERIAL_LIMIT {
+            return Err("选段过长，请缩短后再附加。");
+        }
+        let Some(start) = body.find(selection) else {
+            return Err("无法在原文中核对选段，请在同一段中重新选择连续文字。");
+        };
+        let item = Material {
+            target,
+            excerpt: selection.to_owned(),
+        };
+        if MaterialBudget::measure("", std::slice::from_ref(&item)).0 >= MATERIAL_LIMIT {
+            return Err("选段和标题过长，请缩短选段后再附加。");
+        }
+        Ok((item, start..start + selection.len()))
+    }
+
+    fn add_passage(
+        &mut self,
+        (item, range): (Material, std::ops::Range<usize>),
+        desk: &Desk,
+    ) -> Result<(), &'static str> {
+        let id = item.target.source.id();
+        let recipient = Recipient::current(desk);
+        if self.recipient.as_ref().is_some_and(|r| *r != recipient) {
+            return Err("请先在会话中核对已有材料的接收方。");
+        }
+        self.remove(id);
+        self.recipient = Some(recipient);
+        self.passages.insert(id, range);
+        self.items.push(item);
+        Ok(())
+    }
+
+    fn passage_matches(&self, item: &Material, current: Option<Id>, body: Option<&str>) -> bool {
+        let SearchSource::Note { id, revision } = item.target.source else {
+            return true;
+        };
+        let Some(range) = self.passages.get(&id) else {
+            return true;
+        };
+        // A parked document may no longer have a cached body. Its revision
+        // must still be present in the current authorized inventory.
+        current == Some(revision)
+            && body.is_none_or(|s| s.get(range.clone()) == Some(&item.excerpt))
+    }
+}
+
 fn excerpt(text: &str) -> String {
     let text = text.trim();
     if text.len() <= 1024 {
@@ -163,6 +256,72 @@ fn excerpt(text: &str) -> String {
     }
     format!("{}…（节选）", &text[..text.floor_char_boundary(1024)])
 }
+
+const MATERIAL_LIMIT: usize = 4096;
+
+// The editor and dispatch share the exact composed text, including markup,
+// separators and the excerpt suffix. Files and images travel separately.
+fn parts<'a>(line: &'a str, items: &'a [Material]) -> impl Iterator<Item = &'a str> {
+    std::iter::once(line).chain(items.iter().flat_map(|m| {
+        [
+            "\n\n【",
+            m.target.source.label().0,
+            " · ",
+            &m.target.title,
+            "】\n",
+            &m.excerpt,
+        ]
+    }))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MaterialBudget(usize);
+
+impl MaterialBudget {
+    const OVER: &'static str = "正文和所选材料超过 4096 字节，请减少材料或缩短正文。";
+
+    fn measure(line: &str, items: &[Material]) -> Self {
+        Self(parts(line, items).map(str::len).sum())
+    }
+
+    pub(super) fn reason(self) -> Option<&'static str> {
+        (self.0 > MATERIAL_LIMIT).then_some(Self::OVER)
+    }
+
+    fn indicator(self) -> impl IntoElement {
+        let over = self.reason().is_some();
+        let hint = self
+            .reason()
+            .unwrap_or("正文、材料标题和节选的 UTF-8 字节数。文件和图片另计。");
+        let prefix = if over { "超限 " } else { "" };
+        caption(format!("{prefix}{}/{MATERIAL_LIMIT} 字节", self.0))
+            .id("material-budget")
+            .flex_none()
+            .text_size(px(11.))
+            .when(over, |d| d.text_color(rgb(colors().amber)))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx))
+    }
+}
+
+impl Materials {
+    pub(super) fn reconcile_limit(&self, line: &str, error: &mut Option<String>) {
+        if error.as_deref() == Some(MaterialBudget::OVER)
+            && self.budget(line).and_then(MaterialBudget::reason).is_none()
+        {
+            *error = None;
+        }
+    }
+
+    pub(super) fn budget(&self, line: &str) -> Option<MaterialBudget> {
+        // Blank drafts and slash pickers never enter ordinary composition.
+        let trimmed = line.trim_start();
+        if self.items.is_empty() || trimmed.is_empty() || trimmed.starts_with('/') {
+            return None;
+        }
+        Some(MaterialBudget::measure(line, &self.items))
+    }
+}
+
 fn compose(line: &str, items: &[Material]) -> Result<String, &'static str> {
     if items.is_empty() {
         return Ok(line.to_owned());
@@ -170,18 +329,12 @@ fn compose(line: &str, items: &[Material]) -> Result<String, &'static str> {
     if line.trim().is_empty() || line.trim_start().starts_with('/') {
         return Err("材料只附在普通消息中。执行命令前请先移除材料。");
     }
-    let mut out = line.to_owned();
-    for m in items {
-        out.push_str(&format!(
-            "\n\n【{} · {}】\n{}",
-            m.target.source.label().0,
-            m.target.title,
-            m.excerpt
-        ));
+    let budget = MaterialBudget::measure(line, items);
+    if let Some(reason) = budget.reason() {
+        return Err(reason);
     }
-    if out.len() > 4096 {
-        return Err("正文和所选材料超过 4096 字节，请减少材料或缩短正文。");
-    }
+    let mut out = String::with_capacity(budget.0);
+    out.extend(parts(line, items));
     Ok(out)
 }
 
@@ -243,6 +396,32 @@ impl Workbench {
             SearchSource::Inbox { .. } => self.inbox_reference(t.source.id()),
         }
     }
+    fn stale_passage(&self, item: &Material) -> bool {
+        let SearchSource::Note { id, revision } = item.target.source else {
+            return false;
+        };
+        if !self.materials.passages.contains_key(&id) {
+            return false;
+        }
+        let current = self
+            .room
+            .visible_env(&self.shown)
+            .and_then(|e| e.resources.iter().find(|r| r.id == id))
+            .map(|r| r.revision);
+        self.read_denied
+            || !self
+                .materials
+                .passage_matches(item, current, self.source_text(id, revision))
+    }
+
+    pub(super) fn passage_warning(&self) -> Option<&'static str> {
+        self.materials
+            .items
+            .iter()
+            .any(|item| self.stale_passage(item))
+            .then_some(CHANGED_PASSAGE)
+    }
+
     pub(in crate::desk) fn message_with_materials(
         &self,
         line: &str,
@@ -264,6 +443,9 @@ impl Workbench {
         }
         #[cfg(target_os = "linux")]
         m.verify_files(line, &self.shown)?;
+        if let Some(reason) = self.passage_warning() {
+            return Err(reason);
+        }
         let current = self.targets();
         for item in &m.items {
             if !current.contains(&item.target)
@@ -296,6 +478,7 @@ impl Workbench {
                 self.materials.add(t, &body, &self.shown);
             } else if let SearchSource::Note { revision: rev, .. } = t.source {
                 let desk = self.shown.clone();
+                let recipient = Recipient::current(&desk);
                 let ticket = Id::new_v4();
                 self.materials.pending = Some(ticket);
                 cx.spawn(async move |this, cx| {
@@ -309,6 +492,9 @@ impl Workbench {
                         }
                         a.materials.pending = None;
                         if let Ok(body) = body
+                            && !a.read_denied
+                            && a.offline.is_none()
+                            && recipient == Recipient::current(&a.shown)
                             && a.targets().contains(&t)
                         {
                             a.materials.add(t, &body, &a.shown);
@@ -347,6 +533,49 @@ impl Workbench {
             self.toggle_material(t, cx);
         }
     }
+    pub(super) fn attach_document_passage(
+        &mut self,
+        id: Id,
+        revision: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sending
+            || self.read_denied
+            || self.offline.is_some()
+            || self.room.editing()
+            || self.form.is_some()
+            || self.chat_input_composing(cx)
+            || self.materials.pending.is_some()
+            || self.materials.open
+            || self.checking_vault_permission()
+            || self.parked()
+            || !self.permits_material()
+        {
+            self.error = Some("请先核对当前会话、接收方和材料权限，再附选段。".into());
+            cx.notify();
+            return;
+        }
+        let selected = gpui_kit::base::TextSelection::selected_text(w, cx);
+        let passage = self
+            .targets()
+            .into_iter()
+            .find(|t| t.source == SearchSource::Note { id, revision })
+            .zip(self.source_text(id, revision))
+            .ok_or("文档已变化或不可见，请重新打开并选择原文。")
+            .and_then(|(target, body)| Materials::passage(target, body, &selected));
+        if let Err(reason) = passage.and_then(|p| self.materials.add_passage(p, &self.shown)) {
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.chat_panels.cancel_timing();
+        self.remember();
+        self.navigate(Page::Chat, w, cx);
+        cx.notify();
+    }
+
     pub(super) fn discuss_document(&mut self, id: Id, w: &mut Window, cx: &mut Context<Self>) {
         self.discuss(id, w, cx);
     }
@@ -355,32 +584,7 @@ impl Workbench {
         self.discuss(id, w, cx);
     }
 
-    pub(in crate::desk) fn intercept_material_command(
-        &mut self,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.page != Page::Chat || self.sending || self.materials.open {
-            return false;
-        }
-        let value = self.input.read(cx).value();
-        let body = if let Some(body) = value
-            .strip_suffix('@')
-            .filter(|s| s.is_empty() || s.ends_with(|c: char| c.is_whitespace() || !c.is_ascii()))
-        {
-            body
-        } else if value.as_str() == "/attach" {
-            ""
-        } else {
-            return false;
-        };
-        let body = body.to_owned();
-        self.materials.open = true;
-        self.input.update(cx, |s, cx| s.set_value(body, w, cx));
-        self.open_materials(w, cx);
-        true
-    }
-    fn open_materials(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desk::ui) fn open_materials(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.begin_materials(w, cx) {
             self.refresh_room(w, cx);
         }
@@ -445,12 +649,17 @@ impl Workbench {
             })
             .on_click(cx.listener(|a, _, w, cx| a.open_materials(w, cx)))
     }
-    pub(super) fn material_strip(&self, short: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn material_strip(
+        &self,
+        short: bool,
+        budget: Option<MaterialBudget>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut list = column()
             .id("attached-materials")
             .overflow_y_scroll()
             .gap_1()
-            .flex_none()
+            .flex_1()
             .max_h(px(if short { 34. } else { 74. }));
         #[cfg(target_os = "linux")]
         {
@@ -458,7 +667,13 @@ impl Workbench {
         }
         for m in &self.materials.items {
             let id = m.target.source.id();
-            let label = m.strip_label();
+            let label = if self.stale_passage(m) {
+                "选段已失效 · 请移除后重新核对".into()
+            } else if self.materials.passages.contains_key(&id) {
+                format!("选段 · {}", crate::reading::plain(&m.target.title))
+            } else {
+                m.strip_label()
+            };
             list = list.child(
                 row()
                     .gap_1()
@@ -473,6 +688,9 @@ impl Workbench {
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 a.open_materials(w, cx);
                                 a.materials.preview = Some(id);
+                                if a.materials.passages.contains_key(&id) {
+                                    a.materials.raw_preview = Some(id);
+                                }
                             })),
                     )
                     .child(
@@ -482,6 +700,13 @@ impl Workbench {
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 if !a.sending {
                                     a.materials.remove(id);
+                                    if a.error.as_deref() == Some(CHANGED_PASSAGE)
+                                        && a.passage_warning().is_none()
+                                    {
+                                        a.error = None;
+                                    }
+                                    a.materials
+                                        .reconcile_limit(&a.input.read(cx).value(), &mut a.error);
                                     a.chat_panels.cancel_timing();
                                     cx.notify();
                                 }
@@ -489,7 +714,11 @@ impl Workbench {
                     ),
             );
         }
-        div().flex_none().child(list)
+        row()
+            .flex_none()
+            .gap_1()
+            .child(list)
+            .children(budget.map(MaterialBudget::indicator))
     }
     // Only change how the frozen excerpt is shown. Neither the selected
     // revision nor its exact outgoing bytes depend on this switch.
@@ -739,30 +968,38 @@ impl Workbench {
                 .find(|m| Some(m.target.source.id()) == self.materials.preview)
             {
                 let id = item.target.source.id();
-                let marked = crate::reading::has_markup(&item.target.title)
-                    || crate::reading::has_markup(&item.excerpt);
-                if marked {
-                    list = list.child(row().flex_none().child(self.material_read_mode(id, cx)));
-                }
-                if marked && m.raw_preview != Some(id) {
-                    list = list
-                        .child(
-                            crate::components::title_inline(&item.target.title)
-                                .flex_none()
-                                .whitespace_normal(),
-                        )
-                        .child(
-                            crate::reading::compact("material-excerpt", &item.excerpt).flex_none(),
-                        );
+                if self.stale_passage(item) {
+                    list = list.child(caption(CHANGED_PASSAGE).text_color(rgb(colors().amber)));
                 } else {
-                    list = list
-                        .child(title(&item.target.title).flex_none().whitespace_normal())
-                        .child(
-                            caption(&item.excerpt)
-                                .flex_none()
-                                .whitespace_normal()
-                                .line_height(px(21.)),
-                        );
+                    if m.passages.contains_key(&id) {
+                        list = list.child(caption("文档选段 · 仅附所选文字和标题").flex_none());
+                    }
+                    let marked = crate::reading::has_markup(&item.target.title)
+                        || crate::reading::has_markup(&item.excerpt);
+                    if marked {
+                        list = list.child(row().flex_none().child(self.material_read_mode(id, cx)));
+                    }
+                    if marked && m.raw_preview != Some(id) {
+                        list = list
+                            .child(
+                                crate::components::title_inline(&item.target.title)
+                                    .flex_none()
+                                    .whitespace_normal(),
+                            )
+                            .child(
+                                crate::reading::compact("material-excerpt", &item.excerpt)
+                                    .flex_none(),
+                            );
+                    } else {
+                        list = list
+                            .child(title(&item.target.title).flex_none().whitespace_normal())
+                            .child(
+                                caption(&item.excerpt)
+                                    .flex_none()
+                                    .whitespace_normal()
+                                    .line_height(px(21.)),
+                            );
+                    }
                 }
                 list = list.child(button("preview-back", "返回材料列表").on_click(cx.listener(
                     |a, _, _, cx| {
@@ -1027,6 +1264,136 @@ mod tests {
             compose("核对", &materials.items).unwrap(),
             format!("核对\n\n【资料 · **审阅**】\n{text}")
         );
+    }
+
+    #[test]
+    fn material_budget_matches_composition_at_the_utf8_boundary_and_after_removal() {
+        let mut materials = Materials::default();
+        let desk = crate::desk::tests::desk();
+        for id in [1, 2] {
+            materials.add(
+                Target {
+                    source: SearchSource::Work {
+                        id: Id::from_u128(id),
+                        rev: 3,
+                    },
+                    title: format!("**校对 {id}**"),
+                },
+                &"文📝".repeat(300),
+                &desk,
+            );
+        }
+        let base = "  你好！\n";
+        let body = compose(base, &materials.items).unwrap();
+        assert_eq!(body.matches("…（节选）").count(), 2);
+        let mut line = format!("{base}{}", " ".repeat(4096 - body.len()));
+        let exact = materials.budget(&line).unwrap();
+        assert_eq!(exact.0, 4096);
+        assert_eq!(exact.reason(), None);
+        assert_eq!(compose(&line, &materials.items).unwrap().len(), exact.0);
+        line.push('x');
+        let over = materials.budget(&line).unwrap();
+        assert_eq!(over.0, 4097);
+        assert_eq!(
+            over.reason().unwrap(),
+            compose(&line, &materials.items).unwrap_err()
+        );
+        let mut warning = over.reason().map(str::to_owned);
+        materials.reconcile_limit(&line, &mut warning);
+        assert!(warning.is_some());
+        let mut unrelated = Some("权限发生变化".to_string());
+        materials.reconcile_limit(base, &mut unrelated);
+        assert!(unrelated.is_some());
+        let mut typed = warning.clone();
+        materials.reconcile_limit(base, &mut typed);
+        assert!(typed.is_none());
+        materials.remove(Id::from_u128(2));
+        materials.reconcile_limit(&line, &mut warning);
+        assert!(warning.is_none());
+        let reduced = materials.budget(&line).unwrap();
+        assert_eq!(reduced.reason(), None);
+        assert_eq!(reduced.0, compose(&line, &materials.items).unwrap().len());
+        materials.remove(Id::from_u128(1));
+        assert!(materials.budget(&line).is_none());
+    }
+
+    #[test]
+    fn material_budget_skips_plain_notes_empty_drafts_and_command_pickers() {
+        let mut materials = Materials::default();
+        let long_note = "原文".repeat(1000);
+        assert!(materials.budget(&long_note).is_none());
+        assert_eq!(compose(&long_note, &[]).unwrap(), long_note);
+        materials.add(
+            Target {
+                source: SearchSource::Note {
+                    id: Id::from_u128(1),
+                    revision: Id::from_u128(2),
+                },
+                title: "笔记".into(),
+            },
+            "材料",
+            &crate::desk::tests::desk(),
+        );
+        for text in ["", "  \n", " /attach", "/model", "/ask --focus 问题"] {
+            assert!(materials.budget(text).is_none());
+            assert!(compose(text, &materials.items).is_err());
+        }
+        assert!(materials.budget(&long_note).unwrap().reason().is_some());
+    }
+
+    fn passage_target() -> Target {
+        Target {
+            source: SearchSource::Note {
+                id: Id::from_u128(7),
+                revision: Id::from_u128(8),
+            },
+            title: "项目笔记".into(),
+        }
+    }
+
+    #[test]
+    fn document_passage_preserves_only_selected_utf8_and_rechecks_revision() {
+        let desk = crate::desk::tests::desk();
+        let mut m = Materials::default();
+        let selected = format!("  **保留缩进**\n{}  ", "资料🌙".repeat(125));
+        let body = format!("{}\n{selected}\n不附尾部", "开头".repeat(300));
+        let target = passage_target();
+        let id = target.source.id();
+        let revision = Id::from_u128(8);
+        m.add(target.clone(), &body, &desk);
+        let passage = Materials::passage(target.clone(), &body, &selected).unwrap();
+        m.add_passage(passage, &desk).unwrap();
+        assert_eq!(m.count(), 1);
+        let payload = compose("讨论", &m.items).unwrap();
+        assert_eq!(payload, format!("讨论\n\n【资料 · 项目笔记】\n{selected}"));
+        assert_eq!(m.budget("讨论").unwrap().0, payload.len());
+        m.park();
+        let item = &m.items[0];
+        assert!(m.passage_matches(item, Some(revision), Some(&body)));
+        assert!(m.passage_matches(item, Some(revision), None));
+        assert!(!m.passage_matches(item, None, Some(&body)));
+        assert!(!m.passage_matches(item, Some(Id::from_u128(9)), Some(&body)));
+        assert!(!m.passage_matches(item, Some(revision), Some("已改变")));
+        m.remove(id);
+        assert!(m.passages.is_empty() && m.recipient.is_none() && m.is_empty());
+    }
+
+    #[test]
+    fn invalid_selection_or_changed_recipient_cannot_replace_existing_material() {
+        let desk = crate::desk::tests::desk();
+        let target = passage_target();
+        let mut m = Materials::default();
+        m.add(target.clone(), "原有材料", &desk);
+        for selected in ["", "  ", "未出现", "含\0空字符", &"文".repeat(1360)] {
+            assert!(Materials::passage(target.clone(), "正文", selected).is_err());
+        }
+        let long = "文".repeat(1360);
+        assert!(Materials::passage(target.clone(), &long, &long).is_err());
+        let part = Materials::passage(target, "正文内容", "正文").unwrap();
+        m.recipient.as_mut().unwrap().chat = Id::new_v4();
+        assert!(m.add_passage(part, &desk).is_err());
+        assert_eq!(m.items[0].excerpt, "原有材料");
+        assert!(m.passages.is_empty());
     }
 
     #[test]

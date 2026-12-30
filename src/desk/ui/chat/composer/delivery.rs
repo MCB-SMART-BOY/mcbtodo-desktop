@@ -6,7 +6,59 @@ use history::Snapshot;
 use queue::{Stage, ordinary};
 use state::{Key, Route};
 
+#[derive(Debug, PartialEq, Eq)]
+enum Picker {
+    Attach,
+    Model,
+    Usage,
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    Skills,
+}
+
+impl Picker {
+    fn from_line(text: &str) -> Option<Self> {
+        match text.trim() {
+            "/attach" => Some(Self::Attach),
+            "/model" | "/models" => Some(Self::Model),
+            "/usage" => Some(Self::Usage),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            "/skills" => Some(Self::Skills),
+            _ => None,
+        }
+    }
+}
+
 impl Workbench {
+    fn use_picker(&mut self, action: Picker, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready_for_mentions()
+            || self.session_composing(cx)
+            || self.routing_chat()
+            || self.shown.confirm
+            || self.form.is_some()
+        {
+            self.error = Some("请先完成当前操作，已保留草稿。".into());
+            cx.notify();
+            return;
+        }
+        #[cfg(all(feature = "team", target_os = "linux"))]
+        if action == Picker::Skills && !self.skills_available() {
+            self.error = Some("请用 /agent 选择可用程序。本库技能需要本机库主及相应授权。".into());
+            cx.notify();
+            return;
+        }
+        self.chat_panels.cancel_timing();
+        self.error = None;
+        self.input
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        match action {
+            Picker::Attach => self.open_materials(w, cx),
+            Picker::Model => self.open_model_picker(w, cx),
+            Picker::Usage => self.open_usage(w, cx),
+            #[cfg(all(feature = "team", target_os = "linux"))]
+            Picker::Skills => self.review_skills(false, None, w, cx),
+        }
+    }
+
     pub(super) fn unadorned(&self) -> bool {
         #[cfg(all(feature = "team", target_os = "linux"))]
         if !self.agents.chat.is_empty() {
@@ -62,6 +114,22 @@ impl Workbench {
         if self.shown.agent_questions().is_some() {
             self.error = Some("请先回答或跳过当前追问，草稿已保留。".into());
             cx.notify();
+            return true;
+        }
+        if let Some(action) = Picker::from_line(line) {
+            // Completion only edits text. These local controls must never be
+            // enqueued, forwarded to a model or inserted into the transcript.
+            if !timed
+                && !self.sending
+                && self.live.is_none()
+                && self.chat_panels.composer.accepting.is_none()
+                && self.input.read(cx).value().as_str() == line
+            {
+                self.use_picker(action, w, cx);
+            } else {
+                self.error = Some("请等本轮结束后再打开选项，已保留草稿。".into());
+                cx.notify();
+            }
             return true;
         }
         let aside = line.split_whitespace().next() == Some("/btw");
@@ -356,7 +424,13 @@ impl Workbench {
         {
             thread.waiting.settle(turn, normal);
             let once = thread.waiting.armed().is_some();
-            let next = thread.waiting.continuation(turn, normal);
+            // A main reply and a steer have independent acknowledgements.
+            // Only consume the one-shot arm. Keep every waiting message intact.
+            let steer_ok = thread
+                .extra
+                .as_ref()
+                .is_none_or(|e| e.permits_follow_up(turn, &self.shown));
+            let next = thread.waiting.continuation(turn, normal && steer_ok);
             if once {
                 let next = next.filter(|_| {
                     !self
@@ -380,11 +454,33 @@ impl Workbench {
                     self.launch_entry(id, text, w, cx);
                 } else {
                     self.notice = Some(
-                        "本轮未正常结束或发送条件已变。下一条仍在待发列表，请手动核对。".into(),
+                        if steer_ok {
+                            "本轮未正常结束或发送条件已变。下一条仍在待发列表，请手动核对。"
+                        } else {
+                            "补充指令未获确认，下一条仍在待发列表。请先核对本轮补充。"
+                        }
+                        .into(),
                     );
                 }
             }
             cx.notify();
         }
+    }
+}
+
+#[test]
+fn picker_command_matches_only_complete_invocations() {
+    assert_eq!(Picker::from_line("  /usage "), Some(Picker::Usage));
+    assert_eq!(Picker::from_line("/attach"), Some(Picker::Attach));
+    assert_eq!(Picker::from_line("/model"), Some(Picker::Model));
+    for text in [
+        "/model foo",
+        "/agent custom",
+        "/attach x",
+        "/ask /usage",
+        "请看 /model",
+        "/usage\n/undo",
+    ] {
+        assert_eq!(Picker::from_line(text), None);
     }
 }

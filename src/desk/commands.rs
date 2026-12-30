@@ -139,6 +139,7 @@ impl ComposerInput {
     pub(super) fn send_checked(
         &self,
         desk: &mut Desk,
+        carries_materials: bool,
         before: impl FnOnce(&mut Desk) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let skills: &[mcbtodo_client::desk::VaultSkill] = match self {
@@ -151,6 +152,13 @@ impl ComposerInput {
             && !files.is_empty()
         {
             return desk.ask_with_attachments(self.ask_action(), skills, files, before);
+        }
+        // A material excerpt has already been folded into the visible text
+        // and is not in `files`. Use the one-shot path for Pi/OMP so it can
+        // neither read a retained conversation nor join its next prompt.
+        // Other clients still require the interactive approval channel.
+        if carries_materials && session::protocol::continuity(desk).is_some() {
+            return desk.ask_checked(self.ask_action(), skills, before);
         }
         desk.ask_interactive(self.ask_action(), skills, before)
     }
@@ -259,12 +267,12 @@ impl Source {
                 | DeskAction::Focus(_),
             ) => true,
             Self::Chat(ComposerInput::Text(text)) => {
-                matches!(
-                    text.split_whitespace().next(),
-                    Some("/switch" | "/chat-new" | "/fork")
-                ) || ["/day ", "/plan ", "/scope ", "/focus "]
-                    .iter()
-                    .any(|prefix| text.starts_with(prefix))
+                let mut words = text.split_whitespace();
+                match words.next() {
+                    Some("/switch" | "/chat-new" | "/fork") => true,
+                    Some("/day" | "/plan" | "/scope" | "/focus") => words.next().is_some(),
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -388,12 +396,16 @@ impl Submission {
     ) -> anyhow::Result<bool> {
         #[cfg(not(feature = "inbox"))]
         let _ = import;
-        if let Some(input) = self.source.chat().filter(|input| input.asks())
-            && (input
-                .check_embedded_reference(desk)
-                .map_err(anyhow::Error::msg)?
-                || self.original.is_some())
-        {
+        let carries_materials = match self.source.chat().filter(|input| input.asks()) {
+            Some(input) => {
+                input
+                    .check_embedded_reference(desk)
+                    .map_err(anyhow::Error::msg)?
+                    || self.original.is_some()
+            }
+            None => false,
+        };
+        if carries_materials {
             anyhow::ensure!(
                 !desk.refresh_agent_access() && desk.agent_access().focus,
                 "材料共享权限已改变，请重新核对。"
@@ -515,7 +527,7 @@ impl Submission {
             Source::Chat(input) if input.asks() => {
                 turn.check_cancel()?;
                 let _reservation = input.reserve(desk)?;
-                let result = input.send_checked(desk, |_| turn.check_cancel());
+                let result = input.send_checked(desk, carries_materials, |_| turn.check_cancel());
                 turn.progress = desk.question_progress();
                 result?;
             }
@@ -742,7 +754,7 @@ impl Workbench {
             && source.replaces_receipt(&self.shown)
             && !self.safe_return(&source)
         {
-            self.error = Some("请先在会话中复制或核对上一轮结果，再点“已核对”。".into());
+            self.error = Some(TurnReceipt::CHECK_FIRST.into());
             cx.notify();
             return;
         }
@@ -1188,6 +1200,27 @@ mod tests {
         assert!(!cmd("/plan").replaces_receipt(&desk));
         assert!(Source::Switch(Page::Board, DeskAction::Scope(Id::new_v4())).changes_scope(&desk));
         assert!(!Source::Switch(Page::Board, DeskAction::Day(None)).changes_scope(&desk));
+    }
+
+    #[test]
+    fn typed_navigation_uses_the_sdk_command_boundary_and_requires_a_destination() {
+        let navigate = |s: &str| Source::Chat(ComposerInput::Text(s.into())).navigate();
+        for (command, arg) in [
+            ("/day", "today"),
+            ("/plan", "2"),
+            ("/scope", "考研 计划"),
+            ("/focus", "期末复习"),
+        ] {
+            for space in [" ", "  ", "\t", "\n", "　"] {
+                assert!(navigate(&format!("  {command}{space}{arg}")));
+                assert!(!navigate(&format!("{command}{space}")));
+            }
+            assert!(!navigate(&format!("{command}x {arg}")));
+            assert!(!navigate(&format!("/ask {command} {arg}")));
+        }
+        assert!(navigate("/chat-new"));
+        assert!(navigate("/switch 2"));
+        assert!(navigate("/fork end"));
     }
 
     #[test]

@@ -63,8 +63,16 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Passage {
+    revision: Id,
+    line: usize,
+    count: usize,
+}
+
 #[derive(Debug, Clone)]
 struct Hit {
+    passage: Option<Passage>,
     target: Target,
     title: String,
     note: String,
@@ -158,14 +166,15 @@ fn page(mut hits: Vec<Hit>, limit: usize) -> (Vec<Hit>, Continuations) {
     (shown, Continuations(waiting))
 }
 
-fn coverage_text(c: &Coverage) -> String {
-    let mut text = format!(
-        "正文 {}/{} · 计划明细 {}/{}",
-        c.bodies,
-        c.documents,
-        c.plans,
-        c.plans + c.skipped_plans
-    );
+fn coverage_text(c: &Coverage, branch_docs: bool) -> String {
+    let mut text = format!("正文 {}/{}", c.bodies, c.documents);
+    if !branch_docs {
+        text.push_str(&format!(
+            " · 计划明细 {}/{}",
+            c.plans,
+            c.plans + c.skipped_plans
+        ));
+    }
     if c.notes_denied {
         text.push_str(" · 未授权范围说明");
     }
@@ -178,7 +187,7 @@ fn coverage_text(c: &Coverage) -> String {
             c.documents - c.bodies
         ));
     }
-    if c.skipped_plans > 0 {
+    if !branch_docs && c.skipped_plans > 0 {
         text.push_str(&format!(" · {} 份计划仅摘要", c.skipped_plans));
     }
     text
@@ -205,6 +214,7 @@ pub(in crate::desk) struct Lookup {
     chosen: Vec<SearchSource>,
     pub(super) answer: Option<Box<chat::answers::Search>>,
     scroll: ScrollHandle,
+    branch_docs: bool,
     show_coverage: bool,
     coverage: String,
     partial: bool,
@@ -241,7 +251,7 @@ impl Lookup {
     }
 
     fn offers_ai(&self) -> bool {
-        cfg!(target_os = "linux") && !self.query.trim().is_empty()
+        !self.branch_docs && cfg!(target_os = "linux") && !self.query.trim().is_empty()
     }
 
     fn can_ask(&self) -> bool {
@@ -379,6 +389,7 @@ impl Workbench {
             chosen: vec![],
             answer: None,
             scroll: Default::default(),
+            branch_docs: false,
             show_coverage: false,
             more: Continuations::default(),
             part: LookupPart::Results,
@@ -403,18 +414,22 @@ impl Workbench {
         }
         self.close_ai_search(cx);
         let mut sources = Sources::new(self.shown.clone());
+        sources.local_models = self.searchable_local_models();
         #[cfg(feature = "inbox")]
         let load_mail = self.room.visible_env(&self.shown).is_none();
         let Some(p) = self.lookup.as_mut() else {
             return;
         };
+        sources.branch_docs = p.branch_docs;
         let input = p.input.clone();
         let query = input.read(cx).value().to_string();
         p.live = Arc::new(());
         let live = Arc::downgrade(&p.live);
         p.query.clone_from(&query);
         let (old, resume) = if request == Request::Search {
-            p.coverage = if query.trim().is_empty() {
+            p.coverage = if p.branch_docs && query.trim().is_empty() {
+                "输入关键词查找本范围及可见子范围的文档".into()
+            } else if query.trim().is_empty() {
                 "输入关键词查找所有可见范围".into()
             } else {
                 "正在核对权限、范围和资料版本…".into()
@@ -430,9 +445,8 @@ impl Workbench {
         } else {
             let old = p.hits.get(p.selected).map(|h| h.target);
             p.limit = p.limit.saturating_add(PAGE);
-            let mut hits = std::mem::take(&mut p.hits);
-            hits.append(&mut p.more.0);
-            (old, Some(hits))
+            let hits = std::mem::take(&mut p.hits);
+            (old, Some((hits, std::mem::take(&mut p.more.0))))
         };
         p.part = LookupPart::Results;
         p.warning = None;
@@ -453,12 +467,15 @@ impl Workbench {
                 .background_spawn(async move {
                     // Page an already ranked result only after a fresh cursor
                     // and authorization check. Do not re-read the entire library.
-                    if let Some(hits) = resume {
+                    if let Some((mut hits, more)) = resume {
                         sources.desk.environment()?;
+                        hits.extend(more);
                         return Ok((None, page(hits, limit)));
                     }
                     let inventory = if query.trim().is_empty() {
-                        sources.suggestions()?;
+                        if !sources.branch_docs {
+                            sources.suggestions()?;
+                        }
                         None
                     } else {
                         let (env, status, partial) =
@@ -466,7 +483,8 @@ impl Workbench {
                         // A lookup can populate the room before its normal refresh.
                         // Load the device's source index on the same worker.
                         #[cfg(feature = "inbox")]
-                        let mail = load_mail.then(|| MailState::load(&sources.desk, &env));
+                        let mail = (load_mail && !sources.branch_docs)
+                            .then(|| MailState::load(&sources.desk, &env));
                         #[cfg(not(feature = "inbox"))]
                         let mail = ();
                         Some((

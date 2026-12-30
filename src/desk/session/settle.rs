@@ -2,7 +2,43 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+/// Display evidence is separate from authorizing any subsequent send.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Outcome {
+    Replied,
+    ReturnedAfterStop,
+    Stopped,
+    Check,
+}
+
 impl TurnReceipt {
+    pub(super) fn outcome(&self) -> Outcome {
+        if self.delivered {
+            return Outcome::Replied;
+        }
+        if !self.state.cancel.load(Ordering::Acquire)
+            || self.only_here
+            || self.plan_unknown
+            || self.state.interruption == Some(Interruption::WriteUnconfirmed)
+        {
+            return Outcome::Check;
+        }
+        #[cfg(feature = "team")]
+        if self.state.timing.is_some() {
+            return Outcome::Check;
+        }
+        match self.state.progress {
+            QuestionProgress::Received => Outcome::ReturnedAfterStop,
+            QuestionProgress::NotSent => Outcome::Stopped,
+            QuestionProgress::Unknown
+                if self.state.interruption == Some(Interruption::InterruptConfirmed) =>
+            {
+                Outcome::Stopped
+            }
+            QuestionProgress::Unknown => Outcome::Check,
+        }
+    }
+
     pub(super) fn complete(
         sent: &Submission,
         live: &LiveReply,

@@ -72,7 +72,7 @@ impl Hint {
         self.model.as_ref()?;
         app.agents
             .recipients()
-            .filter(|p| matches!(p.protocol.as_str(), "codex" | "opencode" | "pi"))
+            .filter(|p| AgentKit::supports_service(p))
             .find(|p| p.name == self.program)
             .map(|p| p.name.as_str())
     }

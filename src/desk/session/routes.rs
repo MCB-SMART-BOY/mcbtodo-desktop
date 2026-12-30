@@ -373,7 +373,13 @@ impl Workbench {
             .last_turn
             .as_ref()
             .filter(|r| r.needs_check())
-            .map(|_| Activity::Failed);
+            .map(|r| {
+                if r.outcome() == Outcome::Stopped {
+                    Activity::Stopped
+                } else {
+                    Activity::Failed
+                }
+            });
         self.turns.parked.insert(
             old,
             Channel {
@@ -420,11 +426,7 @@ impl Workbench {
         self.finish_archive_jump(w, cx);
         self.sending = self.live.is_some();
         let submit = !self.sending && !self.chat_options.ctrl_enter;
-        let hint = if self.shown.agent_name() == "local" {
-            "写下想法…"
-        } else {
-            "输入问题…"
-        };
+        let hint = crate::desk::ui::chat::draft_hint(self.shown.agent_name());
         self.input.update(cx, |s, cx| {
             s.set_submit_on_enter(submit, cx);
             s.set_placeholder(hint, w, cx);
@@ -568,15 +570,16 @@ impl Workbench {
         let receipt = TurnReceipt::complete(&sent, &live, &desk, state, result.is_err(), unknown);
         self.turns.watches.settle(chat, &receipt);
         self.turns.ledger.settle(&desk, &receipt);
-        lane.status = Some(if receipt.settled(&desk, result.is_ok()).1 {
-            Activity::Finished
-        } else {
-            Activity::Failed
+        lane.status = Some(match receipt.outcome() {
+            Outcome::Replied => Activity::Finished,
+            Outcome::ReturnedAfterStop => Activity::Returned,
+            Outcome::Stopped => Activity::Stopped,
+            Outcome::Check => Activity::Failed,
         });
         lane.error = result
             .as_ref()
             .err()
-            .and_then(|e| crate::workspace_client::with_receipt(e, Some(receipt.state.progress)));
+            .and_then(|e| turn_error(e, Some(&receipt.state)));
         self.turns.titles.remove(&chat);
         lane.receipt = Some(receipt);
         lane.desk = desk;

@@ -20,6 +20,7 @@ fn unicode_and_latin_width_are_normalized_without_rewriting_the_source() {
 #[test]
 fn equal_names_are_distinct_and_a_large_source_cannot_starve_another() {
     let hit = |target| Hit {
+        passage: None,
         target,
         rank: 1,
         title: "同名".into(),
@@ -96,6 +97,38 @@ fn fixture(count: usize) -> Sources {
         });
     }
     Sources::new(Arc::new(desk))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_model_search_uses_public_names_and_respects_scope_only_lookup() {
+    let mut src = fixture(0);
+    src.local_models = vec!["pi", "omp", "private-alias"];
+    let (hits, _) = src.scan("ＯＭＰ", PAGE);
+    assert!(matches!(
+        hits.first().map(|h| h.target),
+        Some(Target::Setting("OMP"))
+    ));
+    assert_eq!(hits.iter().filter(|h| h.title == "OMP").count(), 1);
+    let mut src = fixture(0);
+    src.local_models = vec!["private-alias"];
+    assert!(
+        !src.scan("private-alias", PAGE)
+            .0
+            .iter()
+            .any(|h| matches!(h.target, Target::Setting(_)))
+    );
+    let mut src = fixture(0);
+    src.branch_docs = true;
+    src.local_models = vec!["omp"];
+    assert!(src.scan("omp", PAGE).0.is_empty());
+    assert!(
+        !fixture(0)
+            .scan("omp", PAGE)
+            .0
+            .iter()
+            .any(|h| h.target == Target::Setting("OMP"))
+    );
 }
 
 #[test]
@@ -226,6 +259,7 @@ fn snippets_explain_a_body_match_without_crossing_utf8_boundaries() {
 #[test]
 fn source_groups_remain_contiguous_and_exact_match_leads() {
     let hit = |target, rank| Hit {
+        passage: None,
         target,
         rank,
         title: String::new(),
@@ -251,6 +285,7 @@ fn expand_preserves_the_id_and_down_reaches_the_ninth_work_before_another_group(
         .map(|id| Target::Work(Id::from_u128(id)))
         .chain([Target::Resource(A)])
         .map(|target| Hit {
+            passage: None,
             target,
             rank: 1,
             title: "FilmReview".into(),
@@ -479,4 +514,300 @@ fn a_sibling_work_and_its_unopened_text_are_found_without_switching() -> anyhow:
     assert_eq!(desk.scope, root);
     assert_eq!(desk.environment()?.cursor, desk.view.cursor);
     Ok(())
+}
+
+fn lighthouse() -> Environment {
+    use mcbtodo_client::model::workspace::Scope;
+    let id = Id::from_u128;
+    let desk = crate::desk::tests::desk();
+    let scopes = [
+        (1, None, "灯塔"),
+        (2, Some(1), "观测"),
+        (3, Some(2), "东堤"),
+        (4, Some(1), "修缮"),
+        (5, None, "隔岸"),
+        (6, Some(1), "保管"),
+    ]
+    .map(|(n, parent, name)| Scope {
+        id: id(n),
+        home: parent.map(id),
+        rev: 1,
+        name: name.into(),
+        project: None,
+    })
+    .into();
+    let resources = (1..=136)
+        .map(|n| {
+            let home = match n {
+                129 => 1,
+                130 | 135 => 2,
+                131 | 136 => 3,
+                133 => 5,
+                134 => 6,
+                _ => 4,
+            };
+            let media = match n {
+                135 => "text/typst",
+                128 => "text/plain",
+                _ => "text/markdown",
+            };
+            serde_json::from_value(serde_json::json!({
+                "id": id(1000+n), "revision": id(2000+n), "rev": 1, "len": 10,
+                "hash": "content", "home": id(home), "media": media
+            }))
+            .unwrap()
+        })
+        .collect();
+    Environment {
+        scopes,
+        resources,
+        date: desk.view.date,
+        cursor: desk.view.cursor.clone(),
+        editable: true,
+        labels: Default::default(),
+        items: vec![],
+        members: vec![],
+        relations: vec![],
+        today: Default::default(),
+    }
+}
+
+// Self-contained fictional source text. Generate the long appendix at test time.
+fn lighthouse_text(n: u128) -> String {
+    match n {
+        1128 => format!("{}长文尾标", "长文🌿\r\n".repeat(4096)),
+        1129 => "# 航行指南\n\n海蓝刻度　来自当前范围说明。实测波长 $\\lambda=2\\pi/k$。\n\n## 测量方法\n\n收起这节时，下面的推导和两个三级标题都应隐藏。\n\n### 校准\n\n$$\n\\int_0^1 2x\\,dx=1\n$$\n\n### 校准\n\n第二个同名标题的专属词为「雾笛回声」。行内代码 `$x^2$` 保持原样。\n\n## 附录\n\n这一节保持可见。\n".into(),
+        1130 => "# 当班记录\n\n## 容器\n\n### 读数\n\n海蓝刻度。中文与标点相连，海蓝刻度。\n第一组是 $a_1=2$，第二组是 $a_2=4$。\n\n| 取样 | 数量 |\n|---|---|\n| 浅水 | $2^3$ |\n\n## 注记\n\n```text\n## 看似标题\n费用 $9 和 $18\n$$\na_1\n$$\n```\n\n坏式测试 $\\frac{1}{$。后文的标记是「晚潮未退」。\n".into(),
+        1131 => "# 索引\n\n## 罕见字\n\n🌿海蓝刻度与潮汐。只有孙范围记录了「蓝鲸换气」。\n".into(),
+        1132 => "# 维修清单\n\n相同词根「海蓝」，没有所查整词。\n".into(),
+        1133 => "# 旁站\n\n海蓝刻度。界外孤帆。\n".into(),
+        1134 => "# 封存备件\n\n海蓝刻度。封存铆钉。\n".into(),
+        1135 => "= 近岸\n#let sample = 3\n$ sum_(i=1)^3 i = 6 $\n原生标识「桅顶星光」。\n".into(),
+        1136 => {
+            let mut text = String::from("# 批次记录\n");
+            for i in 1..=140 {
+                text.push_str(&format!("\n## 第 {i:03} 级\n\n小船编号 {i:03}，重复读数 $x_{i}={i}$。\n"));
+            }
+            text.push_str("\n末段专属词「白鸥落帆」。\n");
+            text
+        }
+        _ => "填充".into(),
+    }
+}
+
+fn branch_hits(env: &Environment, scope: u128, query: &str) -> Vec<Hit> {
+    let mut src = fixture(0);
+    src.branch_docs = true;
+    src.docs.literal = query.to_owned();
+    let desk = Arc::make_mut(&mut src.desk);
+    desk.scope = Id::from_u128(scope);
+    desk.scopes.clone_from(&env.scopes);
+    let mut coverage = Coverage::default();
+    src.docs
+        .complete_inventory(
+            &src.desk,
+            env,
+            &Query::new(query),
+            &mut coverage,
+            true,
+            |doc, rev| {
+                assert_eq!(rev.as_u128(), doc.as_u128() + 1000);
+                Ok(Some(lighthouse_text(doc.as_u128())))
+            },
+        )
+        .unwrap();
+    assert!(src.docs.options.is_empty());
+    assert_eq!(coverage.documents, coverage.bodies);
+    let (mut hits, more) = src.scan(query, PAGE);
+    assert!(!more.any());
+    hits.sort_by_key(|h| h.target);
+    hits
+}
+
+#[test]
+fn branch_search_checks_each_document_count_and_source_line() {
+    use mcbtodo_client::model::workspace::{Relation, RelationKind};
+    let id = Id::from_u128;
+    let mut env = lighthouse();
+    env.scopes.retain(|s| s.id != id(6));
+    env.resources.retain(|d| d.home != id(6));
+    for (source, home, target) in [(1, 1, 1129), (90, 2, 1130), (3, 3, 1131)] {
+        env.relations.push(Relation {
+            source: id(source),
+            home: id(home),
+            target: id(target),
+            id: id(3000 + target),
+            kind: RelationKind::Describes,
+            rev: 1,
+            binding: None,
+        });
+    }
+    // (resource, literal occurrences, zero-based source line)
+    for (scope, query, expected) in [
+        (
+            1,
+            "海蓝刻度",
+            vec![(1129, 1, 2), (1130, 2, 6), (1131, 1, 4)],
+        ),
+        (2, "海蓝刻度", vec![(1130, 2, 6), (1131, 1, 4)]),
+        (3, "海蓝刻度", vec![(1131, 1, 4)]),
+        (4, "海蓝刻度", vec![]),
+        (1, "界外孤帆", vec![]),
+        (1, "封存铆钉", vec![]),
+        (1, "蓝鲸换气", vec![(1131, 1, 4)]),
+        (1, "白鸥落帆", vec![(1136, 1, 562)]),
+        (1, "晚潮未退", vec![(1130, 1, 23)]),
+        (1, "雾笛回声", vec![(1129, 1, 16)]),
+        (5, "界外孤帆", vec![(1133, 1, 2)]),
+        (1, "桅顶星光", vec![(1135, 1, 3)]),
+        (1, "长文尾标", vec![(1128, 1, 4096)]),
+    ] {
+        let hits = branch_hits(&env, scope, query);
+        assert_eq!(hits.len(), expected.len(), "{scope} {query}");
+        for (hit, (n, count, line)) in hits.iter().zip(expected) {
+            assert_eq!(hit.target, Target::Resource(id(n)));
+            assert_eq!(
+                hit.passage,
+                Some(Passage {
+                    revision: id(n + 1000),
+                    line,
+                    count
+                })
+            );
+            assert!(hit.note.contains(query));
+            match n {
+                1129 | 1131 => assert!(hit.note.contains("范围说明")),
+                1130 => assert!(hit.note.contains("工作说明")),
+                1135 => assert!(!hit.title.contains("sample")),
+                _ => (),
+            }
+        }
+    }
+}
+
+#[test]
+fn switching_visibility_removes_the_restricted_hit_and_blocks_its_old_destination() {
+    let id = Id::from_u128;
+    let mut desk = crate::desk::tests::desk();
+    desk.scope = A;
+    let mut env = lighthouse();
+    let full = branch_hits(&env, 1, "海蓝刻度");
+    assert_eq!(full.len(), 4);
+    assert_eq!(
+        full.iter().map(|h| h.passage.unwrap().count).sum::<usize>(),
+        5
+    );
+    let old = full
+        .iter()
+        .find(|h| h.target == Target::Resource(id(1134)))
+        .unwrap();
+    assert_eq!(
+        old.target.destination(&desk, &env, old.passage),
+        Some(id(6))
+    );
+    // The scope itself stays visible when just its document is withdrawn.
+    env.resources.retain(|d| d.id != id(1134));
+    assert_eq!(old.target.destination(&desk, &env, old.passage), None);
+    assert!(branch_hits(&env, 6, "海蓝刻度").is_empty());
+    assert!(branch_hits(&env, 1, "封存铆钉").is_empty());
+    let restricted = branch_hits(&env, 1, "海蓝刻度");
+    assert_eq!(restricted.len(), 3);
+    assert!(
+        restricted.iter().all(|h| h.target != old.target
+            && !h.title.contains("封存")
+            && !h.note.contains("封存"))
+    );
+    // Removing an intermediate scope severs inheritance, even if its
+    // grandchild is independently visible.
+    env.scopes.retain(|s| s.id != id(2));
+    assert!(branch_hits(&env, 1, "蓝鲸换气").is_empty());
+    assert_eq!(branch_hits(&env, 3, "蓝鲸换气").len(), 1);
+}
+
+#[test]
+fn local_typst_is_counted_once_and_a_scoped_ticket_never_supplements_notes() {
+    let mut env = lighthouse();
+    env.resources.retain(|r| r.id == Id::from_u128(1135));
+    let doc = &env.resources[0];
+    let q = Query::new("桅顶星光");
+    for editable in [true, false] {
+        env.editable = editable;
+        let mut src = fixture(0);
+        Arc::make_mut(&mut src.desk).scope = doc.home;
+        src.docs.titles.push((doc.id, "原生样本".into()));
+        let mut coverage = Coverage {
+            documents: 1,
+            ..Default::default()
+        };
+        src.docs
+            .complete_inventory(&src.desk, &env, &q, &mut coverage, false, |id, rev| {
+                assert!(editable);
+                assert_eq!((id, rev), (doc.id, doc.revision));
+                Ok(Some("桅顶星光".into()))
+            })
+            .unwrap();
+        assert_eq!(coverage.documents, 1);
+        assert_eq!(coverage.bodies, usize::from(editable));
+        assert!(!src.docs.options.contains_key(&Target::Resource(doc.id)));
+        assert_eq!(src.scan("桅顶星光", PAGE).0.len(), usize::from(editable));
+    }
+}
+
+#[test]
+fn branch_refresh_drops_collected_outsiders_and_rechecks_the_current_revision() {
+    let id = Id::from_u128;
+    let mut env = lighthouse();
+    env.resources
+        .retain(|d| matches!(d.id.as_u128(), 1130 | 1133));
+    let query = "海蓝刻度";
+    let q = Query::new(query);
+    let original = lighthouse_text(1130);
+    let edited = original.replacen(query, "新刻度", 1);
+    let mut previous: Option<Hit> = None;
+    for (revision, count, text) in [
+        (2130, 2, &original),
+        (4000, 1, &edited),
+        (4001, 2, &original),
+        (4002, 0, &original),
+    ] {
+        env.resources[0].revision = id(revision);
+        let mut src = fixture(0);
+        src.branch_docs = true;
+        src.docs.literal = query.into();
+        Arc::make_mut(&mut src.desk).scope = A;
+        if let Some(old) = &previous {
+            assert_eq!(old.target.destination(&src.desk, &env, old.passage), None);
+        }
+        // A document collected here but owned by a sibling was already scanned.
+        src.docs.titles.push((id(1133), query.into()));
+        src.docs
+            .excerpts
+            .insert(Target::Resource(id(1133)), query.into());
+        let mut coverage = Coverage::default();
+        env.editable = count != 0;
+        src.docs
+            .complete_inventory(&src.desk, &env, &q, &mut coverage, true, |doc, rev| {
+                assert_eq!(doc, id(1130));
+                assert_eq!(rev, id(revision));
+                assert_ne!(count, 0);
+                Ok(Some(text.clone()))
+            })
+            .unwrap();
+        let (hits, _) = src.scan(query, PAGE);
+        if count == 0 {
+            assert!(hits.is_empty());
+            assert_eq!(coverage.bodies, 0);
+        } else {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(
+                hits[0].passage,
+                Some(Passage {
+                    revision: id(revision),
+                    line: 6,
+                    count
+                })
+            );
+            previous = hits.into_iter().next();
+        }
+    }
 }

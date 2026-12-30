@@ -33,3 +33,13 @@ pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 // mcbtodo: same-frame modal compositor.
 mod modal;
 pub use modal::modal_boundary;
+
+thread_local! {
+    static TEXT_TARGET: std::cell::Cell<Option<WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opt in for the current key event only. The Wayland backend can combine
+/// adjacent text insertions in one event dispatch after shortcut handling.
+pub fn coalesce_text_key(window: &Window) {
+    TEXT_TARGET.set(Some(window.window_handle().window_id()));
+}

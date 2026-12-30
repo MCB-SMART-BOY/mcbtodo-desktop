@@ -37,7 +37,8 @@ impl Profile {
                 && name
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-                && !matches!(name, "local" | "codex" | "opencode" | "pi"),
+                && name != "local"
+                && !chat::composer::model_program(name, name),
             "请用 1–32 个英文字母、数字、短横线或下划线，避开保留名称"
         );
         ensure!(

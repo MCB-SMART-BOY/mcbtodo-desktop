@@ -13,6 +13,7 @@ use mcbtodo_client::desk::Conversation;
 pub(super) mod answers;
 mod approval;
 mod archive;
+mod arguments;
 mod earlier;
 mod feedback;
 mod handoff;
@@ -191,15 +192,31 @@ impl ChatPanels {
     }
 }
 
+pub(in crate::desk) fn draft_hint(agent: &str) -> &'static str {
+    if agent == "local" {
+        "写下想法，/ 命令，@ 材料，Ctrl+J 写作建议"
+    } else if cfg!(all(feature = "team", target_os = "linux")) {
+        "输入问题，/ 命令，@ 材料，$ 技能，Ctrl+J 写作建议"
+    } else {
+        "输入问题，/ 命令，@ 材料，Ctrl+J 写作建议"
+    }
+}
+
 const PROMPTS: &[(&str, &str)] = &[
     ("/today", "当日安排与截止"),
     #[cfg(target_os = "linux")]
     ("/btw ", "另问一句，不写入当前会话"),
-    ("/attach", "引用本轮材料"),
+    ("/attach", "浏览工作、资料和收件"),
+    ("/model", "选择模型或打开程序设置"),
+    ("/usage", "查看本窗口用量"),
+    #[cfg(all(feature = "team", target_os = "linux"))]
+    ("/skills", "浏览本库技能，核对原文后选用"),
     ("/compact", "预览并挑选前文，不改原记录"),
     ("/earlier", "查看或检索往期文字，可加关键词"),
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
+    ("/scope ", "切换工作范围"),
+    ("/day ", "选择日期"),
     ("/focus ", "选择工作项"),
     #[cfg(target_os = "linux")]
     ("/agent ", "查看或选择输入程序"),
@@ -211,8 +228,6 @@ const PROMPTS: &[(&str, &str)] = &[
     ("/agent-cli", "核对原生 CLI 权限"),
     #[cfg(target_os = "linux")]
     ("/ask ", "不附上当前工作"),
-    #[cfg(target_os = "linux")]
-    ("/ask --focus ", "附上工作和日期，CLI 仅可查询"),
     ("/chat-new ", "另开会话，可指定标题"),
     ("/fork ", "从指定提问序号前分支，end 保留已确认全文"),
     ("/chat-title ", "修改会话标题"),
@@ -292,7 +307,8 @@ fn request_text(line: &str) -> &str {
 // Show successful local navigation as a single event. Preserve the original
 // transcript for copying and never reinterpret a literal /ask as navigation.
 fn navigation<'a>(command: &str, reply: &'a str) -> Option<&'a str> {
-    let (action, arg) = command.trim().split_once(' ')?;
+    let (action, arg) = command.trim().split_once(char::is_whitespace)?;
+    let arg = arg.trim();
     match action {
         "/focus" => {
             let (title, id) = reply.strip_prefix("当前工作 ")?.rsplit_once(" · ")?;
@@ -325,16 +341,6 @@ fn open_page(
         .child(icon(kind, colors().muted))
         .child(label)
         .on_click(cx.listener(move |app, _, w, cx| app.navigate(page, w, cx)))
-}
-
-// Never complete over an argument or silently add --focus to /ask.
-fn completions(text: &str) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-    let prefix = text.trim_start();
-    let eligible = prefix.starts_with('/') && !prefix.contains(char::is_whitespace);
-    PROMPTS
-        .iter()
-        .copied()
-        .filter(move |(command, _)| eligible && command.starts_with(prefix) && *command != prefix)
 }
 
 // Keep selection attached to a conversation across sorting and pinning.
@@ -497,6 +503,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.dismiss_suggestions(window, cx) {
+            return true;
+        }
         let popup = self.close_chat_popovers(window);
         let closed = self.chat_rename.take().is_some() || popup;
         if closed {
@@ -1311,43 +1320,6 @@ impl Workbench {
         });
     }
 
-    fn chat_suggestions(
-        &self,
-        line: &str,
-        short: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let mut list = column()
-            .flex_none()
-            .id("shell-suggestions")
-            .max_h(px(if short { 80. } else { 154. }))
-            .overflow_y_scroll()
-            .rounded_md()
-            .bg(rgb(colors().panel))
-            .p_1();
-        let mut candidates = completions(line).peekable();
-        candidates.peek()?;
-        for (i, (command, label)) in candidates.enumerate() {
-            let mut choice = control(label)
-                .justify_start()
-                .h(px(35.))
-                .child(
-                    mono(command.trim_end())
-                        .text_color(rgb(colors().info))
-                        .w(px(110.)),
-                )
-                .child(caption(label).flex_1().truncate())
-                .on_click(cx.listener(move |app, _, w, cx| app.complete(command, w, cx)));
-            if i == self.completion_index(line) {
-                choice = choice
-                    .bg(rgb(colors().select))
-                    .child(mono("Tab").text_color(rgb(colors().info)));
-            }
-            list = list.child(choice);
-        }
-        Some(list)
-    }
-
     pub(super) fn sync_chat_options(&mut self, cx: &mut Context<Self>) {
         self.sync_session_workspace();
         self.open_checkpoint(cx);
@@ -1515,15 +1487,18 @@ impl Workbench {
             head = head.child(self.vault_menu(compact, cx));
         }
         let measure = reading_width(center);
+        let tight = height < 380.;
         let mut page = column()
             .flex_1()
             .w(px(measure))
-            .pb(px(if self.live.is_some() || short {
+            .pb(px(if tight {
+                4.
+            } else if self.live.is_some() || short {
                 10.
             } else {
                 20.
             }))
-            .gap(px(8.));
+            .gap(px(if tight { 4. } else { 8. }));
         let line = self.input.read(cx).value();
         let mut thread = column()
             .relative()
@@ -1553,7 +1528,7 @@ impl Workbench {
             && self.model_picker.is_none()
             && self.input.focus_handle(cx).is_focused(w)
             && !self.sending
-            && let Some(suggestions) = self.chat_suggestions(&line, short, cx)
+            && let Some(suggestions) = self.chat_suggestions(measure, height, cx)
         {
             page = page.child(suggestions);
         }
@@ -1575,7 +1550,14 @@ impl Workbench {
             column()
                 .flex_1()
                 .child(head)
-                .child(column().items_center().min_h_0().flex_1().child(page))
+                // Even with a receipt, work, files and a multiline question
+                // stacked, the restore bar owns its space. Scroll inside it.
+                .child(
+                    column()
+                        .items_center()
+                        .flex_1()
+                        .child(page.id("conversation-stack").overflow_y_scroll()),
+                )
                 .children(dock),
         );
         if right && !drawer {
@@ -1600,7 +1582,7 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
-    use super::{completions, plan_source, reply_text, request_text, tool_status};
+    use super::{composer, plan_source, reply_text, request_text, tool_status};
 
     #[test]
     fn changing_the_send_preference_mid_reply_keeps_plain_enter_for_newlines() {
@@ -1792,7 +1774,12 @@ mod tests {
 
     #[test]
     fn shell_completions_never_replace_user_arguments() {
-        let first = |text: &str| completions(text).next().map(|(cmd, _)| cmd);
+        let first = |text: &str| {
+            composer::suggest::commands(text)
+                .into_iter()
+                .next()
+                .map(|(cmd, _)| cmd)
+        };
         assert_eq!(
             first("  /ag"),
             cfg!(target_os = "linux").then_some("/agent ")
