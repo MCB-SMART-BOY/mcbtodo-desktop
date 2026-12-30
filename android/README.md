@@ -2,14 +2,14 @@
 
 在手机上记下「核对字幕」和「全片试放」，给试放拟一个截止日。你可以先看日期将如何变化，核对后再决定是否采纳。日程、手账和工作记录保存在应用内的本机工作区，不会自动与电脑同步。
 
-**[下载 Android 0.16.0 正式 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.16.0/mcbtodo-android-0.16.0.apk)** · [从旧版更新](#保留旧工作区) · [第一次试用](#用两项工作试一次) · [接着写会话](#接着写本机会话) · [备份与恢复](#备份与恢复正式版) · [启动问题](#启动遇到问题)
+**[下载 Android 0.17.0 正式 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-android-0.17.0.apk)** · [从旧版更新](#保留旧工作区) · [第一次试用](#用两项工作试一次) · [接着写会话](#接着写本机会话) · [备份与恢复](#备份与恢复正式版) · [启动问题](#启动遇到问题)
 
 ## 下载与安装
 
 Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mcbtodo 或手里有备份时，先看[保留旧工作区](#保留旧工作区)。** 卸载或清空应用存储会删除私有工作区、旧副本和本机待查请求。若发行页暂未列出这一版的 APK 和手机校验表，请保留原安装。
 
-1. 在 [Desktop 0.16.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.16.0)顶部的 Android 区域选择 `mcbtodo-android-0.16.0.apk`。下载后把文件的 SHA-256 与手机专用的 [SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.16.0/SHA256SUMS-android) 里 APK 那一行比对。也可以在电脑上[核对文件和签名](BUILD.md#签名后核对)。
-2. 从手机的下载目录打开核对过的 APK。首次安装选「安装」，已有相同正式应用时应看到更新提示。包名是 `io.github.mcbsmartboy.mcbtodo`，版本码为 9。若系统提示签名冲突、要求卸载或降级，请停止，保留原应用和数据。
+1. 在 [Desktop 0.17.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0)顶部的 Android 区域选择 `mcbtodo-android-0.17.0.apk`。下载后把文件的 SHA-256 与手机专用的 [SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-android) 里 APK 那一行比对。也可以在电脑上[核对文件和签名](BUILD.md#签名后核对)。
+2. 从手机的下载目录打开核对过的 APK。首次安装选「安装」，已有相同正式应用时应看到更新提示。包名是 `io.github.mcbsmartboy.mcbtodo`，版本码为 10。若系统提示签名冲突、要求卸载或降级，请停止，保留原应用和数据。
 3. 打开应用。只有从未使用过、也没有数据要导入时，才选「新建本地工作区」。不需要登录、联网或另装命令行工具。
 
 ## 保留旧工作区
@@ -83,4 +83,4 @@ Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mc
 
 界面、输入、安装或系统文件选择问题请到[工作台问题页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/issues)。工作区导入、备份校验或回执异常请到[核心问题页](https://github.com/MCB-SMART-BOY/mcbtodo/issues)。附上 Android 版本、应用版本、固定错误编号和用虚构内容复现的步骤。请勿上传备份、工作正文、凭据或原请求。
 
-[核心升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.3/docs/release-0.12.3.md#android) · [构建和验签](BUILD.md) · [开发与设备验收](TESTING.md)
+[核心升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.4/docs/release-0.12.4.md#android) · [构建和验签](BUILD.md) · [开发与设备验收](TESTING.md)

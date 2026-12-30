@@ -1,13 +1,9 @@
-//! Optional native metadata. The SDK owns the protocol, process and access
-//! checks. A registry build with 0.16.0 still has the ordinary typed receipt
-//! and the local workbench commands, but no provider metadata.
+//! Desktop uses the paired SDK for commands, failures and Linux process state.
 use super::Desk;
 
-// Rust resolves inherent methods first. Remove the compatibility shim when
-// the minimum published SDK has these additive APIs.
-#[allow(dead_code)]
-trait LegacyClient {
-    fn visit_agent_completions(&self, _visit: impl FnMut(&str, &str, Option<&str>)) {}
+// The SDK only exposes the retained process API on Linux.
+#[cfg(not(target_os = "linux"))]
+trait WithoutNativeSession {
     fn agent_session_continuity(&self) -> Option<(bool, bool)> {
         None
     }
@@ -17,11 +13,9 @@ trait LegacyClient {
     fn set_agent_session_continuity(&self, _enabled: bool) -> anyhow::Result<()> {
         anyhow::bail!("当前版本不支持保留程序对话")
     }
-    fn agent_failure_code(_: &anyhow::Error) -> Option<&'static str> {
-        None
-    }
 }
-impl LegacyClient for Desk {}
+#[cfg(not(target_os = "linux"))]
+impl WithoutNativeSession for Desk {}
 
 pub(in crate::desk) fn completions(desk: &Desk, visit: impl FnMut(&str, &str, Option<&str>)) {
     desk.visit_agent_completions(visit);
@@ -45,9 +39,9 @@ pub(in crate::desk) fn set_continuity(desk: &Desk, enabled: bool) -> anyhow::Res
 
 #[cfg(test)]
 #[test]
-fn legacy_and_local_desks_never_offer_session_retention() {
+fn local_desks_never_offer_session_retention() {
     let desk = crate::desk::tests::desk();
-    assert_eq!(LegacyClient::agent_session_continuity(&desk), None);
-    assert!(LegacyClient::set_agent_session_continuity(&desk, true).is_err());
     assert_eq!(continuity(&desk), None);
+    assert!(!expired(&desk));
+    assert!(set_continuity(&desk, true).is_err());
 }

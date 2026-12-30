@@ -2,7 +2,7 @@
 
 在[日程](gui-daily.md)里选中一项工作，从会话查看这项工作的进度。想先写给自己，在输入框右下选「本机记录」。想让程序帮忙，先选程序与模型，再决定要带哪些材料。即使右栏显示着工作，普通问题也不会自动附上它。
 
-本页对应 **Desktop 0.16.0**，安装包已内置 SDK 0.16.0，工作区仍用 IPC 13。本机记录无需配置 Agent。在 Linux 上连接原生程序前，先[核对模型和权限](agents.md)。仍在用 0.15.0 时，请看[上一版的会话说明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/gui-daily.md)。
+本页对应 **Desktop 0.17.0**，安装包已内置 SDK 0.17.0，工作区仍用 IPC 13。本机记录无需配置 Agent。在 Linux 上连接原生程序前，先[核对模型和权限](agents.md)。仍在用 0.16.0 时，请看[上一版的会话说明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.16.0/docs/session-workspace.md)。
 
 ## 在会话里写 Markdown
 

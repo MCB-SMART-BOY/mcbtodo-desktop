@@ -4,12 +4,12 @@ resolver = "3"
 exclude = ["xtask", "android", "vendor/mcbtodo-gpui-linux"]
 
 [workspace.dependencies]
-mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.16.0" }
+mcbtodo-client = { default-features = false, features = ["host", "interactive", "native-agent", "markdown", "msgvault"], version = "=0.17.0" }
 
 [package]
 name = "mcbtodo-desktop"
 description = "Native desktop for mcbtodo workspaces using the mcbtodo-client SDK"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 repository = "https://github.com/MCB-SMART-BOY/mcbtodo-desktop"
 license = "Apache-2.0"

@@ -27,6 +27,14 @@ const PUBLIC: [&str; 9] = [
     "mcbtodo-vault",
     "mcbtodo-workflow",
 ];
+// Cargo locks target-specific packages even when they are absent from the
+// Android graph. Check these against Desktop without linking them into the APK.
+const LINUX_ADAPTERS: [&str; 4] = [
+    "mcbtodo-agent-codex",
+    "mcbtodo-agent-omp",
+    "mcbtodo-agent-opencode",
+    "mcbtodo-agent-pi",
+];
 const SDK_FEATURES: [&str; 6] = [
     "host",
     "interactive",
@@ -423,7 +431,7 @@ fn check_checksums(dir: &Path, seen: &mut BTreeMap<String, String>) -> Result<()
             .get("name")
             .and_then(Item::as_str)
             .context("missing package name")?;
-        if name != "meros-dag" && !PUBLIC.contains(&name) {
+        if name != "meros-dag" && !PUBLIC.contains(&name) && !LINUX_ADAPTERS.contains(&name) {
             continue;
         }
         let digest = package
@@ -648,7 +656,10 @@ mcbtodo-client = { version = "1.0", path = "../other" }
         let temp = tempfile::tempdir()?;
         let lock = temp.path().join("Cargo.lock");
         let mut seen = BTreeMap::new();
-        for name in ["mcbtodo-client", "meros-dag", "mcbtodo-vault"] {
+        for name in ["mcbtodo-client", "meros-dag", "mcbtodo-vault"]
+            .into_iter()
+            .chain(LINUX_ADAPTERS)
+        {
             let entry = |source: &str, digest: &str| {
                 format!(
                     r#"

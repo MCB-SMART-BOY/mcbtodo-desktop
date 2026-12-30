@@ -6,7 +6,7 @@
 
 ## 从安装版开始
 
-在 Linux 上使用 Desktop 0.16.0 和核心 0.12.3。使用 [mcbmail](https://github.com/MCB-SMART-BOY/mcbmail) 时，先由服务管理者为你签发资料库票据，再[添加连接](#配置连接)。桌面只需要票据的本机路径。请勿把票据正文发到会话或存进项目。
+在 Linux 上使用 Desktop 0.17.0 和核心 0.12.4。使用 [mcbmail](https://github.com/MCB-SMART-BOY/mcbmail) 时，先由服务管理者为你签发资料库票据，再[添加连接](#配置连接)。桌面只需要票据的本机路径。请勿把票据正文发到会话或存进项目。
 
 ## 配置连接
 
@@ -67,7 +67,7 @@ cargo xtask sources ../mcbtodo --test
 target/sources/debug/mcbtodo-desktop --build-info
 ```
 
-两端的 `workspace_ipc` 应为 13，`workspace_contract` 应为 `segments-v2.plan-set-v2.vault-v1.errors-v1`。构建工具在临时副本中解析本机 SDK，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。正式构建使用注册表 SDK。联调时请使用独立的 HOME 和工作区，按[核心资料来源指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.3/docs/vault-sources.md)启动服务并签发测试票据。
+两端的 `workspace_ipc` 应为 13，`workspace_contract` 应为 `segments-v2.plan-set-v2.vault-v1.errors-v1`。构建工具在临时副本中解析本机 SDK，输出目录依次采用 `MCB_SOURCES_TARGET_DIR`、`CARGO_TARGET_DIR`、`target/sources`。正式构建使用注册表 SDK。联调时请使用独立的 HOME 和工作区，按[核心资料来源指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.4/docs/vault-sources.md)启动服务并签发测试票据。
 
 ## 真实窗口验收
 

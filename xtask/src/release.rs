@@ -321,17 +321,12 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
     format!(
         r#"## 本次更新
 
-- [在会话里写 Markdown](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md)，切换标签时保留各自的草稿和阅读位置。回复过程中可以排好下一条问题。想在重启后找回草稿，需主动开启本机保留，保存的文字未加密。
-- 按 `F9` 查看当前范围和各层子范围内可见的工作依赖，含未排期和独立工作。按 `i` 对照列表，按 `Enter` 追踪局部依赖。
-- 在周历点一个时段查看详情，按需固定右栏。用铃铛提前 15 分钟或 5 分钟提醒自己。提前提醒仅本窗口有效，确认提醒不会完成工作。
-- 用 mcbharness 0.2.0 [交接工作](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md#从项目交接到下一项工作)。先核对工作修订、交付与前置，再选择要发的材料。交接单不会转授权限。
-- 在日程左栏勾选多个工作范围，周历、月历和工作项同步筛选。新建工作仍归属当前范围。
-- 手账支持实时排版，光标移到文字上可查看 Markdown 标记。输入 `[[` 补全链接，跳到标题或段落，查看反向链接、表格、公式和图片。
-- Linux 上的 Codex、OpenCode 和 Pi 可共用一个本机服务地址，分别选择模型。打开「设置 → Agent 程序」核对绑定和接收方。
-- 栏底按钮可分别收起和展开各栏。按 `Ctrl+K` 查找当前身份有权查看的内容。Linux 上还可勾选材料，在 AI 搜索里核对后提问。
-- 桌面启动时会尝试注册系统托盘图标。托盘可用时，可从菜单隐藏或找回窗口。
-- Linux 桌面可在你选择的项目中[使用本机 Agent](https://github.com/{REPO}/blob/{tag}/docs/agents.md)。先核对接收方、工作目录、工具和审批方式，再发送。停止运行后仍须检查实际产生的文件和外部操作。
-- 工作台会区分尚未发送、明确拒绝、待核对和已保存。回复中断时请核对原请求的回执，避免重复发起。计划更新或结果待核对时，重新打开计划并重新审阅。
+- Linux 上的 Codex、OpenCode、Pi 和 OMP 可以[共用服务](https://github.com/{REPO}/blob/{tag}/docs/agents.md)，分别选择模型。输入 `/` 查找命令，`@` 选材料。连接后，候选会随接收方公布的能力更新。Pi 和 OMP 可按需保留本次文字对话。
+- 在[会话里写 Markdown](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md)。改进了 Wayland 连续输入时的响应。回复中断时先核对原请求，避免重复发送。用 mcbharness 0.2.0 [交接工作](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md#从项目交接到下一项工作)时，交接单只传递选中的内容，权限保持不变。
+- 在日程勾选工作范围会同时选中可见子范围。按住 `Shift` 点选只切换本级。左侧箭头只控制折叠，新建工作仍归属当前范围。
+- 「我的一周」按时刻排列，能筛选重叠或逾期的工作。点箭头折叠，点日期跳到当天日程。用 `F9` 查看当前范围和子范围的工作依赖。
+- 在[手账和资料](https://github.com/{REPO}/blob/{tag}/docs/markdown-writing.md)里按章节折叠，查找正文时可定位到折叠内容。实时排版、公式和反向链接仍可用。按 `Ctrl+K` 查找可读文档，选好材料、核对后提问。遇到「部分可查」时，搜索只覆盖已读取的内容。
+- 时段提醒仅本窗口有效，确认提醒不会完成工作。系统托盘可用时，可从托盘隐藏和恢复窗口。升级后请重新审阅未完成的计划。
 
 {MIGRATION}
 
@@ -461,10 +456,11 @@ mod tests {
         assert!(notes.contains("/v0.13.0/docs/session-workspace.md"));
         assert!(notes.contains("工作范围") && notes.contains("当前范围"));
         assert!(notes.contains("实时排版") && notes.contains("反向链接"));
-        assert!(notes.contains("Pi") && notes.contains("分别选择模型"));
+        assert!(notes.contains("Pi 和 OMP") && notes.contains("分别选择模型"));
+        assert!(notes.contains("按章节折叠") && notes.contains("点日期跳到当天日程"));
         assert!(notes.contains("核对原请求"));
         assert!(notes.contains(crate::guide::MIGRATION));
-        assert!(notes.contains("0.12.2 的 SQLite 工作区无需转换"));
+        assert!(notes.contains("0.12.3 的 SQLite 工作区无需转换"));
         assert!(notes.contains(crate::guide::PLATFORMS));
         assert!(notes.contains("Linux 和 Windows 均支持本机库主"));
         assert!(notes.contains("保全新旧两份完整工作区和回执"));
@@ -496,6 +492,7 @@ mod tests {
             format!("https://github.com/{REPO}/releases/download/v0.13.0/SHA256SUMS"),
             format!("https://github.com/{REPO}/blob/v0.13.0/README.md"),
             format!("https://github.com/{REPO}/blob/v0.13.0/docs/agents.md"),
+            format!("https://github.com/{REPO}/blob/v0.13.0/docs/markdown-writing.md"),
             format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md"),
             format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md#从项目交接到下一项工作"),
             "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0".into(),

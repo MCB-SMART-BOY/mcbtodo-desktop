@@ -11,9 +11,9 @@ publish = false
 [dev-dependencies]
 anyhow = "1"
 hex = "0.4"
-mcbtodo-android-owner = { version = "=0.12.3", path = "../../../mcbtodo/apps/android-owner" }
+mcbtodo-android-owner = { version = "=0.12.4", path = "../../../mcbtodo/apps/android-owner" }
 mcbtodo-android-transfer = { path = "../transfer" }
-mcbtodo-mobile = { version = "=0.12.3", path = "../../../mcbtodo/apps/android/native", default-features = false }
+mcbtodo-mobile = { version = "=0.12.4", path = "../../../mcbtodo/apps/android/native", default-features = false }
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
