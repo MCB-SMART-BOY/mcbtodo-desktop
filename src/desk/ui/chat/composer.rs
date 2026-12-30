@@ -2,11 +2,9 @@
 //! A turn and a tool request are separate decisions.
 mod checkpoint;
 mod delivery;
-#[cfg(mcb_chat_history)]
 pub(super) mod dialogue;
-#[cfg(mcb_chat_history)]
 pub(in crate::desk) use dialogue::LiveInput;
-#[cfg(all(mcb_chat_history, test))]
+#[cfg(test)]
 mod dialogue_tests;
 mod history;
 mod markdown;
@@ -100,7 +98,7 @@ fn routed(line: &str, local: bool, attached: bool) -> Result<ComposerInput, Stri
         return Err("开头的 --focus 会附带工作。请点「附上工作」，或换一种问法。".into());
     }
     Ok(ComposerInput::Question {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         files: vec![],
         entered: line.into(),
         focus: attached,
@@ -654,7 +652,6 @@ impl Workbench {
             );
         }
         let Some(request) = self.shown.agent_approval() else {
-            #[cfg(mcb_chat_history)]
             if let Some(info) = self.shown.agent_turn_info()
                 && info.metrics.retrying
             {
@@ -695,7 +692,6 @@ impl Workbench {
         let key = state::Key::of(&self.shown);
         let version = self.input_version;
         if let Some(turn) = self.running_turn() {
-            #[cfg(mcb_chat_history)]
             if let Some(form) = self.questionnaire(height, compact, cx) {
                 return form;
             }
@@ -746,10 +742,7 @@ impl Workbench {
                 .gap_2()
                 .text_size(px(12.))
                 .child(caption(status).truncate().flex_1().min_w_0());
-            #[cfg(mcb_chat_history)]
-            {
-                controls = controls.children(self.steer_button(&line, compact, cx));
-            }
+            controls = controls.children(self.steer_button(&line, compact, cx));
             controls = controls.child(action);
             let next = column()
                 .flex_none()
@@ -869,9 +862,9 @@ impl Workbench {
             && let Some(input) = receipt.prompt.clone()
         {
             let key = receipt.id;
-            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             let with_files = self.offer_files(receipt);
-            #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             let with_files = false;
             let mut recovery = row()
                 .flex_none()
@@ -909,7 +902,7 @@ impl Workbench {
                                 && app.input.read(cx).value().is_empty()
                                 && !app.chat_input_composing(cx)
                             {
-                                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                                #[cfg(target_os = "linux")]
                                 if !app.take_recovery(with_files) {
                                     return;
                                 }
@@ -1163,13 +1156,6 @@ impl Workbench {
             self.input_keys(input, cx)
                 .child(route.child(self.recipient_menu(compact, cx)).child(send)),
         )
-    }
-}
-
-#[cfg(not(mcb_chat_history))]
-impl Workbench {
-    fn extra_strip(&self, _cx: &mut Context<Self>) -> Option<Div> {
-        None
     }
 }
 

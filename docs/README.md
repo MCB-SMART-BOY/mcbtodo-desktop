@@ -1,10 +1,10 @@
 # mcbtodo Desktop 手册
 
-本页对应 Desktop 0.15.0。查看[日程范围](gui-daily.md#筛选日程里的工作范围)、[手账排版](markdown-writing.md)和[共享模型服务](agents.md#让多个程序共用服务)。[0.14.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md)仍可查阅。已安装 Desktop 0.13.0 的读者可查看[原界面手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
+本页对应 Desktop 0.16.0。查看[日程范围](gui-daily.md#筛选日程里的工作范围)、[手账排版](markdown-writing.md)和[共享模型服务](agents.md#让多个程序共用服务)。[0.15.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md)和[0.14.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md)仍可查阅。已安装 Desktop 0.13.0 的读者可查看[原界面手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
 
 ## 按眼前的工作找
 
-这份源码另有[会话书写与接续](session-workspace.md)，包括实时 Markdown、待发消息及项目交接。该页单独注明需要配套 SDK 的功能。
+[会话书写与接续](session-workspace.md)介绍实时 Markdown、草稿恢复、待发消息及项目交接。按 `F9` 可从当前范围查看[所有子范围的依赖](gui-daily.md#在关系图上对照集合)。
 
 | 需要做什么 | 打开哪一页 |
 | --- | --- |

@@ -105,7 +105,7 @@ fn supports_history(metadata: &Value) -> bool {
 
 /// Only the disposable stage can update its lockfile. Capture the full Cargo ID
 /// so the build can check that it actually compiled the selected SDK.
-pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, String, bool)> {
+pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, String)> {
     let graph = host_graph(stage, false)?;
     let package = graph
         .packages
@@ -113,8 +113,7 @@ pub(super) fn resolve_local(stage: &Path, client: &Path) -> Result<(Expected, St
         .find(|p| p.name == "mcbtodo-client")
         .context("missing local mcbtodo-client")?;
     let id = package.id.clone();
-    let history = supports_history(&package.metadata);
-    Ok((validate_graph(graph, Some(client))?, id, history))
+    Ok((validate_graph(graph, Some(client))?, id))
 }
 
 #[cfg(target_os = "linux")]
@@ -190,6 +189,10 @@ fn compare_android(
     };
     let app = package("mcbtodo-desktop")?;
     let sdk = package("mcbtodo-client")?;
+    ensure!(
+        supports_history(&sdk.metadata),
+        "Android requires SDK conversation-api = 1"
+    );
     ensure!(
         app.id == desktop
             && app.version == expected.version
@@ -318,6 +321,10 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
     let sdk = clients.next().context(message)?;
     let dep = direct.next().context(message)?;
     ensure!(
+        supports_history(&sdk.metadata),
+        "Desktop requires SDK conversation-api = 1"
+    );
+    ensure!(
         clients.next().is_none() && direct.next().is_none() && dep.name == sdk.name,
         "{message}"
     );
@@ -416,6 +423,10 @@ mod tests {
             );
         }
         assert!(!supports_history(&Value::Null));
+        reject("conversation-api", |g| g.packages[1].metadata = Value::Null);
+        reject("conversation-api", |g| {
+            g.packages[1].metadata = json!({"mcbtodo":{"conversation-api":2}});
+        });
     }
 
     fn graph() -> Metadata {
@@ -433,6 +444,7 @@ mod tests {
             "name": "mcbtodo-client", "req": "=0.10.1", "kind": null, "uses_default_features": false
         }]);
         let mut packages = vec![app, package("mcbtodo-client", "0.10.1")];
+        packages[1]["metadata"] = json!({"mcbtodo":{"conversation-api":1}});
         packages.extend(LIBRARIES.map(|name| package(name, "0.9.1")));
         if cfg!(target_os = "linux") {
             packages[0]["dependencies"]
@@ -482,6 +494,9 @@ mod tests {
             g.resolve.nodes[1].features.retain(|f| f != missing);
             assert!(compare_android(&id, &expected, "mcbtodo-client", g).is_err());
         }
+        let mut g = make();
+        g.packages[1].metadata = Value::Null;
+        assert!(compare_android(&id, &expected, "mcbtodo-client", g).is_err());
         let mut g = make();
         g.resolve.nodes[0].features.clear();
         assert!(compare_android(&id, &expected, "mcbtodo-client", g).is_err());

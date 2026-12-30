@@ -13,13 +13,11 @@ use mcbtodo_client::desk::Conversation;
 pub(super) mod answers;
 mod approval;
 mod archive;
-#[cfg(mcb_chat_history)]
 mod earlier;
 mod feedback;
 mod handoff;
 mod motion;
 mod peers;
-#[cfg(mcb_chat_history)]
 mod usage;
 use crate::components::pane::{self, Role};
 use feedback::Line as FeedbackLine;
@@ -28,13 +26,12 @@ mod picker;
 mod recap;
 use crate::reading as rich_text;
 mod transcript;
-#[cfg(all(mcb_chat_history, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(super) use transcript::Anchor;
 pub(super) use transcript::NoteFigure;
 mod turn;
 mod vault;
 mod workspace;
-#[cfg(mcb_chat_history)]
 pub(in crate::desk) use composer::LiveInput;
 pub(in crate::desk::ui) use composer::agent_label;
 use composer::prompt_text;
@@ -115,9 +112,7 @@ pub(in crate::desk) struct ChatPanels {
     peer_excerpt: Option<crate::desk::session::watch::Ticket>,
     handoff: Option<handoff::Preview>,
     recap: Option<recap::Review>,
-    #[cfg(mcb_chat_history)]
     earlier: Option<earlier::Reader>,
-    #[cfg(mcb_chat_history)]
     usage: Option<usage::Sheet>,
     transcript: transcript::State,
     composer: composer::ComposerState,
@@ -202,7 +197,6 @@ const PROMPTS: &[(&str, &str)] = &[
     ("/btw ", "另问一句，不写入当前会话"),
     ("/attach", "引用本轮材料"),
     ("/compact", "预览并挑选前文，不改原记录"),
-    #[cfg(mcb_chat_history)]
     ("/earlier", "查看或检索往期文字，可加关键词"),
     ("/next", "接下来能做什么"),
     ("/why", "查看前置条件"),
@@ -220,7 +214,6 @@ const PROMPTS: &[(&str, &str)] = &[
     #[cfg(target_os = "linux")]
     ("/ask --focus ", "附上工作和日期，CLI 仅可查询"),
     ("/chat-new ", "另开会话，可指定标题"),
-    #[cfg(mcb_chat_history)]
     ("/fork ", "从指定提问序号前分支，end 保留已确认全文"),
     ("/chat-title ", "修改会话标题"),
     ("/switch ", "切换到其他会话"),
@@ -410,7 +403,6 @@ impl Workbench {
             return;
         }
         let temporary = self.chat_drawer(w).is_some();
-        #[cfg(mcb_chat_history)]
         if !left {
             self.chat_panels.earlier = None;
             self.chat_panels.usage = None;
@@ -489,9 +481,7 @@ impl Workbench {
     // pending title edit and composer alive in the original conversation.
     pub(super) fn close_chat_popovers(&mut self, window: &Window) -> bool {
         let recap = self.chat_panels.recap.take().is_some();
-        #[cfg(mcb_chat_history)]
         let recap = self.chat_panels.earlier.take().is_some() || recap;
-        #[cfg(mcb_chat_history)]
         let recap = self.chat_panels.usage.take().is_some() || recap;
         let brief = self.chat_panels.handoff.take().is_some();
         let drawer = self
@@ -650,7 +640,6 @@ impl Workbench {
     }
 
     pub(super) fn session_composing(&self, cx: &App) -> bool {
-        #[cfg(mcb_chat_history)]
         if self
             .chat_panels
             .earlier
@@ -892,7 +881,6 @@ impl Workbench {
         _short: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        #[cfg(mcb_chat_history)]
         if let Some(panel) = self
             .earlier_panel(_short, cx)
             .or_else(|| self.usage_panel(cx))
@@ -972,10 +960,7 @@ impl Workbench {
         if !local_note {
             rail = rail.child(self.turn_preview(cx)).child(rule());
         }
-        #[cfg(mcb_chat_history)]
-        {
-            rail = rail.children(self.usage_details(cx));
-        }
+        rail = rail.children(self.usage_details(cx));
         rail = rail
             .children(self.peer_panel(cx))
             .children(self.transcript_detail(cx))
@@ -1179,7 +1164,6 @@ impl Workbench {
             .children(floating.then(|| self.add_material_button("context-materials", false, cx)))
             .children(self.context_pin(cx));
         let footer = pane::footer();
-        #[cfg(mcb_chat_history)]
         let footer = footer.child(self.earlier_toggle(cx)).child(div().flex_1());
         pane::frame(Role::Inspect, width)
             .child(header)

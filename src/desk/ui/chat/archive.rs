@@ -1,11 +1,7 @@
 //! Search the already-authorized conversation snapshot. No new index on disk.
 use super::*;
 
-pub(super) const LOOKUP: &str = if cfg!(mcb_chat_history) {
-    "查找标题、分组或正文，含已隐藏"
-} else {
-    "查找标题或分组，含已隐藏"
-};
+pub(super) const LOOKUP: &str = "查找标题、分组或正文，含已隐藏";
 
 pub(super) struct Jump {
     reader: Observation,
@@ -52,20 +48,10 @@ impl Workbench {
         if self.shown.conversation_id() == id {
             Some(&self.shown.messages[..])
         } else {
-            #[cfg(mcb_chat_history)]
-            {
-                self.shown.archived_messages(id)
-            }
-            #[cfg(not(mcb_chat_history))]
-            {
-                None
-            }
+            self.shown.archived_messages(id)
         }
     }
     fn archive_hit(&self, id: Id, query: &str) -> Option<(usize, String)> {
-        if !cfg!(mcb_chat_history) {
-            return None;
-        }
         hit(self.visible_log(id)?, query)
     }
     pub(super) fn archive_preview(&self, id: Id, cx: &Context<Self>) -> Option<String> {

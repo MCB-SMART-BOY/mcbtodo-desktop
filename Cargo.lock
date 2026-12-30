@@ -4272,17 +4272,19 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb482560d3727e5157d0b838e4de958c95435061abc6e4c7cb776122a91219ae"
+checksum = "0f397164a0aefd9491b98f6e656ba06786eefc8f1c83d1de7e54ea03df26100b"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "mcbtodo-domain",
  "mcbtodo-platform",
  "mcbtodo-protocol",
  "mcbtodo-workflow",
+ "png",
  "rusqlite",
  "rustix",
  "serde",
@@ -4295,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-channel",

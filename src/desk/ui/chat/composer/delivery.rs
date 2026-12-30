@@ -59,14 +59,12 @@ impl Workbench {
         if !self.can_take_input(cx) || self.parked() || self.chat_drawer(w).is_some() {
             return true;
         }
-        #[cfg(mcb_chat_history)]
         if self.shown.agent_questions().is_some() {
             self.error = Some("请先回答或跳过当前追问，草稿已保留。".into());
             cx.notify();
             return true;
         }
         let aside = line.split_whitespace().next() == Some("/btw");
-        #[cfg(mcb_chat_history)]
         if line.split_whitespace().next() == Some("/earlier") {
             if !timed
                 && self.input.read(cx).value().as_str() == line
@@ -360,7 +358,6 @@ impl Workbench {
             let once = thread.waiting.armed().is_some();
             let next = thread.waiting.continuation(turn, normal);
             if once {
-                #[cfg(mcb_chat_history)]
                 let next = next.filter(|_| {
                     !self
                         .shown

@@ -21,7 +21,7 @@ fn prepare(title: &str, body: &str) -> Result<Draft, &'static str> {
         title: 2..2 + title.len(),
     })
 }
-#[cfg(any(test, all(mcb_chat_history, target_os = "linux")))]
+#[cfg(any(test, target_os = "linux"))]
 fn literal(body: &str) -> String {
     // Keep even a pasted closing fence literal, without interpreting markup.
     let longest = body
@@ -51,7 +51,7 @@ impl Workbench {
             && !self.parked()
     }
 
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(in crate::desk::ui) fn file_to_note(
         &mut self,
         data: &mcbtodo_client::desk::TurnAttachment,

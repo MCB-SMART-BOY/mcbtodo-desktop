@@ -123,11 +123,9 @@ fn specific_message(error: &anyhow::Error) -> Option<String> {
 }
 
 fn primary_message(error: &anyhow::Error) -> Option<String> {
-    #[cfg(mcb_chat_history)]
     if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::AgentProcessExit>() {
         return Some(e.to_string());
     }
-    #[cfg(mcb_chat_history)]
     if let Some(e) = error.downcast_ref::<mcbtodo_client::desk::ImageUnsupported>() {
         return Some(e.to_string());
     }
@@ -330,7 +328,6 @@ mod tests {
         }
     }
 
-    #[cfg(mcb_chat_history)]
     #[test]
     fn agent_exit_guidance_is_specific_but_does_not_echo_the_process() {
         use mcbtodo_client::desk::AgentProcessExit;

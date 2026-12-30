@@ -5,11 +5,11 @@ on:
       core_version:
         description: Published core version without the v prefix
         required: true
-        default: '0.12.2'
+        default: '0.12.3'
       desktop_version:
         description: Published Desktop version without the v prefix
         required: true
-        default: '0.15.0'
+        default: '0.16.0'
 
 permissions:
   contents: read

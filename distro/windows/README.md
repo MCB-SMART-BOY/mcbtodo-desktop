@@ -1,6 +1,6 @@
 # Windows 安装
 
-**使用默认选项时，只需一份 Desktop MSI。** MSI 单独发布。若 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.15.0) 尚未提供对应版本，可先用[桌面与核心 ZIP](../../docs/install.md#按平台下载)。选择对应系统架构的 MSI，核对安装包的 SHA-256，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
+**使用默认选项时，只需一份 Desktop MSI。** MSI 单独发布。若 [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.16.0) 尚未提供对应版本，可先用[桌面与核心 ZIP](../../docs/install.md#按平台下载)。选择对应系统架构的 MSI，核对安装包的 SHA-256，双击安装，保留默认选中的 **Private core**。打开开始菜单里的 **mcbtodo Desktop**，选择本机 NTFS 上的空目录建库或已有工作区。无需单独下载核心、配置环境变量或安装 Rust。
 
 | 系统 | Desktop 安装程序 | 可选的独立核心 |
 | --- | --- | --- |
@@ -11,7 +11,7 @@
 
 ## 已安装核心或需要独立升级核心
 
-仅在已经有配套核心、并能核对它的位置时取消 **Private core**。准备使用独立安装器时，先在[核心 0.12.2 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.2)确认同架构的独立 MSI 和校验值已经公开。缺件时可用默认的 **Private core**，也可以改用[桌面与核心两个 ZIP](../../docs/install.md#按平台下载)。
+仅在已经有配套核心、并能核对它的位置时取消 **Private core**。准备使用独立安装器时，先在[核心 0.12.3 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.3)确认同架构的独立 MSI 和校验值已经公开。缺件时可用默认的 **Private core**，也可以改用[桌面与核心两个 ZIP](../../docs/install.md#按平台下载)。
 
 在功能选择页将 **Private core** 设为不可用，保留 **Desktop**。已安装后也可再次打开 MSI，选择 **Change** 修改。若要静默安装，在管理员终端执行 `msiexec.exe /i mcbtodo-desktop-windows-x86_64.msi ADDLOCAL=Desktop /qn /norestart`，ARM64 请替换文件名。
 
@@ -30,7 +30,7 @@ $env:MCB_RUNTIME_DIR = "$env:ProgramFiles\mcbtodo"
 
 这条路线只安装**独立核心**。同一版核心发行页必须同时提供对应架构的 `.winget.yaml`、清单中引用的独立 MSI 和两份文件的摘要。只有 ZIP 时请按[免安装方式](../../docs/install.md#windows)使用两个 ZIP，或使用默认带 **Private core** 的桌面 MSI。
 
-这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.2)下载对应架构的 `*.winget.yaml`，按同一页的 `SHA256SUMS-windows-msi` 核对清单后在下载目录执行一条对应命令。WinGet 会从该版本核心的 GitHub Release 下载并校验独立 MSI。
+这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.3)下载对应架构的 `*.winget.yaml`，按同一页的 `SHA256SUMS-windows-msi` 核对清单后在下载目录执行一条对应命令。WinGet 会从该版本核心的 GitHub Release 下载并校验独立 MSI。
 
 ```powershell
 # Windows x64

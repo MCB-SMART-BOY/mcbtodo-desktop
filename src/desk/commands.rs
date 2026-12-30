@@ -95,7 +95,7 @@ impl ComposerInput {
             anyhow::bail!(reason);
         }
         desk.validate_active_service()?;
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Self::Question { files, .. } = self {
             desk.check_attachments(files)?;
         }
@@ -146,20 +146,13 @@ impl ComposerInput {
             Self::Question { skills, .. } => skills,
             _ => &[],
         };
-        #[cfg(mcb_chat_history)]
+        #[cfg(target_os = "linux")]
+        if let Self::Question { files, .. } = self
+            && !files.is_empty()
         {
-            #[cfg(target_os = "linux")]
-            if let Self::Question { files, .. } = self
-                && !files.is_empty()
-            {
-                return desk.ask_with_attachments(self.ask_action(), skills, files, before);
-            }
-            desk.ask_interactive(self.ask_action(), skills, before)
+            return desk.ask_with_attachments(self.ask_action(), skills, files, before);
         }
-        #[cfg(not(mcb_chat_history))]
-        {
-            desk.ask_checked(self.ask_action(), skills, before)
-        }
+        desk.ask_interactive(self.ask_action(), skills, before)
     }
 
     pub(super) fn entered(&self) -> &str {
@@ -240,7 +233,6 @@ impl Source {
     fn replaces_receipt(&self, desk: &Desk) -> bool {
         self.changes_scope(desk)
             || match self {
-                #[cfg(mcb_chat_history)]
                 Self::Fork(..) => true,
                 Self::Travel(_, target) => target.changes_chat(desk),
                 Self::Switch(_, DeskAction::Switch(_) | DeskAction::NewChat(_))
@@ -256,7 +248,6 @@ impl Source {
 
     fn navigate(&self) -> bool {
         match self {
-            #[cfg(mcb_chat_history)]
             Self::Fork(..) => true,
             Self::Switch(..) | Self::Slots(..) | Self::Shift(..) | Self::OpenPlan(_) => true,
             Self::Button(
@@ -415,7 +406,6 @@ impl Submission {
             );
         }
         match &self.source {
-            #[cfg(mcb_chat_history)]
             Source::Fork(old, keep, title) => {
                 anyhow::ensure!(
                     Observation::capture(old).same_scope(desk)
@@ -689,7 +679,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         let input = {
             let mut input = input;
             if let ComposerInput::Question { files, .. } = &mut input {

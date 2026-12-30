@@ -3,11 +3,11 @@
 use super::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
-#[cfg(all(mcb_chat_history, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod files;
-#[cfg(all(mcb_chat_history, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(in crate::desk) use files::FileRecovery;
-#[cfg(all(mcb_chat_history, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(super) use files::gallery::{Offer, offers};
 
 fn work_summary(row: &mcbtodo_client::model::workspace::Row) -> String {
@@ -80,11 +80,11 @@ impl Material {
 
 #[derive(Default)]
 pub(in crate::desk) struct Materials {
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     gallery: Option<files::gallery::Gallery>,
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     browser: Option<files::project::Browser>,
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     files: Vec<files::FilePart>,
     pub(super) open: bool,
     items: Vec<Material>,
@@ -130,7 +130,7 @@ impl Recipient {
 impl Materials {
     fn count(&self) -> usize {
         let count = self.items.len();
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         let count = count + self.files.len();
         count
     }
@@ -262,7 +262,7 @@ impl Workbench {
         if m.recipient.as_ref() != Some(&Recipient::current(&self.shown)) {
             return Err("接收方已变化，请打开材料列表，核对接收方并确认。");
         }
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         m.verify_files(line, &self.shown)?;
         let current = self.targets();
         for item in &m.items {
@@ -386,7 +386,7 @@ impl Workbench {
         }
     }
     pub(in crate::desk::ui) fn show_excerpt_error(&mut self, message: &str) {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Some(g) = &mut self.materials.gallery {
             g.notice = Some(message.to_owned());
             return;
@@ -413,7 +413,7 @@ impl Workbench {
         true
     }
     pub(super) fn close_context_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         {
             self.materials.gallery = None;
             self.materials.browser = None;
@@ -452,7 +452,7 @@ impl Workbench {
             .gap_1()
             .flex_none()
             .max_h(px(if short { 34. } else { 74. }));
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         {
             list = self.file_rows(list, false, cx);
         }
@@ -516,7 +516,7 @@ impl Workbench {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Some(gallery) = self.materials.gallery.as_ref() {
             return self.delivery_sheet(gallery, body, width, height, _window.scale_factor(), cx);
         }
@@ -707,7 +707,7 @@ impl Workbench {
                             if a.materials.pending.is_some() {
                                 return;
                             }
-                            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                            #[cfg(target_os = "linux")]
                             if a.back_from_files(_w, cx) && a.materials.browser.is_some() {
                                 return; // finish ongoing input composition first
                             }
@@ -722,11 +722,11 @@ impl Workbench {
             } else if !m.filter.is_empty() {
                 options.retain(|t| t.source.label().0 == m.filter);
             }
-            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             let preview = self
                 .file_preview(width, height, cx)
                 .or_else(|| self.project_browser(height, cx));
-            #[cfg(not(all(mcb_chat_history, target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             let preview: Option<Div> = None;
             if let Some(body) = preview {
                 list = list
@@ -771,7 +771,7 @@ impl Workbench {
                     },
                 )));
             } else {
-                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 {
                     list = self.file_rows(list.children(self.file_buttons(cx)), true, cx);
                 }
@@ -895,7 +895,7 @@ impl Workbench {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|a, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
-                    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                    #[cfg(target_os = "linux")]
                     if a.back_from_files(w, cx) {
                         return;
                     }

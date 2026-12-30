@@ -8,7 +8,6 @@ pub(in crate::desk) mod watch;
 
 #[derive(Default)]
 pub(in crate::desk) struct Turns {
-    #[cfg(mcb_chat_history)]
     pub(in crate::desk) ledger: usage::Ledger,
     pub(in crate::desk) watches: watch::Book,
     pub(in crate::desk) signals: signals::Inbox,
@@ -39,7 +38,6 @@ impl LiveReply {
     }
 
     fn activity(&self) -> Activity {
-        #[cfg(mcb_chat_history)]
         if !self.stopping && self.dialogue.waiting() {
             return Activity::Asking;
         }
@@ -53,7 +51,6 @@ impl LiveReply {
         }
         let approval = desk.agent_approval().map(|r| r.id);
         let changed = approval != self.approval;
-        #[cfg(mcb_chat_history)]
         let changed = self.dialogue.sample(desk, _window, _cx) || changed;
         self.approval = approval;
         if let Some(part) = desk.streaming()
@@ -448,7 +445,6 @@ impl Workbench {
         if let Some(live) = self.live.as_mut().filter(|l| l.id == turn) {
             if live.sample(&self.shown, window, cx) {
                 let pause = live.approval.is_some();
-                #[cfg(mcb_chat_history)]
                 let pause = pause || live.dialogue.waiting();
                 if pause {
                     self.disarm_continuation();
@@ -571,7 +567,6 @@ impl Workbench {
             .is_err_and(crate::workspace_client::plan_unknown);
         let receipt = TurnReceipt::complete(&sent, &live, &desk, state, result.is_err(), unknown);
         self.turns.watches.settle(chat, &receipt);
-        #[cfg(mcb_chat_history)]
         self.turns.ledger.settle(&desk, &receipt);
         lane.status = Some(if receipt.settled(&desk, result.is_ok()).1 {
             Activity::Finished

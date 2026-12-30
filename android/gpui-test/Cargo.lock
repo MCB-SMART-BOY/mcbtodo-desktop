@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-android-owner"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4512,7 +4512,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-application"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4532,15 +4532,17 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "mcbtodo-domain",
  "mcbtodo-platform",
  "mcbtodo-protocol",
  "mcbtodo-workflow",
+ "png",
  "rusqlite",
  "rustix",
  "serde",
@@ -4553,7 +4555,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4566,6 +4568,7 @@ dependencies = [
  "futures-lite",
  "gpui-kit",
  "iana-time-zone",
+ "ignore",
  "image",
  "ksni",
  "markdown",
@@ -4656,7 +4659,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-mobile"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4729,7 +4732,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-storage-sqlite"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4750,7 +4753,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-vault"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "blake3",

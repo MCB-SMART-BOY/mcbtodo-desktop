@@ -12,11 +12,11 @@
 
 ![日程内栏显示五个工作范围，周历用不同颜色标注排期、截止与待安排工作](docs/images/studio/week.png)
 
-**Desktop 0.15.0**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
+**Desktop 0.16.0**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
 
-**当前源码**　[在会话里写 Markdown、保留草稿和交接一项工作](docs/session-workspace.md)。历史分支、文件快照和轮次回报需要配套的本地 SDK。下载的 0.15.0 发行包仍按原手册使用。
+**这版可以试试**　按 `F9` 看[当前范围和所有子范围的工作依赖](docs/gui-daily.md#在关系图上对照集合)。在[会话里写 Markdown](docs/session-workspace.md#在会话里写-markdown)，给不同讨论保留各自的草稿，再把一项工作的[交接单](docs/session-workspace.md#从项目交接到下一项工作)带给下一位。
 
-旧版手册　[0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
+旧版手册　[0.15.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md) · [0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
 
 ## 从第一项工作开始
 
@@ -36,9 +36,9 @@
 
 ## 下载与安装
 
-选择 [Desktop 0.15.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.15.0) 和 [mcbtodo 核心 0.12.2](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.2)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
+选择 [Desktop 0.16.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.16.0) 和 [mcbtodo 核心 0.12.3](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.3)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
 
-Desktop 0.15.0 和核心 0.12.2 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
+Desktop 0.16.0 和核心 0.12.3 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
 
 Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
@@ -51,7 +51,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcb
 
 ### 如何升级
 
-从核心 0.12.0 或 0.12.1 换到 0.12.2，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
+从核心 0.12.0、0.12.1 或 0.12.2 换到 0.12.3，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
 
 ## 工作区与平台差异
 
@@ -65,7 +65,7 @@ Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与
 
 ## Android
 
-[下载 Android 0.15.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/mcbtodo-android-0.15.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/SHA256SUMS-android) · [来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.15.0/provenance-android.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.15.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.16.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.16.0/mcbtodo-android-0.16.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.16.0/SHA256SUMS-android) · [来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.16.0/provenance-android.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.16.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
 请先在发行页确认 APK、手机校验表和来源证明已齐。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 

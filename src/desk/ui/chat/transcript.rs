@@ -32,7 +32,7 @@ pub(super) struct State {
 /// alone can be reused when older conversations are pruned.
 #[derive(PartialEq)]
 pub(in crate::desk::ui) struct Anchor {
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(in crate::desk::ui) offers: Arc<[materials::Offer]>,
     scope: Id,
     conversation: Id,
@@ -177,7 +177,7 @@ impl Workbench {
                 (
                     true,
                     Icon::Graph,
-                    if selection.is_some() || !cfg!(mcb_chat_history) {
+                    if selection.is_some() {
                         "引文分支"
                     } else {
                         "从此分支"
@@ -211,7 +211,6 @@ impl Workbench {
                                 .map(|s| s.text.as_str())
                                 .unwrap_or_else(|| key.body());
                             if branch {
-                                #[cfg(mcb_chat_history)]
                                 if selection.is_none() {
                                     app.fork_history(key.index, w, cx);
                                     return;
@@ -258,7 +257,6 @@ impl Workbench {
                     })),
             );
         }
-        #[cfg(mcb_chat_history)]
         if key.user && !key.raw {
             actions = actions.child(
                 control(("branch-question", key.index))
@@ -330,7 +328,7 @@ impl Workbench {
                 return key;
             }
             Arc::new(Anchor {
-                #[cfg(all(mcb_chat_history, target_os = "linux"))]
+                #[cfg(target_os = "linux")]
                 offers: if agent_reply {
                     materials::offers(body)
                 } else {
@@ -418,7 +416,7 @@ impl Workbench {
                 .as_ref()
                 .and_then(|key| self.chat_panels.transcript.views.for_reply(key))
                 .is_some_and(|v| v.read(cx).is_parsing());
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         let delivery = anchor.as_ref().and_then(|key| self.delivery_strip(key, cx));
         let mut actions = anchor.map(|key| self.reply_actions(key, agent_reply, cx));
         let ink = if user {
@@ -522,7 +520,7 @@ impl Workbench {
             }
             block = block.child(bubble);
         }
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         if let Some(strip) = delivery {
             block = block.child(strip);
         }
@@ -834,7 +832,7 @@ fn identical_words_do_not_reuse_a_different_receipt_or_model() {
         tools: vec![],
     };
     let anchor = Anchor {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         offers: Arc::default(),
         conversation: Id::new_v4(),
         scope: Id::new_v4(),

@@ -321,7 +321,11 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
     format!(
         r#"## 本次更新
 
-- 在日程左栏勾选多个工作范围，周历、月历和工作项同步筛选。只想看一个范围，按住 `Alt` 点击。新建工作仍归属当前范围。
+- [在会话里写 Markdown](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md)，切换标签时保留各自的草稿和阅读位置。回复过程中可以排好下一条问题。想在重启后找回草稿，需主动开启本机保留，保存的文字未加密。
+- 按 `F9` 查看当前范围和各层子范围内可见的工作依赖，含未排期和独立工作。按 `i` 对照列表，按 `Enter` 追踪局部依赖。
+- 在周历点一个时段查看详情，按需固定右栏。用铃铛提前 15 分钟或 5 分钟提醒自己。提前提醒仅本窗口有效，确认提醒不会完成工作。
+- 用 mcbharness 0.2.0 [交接工作](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md#从项目交接到下一项工作)。先核对工作修订、交付与前置，再选择要发的材料。交接单不会转授权限。
+- 在日程左栏勾选多个工作范围，周历、月历和工作项同步筛选。新建工作仍归属当前范围。
 - 手账支持实时排版，光标移到文字上可查看 Markdown 标记。输入 `[[` 补全链接，跳到标题或段落，查看反向链接、表格、公式和图片。
 - Linux 上的 Codex、OpenCode 和 Pi 可共用一个本机服务地址，分别选择模型。打开「设置 → Agent 程序」核对绑定和接收方。
 - 栏底按钮可分别收起和展开各栏。按 `Ctrl+K` 查找当前身份有权查看的内容。Linux 上还可勾选材料，在 AI 搜索里核对后提问。
@@ -452,12 +456,15 @@ mod tests {
         assert!(notes.contains("重新审阅"));
         assert!(notes.contains("Ctrl+K") && notes.contains("核对后提问"));
         assert!(notes.contains("系统托盘"));
+        assert!(notes.contains("F9") && notes.contains("子范围"));
+        assert!(notes.contains("Markdown") && notes.contains("仅本窗口"));
+        assert!(notes.contains("/v0.13.0/docs/session-workspace.md"));
         assert!(notes.contains("工作范围") && notes.contains("当前范围"));
         assert!(notes.contains("实时排版") && notes.contains("反向链接"));
         assert!(notes.contains("Pi") && notes.contains("分别选择模型"));
         assert!(notes.contains("核对原请求"));
         assert!(notes.contains(crate::guide::MIGRATION));
-        assert!(notes.contains("0.12.1 的 SQLite 工作区无需转换"));
+        assert!(notes.contains("0.12.2 的 SQLite 工作区无需转换"));
         assert!(notes.contains(crate::guide::PLATFORMS));
         assert!(notes.contains("Linux 和 Windows 均支持本机库主"));
         assert!(notes.contains("保全新旧两份完整工作区和回执"));
@@ -489,6 +496,8 @@ mod tests {
             format!("https://github.com/{REPO}/releases/download/v0.13.0/SHA256SUMS"),
             format!("https://github.com/{REPO}/blob/v0.13.0/README.md"),
             format!("https://github.com/{REPO}/blob/v0.13.0/docs/agents.md"),
+            format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md"),
+            format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md#从项目交接到下一项工作"),
             "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0".into(),
             "https://crates.io/crates/mcbtodo-client/0.13.0".into(),
         ]);

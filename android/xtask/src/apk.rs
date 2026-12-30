@@ -49,7 +49,7 @@ impl Identity {
                 activity: ACTIVITY,
                 manifest: "AndroidManifest.xml",
                 version: version.to_owned(),
-                code: "8",
+                code: "9",
                 permissions: &["uses-permission: name='android.permission.POST_NOTIFICATIONS'"],
             }
         })
@@ -386,10 +386,13 @@ mod tests {
 
     #[test]
     fn launcher_identity_and_permissions_are_not_interchangeable() -> Result<()> {
-        let production = Identity::new("0.15.0", false)?;
-        let lab = Identity::new("0.15.0", true)?;
+        let shell = include_str!("../../shell/Cargo.toml").parse::<DocumentMut>()?;
+        let version = shell["package"]["version"].as_str().context("version")?;
+        let production = Identity::new(version, false)?;
+        let lab = Identity::new(version, true)?;
+        assert_eq!(lab.code, "3");
         let manifest =
-            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='8' versionName='0.15.0'
+            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='9' versionName='0.16.0'
 minSdkVersion:'26'
 targetSdkVersion:'37'
 launchable-activity: name='dev.gpui.mobile.GpuiActivity'
@@ -398,8 +401,8 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
         production.verify(manifest)?;
         assert!(lab.verify(manifest).is_err());
         for (from, to) in [
-            ("0.15.0", "0.2.1"),
-            ("versionCode='8'", "versionCode='7'"),
+            ("0.16.0", "0.15.0"),
+            ("versionCode='9'", "versionCode='8'"),
             ("x86_64", "x86"),
             ("GpuiActivity", "UnknownActivity"),
             ("37", "36"),
@@ -415,7 +418,7 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
                 ))
                 .is_err()
         );
-        assert!(Identity::new("0.15.0-rc", false).is_err());
+        assert!(Identity::new("0.16.0-rc", false).is_err());
         Ok(())
     }
 

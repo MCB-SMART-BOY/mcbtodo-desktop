@@ -5,24 +5,17 @@ use std::sync::atomic::Ordering;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::desk) enum Channel {
     Approval,
-    #[cfg(mcb_chat_history)]
     Question,
     Finished,
     Failed,
 }
 
 impl Channel {
-    pub(in crate::desk) const ALL: &'static [Channel] = &[
-        Self::Approval,
-        #[cfg(mcb_chat_history)]
-        Self::Question,
-        Self::Finished,
-        Self::Failed,
-    ];
+    pub(in crate::desk) const ALL: &'static [Channel] =
+        &[Self::Approval, Self::Question, Self::Finished, Self::Failed];
     pub(in crate::desk) fn label(self) -> &'static str {
         match self {
             Self::Approval => "待批准",
-            #[cfg(mcb_chat_history)]
             Self::Question => "待回答",
             Self::Finished => "已回复",
             Self::Failed => "需核对",
@@ -31,7 +24,6 @@ impl Channel {
     pub(in crate::desk) fn body(self) -> &'static str {
         match self {
             Self::Approval => "有一项工具请求待你核对。",
-            #[cfg(mcb_chat_history)]
             Self::Question => "有一条问题等你回答。",
             Self::Finished => "有一轮对话已收到回复。",
             Self::Failed => "有一轮对话未正常结束，请核对原记录。",
@@ -42,7 +34,6 @@ impl Channel {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Approval(u64),
-    #[cfg(mcb_chat_history)]
     Question(u64),
     Finished,
     Failed,
@@ -59,7 +50,6 @@ impl Event {
     pub(in crate::desk) fn channel(self) -> Channel {
         match self.kind {
             Kind::Approval(_) => Channel::Approval,
-            #[cfg(mcb_chat_history)]
             Kind::Question(_) => Channel::Question,
             Kind::Finished => Channel::Finished,
             Kind::Failed => Channel::Failed,
@@ -74,7 +64,6 @@ impl Event {
             if live.stopping || live.cancel.load(Ordering::Acquire) {
                 return None;
             }
-            #[cfg(mcb_chat_history)]
             if let Some(id) = live.dialogue.request_id() {
                 return Some(Self {
                     chat,

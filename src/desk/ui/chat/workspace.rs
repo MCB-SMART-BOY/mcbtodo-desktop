@@ -146,11 +146,8 @@ impl Workbench {
     pub(in crate::desk) fn clear_session_workspace(&mut self) {
         self.chat_panels.motion.stop();
         self.chat_panels.peer_excerpt = None;
-        #[cfg(mcb_chat_history)]
-        {
-            self.chat_panels.earlier = None;
-            self.chat_panels.usage = None;
-        }
+        self.chat_panels.earlier = None;
+        self.chat_panels.usage = None;
         self.chat_panels.jump = None;
         self.chat_panels.recap = None;
         self.chat_panels.handoff = None;
@@ -167,7 +164,6 @@ impl Workbench {
         self.chat_panels
             .feedback
             .clear_if_away(&self.shown, self.page == Page::Chat && !self.read_denied);
-        #[cfg(mcb_chat_history)]
         if self
             .chat_panels
             .earlier

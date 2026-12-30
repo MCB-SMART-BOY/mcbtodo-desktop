@@ -248,7 +248,6 @@ struct Submission {
 }
 
 enum Source {
-    #[cfg(mcb_chat_history)]
     Fork(Arc<Desk>, usize, String),
     #[cfg(feature = "team")]
     Assign(Id, mcbtodo_client::desk::Assignment),
@@ -303,7 +302,7 @@ enum ComposerInput {
     Question {
         entered: String,
         focus: bool,
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         files: Vec<mcbtodo_client::desk::TurnAttachment>,
         #[cfg(all(feature = "team", target_os = "linux"))]
         skills: Vec<mcbtodo_client::desk::VaultSkill>,
@@ -445,7 +444,7 @@ impl ComposerDrafts {
 // validating a timed start, before the SDK exposes an active turn.
 #[derive(Default)]
 struct TurnState {
-    #[cfg(all(mcb_chat_history, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     recovery: Option<ui::FileRecovery>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     progress: QuestionProgress,
@@ -466,7 +465,6 @@ struct TurnReceipt {
 }
 
 struct LiveReply {
-    #[cfg(mcb_chat_history)]
     dialogue: ui::LiveInput,
     id: Id,
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -1496,7 +1494,7 @@ mod tests {
         assert!(draft.stale(&changed, &ComposerInput::Text("/ask --focus 分享".into())));
         let question = |focus| ComposerInput::Question {
             entered: "分享".into(),
-            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             files: vec![],
             #[cfg(all(feature = "team", target_os = "linux"))]
             skills: vec![],

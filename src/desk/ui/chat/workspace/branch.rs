@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(any(mcb_chat_history, test))]
 fn boundary(index: usize, user: bool, raw: &str) -> (usize, Option<&str>) {
     if !user {
         return (index + 1, None);
@@ -76,7 +75,6 @@ impl Branch {
 }
 
 impl Workbench {
-    #[cfg(mcb_chat_history)]
     pub(in crate::desk::ui::chat) fn fork_history(
         &mut self,
         index: usize,

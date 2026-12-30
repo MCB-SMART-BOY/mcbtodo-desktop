@@ -23,10 +23,9 @@ pub(super) use mcbtodo_client::desk::place_block;
 mod chat;
 pub(super) use chat::composer::bind_keys as bind_chat_writing;
 mod materials;
-#[cfg(mcb_chat_history)]
 pub(super) use chat::LiveInput;
 pub(super) use chat::{ChatPanels, ModelPicker};
-#[cfg(all(mcb_chat_history, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(super) use materials::FileRecovery;
 pub(super) use materials::Materials;
 mod settings;

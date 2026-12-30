@@ -7,7 +7,6 @@ mod queue;
 mod routes;
 mod settle;
 pub(in crate::desk) mod signals;
-#[cfg(mcb_chat_history)]
 pub(in crate::desk) mod usage;
 pub(super) use queue::QueueSeal;
 pub(super) use routes::Turns;
@@ -35,7 +34,7 @@ impl Submission {
 fn failed_question_restores_the_editor_text_without_expanding_private_materials() {
     let original = "先看这份资料。\n\n【工作 · 这是我手写的正文】";
     let input = ComposerInput::Question {
-        #[cfg(all(mcb_chat_history, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         files: vec![],
         entered: format!("{original}\n\n【收件 · 邀请】\n私人摘录"),
         focus: true,
@@ -215,7 +214,6 @@ impl Workbench {
         add(None, "后台会话仍在回复", self.turns.active_count());
         add(None, "旁问仍在回复", self.turns.aside_count());
         add(None, "会话待发", self.pending_composer_count());
-        #[cfg(mcb_chat_history)]
         add(None, "补充指令待核对", self.pending_supplement_count());
         add(None, "后台会话待核对", self.turns.unresolved());
         for (&(scope, chat), (text, _)) in &self.drafts.0 {
@@ -357,14 +355,12 @@ impl Workbench {
         self.reset_history_motion();
         self.follow_latest = true;
         self.last_turn = None;
-        #[cfg(mcb_chat_history)]
         self.begin_question_receipt();
         self.unread_reply = false;
         let id = Id::new_v4();
         self.turns.finished = None;
         let chat = self.shown.conversation_id();
         self.live = Some(LiveReply {
-            #[cfg(mcb_chat_history)]
             dialogue: Default::default(),
             id,
             cancel: turn.cancel.clone(),
@@ -437,7 +433,7 @@ impl Workbench {
         {
             // The submitted question now belongs to the live turn. A fresh
             // editor remains available but never queues another operation.
-            #[cfg(all(mcb_chat_history, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             if let ComposerInput::Question { files, .. } = input {
                 turn.hold_files(&desk, files);
             }
@@ -469,22 +465,8 @@ impl Workbench {
                 .as_ref()
                 .and_then(|s| s.original.as_deref())
                 .unwrap_or(&prompt);
-            #[cfg(mcb_chat_history)]
             let title =
                 mcbtodo_client::desk::Conversation::suggested_title(original).unwrap_or_default();
-            #[cfg(not(mcb_chat_history))]
-            let title = original
-                .trim()
-                .strip_prefix("/ask --focus ")
-                .or_else(|| original.trim().strip_prefix("/ask "))
-                .unwrap_or(original)
-                .lines()
-                .find(|line| !line.trim_start().starts_with('>') && !line.trim().is_empty())
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(36)
-                .collect::<String>();
             if !title.trim().is_empty() {
                 self.turns
                     .titles
@@ -557,7 +539,6 @@ impl Workbench {
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
-                #[cfg(mcb_chat_history)]
                 if !live_read
                     && let Some((chat, turn_id)) = origin
                     && app.running_turn_in(chat) == Some(turn_id)
@@ -728,7 +709,6 @@ impl Workbench {
                         app.turns.titles.remove(&desk.conversation_id());
                         app.turns.finished = Some(receipt.settled(&desk, !failed));
                         app.turns.watches.settle(desk.conversation_id(), &receipt);
-                        #[cfg(mcb_chat_history)]
                         app.turns.ledger.settle(&desk, &receipt);
                         app.last_turn = Some(receipt);
                     } else if changed

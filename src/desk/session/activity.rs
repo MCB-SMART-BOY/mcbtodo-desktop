@@ -9,7 +9,6 @@ pub(super) const MAX_ACTORS: usize = 32;
 pub(super) enum Activity {
     Working,
     Blocked,
-    #[cfg(mcb_chat_history)]
     Asking,
     Stopping,
     Finished,
@@ -31,7 +30,6 @@ impl Activity {
         match self {
             Self::Working => "回复中",
             Self::Blocked => "待批准",
-            #[cfg(mcb_chat_history)]
             Self::Asking => "待回答",
             Self::Stopping => "正在停止",
             Self::Finished => "已回复",
