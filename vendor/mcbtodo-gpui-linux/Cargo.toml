@@ -2,7 +2,7 @@
 [package]
 name = "mcbtodo-gpui-linux"
 description = "GPUI Linux window backend with the mcbtodo Desktop live modal compositor"
-version = "0.14.0"
+version = "0.14.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/MCB-SMART-BOY/mcbtodo-desktop"

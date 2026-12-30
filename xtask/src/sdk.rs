@@ -273,7 +273,7 @@ fn validate_graph(graph: Metadata, candidates: Option<&Path>) -> Result<Expected
                     && !renderer_seen
                     && package.source.is_none()
                     && package.manifest_path == renderer
-                    && package.version == "0.14.0"
+                    && package.version == "0.14.1"
                     && app.dependencies.iter().any(|dep| dep.name == RENDERER
                         && dep.req == format!("={}", package.version)
                         && dep.kind.is_none()),
@@ -479,9 +479,9 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .push(json!({
-                    "name": RENDERER, "req": "=0.14.0", "kind": null, "uses_default_features": true
+                    "name": RENDERER, "req": "=0.14.1", "kind": null, "uses_default_features": true
                 }));
-            let mut renderer = package(RENDERER, "0.14.0");
+            let mut renderer = package(RENDERER, "0.14.1");
             renderer["source"] = Value::Null;
             renderer["manifest_path"] = json!("checkout/vendor/mcbtodo-gpui-linux/Cargo.toml");
             packages.push(renderer);
@@ -577,7 +577,7 @@ mod tests {
         let renderer = || Package {
             id: "renderer".into(),
             name: RENDERER.into(),
-            version: "0.14.0".into(),
+            version: "0.14.1".into(),
             source: None,
             manifest_path: "checkout/vendor/mcbtodo-gpui-linux/Cargo.toml".into(),
             metadata: Value::Null,
@@ -610,7 +610,7 @@ mod tests {
                 ..renderer()
             },
             Package {
-                version: "0.14.1".into(),
+                version: "0.14.0".into(),
                 ..renderer()
             },
             Package {

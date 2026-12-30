@@ -5,11 +5,11 @@ The crates.io tarball has SHA-256 `4e18c61ed6fc8c58788a14d847138a601f80e35298c7a
 The upstream revision recorded in that release is `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`.
 The upstream license is preserved in [LICENSE-APACHE](LICENSE-APACHE).
 
-This package pairs the patched renderer with the original Linux backend
+This package pairs the patched renderer with a modified Linux backend
 [gpui_platform_linux 0.3.0](https://crates.io/crates/gpui_platform_linux/0.3.0)
 from the same upstream revision and license. The SHA-256 of that archive is
 `661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`.
-The files `src/linux.rs` and `src/linux/**` come directly from that archive.
+The Linux sources are based on that archive with the Wayland changes below.
 The Wayland and X11 windows instantiate a concrete renderer internally.
 The public platform factory accepts no renderer argument. A root Cargo
 patch would disappear when publishing Desktop. Keeping the window backend
@@ -17,6 +17,11 @@ and renderer here gives registry and source builds one renderer and one
 GPUI type graph without requiring any user configuration.
 
 ## Local changes
+
+* In 0.14.1 the Wayland backend can combine adjacent plain-text insertions
+  within one dispatch when the focused editor opts in. The backend handles
+  shortcuts separately and drains queued text before focus changes, IME
+  edits or other input. Each window owns its own pending text.
 
 * The manifest combines Linux and renderer dependencies, retaining the original platform's SmallVec and parking_lot types. Renderer imports alias its own versions. The feature set covers both desktop window systems without enabling screen capture. Standalone benchmarks are omitted.
 * The library entry point connects the original backend to its renderer with a crate alias. It exposes GPUI, the GPUI Kit component, base and bundled asset crates, and the application constructor used by Desktop. The application depends on this package only on Linux.

@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-gpui-linux"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
