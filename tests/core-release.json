@@ -1,9 +1,9 @@
 {
   "sha256": {
-    "mcbtodo-cli-windows-aarch64.exe": "fd7594bd56131c8396677ef1d90b6f909430f023e96390f604b1be7720648364",
-    "mcbtodo-cli-windows-x86_64.exe": "2fe402a4a606de5f5aba0ffcebf8a22c036443ce8168df11266af537eee95f4a",
-    "mcbtodo-linux-aarch64.tar.gz": "f1f9bfa7768740eeb537bbe9710b0ece3ae64cfa5386290984acbfc306b15988",
-    "mcbtodo-linux-x86_64.tar.gz": "787761867913e96d38fb8817611c9081621f16290b3e2666f0b433065d5dbc4a"
+    "mcbtodo-cli-windows-aarch64.exe": "75b3ad12c686337edf4c76de13f9d8e92557fe0cc180e5414ae5b95a5b6a194e",
+    "mcbtodo-cli-windows-x86_64.exe": "cfe1564db9b3cec8304f70e7c484bf219d3e2a67709bc35309d438bc16acdd71",
+    "mcbtodo-linux-aarch64.tar.gz": "d987db22c43ecae8a5ee7a8cec288d79218586fd8f3d3395e5327b34f784d892",
+    "mcbtodo-linux-x86_64.tar.gz": "88fa9092257cf2500c84ec0ab5c678129ccaaf30a60524ca0ecbcdc7103c1418"
   },
-  "version": "0.12.5"
+  "version": "0.12.6"
 }
