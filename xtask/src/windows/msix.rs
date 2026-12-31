@@ -51,6 +51,14 @@ fn manifest(product: Product, version: &str, cpu: &str) -> Result<String> {
         ),
     };
     Ok(TEMPLATE
+        .replace(
+            "@MULTI@",
+            if product == Product::Core {
+                r#" desktop4:SupportsMultipleInstances="true""#
+            } else {
+                ""
+            },
+        )
         .replace("@IDENTITY@", identity)
         .replace("@VERSION@", &identity_version(version)?)
         .replace("@CPU@", cpu)
@@ -212,6 +220,8 @@ mod tests {
                     && app.contains("AppListEntry=\"default\"")
             );
             assert!(cli.contains("Alias=\"mcbtodo.exe\"") && cli.contains("Subsystem=\"console\""));
+            assert!(cli.contains("desktop4:SupportsMultipleInstances=\"true\""));
+            assert!(!app.contains("SupportsMultipleInstances"));
         }
         assert!(manifest(Product::Core, "0.1.0", "x86").is_err());
         Ok(())
