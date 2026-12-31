@@ -4272,9 +4272,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-codex"
-version = "0.12.4"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91ba1eb57f0cd8902766f4c1110083275683171f89b799bd8c469608022056dd"
+checksum = "20070ff96070e3d75b08d8b9f44571d4939aede8e5c891b8ec07c6a85113bcd0"
 dependencies = [
  "anyhow",
  "mcbtodo-ports",
@@ -4284,9 +4284,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-omp"
-version = "0.12.4"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e98c21a07a41ed4eb61ef66771e7b64789307a33093969e58f4f46a40a93d5b"
+checksum = "7278b5d74b2d7d101c67d71807bf7a6eccad963d9c852ec551c2ac87d75a9ab0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4294,9 +4294,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-opencode"
-version = "0.12.4"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f010f6c45dd5b97fd8d8112471eaf9fe3d9b2b1c6702ef0ce8915b91a88248ef"
+checksum = "80d8f91000c2a69ffb4535516c1661efac8b6c08ccbb4d2a955bb33eadb8900b"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4304,9 +4304,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-pi"
-version = "0.12.4"
+version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a2811fa9e5c0e9c78f6e51cc48bef0ecc9562cc0deecf443d83421a8cda14fe"
+checksum = "831b1d45a8acd242ecc30a1d993cc754f772c80b02fb9ddf2a5c15abf8a04157"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4314,9 +4314,9 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8eb8fd725027aae2a71c7a2bc09f25332c38c99da4b3a58e728eab706ba6819d"
+checksum = "9b0bd7ed3c73ba0607e9a636c453e2f5d2b03bb13ba4239aaee3e29dc8c55428"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "anyhow",
  "async-channel",
