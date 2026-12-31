@@ -1,5 +1,6 @@
 //! Build the two native Windows installers from independently verified releases.
 mod inputs;
+pub mod msix;
 
 use crate::{output, root, run, save_digest};
 use anyhow::{Context, Result, ensure};

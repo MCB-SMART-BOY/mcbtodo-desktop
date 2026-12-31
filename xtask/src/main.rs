@@ -72,6 +72,17 @@ enum Task {
         #[arg(long)]
         binary: PathBuf,
     },
+    /// Prepare MSIX packages on a native Windows host from paired, verified release ZIPs.
+    MsixPrepare {
+        #[arg(long, value_parser = ["x86_64", "aarch64"])]
+        arch: String,
+        #[arg(long)]
+        desktop_tag: String,
+        #[arg(long)]
+        core_tag: String,
+        #[arg(long)]
+        desktop_run_id: Option<String>,
+    },
     /// Create Windows MSI packages from verified Desktop and core release assets.
     WindowsBuild {
         #[arg(long, value_parser = ["x86_64", "aarch64"])]
@@ -231,6 +242,12 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&pin)?);
             Ok(())
         }
+        Task::MsixPrepare {
+            arch,
+            desktop_tag,
+            core_tag,
+            desktop_run_id,
+        } => windows::msix::prepare(&arch, &desktop_tag, &core_tag, desktop_run_id.as_deref()),
         Task::WindowsBuild {
             arch,
             desktop_tag,
