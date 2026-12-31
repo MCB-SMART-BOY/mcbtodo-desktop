@@ -74,6 +74,8 @@ build=$(mktemp -d) &&
 
 `pack.ps1` 汇总两台主机的输出，使用 Windows SDK 打包并签名。`verify.ps1` 在两个一次性 Windows 环境安装通用包和单架构包，检查内置核心和独立 CLI，并在卸载桌面后用 CLI 重开包外工作区。构建不自动修改发行页。详见[签名与安装](../distro/windows/README.md)。
 
+公开安装检查的 `msix_run_id` 指向同一主分支提交生成的成功签名任务。[安装工作流](../.github/workflows/release-install.yml) 核准来源、两端版本与构建产物的完整摘要，将其中的证明摘要传给两台原生 Windows 主机。检查公开下载时不会以发行页自身的证明作为信任起点。首次发布的核心 0.12.4 与桌面 0.17.0 仍可省略此参数，沿用已审核的固定摘要。
+
 ### 旧版 Windows MSI
 
 在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.17.0 --core-tag v0.12.4`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
@@ -145,6 +147,11 @@ Linux 的[窗口与渲染后端](../vendor/mcbtodo-gpui-linux/README.md)将上�
 从干净的桌面提交运行 `cargo package --locked` 和 `cargo publish --locked --dry-run`，核对规范化清单、二进制资源、许可证和 Git 来源。核准后仅发布桌面主包，在空目录按 [Cargo 安装](install.md#用-cargo-安装)复核版本、共享模型绑定、启动、模糊和关闭。以后若修改 Linux 后端，先在单独提交更新其版本、核对来源、测试并发布，通过注册表下载校验后再打包桌面主包。不要在用户的 Cargo 配置中设置补丁。
 
 ## 原生发行
+
+同时发布核心、桌面与 Android 时，在核心仓库运行 [`cargo xtask ship`](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/ship.md)。先用 `plan` 核对两个主分支的提交和版本。正式执行会在核心公开后核对四个归档及 SDK，必要时只更新 `tests/core-release.json` 与五处锁文件。工具生成的注释标签以 `mcbtodo ship v` 开头。此类标签的 [CI](../.github/workflows/ci.yml) 核对四个平台后交付 `desktop-distribution`，由核心仓库统一创建发行页。普通标签继续沿用下方的独立发布流程。
+
+`android/` 中的 `cargo xtask production-id` 与生产 APK 读取相同的应用 ID、版本和版本代码。输出以制表符分隔，无需签名密钥。改版时应与核心的验收程序一起更新。
+
 
 在 Linux x86_64 或 aarch64 使用原生 GNU 工具链。除[编译依赖](../README.md#独立构建与启动)外，准备 Git、desktop-file-utils、dpkg-dev、binutils、rpm、rpm2cpio 和 cpio。打包前要求工作区干净，HEAD 与桌面版本对应的 `v<版本>` 标签一致。打包使用独立的编译目录，归档仅含桌面程序、启动项、图标、运行要求、文档及许可证。
 

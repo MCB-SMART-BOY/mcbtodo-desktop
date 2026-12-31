@@ -168,6 +168,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Identify coordinated tags
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # A shallow checkout can turn an annotated tag into a commit ref.
+          # Fail closed on a missing or moved remote object.
+          remote=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
+          ref=$(jq -er .object.sha <<< "$remote")
+          [[ "$ref" =~ ^[a-f0-9]{40}$ ]]
+          if [[ $(jq -er .object.type <<< "$remote") == tag ]]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$ref")
+            jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" \
+              '.object.type == "commit" and .object.sha == $sha and .tag == $tag' <<< "$tag" >/dev/null
+            subject=$(jq -er .message <<< "$tag")
+            if [[ "$subject" == "mcbtodo ship $GITHUB_REF_NAME" ]]; then
+              echo 'coordinated=true' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            [[ "$ref" == "$GITHUB_SHA" ]]
+          fi
       - name: Build the desktop release tool
         run: |
           rustup toolchain install stable --profile minimal
@@ -178,5 +201,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --dir "$RUNNER_TEMP/builds"
-          cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist" --publish
+          gh run download "$GITHUB_RUN_ID" --dir "$RUNNER_TEMP/builds" \
+            --name desktop-x86_64 --name desktop-aarch64 \
+            --name desktop-windows-x86_64 --name desktop-windows-aarch64
+          if [[ "${{ steps.release.outputs.coordinated }}" == true ]]; then
+            cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist"
+          else
+            cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist" --publish
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.coordinated == 'true'
+        with:
+          name: desktop-distribution
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          compression-level: 0

@@ -7,9 +7,26 @@ use std::{collections::BTreeMap, fs, path::Path};
 const PROOF: &str = "provenance-windows-msix.json";
 const CERT: &str = "mcbtodo-windows-msix.cer";
 const SUMS: &str = "SHA256SUMS-windows-msix";
-// Pins both release records, the signer and all six installers in the
-// reviewed package job. Update together with the release pair.
-const APPROVED: &str = "f141d3b43fdd7888c858d481986a2684acc53bd3187c37d2f20dabf161cfd3d6";
+// Offline fallback for the reviewed 0.12.4 / 0.17.0 pair. New pairs
+// are bound to an independent successful Actions run, never a release asset.
+const FIRST_RUN: &str = "f141d3b43fdd7888c858d481986a2684acc53bd3187c37d2f20dabf161cfd3d6";
+
+fn approved(value: Option<&str>) -> Result<&str> {
+    let hash = value.filter(|v| !v.is_empty()).unwrap_or(FIRST_RUN);
+    ensure!(
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "invalid SHA-256 from the Windows package workflow"
+    );
+    Ok(hash)
+}
+
+fn expected_proof() -> Result<String> {
+    let value = std::env::var("MCB_VERIFIED_MSIX_PROOF").ok();
+    Ok(approved(value.as_deref())?.to_owned())
+}
 
 fn packages(core: bool) -> [String; 3] {
     let product = if core { "cli" } else { "desktop" };
@@ -61,7 +78,7 @@ pub(super) fn download(
     for name in packages(core) {
         fetch(&name)?;
     }
-    verify_files(dir, core, APPROVED)
+    verify_files(dir, core, &expected_proof()?)
 }
 
 fn check_pair(pair: &super::Pair, arch: &str, proof: &Value) -> Result<()> {
@@ -115,7 +132,7 @@ pub(super) fn paired(pair: &super::Pair) -> Result<()> {
             .current_dir(dir)
             .env("ARCH", ARCH)
             .env("CERT_SHA256", crate::sha256(&dist.join(CERT))?)
-            .env("PROOF_SHA256", APPROVED)
+            .env("PROOF_SHA256", expected_proof()?)
             .env(
                 "MCB_MSIX_COMMIT",
                 meta["builder_commit"].as_str().context("missing builder")?,
@@ -135,6 +152,23 @@ pub(super) fn paired(pair: &super::Pair) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approval_requires_an_independent_canonical_digest() -> Result<()> {
+        assert_eq!(approved(None)?, FIRST_RUN);
+        assert_eq!(approved(Some(""))?, FIRST_RUN);
+        let new = "12ab".repeat(16);
+        assert_eq!(approved(Some(&new))?, new);
+        for bad in [
+            "bad",
+            &"D".repeat(64),
+            &"x".repeat(64),
+            &format!("{new}\\n"),
+        ] {
+            assert!(approved(Some(bad)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn reject_mismatched_build_certificate_or_package() -> Result<()> {

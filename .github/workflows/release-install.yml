@@ -1,4 +1,5 @@
 name: Released package installation
+run-name: Install ${{ inputs.core_version }} + ${{ inputs.desktop_version }} / ${{ inputs.windows_installer }} / ${{ inputs.msix_run_id }}
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +11,11 @@ on:
         description: Published Desktop version without the v prefix
         required: true
         default: '0.17.0'
+      msix_run_id:
+        description: Successful main MSIX build to trust (empty only for the reviewed 0.12.4 and 0.17.0 pair)
+        required: false
+        type: string
+        default: ''
       windows_installer:
         description: Windows installer to check alongside the portable archives
         type: choice
@@ -19,9 +25,55 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      sha256: ${{ steps.bind.outputs.sha256 }}
+    steps:
+      - name: Pin the evidence from this repository before downloading any installer
+        id: bind
+        if: inputs.windows_installer != 'msi'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.msix_run_id }}
+          CORE: ${{ inputs.core_version }}
+          DESKTOP: ${{ inputs.desktop_version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUILD" ]]; then
+            [[ "$CORE" == 0.12.4 && "$DESKTOP" == 0.17.0 ]]
+            exit 0
+          fi
+          [[ "$BUILD" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_REF" == refs/heads/main ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$BUILD" | jq -e --arg sha "$GITHUB_SHA" --arg title "MSIX v$CORE + v$DESKTOP" '
+            .head_branch == "main" and .head_sha == $sha and .display_title == $title and
+            .path == ".github/workflows/windows-installer.yml" and .event == "workflow_dispatch" and
+            .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "$api/runs/$BUILD/artifacts?per_page=100" | jq -e '
+            [.artifacts[] | select(.name == "windows-msix-signed")] |
+            if length == 1 and .[0].expired == false then .[0] else error("missing unique signed package") end
+          ' > build.json
+          id=$(jq -r .id build.json)
+          hash=$(jq -r .digest build.json)
+          [[ "$id" =~ ^[0-9]+$ && "$hash" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "$api/artifacts/$id/zip" > build.zip
+          printf '%s  build.zip\n' "${hash#sha256:}" | sha256sum --check -
+          unzip -p build.zip provenance-windows-msix.json > build-proof.json
+          jq -e --arg run "$BUILD" --arg sha "$GITHUB_SHA" --arg core "$CORE" --arg desktop "$DESKTOP" '
+            .builder_commit == $sha and .run_id == $run and
+            (.inputs | keys) == ["aarch64","x86_64"] and
+            all(.inputs[]; .desktop_run_id == "" and .core.version == $core and .desktop.version == $desktop)
+          ' build-proof.json >/dev/null
+          echo "sha256=$(sha256sum build-proof.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
   install:
+    needs: provenance
     name: Public installation · ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -78,6 +130,8 @@ jobs:
       - name: Install public MSIX bundles and native packages and reopen a workspace
         if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != '' && inputs.windows_installer != 'msi'
         shell: bash
+        env:
+          MCB_VERIFIED_MSIX_PROOF: ${{ needs.provenance.outputs.sha256 }}
         run: |
           cargo xtask release-install msix --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
             --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"

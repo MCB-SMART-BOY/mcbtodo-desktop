@@ -223,14 +223,24 @@ fn save(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn package(root: &Path, tools: &Tools, lab: bool, probe: bool, dest: &Path) -> Result<()> {
+fn identity(root: &Path, lab: bool) -> Result<Identity> {
     let manifest = fs::read_to_string(root.join("shell/Cargo.toml"))?.parse::<DocumentMut>()?;
-    let mut identity = Identity::new(
+    Identity::new(
         manifest["package"]["version"]
             .as_str()
             .context("Missing package version")?,
         lab,
-    )?;
+    )
+}
+
+/// The release coordinator and the APK builder must use the same identity.
+pub fn production_id(root: &Path) -> Result<String> {
+    let id = identity(root, false)?;
+    Ok(format!("{}\t{}\t{}", id.package, id.version, id.code))
+}
+
+pub fn package(root: &Path, tools: &Tools, lab: bool, probe: bool, dest: &Path) -> Result<()> {
+    let mut identity = identity(root, lab)?;
     if probe {
         ensure!(!lab, "probe must not be lab");
         identity.package = "io.github.mcbsmartboy.mcbtodo.gpuiprobe";
@@ -391,6 +401,16 @@ mod tests {
         let production = Identity::new(version, false)?;
         let lab = Identity::new(version, true)?;
         assert_eq!(lab.code, "3");
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join("shell"))?;
+        fs::write(root.path().join("shell/Cargo.toml"), shell.to_string())?;
+        assert_eq!(
+            production_id(root.path())?,
+            format!(
+                "{}\t{}\t{}",
+                production.package, production.version, production.code
+            )
+        );
         let manifest =
             "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='10' versionName='0.17.0'
 minSdkVersion:'26'

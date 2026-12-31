@@ -34,6 +34,7 @@ fn native(root: &Path, tools: &Tools) -> Result<()> {
 
 const USAGE: &str = "Android GPUI — run in mcbtodo-desktop/android
   cargo xtask build [--lab-export | --probe] [--check | <output.apk>]
+  cargo xtask production-id
   cargo xtask registry-release [--check] <new staging directory>
   cargo xtask verify
   cargo xtask test-accessibility
@@ -109,6 +110,10 @@ fn main() -> Result<()> {
     match cmd.to_str() {
         Some("" | "help" | "-h" | "--help") => {
             println!("{USAGE}");
+            Ok(())
+        }
+        Some("production-id") if args.is_empty() => {
+            println!("{}", apk::production_id(root)?);
             Ok(())
         }
         Some("registry-release") => registry::run(root, &args),
