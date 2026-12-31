@@ -63,14 +63,28 @@ function Remove-TestPackage([string]$Kind) {
     }
     if (Get-AppxPackage -Name $ids[$Kind]) { throw "Failed to remove $Kind" }
 }
-function Test-Workspace([string]$Exe,[string[]]$Arguments) {
-    $json = & $Exe --vault $vault workspace @Arguments | Out-String
-    if ($LASTEXITCODE) { throw "Workspace failed: $Arguments" }
-    return $json | ConvertFrom-Json
+# The companion executable is not a public app entry point. Run it in
+# the registered Desktop package, never from an unassociated shell.
+function Test-PrivateCore([string]$Desktop,[switch]$Initialize) {
+    $app = Get-AppxPackage -Name $ids.desktop
+    if ($app.InstallLocation -cne $Desktop) { throw 'Unexpected Desktop path' }
+    $core = Join-Path $Desktop 'mcbtodo.exe'
+    $probe = Join-Path $PSScriptRoot 'probe.ps1'
+    $result = Join-Path $PWD ("target\msix\probe-" + [guid]::NewGuid().ToString('N') + '.json')
+    $params = "-NoProfile -NonInteractive -File `"$probe`" -Core `"$core`" -Vault `"$vault`" -Result `"$result`""
+    if ($Initialize) { $params += ' -Initialize' }
+    Invoke-CommandInDesktopPackage -PackageFamilyName $app.PackageFamilyName -AppId App `
+        -Command "$PSHOME\powershell.exe" -Args $params -PreventBreakaway | Out-Null
+    for ($i = 0; $i -lt 300 -and !(Test-Path -LiteralPath $result); $i++) { Start-Sleep -Milliseconds 200 }
+    $reply = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+    if ($reply.PSObject.Properties['error']) { throw $reply.error }
+    if (!$reply.workspace.root) { throw 'Missing private workspace id' }
+    Write-Host "PRIVATE core $($reply.engine.version) initialized=$Initialize"
+    return $reply
 }
-function Test-Pair([string]$Gui,[string]$Core) {
+function Test-Pair([string]$Gui,$Engine) {
     $desk = & $Gui --build-info | Out-String | ConvertFrom-Json
-    $engine = & $Core --build-info | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Desktop did not start' }
     if ($desk.version -cne $source.desktop.version -or $engine.version -cne $source.core.version -or
         $desk.sdk -cne $source.desktop.sdk -or $desk.workspace_ipc -ne $engine.workspace_ipc -or
         $desk.workspace_contract -cne $engine.workspace_contract) { throw 'Installed build mismatch' }
@@ -81,27 +95,30 @@ try {
     Import-Certificate -FilePath $certificatePath -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
     $desktop = Install-CheckedPackage desktop '.msixbundle'
     $gui = Join-Path $desktop 'mcbtodo-desktop.exe'
-    $core = Join-Path $desktop 'mcbtodo.exe'
-    Test-Pair $gui $core
-    $initial = Test-Workspace $core @('init','MSIX')
-    if (!$initial.root) { throw 'Missing workspace id' }
+    $private = Test-PrivateCore $desktop -Initialize
+    Test-Pair $gui $private.engine
+    $initial = $private.workspace
     $cli = Install-CheckedPackage cli '.msixbundle'
-    Test-Pair $gui (Join-Path $cli 'mcbtodo.exe')
     $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\mcbtodo.exe'
     $aliasInfo = & $alias --build-info | Out-String | ConvertFrom-Json
-    if ($aliasInfo.version -cne $source.core.version) { throw 'Console alias did not start the core' }
+    if ($LASTEXITCODE -or $aliasInfo.version -cne $source.core.version) { throw 'Console alias did not start the core' }
+    Test-Pair $gui $aliasInfo
     Write-Host "ALIAS mcbtodo.exe $($aliasInfo.version)"
     Remove-TestPackage cli
-    Test-Pair $gui $core
+    $private = Test-PrivateCore $desktop
+    Test-Pair $gui $private.engine
     Remove-TestPackage desktop
     $desktop = Install-CheckedPackage desktop "-$arch.msix"
     $cli = Install-CheckedPackage cli "-$arch.msix"
     $gui = Join-Path $desktop 'mcbtodo-desktop.exe'
-    Test-Pair $gui (Join-Path $cli 'mcbtodo.exe')
+    $cliInfo = & $alias --build-info | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Standalone CLI did not start' }
+    Test-Pair $gui $cliInfo
     Remove-TestPackage desktop
-    $after = Test-Workspace (Join-Path $cli 'mcbtodo.exe') @('head')
+    $after = & $alias --vault $vault workspace head | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'Standalone CLI could not reopen workspace' }
     foreach ($key in 'root','epoch','digest') {
-        if (!$after.$key -or $initial.$key -cne $after.$key) { throw "Workspace $key changed" }
+        if (!$after.$key -or $initial.$key -cne $after.$key -or $initial.$key -cne $private.workspace.$key) { throw "Workspace $key changed" }
     }
     Remove-TestPackage cli
     Write-Host 'PRESERVED external workspace root, epoch and digest after both removal orders'
