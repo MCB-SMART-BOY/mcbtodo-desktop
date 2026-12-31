@@ -156,7 +156,8 @@ pub(in crate::desk::ui::chat) fn commands(prefix: &str) -> Vec<(&'static str, &'
         };
         let score = if key.starts_with(&query) {
             0
-        } else if query.len() == 1 {
+        } else if query.is_ascii() && query.len() < 3 {
+            // Short keys are prefixes. An unavailable /ag must not select /usage.
             continue;
         } else if synonyms.contains(&query) {
             1

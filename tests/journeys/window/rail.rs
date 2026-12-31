@@ -549,26 +549,35 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
         )?;
         let same = || win.window_title(&win.window, "工作台", Some(root));
         same()?;
+        // Park the pointer outside the timetable before the initial resize.
+        // A hovered time cell or its tooltip is not a scheduled block.
+        win.point("100", "320")?;
         win.viewport("1360", "860")?;
-        // Only the grandchild owns scheduled blocks. Sample the week itself,
-        // away from the tree and its focus ring, to detect a cosmetic toggle.
-        let grid = || -> Result<Vec<u8>> {
+        // The two blocks are in Tuesday and Wednesday. Check both interiors
+        // independently so one stale or missing block cannot pass.
+        let grid = || -> Result<[Vec<u8>; 2]> {
             let frame = win.frame()?;
-            Ok(frame.as_chunks::<240>().0[24..139]
-                .iter()
-                .flat_map(|row| &row[100..166])
-                .copied()
-                .collect())
+            let rows = &frame.as_chunks::<240>().0[31..134];
+            Ok([112..131, 133..152].map(|cols| {
+                rows.iter()
+                    .flat_map(|row| &row[cols.clone()])
+                    .copied()
+                    .collect()
+            }))
         };
         let initial = grid()?;
-        let has_blocks = || -> Result<bool> {
-            Ok(grid()?
-                .iter()
-                .zip(&initial)
-                .filter(|(a, b)| a.abs_diff(**b) > 4)
-                .count()
-                > 20)
+        let displayed = || -> Result<[bool; 2]> {
+            let image = grid()?;
+            Ok(std::array::from_fn(|i| {
+                image[i]
+                    .iter()
+                    .zip(&initial[i])
+                    .filter(|(a, b)| a.abs_diff(**b) > 4)
+                    .count()
+                    > 20
+            }))
         };
+        let has_blocks = || -> Result<bool> { Ok(displayed()? == [true; 2]) };
         win.click("274", "147")?; // Mixed root fills both lower levels.
         same()?;
         poll("grandchild blocks after checking the root", has_blocks)?;
@@ -592,7 +601,9 @@ fn schedule_filters_stay_in_place_and_never_retarget_writes() -> Result<()> {
         same()?;
         win.click("327", "174")?; // Clear the whole branch.
         same()?;
-        poll("grandchild hidden with parent", || Ok(!has_blocks()?))?;
+        poll("grandchild hidden with parent", || {
+            Ok(displayed()? == [false; 2])
+        })?;
         win.key("ctrl+shift+f")?;
         win.key("Down")?; // Parent.
         win.key("Left")?;

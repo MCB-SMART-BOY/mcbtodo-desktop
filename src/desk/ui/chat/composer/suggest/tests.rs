@@ -75,6 +75,21 @@ fn command_menu_ranks_keywords_and_never_grants_sharing() {
 }
 
 #[test]
+fn short_command_keys_match_prefixes_even_when_an_agent_command_is_unavailable() {
+    for key in ["ag", "bt", "us", "sa", "fo"] {
+        let prefix = format!("/{key}");
+        let expected: Vec<_> = PROMPTS
+            .iter()
+            .copied()
+            .filter(|(name, _)| name.starts_with(&prefix))
+            .collect();
+        assert_eq!(commands(&prefix.to_uppercase()), expected, "{prefix}");
+    }
+    assert_eq!(commands("/量")[0].0, "/usage");
+    assert_eq!(commands("/sage")[0].0, "/usage");
+}
+
+#[test]
 fn markdown_completions_preserve_newlines_and_place_the_caret_in_the_body() {
     for (prefix, wanted, after) in [
         ("说明\r\n```ru", "说明\r\n```rust\r\n\r\n```", "\r\n```"),

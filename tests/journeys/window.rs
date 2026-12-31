@@ -1528,8 +1528,15 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
         // Open and close the first home scope, without navigating.
         win.click("909", &top.to_string())?;
         win.click("909", &top.to_string())?;
-        win.click("326", "200")?; // Fold and reopen the unscheduled group.
-        win.click("326", "200")?;
+        // Only the disclosure arrow toggles the group. Its label is separate.
+        win.click("302", "200")?;
+        poll("unscheduled work is folded", || {
+            let frame = win.frame()?;
+            Ok(frame.as_chunks::<240>().0[38..55]
+                .iter()
+                .all(|line| !Window::painted(&line[212..227])))
+        })?;
+        win.click("302", "200")?;
         let top = row_y(38..46)?;
         win.click("1240", &top.to_string())?;
         capture("week-a.png")?;
@@ -1543,7 +1550,8 @@ fn weekly_groups_work_without_changing_the_active_scope_or_deadlines() -> Result
         capture("groups.png")?;
         win.window_title(&win.window, "我的一周", Some("工作室"))?;
         ensure!(ws.cli(&["workspace", "head"])? == head);
-        win.click("358", "238")?;
+        // The first group's save button is centered below its summary.
+        win.click("787", "261")?;
         win.title("共享计划 · 草案")?;
         capture("week-drafted.png")?;
         let (first, second) = if course < project {
