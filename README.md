@@ -12,13 +12,13 @@
 
 ![日程内栏显示五个工作范围，周历用不同颜色标注排期、截止与待安排工作](docs/images/studio/week.png)
 
-**Desktop 0.17.1**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
+**Desktop 0.17.2**　[在日程勾选多个工作范围](docs/gui-daily.md#筛选日程里的工作范围) · [边写手账边看排版](docs/markdown-writing.md) · [多个 Agent 共用服务、分别选模型](docs/agents.md#让多个程序共用服务) · [工作台实拍](docs/gui-daily.md#工作台实拍)
 
 **0.17 新功能**　在日程勾选上级范围，所有可见下级一起显示。到「我的一周」点日期跳到当天。用 `Ctrl+K` 查找资料正文，命中折叠章节也能打开。Linux 上的 Codex、OpenCode、Pi 和 OMP 可共用模型服务，在会话里输入 `/` [查找命令](docs/gui-daily.md#输入时找命令材料和写法)。
 
 **常用操作**　按 `F9` 看[当前范围和所有子范围的工作依赖](docs/gui-daily.md#在关系图上对照集合)。在[会话里写 Markdown](docs/session-workspace.md#在会话里写-markdown)，给不同讨论保留各自的草稿，再把一项工作的[交接单](docs/session-workspace.md#从项目交接到下一项工作)带给下一位。
 
-旧版手册　[0.17.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.0/docs/README.md) · [0.16.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.16.0/docs/README.md) · [0.15.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md) · [0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
+旧版手册　[0.17.1](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.1/docs/README.md) · [0.17.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.0/docs/README.md) · [0.16.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.16.0/docs/README.md) · [0.15.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md) · [0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md) · [0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)
 
 ## 从第一项工作开始
 
@@ -38,9 +38,9 @@
 
 ## 下载与安装
 
-[Desktop 0.17.1](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1) 和 [mcbtodo 核心 0.12.5](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.5)，使用 IPC 13。Windows 的 [Desktop MSIX](distro/windows/README.md) 已含配套核心。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
+[Desktop 0.17.2](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2) 和 [mcbtodo 核心 0.12.6](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.6)，使用 IPC 13。Windows 的 [Desktop MSIX](distro/windows/README.md) 已含配套核心。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
 
-Desktop 0.17.1 和核心 0.12.5 在 crates.io 上架后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
+Desktop 0.17.2 和核心 0.12.6 在 crates.io 上架后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
 
 Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
@@ -53,7 +53,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcb
 
 ### 如何升级
 
-从核心 0.12.0、0.12.1、0.12.2、0.12.3 或 0.12.4 换到 0.12.5，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
+从核心 0.12.0、0.12.1、0.12.2、0.12.3 或 0.12.4 换到 0.12.6，先核对未决请求、备份、退出客户端并停旧服务。一起换掉两个程序，用原 SQLite 目录重新打开，重新审阅旧计划。这个版本组合无需转换格式。更早的工作区或要回退，请看[升级与恢复](docs/recovery.md#如何升级)。
 
 ## 工作区与平台差异
 
@@ -67,7 +67,7 @@ Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与
 
 ## Android
 
-[下载 Android 0.17.1 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-android-0.17.1.apk) · [校验清单与构建来源](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/SHA256SUMS.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.17.2 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-android-0.17.2.apk) · [校验清单与构建来源](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/SHA256SUMS.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
 点发行页末尾的「SHA-256 校验清单」可查看文件摘要。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 

@@ -1,10 +1,10 @@
-# mcbtodo Desktop 0.17.1 · Linux
+# mcbtodo Desktop 0.17.2 · Linux
 
 用周历安排工作，在关系图里核对前置和后续。新建本地工作区即可开始，无需账号、网络或 Agent。运行需要图形会话、Vulkan 驱动和中文字体。
 
 ## 找到两个程序
 
-本版配套 mcbtodo 核心 0.12.5。按安装方式选一组命令，在同一终端继续。
+本版配套 mcbtodo 核心 0.12.6。按安装方式选一组命令，在同一终端继续。
 
 **DEB、RPM 或 Arch 包**已安装时，可从应用菜单打开 mcbtodo Desktop。要先检查版本，请运行以下命令。
 
@@ -14,7 +14,7 @@ bin=/usr/bin
 "$bin/mcbtodo-desktop" --build-info
 ```
 
-**免安装**　将同一架构的两个 tar.gz 放进**新目录**。将[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/SHA256SUMS.json)另存为 `mcbtodo.json`，[桌面清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/SHA256SUMS.json)另存为 `mcbtodo-desktop.json`。在该目录用 Bash 和 `jq` 执行以下命令，校验失败时停止。
+**免安装**　将同一架构的两个 tar.gz 放进**新目录**。将[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.6/SHA256SUMS.json)另存为 `mcbtodo.json`，[桌面清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/SHA256SUMS.json)另存为 `mcbtodo-desktop.json`。在该目录用 Bash 和 `jq` 执行以下命令，校验失败时停止。
 
 ```sh
 (
@@ -105,6 +105,6 @@ read -r demo
 
 ## 手册与许可
 
-联网后可查[本版操作手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.1/docs/gui-daily.md)、[配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.5)和[升级与回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.5/docs/release-0.12.5.md#升级和回退)。
+联网后可查[本版操作手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.2/docs/gui-daily.md)、[配套核心](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.6)和[升级与回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.6/docs/release-0.12.6.md#升级和回退)。
 
-系统的 `/usr/share/licenses/mcbtodo-desktop/` 或解压目录下的 `usr/share/licenses/mcbtodo-desktop/` 包含 Apache-2.0 许可证 `LICENSE` 和第三方声明 `third-party-notices.md`。声明中引用的 Cargo 清单、锁文件和源码目录可从[同版源代码](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/v0.17.1)查阅。本说明旁的 `requires.json` 记录本版要求的工作区协议。
+系统的 `/usr/share/licenses/mcbtodo-desktop/` 或解压目录下的 `usr/share/licenses/mcbtodo-desktop/` 包含 Apache-2.0 许可证 `LICENSE` 和第三方声明 `third-party-notices.md`。声明中引用的 Cargo 清单、锁文件和源码目录可从[同版源代码](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/v0.17.2)查阅。本说明旁的 `requires.json` 记录本版要求的工作区协议。

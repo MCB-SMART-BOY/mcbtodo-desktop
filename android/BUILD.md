@@ -2,26 +2,25 @@
 
 [在手机上安装或更新](README.md) · [核对已下载的 APK](#签名后核对) · [修改共享界面](#开发构建) · [按正式版本构建](#从已发布的-sdk-构建) · [运行回归测试](TESTING.md)
 
-0.17.1 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请到 [Desktop 0.17.1 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1)顶部下载 Android 正式签名件。
+0.17.2 的 Android 工作台与桌面端使用同一份 GPUI 界面源码。构建工具生成未签名 APK。日常安装请到 [Desktop 0.17.2 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2)顶部下载 Android 正式签名件。
 
 ## 签名后核对
 
-将 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-android-0.17.1.apk) 和 [Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/SHA256SUMS.json) 保存在同一目录。Linux 上可用 `jq` 和 `sha256sum` 比对 APK 摘要，成功时会显示 `OK`。再用 Android SDK Build Tools 核对应用身份和签名。
+将 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-android-0.17.2.apk) 和 [Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/SHA256SUMS.json) 保存在同一目录。Linux 上可用 `jq` 和 `sha256sum` 比对 APK 摘要，成功时会显示 `OK`。再用 Android SDK Build Tools 核对应用身份和签名。
 
 ```bash
-apk=mcbtodo-android-0.17.1.apk
+apk=mcbtodo-android-0.17.2.apk
 jq -er --arg file "$apk" '.sha256[$file] + "  " + $file' SHA256SUMS.json | sha256sum -c -
-apk=mcbtodo-android-0.17.1.apk
 apksigner verify --verbose --print-certs "$apk"
 aapt2 dump badging "$apk"
 zipalign -c -P 16 4 "$apk"
 ```
 
-| 检查项 | 0.17.1 要求 |
+| 检查项 | 0.17.2 要求 |
 | --- | --- |
 | APK 文件 SHA-256 | 必须与发行页附件摘要和 `SHA256SUMS.json` 的 `sha256` 下同名条目一致 |
 | 唯一签名者证书 SHA-256 | `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`，和 0.15.0、0.14.0、0.13.0 相同，v2 和 v3 都应通过 |
-| 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.17.1，版本码 11 |
+| 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.17.2，版本码 12 |
 | 设备与入口 | 最低 API 26，目标 API 37，arm64-v8a 和 x86_64，启动入口 `dev.gpui.mobile.GpuiActivity` |
 | 权限与对齐 | 只声明通知权限，APK 与两个原生库须通过 16 KiB 对齐检查 |
 
@@ -72,13 +71,13 @@ cargo xtask build --check
 cargo xtask build
 ```
 
-- `check-shared-desktop` 检查两个 Android 入口是否都指向当前 Desktop，并核对 SDK 来源、版本、特性和 DAG 依赖。0.17.1 配对应返回 `{"version":"0.17.1","sdk":"0.17.1"}`。保留 `--sdk`，否则会要求两入口也使用注册表来源。
+- `check-shared-desktop` 检查两个 Android 入口是否都指向当前 Desktop，并核对 SDK 来源、版本、特性和 DAG 依赖。0.17.2 配对应返回 `{"version":"0.17.2","sdk":"0.17.2"}`。保留 `--sdk`，否则会要求两入口也使用注册表来源。
 - `build --check` 检查工具和输入。`build` 使用 `cargo build --locked --release` 生成两种 ABI 的库，检查 ELF 架构、16 KiB 对齐、JNI、入口、版本、权限和 APK 对齐，输出 SHA-256。默认文件为 `android/target/mcbtodo-unsigned.apk`，设置 `CARGO_TARGET_DIR` 后在该目录下。也可在 `build` 后指定新的 APK 路径。
 - 在 `android/` 执行 `cargo xtask` 列出命令，`cargo xtask native` 仅编译两种 ABI 的库。Desktop 根目录也可用 `cargo xtask android --help`，转发命令的相对路径以 `android/` 为准。
 
 ## 从已发布的 SDK 构建
 
-[Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/SHA256SUMS.json)中的 `records["provenance-android.json"].data` 记录两个 `android-v0.17.1` 标签的提交、暂存锁和公开包摘要。应用和 SDK 都为 0.17.1，配套核心为 0.12.5，IPC 为 13。用标签检出后，对照来源证明核实两边完整提交号。
+[Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/SHA256SUMS.json)中的 `records["provenance-android.json"].data` 记录两个 `android-v0.17.2` 标签的提交、暂存锁和公开包摘要。应用和 SDK 都为 0.17.2，配套核心为 0.12.6，IPC 为 13。用标签检出后，对照来源证明核实两边完整提交号。
 
 下表只用于[复验 Android 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)。其桌面标签 `v0.13.0` 另含安装包测试配对和文档，不能拿来替换 Android 来源。
 
@@ -87,11 +86,11 @@ cargo xtask build
 | [mcbtodo-desktop](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/tree/android-v0.13.0) | `7524be513113f1d71507c4844dd6b8876c13b3b0` | 共享工作台、Android 宿主和打包工具 0.13.0 |
 | [mcbtodo](https://github.com/MCB-SMART-BOY/mcbtodo/tree/android-v0.13.0) | `2911f187bbdde840cf02b155c7966bff97a5bd40` | 核心 0.12.0、客户端 SDK 0.13.0、IPC 13 |
 
-要复建 0.17.1，在空目录执行以下命令。分别核对 `rev-parse` 的结果。
+要复建 0.17.2，在空目录执行以下命令。分别核对 `rev-parse` 的结果。
 
 ```bash
-git clone --branch android-v0.17.1 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo.git
-git clone --branch android-v0.17.1 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
+git clone --branch android-v0.17.2 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo.git
+git clone --branch android-v0.17.2 --single-branch https://github.com/MCB-SMART-BOY/mcbtodo-desktop.git
 git -C mcbtodo rev-parse HEAD
 git -C mcbtodo-desktop rev-parse HEAD
 ```

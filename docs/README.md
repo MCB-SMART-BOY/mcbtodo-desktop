@@ -1,6 +1,6 @@
 # mcbtodo Desktop 手册
 
-本页对应 Desktop 0.17.1。查看[日程范围](gui-daily.md#筛选日程里的工作范围)、[手账排版](markdown-writing.md)和[共享模型服务](agents.md#让多个程序共用服务)。[0.15.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md)和[0.14.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md)仍可查阅。已安装 Desktop 0.13.0 的读者可查看[原界面手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
+本页对应 Desktop 0.17.2。查看[日程范围](gui-daily.md#筛选日程里的工作范围)、[手账排版](markdown-writing.md)和[共享模型服务](agents.md#让多个程序共用服务)。[0.15.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.15.0/docs/README.md)和[0.14.0 的手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/README.md)仍可查阅。已安装 Desktop 0.13.0 的读者可查看[原界面手册](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/8f22d233dd0d127042ecbb4f9a5f90a5fadcd633/docs/README.md)。第一次用，先[选择安装包](install.md)，再[在空目录排一场试放](first-work.md)。保留原库升级前，先[检查版本、回执和备份](recovery.md)。手机请从 [Android 手册](../android/README.md)开始。
 
 ## 按眼前的工作找
 

@@ -6,7 +6,7 @@
 
 ## 让多个程序共用服务
 
-**Linux Desktop 0.17.1** 内置 SDK 0.17.1。Codex、OpenCode、Pi 和 OMP 可以使用同一个本机服务地址，每个程序分别选模型。在 [0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/agents.md) 中，Codex 和 OpenCode 各管一份连接。
+**Linux Desktop 0.17.2** 内置 SDK 0.17.2。Codex、OpenCode、Pi 和 OMP 可以使用同一个本机服务地址，每个程序分别选模型。在 [0.14.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.14.0/docs/agents.md) 中，Codex 和 OpenCode 各管一份连接。
 
 Linux 系统版 Pi 与 OMP 提供可选的[连续文字对话和程序命令](gui-daily.md#输入时找命令材料和写法)。旧版 SDK 不显示这些新增入口。
 
@@ -77,7 +77,7 @@ printf '本机助手收到了「%s」。\n' "$question"
 
 点「设置 → Agent 程序」，选 Codex 或 OpenCode。点「本机项目与路径…」，在「程序详情」检查桌面找到的入口和实际文件。终端能运行的命令，应用菜单启动的桌面未必能找到。
 
-在 Linux Desktop 0.17.1 中，可在「查找其他入口」填命令名或绝对路径，点「查找」或选文件。查找只读取文件信息。点选可信的结果，出现「待保存」后再点「保存入口」。重新核对项目时生效，当前会话保留原选择。程序被替换或权限发生变化时，请重新核对，或主动选「恢复自动查找」。
+在 Linux Desktop 0.17.2 中，可在「查找其他入口」填命令名或绝对路径，点「查找」或选文件。查找只读取文件信息。点选可信的结果，出现「待保存」后再点「保存入口」。重新核对项目时生效，当前会话保留原选择。程序被替换或权限发生变化时，请重新核对，或主动选「恢复自动查找」。
 
 [查看 0.14.0 的程序路径核对示例](images/film-festival/program.png)
 
@@ -104,7 +104,7 @@ printf '本机助手收到了「%s」。\n' "$question"
 
 1. 让 Codex 先用 `run_status` 查看这项工作。核对工作编号、当前范围、受派成员和就绪状态。若本机目录、项目规则或任务身份对不上，请拒绝并查明原因。
 2. 在「Codex · MCP 单项执行」请求中，核对本机显示的工作标题和编号、程序、项目、服务、工具、Scope、执行成员及完整参数。可以在参数区上下滚动。选「仅允许一次」会立即请求写入。开始执行用 `run_start`。交付前再查一次状态，再单独核对 `run_finish` 的结果正文和运行编号。对主动终止的 `run_stop` 也要先查状态，并核对理由。
-3. **一次批准只针对眼前这次请求。** 「返回未知」说的是提问进度，不能据此判断是否写入。请勿重发。若已保留原 `request_id`、`run` 和 `operation`（`start`、`finish` 或 `stop`），用原会话在同一根和世代、同一范围及工作上[查 `run_receipt`](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.5/docs/mcp-daily.md#让受托者逐步汇报)。同一成员的新票据不能代查。再用 `run_status` 核对现状，不能从现状推断原请求结果。缺编号、查不到匹配回执或权限已失效时，停下交由人核对工作记录和外部效果。
+3. **一次批准只针对眼前这次请求。** 「返回未知」说的是提问进度，不能据此判断是否写入。请勿重发。若已保留原 `request_id`、`run` 和 `operation`（`start`、`finish` 或 `stop`），用原会话在同一根和世代、同一范围及工作上[查 `run_receipt`](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.6/docs/mcp-daily.md#让受托者逐步汇报)。同一成员的新票据不能代查。再用 `run_status` 核对现状，不能从现状推断原请求结果。缺编号、查不到匹配回执或权限已失效时，停下交由人核对工作记录和外部效果。
 4. 成果进入待复核状态时，工作仍然可以是未完成。打开对应工作查看执行记录，核对实际文件和证据，再由人决定是否接受结果。
 
 ## 区分项目会话和一次性资料问答

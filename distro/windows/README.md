@@ -1,13 +1,13 @@
 # Windows 安装
 
-**只用图形界面，下载[桌面通用包][db]即可。** 它自带核心 0.12.5，Windows 会自动选择 x64 或 ARM64。只想在终端用 `mcbtodo`，单独装 CLI 即可。两者可分别升级和移除。
+**只用图形界面，下载[桌面通用包][db]即可。** 它自带核心 0.12.6，Windows 会自动选择 x64 或 ARM64。只想在终端用 `mcbtodo`，单独装 CLI 即可。两者可分别升级和移除。
 
 | 用途 | 自动选择架构 | x64 | ARM64 |
 | --- | --- | --- | --- |
-| Desktop 0.17.1 | [桌面包][db] | [桌面 x64][dx] | [桌面 ARM64][da] |
-| CLI 0.12.5 | [命令行包][cb] | [命令行 x64][cx] | [命令行 ARM64][ca] |
+| Desktop 0.17.2 | [桌面包][db] | [桌面 x64][dx] | [桌面 ARM64][da] |
+| CLI 0.12.6 | [命令行包][cb] | [命令行 x64][cx] | [命令行 ARM64][ca] |
 
-每个程序选一个文件即可。同一程序的 `.msixbundle` 和 `.msix` 共用应用标识。安装包面向 Windows 10 2004 及以上的桌面系统。系统中显示的包版本采用 `1.主版本.次版本.修订号`，对应桌面 `1.0.17.1`、核心 `1.0.12.5`。程序本身的版本没有变化。
+每个程序选一个文件即可。同一程序的 `.msixbundle` 和 `.msix` 共用应用标识。安装包面向 Windows 10 2004 及以上的桌面系统。系统中显示的包版本采用 `1.主版本.次版本.修订号`，对应桌面 `1.0.17.2`、核心 `1.0.12.6`。程序本身的版本没有变化。
 
 ## 先核对签名
 
@@ -47,14 +47,14 @@ $volume = Get-AppxVolume -Path F:\ -ErrorAction Stop
 Add-AppxPackage -Path .\mcbtodo-desktop-windows.msixbundle -Volume $volume
 ```
 
-[d]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1
-[db]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows.msixbundle
-[dx]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows-x86_64.msix
-[da]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows-aarch64.msix
-[c]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.5
-[cb]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows.msixbundle
-[cx]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows-x86_64.msix
-[ca]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows-aarch64.msix
+[d]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2
+[db]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-desktop-windows.msixbundle
+[dx]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-desktop-windows-x86_64.msix
+[da]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-desktop-windows-aarch64.msix
+[c]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.6
+[cb]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.6/mcbtodo-cli-windows.msixbundle
+[cx]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.6/mcbtodo-cli-windows-x86_64.msix
+[ca]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.6/mcbtodo-cli-windows-aarch64.msix
 
 ## 兼容原有 MSI 安装
 

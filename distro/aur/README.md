@@ -4,8 +4,8 @@
 
 | 组件 | 直接用发行程序 | 本机编译 |
 | --- | --- | --- |
-| 核心 0.12.5 | [mcbtodo-bin](https://aur.archlinux.org/packages/mcbtodo-bin) | [mcbtodo](https://aur.archlinux.org/packages/mcbtodo) |
-| 桌面 0.17.1 | [mcbtodo-desktop-bin](https://aur.archlinux.org/packages/mcbtodo-desktop-bin) | [mcbtodo-desktop](https://aur.archlinux.org/packages/mcbtodo-desktop) |
+| 核心 0.12.6 | [mcbtodo-bin](https://aur.archlinux.org/packages/mcbtodo-bin) | [mcbtodo](https://aur.archlinux.org/packages/mcbtodo) |
+| 桌面 0.17.2 | [mcbtodo-desktop-bin](https://aur.archlinux.org/packages/mcbtodo-desktop-bin) | [mcbtodo-desktop](https://aur.archlinux.org/packages/mcbtodo-desktop) |
 
 **从 0.14.0 起**，`mcbtodo-desktop-bin` 要同时依赖 `mcbtodo-bin` 和匹配的工作区协议。要保留源码核心 `mcbtodo`，请选择源码桌面 `mcbtodo-desktop`。源码桌面仍按完整协议选核心，两种核心都能提供。已发 0.13.0-1 两款桌面只要求协议，旧混装升级请先看[配套升级](#配套升级)。
 
@@ -22,7 +22,7 @@ grep -E 'pkgver =|provides = mcbtodo-workspace-' core/.SRCINFO
 grep -E 'pkgver =|pkgrel =|depends = mcbtodo' desktop/.SRCINFO
 ```
 
-若桌面列出 `depends = mcbtodo-bin`，安装前用 `pacman -Q mcbtodo-bin` 核实包名，仅安装了 `mcbtodo` 不够。核心的 `provides` 和桌面的 `depends` 还应包含同一个完整名称。以核心 0.12.5 和桌面 0.17.1 为例，需同时看到
+若桌面列出 `depends = mcbtodo-bin`，安装前用 `pacman -Q mcbtodo-bin` 核实包名，仅安装了 `mcbtodo` 不够。核心的 `provides` 和桌面的 `depends` 还应包含同一个完整名称。以核心 0.12.6 和桌面 0.17.2 为例，需同时看到
 
 ```text
 mcbtodo-workspace-ipc-13-segments-v2.plan-set-v2.vault-v1.errors-v1
@@ -53,15 +53,15 @@ bin=/usr/bin
 
 旧机器如已混装 `mcbtodo` 和 `mcbtodo-desktop-bin`，先停写、退出桌面、停止旧服务，备份配置和工作区并保留原安装包。保留源码核心时换用源码桌面。继续用预编译桌面时，准备同一架构的 `mcbtodo-bin` 和 `mcbtodo-desktop-bin` 两份成品包，在同一次安装事务中核准替换源码核心。看到包名、移除清单或协议不符就取消，保留原配套。不要先卸核心、跳过依赖检查或强制降级。
 
-已有桌面时，pacman 可能拒绝单换核心，也可能拒绝单换桌面。先按[升级和回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.5/docs/release-0.12.5.md#升级和回退)停服并保存原程序、配置和数据。在独立构建环境准备好两份本机包，再按[核心与桌面一起升级](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/aur/README.md#升级到-ipc-13)将两个成品包交给同一次 `pacman -U`。更新软件包不会自动转换工作区。
+已有桌面时，pacman 可能拒绝单换核心，也可能拒绝单换桌面。先按[升级和回退](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.6/docs/release-0.12.6.md#升级和回退)停服并保存原程序、配置和数据。在独立构建环境准备好两份本机包，再按[核心与桌面一起升级](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/distro/aur/README.md#升级到-ipc-13)将两个成品包交给同一次 `pacman -U`。更新软件包不会自动转换工作区。
 
 只卸载桌面时，根据已装包名选 `sudo pacman -R mcbtodo-desktop` 或 `sudo pacman -R mcbtodo-desktop-bin`，确认移除清单再继续。普通卸载保留核心、用户服务和工作区。
 
 ## 发行与构建
 
-维护者请在桌面仓库的 Git 检出根目录运行以下命令，需要 Rust stable、Bash 和 makepkg。先用 `git rev-parse --verify refs/tags/v0.17.1^{commit}` 核对本地标签指向的完整提交号。解开的源码包没有 Git 标签，只能作为待验证的输入。从[该版桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1)下载以下四个文件，同名放进新的 `desktop-assets` 目录。两个架构的文件都要取。
+维护者请在桌面仓库的 Git 检出根目录运行以下命令，需要 Rust stable、Bash 和 makepkg。先用 `git rev-parse --verify refs/tags/v0.17.2^{commit}` 核对本地标签指向的完整提交号。解开的源码包没有 Git 标签，只能作为待验证的输入。从[该版桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2)下载以下四个文件，同名放进新的 `desktop-assets` 目录。两个架构的文件都要取。
 
-- `mcbtodo-desktop-0.17.1-source.tar.gz`
+- `mcbtodo-desktop-0.17.2-source.tar.gz`
 - `mcbtodo-desktop-linux-{x86_64,aarch64}.tar.gz`
 - `SHA256SUMS.json`，含两个平台的构建记录
 

@@ -2,21 +2,21 @@
 
 在手机上记下「核对字幕」和「全片试放」，给试放拟一个截止日。你可以先看日期将如何变化，核对后再决定是否采纳。日程、手账和工作记录保存在应用内的本机工作区，不会自动与电脑同步。
 
-**[下载 Android 0.17.1 正式 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-android-0.17.1.apk)** · [从旧版更新](#保留旧工作区) · [第一次试用](#用两项工作试一次) · [接着写会话](#接着写本机会话) · [备份与恢复](#备份与恢复正式版) · [启动问题](#启动遇到问题)
+**[下载 Android 0.17.2 正式 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.2/mcbtodo-android-0.17.2.apk)** · [从旧版更新](#保留旧工作区) · [第一次试用](#用两项工作试一次) · [接着写会话](#接着写本机会话) · [备份与恢复](#备份与恢复正式版) · [启动问题](#启动遇到问题)
 
 ## 下载与安装
 
 Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mcbtodo 或手里有备份时，先看[保留旧工作区](#保留旧工作区)。** 卸载或清空应用存储会删除私有工作区、旧副本和本机待查请求。若发行页暂未列出这一版的 APK 和校验清单，请保留原安装。
 
-1. 在 [Desktop 0.17.1 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1)的下载表中，点 Android 行的「APK」下载 `mcbtodo-android-0.17.1.apk`。点页末的「SHA-256 校验清单」可按文件名比对摘要，也可在电脑上[核对文件和签名](BUILD.md#签名后核对)。
-2. 从手机的下载目录打开核对过的 APK。首次安装选「安装」，已有相同正式应用时应看到更新提示。包名是 `io.github.mcbsmartboy.mcbtodo`，版本码为 11。若系统提示签名冲突、要求卸载或降级，请停止，保留原应用和数据。
+1. 在 [Desktop 0.17.2 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.2)的下载表中，点 Android 行的「APK」下载 `mcbtodo-android-0.17.2.apk`。点页末的「SHA-256 校验清单」可按文件名比对摘要，也可在电脑上[核对文件和签名](BUILD.md#签名后核对)。
+2. 从手机的下载目录打开核对过的 APK。首次安装选「安装」，已有相同正式应用时应看到更新提示。包名是 `io.github.mcbsmartboy.mcbtodo`，版本码为 12。若系统提示签名冲突、要求卸载或降级，请停止，保留原应用和数据。
 3. 打开应用。只有从未使用过、也没有数据要导入时，才选「新建本地工作区」。不需要登录、联网或另装命令行工具。
 
 ## 保留旧工作区
 
 | 现在有什么 | 应该怎样打开 |
 | --- | --- |
-| 正式 GPUI 0.15.0（版本码 8）、0.14.0（版本码 7）、0.13.0（版本码 6）或 0.12.0（版本码 5） | 先保存编辑，核对各视图的待查操作并做[独立备份](#备份与恢复正式版)。用相同包名和签名覆盖更新。重开后核对工作和回执，原工作区和世代保持不变，无需另行转换。重新审阅已有计划后再决定是否确认。 |
+| 正式 GPUI 0.12.0 至 0.17.1（版本码 5 至 11） | 先保存编辑，核对各视图的待查操作并做[独立备份](#备份与恢复正式版)。用相同包名和签名覆盖更新。重开后核对工作和回执，原工作区和世代保持不变，无需另行转换。重新审阅已有计划后再决定是否确认。 |
 | 同包名的原生版 0.1.0、0.2.0 或 0.2.1 | 保留原安装，覆盖更新。首次启动在「核对旧版工作区」对照来源、工作区标识、世代、工作数量和未决请求。不确定就选「稍后核对」，一致后才点「确认使用副本」。 |
 | 独立的 `.preview` 或 `.desktop.lab` | 保留原安装，按[迁出指南](https://github.com/MCB-SMART-BOY/mcbtodo/blob/android-v0.13.0/apps/android/README.md)选择[对应的历史迁出工具](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.12.0)。正式版首次打开时先选「导入工作区」。 |
 | 正式版备份文件 | 在另一台设备上使用尚未建立工作区的正式安装，先选「导入工作区」，[核对恢复副本](#备份与恢复正式版)。 |
@@ -83,4 +83,4 @@ Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mc
 
 界面、输入、安装或系统文件选择问题请到[工作台问题页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/issues)。工作区导入、备份校验或回执异常请到[核心问题页](https://github.com/MCB-SMART-BOY/mcbtodo/issues)。附上 Android 版本、应用版本、固定错误编号和用虚构内容复现的步骤。请勿上传备份、工作正文、凭据或原请求。
 
-[核心升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.5/docs/release-0.12.5.md#android) · [构建和验签](BUILD.md) · [开发与设备验收](TESTING.md)
+[核心升级说明](https://github.com/MCB-SMART-BOY/mcbtodo/blob/v0.12.6/docs/release-0.12.6.md#android) · [构建和验签](BUILD.md) · [开发与设备验收](TESTING.md)
