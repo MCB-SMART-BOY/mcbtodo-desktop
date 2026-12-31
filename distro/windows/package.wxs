@@ -6,43 +6,95 @@
     <?define Name="mcbtodo" ?>
     <?define Upgrade="57099B76-6021-4B44-A35F-36E993361943" ?>
   <?endif?>
+  <?define SetupKey="Software\MCB-SMART-BOY\$(var.Name)\Installer" ?>
   <Package Name="$(var.Name)" Manufacturer="MCB-SMART-BOY" Version="$(var.Version)"
            UpgradeCode="$(var.Upgrade)" Language="1033" Scope="perMachine" InstallerVersion="500">
-    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of [ProductName] is installed." />
+    <!-- Repackage the same verified binaries without leaving two registrations.
+         A lower three-part version must still be rejected. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of [ProductName] is installed." />
     <MediaTemplate EmbedCab="yes" />
     <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
     <ui:WixUI Id="WixUI_FeatureTree" />
+    <?include scope.wxi ?>
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <!-- Explicit locations win. Never take a machine install path from HKCU. -->
+    <Property Id="PREVIOUS_MACHINE_FOLDER">
+      <RegistrySearch Id="MachineFolder" Root="HKLM" Key="$(var.SetupKey)" Name="Directory" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="PREVIOUS_USER_FOLDER">
+      <RegistrySearch Id="UserFolder" Root="HKCU" Key="$(var.SetupKey)" Name="Directory" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Action="RecallMachineFolder" Value="[PREVIOUS_MACHINE_FOLDER]"
+                 After="AppSearch" Sequence="both" Condition="NOT INSTALLFOLDER AND ALLUSERS AND PREVIOUS_MACHINE_FOLDER" />
+    <SetProperty Id="INSTALLFOLDER" Action="RecallUserFolder" Value="[PREVIOUS_USER_FOLDER]"
+                 After="AppSearch" Sequence="both" Condition="NOT INSTALLFOLDER AND NOT ALLUSERS AND PREVIOUS_USER_FOLDER" />
     <?if $(var.Product) = Desktop ?>
       <Icon Id="DesktopIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)mcbtodo-desktop.ico" />
       <Property Id="ARPPRODUCTICON" Value="DesktopIcon.ico" />
+      <!-- Preserve the original command line meaning of ADDLOCAL=Desktop. -->
+      <SetProperty Id="ADDLOCAL" Value="Desktop,StartMenu,Guide" Before="CostInitialize" Sequence="both"
+                   Condition="NOT Installed AND ADDLOCAL = &quot;Desktop&quot; AND NOT REMOVE" />
     <?endif?>
+    <!-- A silent feature list must not put an absent executable on PATH or
+         turn a semicolon inside a folder name into another search location. -->
+    <CustomAction Id="CheckPathSelection"
+                  Error="Add to PATH requires the core and a folder name without semicolons. Change the folder or clear Add to PATH." />
+    <InstallExecuteSequence>
+      <Custom Action="CheckPathSelection" Before="InstallValidate"
+              Condition="&amp;AddToPath = 3 AND (INSTALLFOLDER &gt;&lt; &quot;;&quot; OR (&amp;Core &lt;&gt; 3 AND (!Core &lt;&gt; 3 OR &amp;Core = 2)))" />
+    </InstallExecuteSequence>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="$(var.Name)">
+        <Component Id="Location" Guid="*">
+          <RegistryValue Root="HKMU" Key="$(var.SetupKey)" Name="Directory" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        </Component>
         <?if $(var.Product) = Desktop ?>
           <Component Id="Workbench">
-            <File Id="GuiExe" Source="desktop/mcbtodo-desktop.exe" KeyPath="yes">
-              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="mcbtodo Desktop"
-                        WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
-            </File>
+            <File Id="GuiExe" Source="desktop/mcbtodo-desktop.exe" KeyPath="yes" />
           </Component>
           <Component Id="Requirements"><File Source="desktop/requires.json" /></Component>
-          <Component Id="Guide"><File Source="desktop/README.md" /></Component>
+          <Component Id="GuideFile"><File Source="desktop/README.md" /></Component>
           <Component Id="License"><File Source="desktop/LICENSE" /></Component>
           <Component Id="Notices"><File Source="desktop/third-party-notices.md" /></Component>
+          <?foreach Link in StartMenu;DesktopShortcut ?>
+            <?if $(Link) = StartMenu ?>
+              <?define LinkFolder="ProgramMenuFolder" ?>
+            <?else?>
+              <?define LinkFolder="DesktopFolder" ?>
+            <?endif?>
+            <Component Id="$(Link)Link" Guid="*">
+              <RegistryValue Root="HKMU" Key="$(var.SetupKey)" Name="$(Link)" Type="integer" Value="1" KeyPath="yes" />
+              <Shortcut Id="$(Link)" Directory="$(LinkFolder)" Name="mcbtodo Desktop" Advertise="no"
+                        Target="[INSTALLFOLDER]mcbtodo-desktop.exe" WorkingDirectory="INSTALLFOLDER" />
+            </Component>
+            <?undef LinkFolder ?>
+          <?endforeach?>
         <?endif?>
         <Component Id="Engine"><File Source="core/mcbtodo.exe" /></Component>
         <Component Id="EngineLicense"><File Source="core/LICENSE" Name="core-LICENSE" /></Component>
         <Component Id="EngineNotices"><File Source="core/third-party-notices.md" Name="core-third-party-notices.md" /></Component>
+        <!-- Windows Installer owns a single appended PATH entry, never a replacement PATH. -->
+        <Component Id="MachinePath" Guid="*" Condition="ALLUSERS">
+          <RegistryValue Root="HKLM" Key="$(var.SetupKey)" Name="MachinePath" Type="integer" Value="1" KeyPath="yes" />
+          <Environment Id="AppendMachine" Name="PATH" Action="set" Part="last" Value="[INSTALLFOLDER]" System="yes" Permanent="no" />
+        </Component>
+        <Component Id="UserPath" Guid="*" Condition="NOT ALLUSERS">
+          <RegistryValue Root="HKCU" Key="$(var.SetupKey)" Name="UserPath" Type="integer" Value="1" KeyPath="yes" />
+          <Environment Id="AppendUser" Name="PATH" Action="set" Part="last" Value="[INSTALLFOLDER]" System="no" Permanent="no" />
+        </Component>
       </Directory>
     </StandardDirectory>
     <?if $(var.Product) = Desktop ?>
       <StandardDirectory Id="ProgramMenuFolder" />
-      <Feature Id="Desktop" Title="Desktop" Description="Desktop workbench and Start menu shortcut." AllowAbsent="no">
+      <StandardDirectory Id="DesktopFolder" />
+      <Feature Id="Desktop" Title="Desktop" Description="Required. Choose Browse to change the folder for all features."
+               ConfigurableDirectory="INSTALLFOLDER" AllowAbsent="no" AllowAdvertise="no">
         <ComponentRef Id="Workbench" />
         <ComponentRef Id="Requirements" />
-        <ComponentRef Id="Guide" />
         <ComponentRef Id="License" />
         <ComponentRef Id="Notices" />
+        <ComponentRef Id="Location" />
       </Feature>
       <?define Title="Private core" ?>
       <?define Optional="yes" ?>
@@ -50,12 +102,35 @@
     <?else?>
       <?define Title="Command line and workspace core" ?>
       <?define Optional="no" ?>
-      <?define Text="Standalone mcbtodo.exe for terminal commands and Desktop." ?>
+      <?define Text="Required. Choose Browse to change the command line install folder." ?>
     <?endif?>
-    <Feature Id="Core" Title="$(var.Title)" Description="$(var.Text)" Level="1" AllowAbsent="$(var.Optional)">
+    <Feature Id="Core" Title="$(var.Title)" Description="$(var.Text)" Level="1" Display="expand"
+             ConfigurableDirectory="INSTALLFOLDER" AllowAbsent="$(var.Optional)" AllowAdvertise="no">
+      <?if $(var.Product) = Core ?>
+        <ComponentRef Id="Location" />
+      <?endif?>
       <ComponentRef Id="Engine" />
       <ComponentRef Id="EngineLicense" />
       <ComponentRef Id="EngineNotices" />
+      <Feature Id="AddToPath" Title="Add to PATH" Description="Run mcbtodo in new terminals. Appends this folder for the chosen scope. Leave off if already on PATH."
+               ConfigurableDirectory="INSTALLFOLDER" Level="2" AllowAdvertise="no">
+        <ComponentRef Id="MachinePath" />
+        <ComponentRef Id="UserPath" />
+      </Feature>
     </Feature>
+    <?if $(var.Product) = Desktop ?>
+      <Feature Id="StartMenu" Title="Start menu shortcut" Description="Open mcbtodo Desktop from the Start menu."
+               ConfigurableDirectory="INSTALLFOLDER" Level="1" AllowAdvertise="no">
+        <ComponentRef Id="StartMenuLink" />
+      </Feature>
+      <Feature Id="DesktopShortcut" Title="Desktop shortcut" Description="Place a shortcut on the Windows desktop."
+               ConfigurableDirectory="INSTALLFOLDER" Level="2" AllowAdvertise="no">
+        <ComponentRef Id="DesktopShortcutLink" />
+      </Feature>
+      <Feature Id="Guide" Title="Offline guide" Description="Install README.md alongside the program."
+               ConfigurableDirectory="INSTALLFOLDER" Level="1" AllowAdvertise="no">
+        <ComponentRef Id="GuideFile" />
+      </Feature>
+    <?endif?>
   </Package>
 </Wix>

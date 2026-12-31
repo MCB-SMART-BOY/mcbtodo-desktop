@@ -1,4 +1,6 @@
 //! Destructive MSI acceptance is limited to fresh GitHub-hosted Windows runners.
+mod options;
+
 use crate::{build_info, output, root, run, sha256};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -178,6 +180,7 @@ pub fn verify(arch: &str) -> Result<()> {
     for path in [&desktop, &private, &shortcut] {
         absent(path)?;
     }
+    options::exercise(&work, arch, &gui, &core, &mut msi)?;
     let after = workspace(&original, &["head"])?;
     for key in ["root", "epoch", "digest"] {
         ensure!(
