@@ -1,26 +1,22 @@
 # Windows 安装
 
-**只用图形界面，下载[桌面通用包][db]即可。** 它自带核心 0.12.4，Windows 会自动选择 x64 或 ARM64。只想在终端用 `mcbtodo`，单独装 CLI 即可。两者可分别升级和移除。
+**只用图形界面，下载[桌面通用包][db]即可。** 它自带核心 0.12.5，Windows 会自动选择 x64 或 ARM64。只想在终端用 `mcbtodo`，单独装 CLI 即可。两者可分别升级和移除。
 
 | 用途 | 自动选择架构 | x64 | ARM64 |
 | --- | --- | --- | --- |
-| Desktop 0.17.0 | [桌面包][db] | [桌面 x64][dx] | [桌面 ARM64][da] |
-| CLI 0.12.4 | [命令行包][cb] | [命令行 x64][cx] | [命令行 ARM64][ca] |
+| Desktop 0.17.1 | [桌面包][db] | [桌面 x64][dx] | [桌面 ARM64][da] |
+| CLI 0.12.5 | [命令行包][cb] | [命令行 x64][cx] | [命令行 ARM64][ca] |
 
-每个程序选一个文件即可。同一程序的 `.msixbundle` 和 `.msix` 共用应用标识。安装包面向 Windows 10 2004 及以上的桌面系统。系统中显示的包版本采用 `1.主版本.次版本.修订号`，对应桌面 `1.0.17.0`、核心 `1.0.12.4`。程序本身的版本没有变化。
+每个程序选一个文件即可。同一程序的 `.msixbundle` 和 `.msix` 共用应用标识。安装包面向 Windows 10 2004 及以上的桌面系统。系统中显示的包版本采用 `1.主版本.次版本.修订号`，对应桌面 `1.0.17.1`、核心 `1.0.12.5`。程序本身的版本没有变化。
 
 ## 先核对签名
 
-这两套包使用**本次构建专用的自签名证书**，仅用于代码签名，没有公共受信任机构的背书。直接双击时 Windows 可能报发布者不受信任。来源有疑问或摘要不符时，请停止安装。设备受管或不愿更改证书信任时，请咨询管理员，或在策略允许时选择[同架构的 MSI](../../docs/install.md#按平台下载)。MSIX 的签名覆盖内部程序，原始 EXE 和之前的 MSI 仍未单独签名。
+这两套包使用**本次构建专用的自签名证书**，仅用于代码签名，没有公共受信任机构的背书。直接双击时 Windows 可能报发布者不受信任。来源有疑问或摘要不符时，请停止安装。设备受管或不愿更改证书信任时，请咨询管理员。MSIX 的签名覆盖内部程序，原始 EXE 和之前的 MSI 仍未单独签名。
 
-本次[公钥证书](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-windows-msix.cer)到期日为 2028-12-31（UTC）。它的 SHA-256 见下方。
-
-```text
-b41e381d372cf4a9f68fa827952c582a234afaaac35dee2bfa5d2fd8b84a76b2
-```
+每次签发使用独立的公钥证书。旧版证书的指纹和到期日只适用于原来的构建。安装或升级前请核对本版的证书。
 
 1. 从[桌面][d]或[核心][c]发行页选择对应的包、`mcbtodo-windows-msix.cer` 和该页的 `SHA256SUMS.json`。两页提供同一份公钥证书。不要导入他人提供的私钥文件。
-2. 运行下方命令，将包和证书的 SHA-256 与发行说明末尾的同名条目逐一比对。另从[本次 Windows 构建记录](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/actions/runs/52890863493)的 `package` 日志核对证书摘要，并确认来源可信。单独一个相同的发布者名称不足以证明身份。
+2. 运行下方命令，将包和证书的 SHA-256 与 `SHA256SUMS.json` 中的同名条目逐一比对。再检查[Windows 构建记录](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/actions/workflows/windows-installer.yml)，按两个标签和校验清单中 `provenance-windows-msix.json` 的运行编号定位本次签发，在 `package` 日志核对证书摘要。单独一个相同的发布者名称不足以证明身份。
 3. 按照 [Microsoft 关于软件包签名证书的说明](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)，如决定信任本次证书，双击 `.cer`，点「安装证书」→「本地计算机」→「将所有的证书都放入下列存储」→「受信任人」（`Trusted People`）。这一步需要管理员权限，影响这台设备。**请勿放进「受信任的根证书颁发机构」**。
 
 ```powershell
@@ -51,14 +47,14 @@ $volume = Get-AppxVolume -Path F:\ -ErrorAction Stop
 Add-AppxPackage -Path .\mcbtodo-desktop-windows.msixbundle -Volume $volume
 ```
 
-[d]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0
-[db]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows.msixbundle
-[dx]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-x86_64.msix
-[da]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-aarch64.msix
-[c]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4
-[cb]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows.msixbundle
-[cx]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows-x86_64.msix
-[ca]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows-aarch64.msix
+[d]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.1
+[db]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows.msixbundle
+[dx]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows-x86_64.msix
+[da]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.1/mcbtodo-desktop-windows-aarch64.msix
+[c]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.5
+[cb]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows.msixbundle
+[cx]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows-x86_64.msix
+[ca]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.5/mcbtodo-cli-windows-aarch64.msix
 
 ## 兼容原有 MSI 安装
 

@@ -47,7 +47,7 @@ Linux 再运行 `cargo xtask check-sdk`，核对注册表依赖和第三方声�
 需要改 SDK 或构建手机版，才在桌面仓库同级放置配套核心源码。以下从桌面仓库根目录开始，要求 `../mcbtodo` 尚不存在。标签用于重现这一版。联调新代码时，在独立检出中使用相互匹配的提交。
 
 ```bash
-git clone --branch v0.12.4 https://github.com/MCB-SMART-BOY/mcbtodo.git ../mcbtodo
+git clone --branch v0.12.5 https://github.com/MCB-SMART-BOY/mcbtodo.git ../mcbtodo
 cargo build --locked --manifest-path ../mcbtodo/Cargo.toml -p mcbtodo
 cargo xtask local-sdk ../mcbtodo/crates/client --test
 cargo xtask check-pair ../mcbtodo/crates/client target/local-sdk/debug/mcbtodo-desktop ../mcbtodo/target/debug/mcbtodo

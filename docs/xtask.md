@@ -6,9 +6,9 @@
 
 ## 本地 SDK 联调
 
-普通 `cargo build --locked` 使用 crates.io 的 SDK 0.17.0。`check-sdk` 还核对 SDK 清单中 `package.metadata.mcbtodo` 下的 `conversation-api = 1` 和 `native-adapters = 1`，本地联调与发行包共用同一套会话功能。Linux 的[手选程序入口](agents.md#找不到终端里能运行的程序)也使用这份 SDK。改动 SDK 本身时再用下方命令联调源码。
+普通 `cargo build --locked` 使用 crates.io 的 SDK 0.17.1。`check-sdk` 还核对 SDK 清单中 `package.metadata.mcbtodo` 下的 `conversation-api = 1` 和 `native-adapters = 1`，本地联调与发行包共用同一套会话功能。Linux 的[手选程序入口](agents.md#找不到终端里能运行的程序)也使用这份 SDK。改动 SDK 本身时再用下方命令联调源码。
 
-请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.17.0、核心 0.12.4、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
+请把 mcbtodo 和 mcbtodo-desktop 检出到同一个父目录，确保 SDK 0.17.1、核心 0.12.5、IPC 13 和 meros-dag 0.2.0 配套。请先在核心仓库构建 `cargo build --locked -p mcbtodo`。以下 Linux 示例从 Desktop 根目录运行，假设核心和桌面均使用默认输出目录。
 
 ```sh
 cargo xtask local-sdk ../mcbtodo/crates/client --test
@@ -56,12 +56,12 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-下载两个架构的核心 Linux tar.gz、两个架构的 CLI 单包 MSIX 和核心 `SHA256SUMS.json`。把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.4` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
+下载两个架构的核心 Linux tar.gz、两个架构的 CLI 单包 MSIX 和核心 `SHA256SUMS.json`。把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.5` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
 
 ```sh
 build=$(mktemp -d) &&
   cargo build --locked --target-dir "$build" --bin mcbtodo-desktop &&
-  cargo xtask core-fixture "$CORE_DIST" --version 0.12.4 --commit "$CORE_COMMIT" \
+  cargo xtask core-fixture "$CORE_DIST" --version 0.12.5 --commit "$CORE_COMMIT" \
     --binary "$build/debug/mcbtodo-desktop" > "$build/core-release.json" &&
   diff -u tests/core-release.json "$build/core-release.json"
 ```
@@ -70,11 +70,11 @@ build=$(mktemp -d) &&
 
 ### Windows MSIX
 
-[MSIX 工作流](../.github/workflows/windows-installer.yml) 以两份正式标签为输入。在干净的 Windows 原生环境执行 `cargo xtask msix-prepare --arch x86_64 --desktop-tag v0.17.0 --core-tag v0.12.4`，ARM64 改用 `--arch aarch64`。只在发行前演练时指定 `--desktop-run-id`。每台主机检查下载来源、归档、程序摘要、PE 架构和 SDK 契约，写入 `target/msix/stage`。
+[MSIX 工作流](../.github/workflows/windows-installer.yml) 以两份正式标签为输入。在干净的 Windows 原生环境执行 `cargo xtask msix-prepare --arch x86_64 --desktop-tag v0.17.1 --core-tag v0.12.5`，ARM64 改用 `--arch aarch64`。只在发行前演练时指定 `--desktop-run-id`。每台主机检查下载来源、归档、程序摘要、PE 架构和 SDK 契约，写入 `target/msix/stage`。
 
 `pack.ps1` 汇总两台主机的输出，使用 Windows SDK 打包并签名。`verify.ps1` 在两个一次性 Windows 环境安装通用包和单架构包，检查内置核心和独立 CLI，并在卸载桌面后用 CLI 重开包外工作区。构建不自动修改发行页。详见[签名与安装](../distro/windows/README.md)。
 
-公开安装检查的 `msix_run_id` 指向同一主分支提交生成的成功签名任务。[安装工作流](../.github/workflows/release-install.yml) 核准来源、两端版本与构建产物的完整摘要，将其中的证明摘要传给两台原生 Windows 主机。检查公开下载时不会以发行页自身的证明作为信任起点。首次发布的核心 0.12.4 与桌面 0.17.0 仍可省略此参数，沿用已审核的固定摘要。
+公开安装检查的 `msix_run_id` 指向同一主分支提交生成的成功签名任务。[安装工作流](../.github/workflows/release-install.yml) 核准来源、两端版本与构建产物的完整摘要，将其中的证明摘要传给两台原生 Windows 主机。检查公开下载时不会以发行页自身的证明作为信任起点。仅原核心 0.12.4 与桌面 0.17.0 的组合可以省略此参数，沿用已审核的固定摘要。
 
 ### 旧版 Windows MSI
 
@@ -123,8 +123,8 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 
 ```sh
 cargo xtask release-install archive \
-  --core-version 0.12.4 --core-commit "$CORE_COMMIT" \
-  --desktop-version 0.17.0 --desktop-commit "$DESKTOP_COMMIT"
+  --core-version 0.12.5 --core-commit "$CORE_COMMIT" \
+  --desktop-version 0.17.1 --desktop-commit "$DESKTOP_COMMIT"
 ```
 
 公开归档和传统安装器的检查用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
@@ -142,7 +142,7 @@ Linux 的[窗口与渲染后端](../vendor/mcbtodo-gpui-linux/README.md)将上�
 
 ## 发布 Cargo 包
 
-先核对公开 SDK 0.17.0 和配套核心 0.12.4，运行 `cargo xtask check-sdk`。Linux 需要 `mcbtodo-gpui-linux 0.14.1`。从干净的桌面检出先发布该后端，核对注册表归档与本地源码，再发布桌面包。后端的[单元测试](../vendor/mcbtodo-gpui-linux/README.md#backend-tests)使用固定版本字体，打包和安装不使用这些测试字体。
+先核对公开 SDK 0.17.1 和配套核心 0.12.5，运行 `cargo xtask check-sdk`。Linux 需要 `mcbtodo-gpui-linux 0.14.1`。从干净的桌面检出先发布该后端，核对注册表归档与本地源码，再发布桌面包。后端的[单元测试](../vendor/mcbtodo-gpui-linux/README.md#backend-tests)使用固定版本字体，打包和安装不使用这些测试字体。
 
 从干净的桌面提交运行 `cargo package --locked` 和 `cargo publish --locked --dry-run`，核对规范化清单、二进制资源、许可证和 Git 来源。核准后仅发布桌面主包，在空目录按 [Cargo 安装](install.md#用-cargo-安装)复核版本、共享模型绑定、启动、模糊和关闭。以后若修改 Linux 后端，先在单独提交更新其版本、核对来源、测试并发布，通过注册表下载校验后再打包桌面主包。不要在用户的 Cargo 配置中设置补丁。
 

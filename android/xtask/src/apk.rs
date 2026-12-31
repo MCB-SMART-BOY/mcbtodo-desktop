@@ -49,7 +49,7 @@ impl Identity {
                 activity: ACTIVITY,
                 manifest: "AndroidManifest.xml",
                 version: version.to_owned(),
-                code: "10",
+                code: "11",
                 permissions: &["uses-permission: name='android.permission.POST_NOTIFICATIONS'"],
             }
         })
@@ -412,7 +412,7 @@ mod tests {
             )
         );
         let manifest =
-            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='10' versionName='0.17.0'
+            "package: name='io.github.mcbsmartboy.mcbtodo' versionCode='11' versionName='0.17.1'
 minSdkVersion:'26'
 targetSdkVersion:'37'
 launchable-activity: name='dev.gpui.mobile.GpuiActivity'
@@ -421,8 +421,8 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
         production.verify(manifest)?;
         assert!(lab.verify(manifest).is_err());
         for (from, to) in [
-            ("0.17.0", "0.16.0"),
-            ("versionCode='10'", "versionCode='9'"),
+            ("0.17.1", "0.17.0"),
+            ("versionCode='11'", "versionCode='10'"),
             ("x86_64", "x86"),
             ("GpuiActivity", "UnknownActivity"),
             ("37", "36"),
@@ -438,7 +438,7 @@ uses-permission: name='android.permission.POST_NOTIFICATIONS'";
                 ))
                 .is_err()
         );
-        assert!(Identity::new("0.17.0-rc", false).is_err());
+        assert!(Identity::new("0.17.1-rc", false).is_err());
         Ok(())
     }
 

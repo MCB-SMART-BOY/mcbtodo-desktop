@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-codex"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "mcbtodo-ports",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-omp"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4487,7 +4487,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-opencode"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-agent-pi"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -4503,7 +4503,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-android-desktop"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-android-owner"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "chrono-tz",
@@ -4565,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-application"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4585,7 +4585,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-client"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4612,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-desktop"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-mobile"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4789,7 +4789,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-storage-sqlite"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4810,7 +4810,7 @@ dependencies = [
 
 [[package]]
 name = "mcbtodo-vault"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "blake3",
