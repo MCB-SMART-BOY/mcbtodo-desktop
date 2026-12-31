@@ -2,6 +2,8 @@
 //! run a system transaction.
 mod archive;
 mod inputs;
+#[cfg(any(windows, test))]
+mod msix;
 #[cfg(target_os = "linux")]
 mod runtime;
 mod workspace;
@@ -23,6 +25,8 @@ pub enum Mode {
     Packages,
     #[cfg(windows)]
     Msi,
+    #[cfg(windows)]
+    Msix,
 }
 
 #[derive(Args)]
@@ -73,6 +77,8 @@ impl Options {
             Mode::Packages => crate::upgrade::paired(dir.path(), &pair),
             #[cfg(windows)]
             Mode::Msi => crate::msi_test::paired(dir.path(), &pair),
+            #[cfg(windows)]
+            Mode::Msix => msix::paired(&pair),
         }?;
         println!("Verified {:?} installation on {OS}-{ARCH}", self.mode);
         Ok(())

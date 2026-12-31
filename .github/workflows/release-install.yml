@@ -10,6 +10,12 @@ on:
         description: Published Desktop version without the v prefix
         required: true
         default: '0.17.0'
+      windows_installer:
+        description: Windows installer to check alongside the portable archives
+        type: choice
+        required: true
+        default: msix
+        options: [msix, msi, both]
 
 permissions:
   contents: read
@@ -69,8 +75,14 @@ jobs:
           cargo xtask setup-runner
           cargo xtask release-install packages --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
             --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
+      - name: Install public MSIX bundles and native packages and reopen a workspace
+        if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != '' && inputs.windows_installer != 'msi'
+        shell: bash
+        run: |
+          cargo xtask release-install msix --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \
+            --desktop-version "$DESKTOP_VERSION" --desktop-commit "$DESKTOP_COMMIT"
       - name: Install and repair native MSIs and validate both published WinGet manifests on x64
-        if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != ''
+        if: runner.os == 'Windows' && !cancelled() && env.CORE_COMMIT != '' && inputs.windows_installer != 'msix'
         shell: bash
         run: |
           cargo xtask release-install msi --core-version "$CORE_VERSION" --core-commit "$CORE_COMMIT" \

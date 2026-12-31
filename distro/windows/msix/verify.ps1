@@ -1,4 +1,8 @@
 # Use Windows PowerShell for the inbox Appx module on both runner families.
+param(
+    [string]$BuildCommit = $env:GITHUB_SHA,
+    [string]$BuildRun = $env:GITHUB_RUN_ID
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -20,7 +24,7 @@ if ((Get-Sha256 $certificatePath) -cne $env:CERT_SHA256 -or (Get-Sha256 $proofPa
 $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
 $arch = $env:ARCH
 $source = $proof.inputs.$arch
-if ($proof.builder_commit -cne $env:GITHUB_SHA -or $proof.run_id -ne $env:GITHUB_RUN_ID -or
+if ($proof.builder_commit -cne $BuildCommit -or $proof.run_id -ne $BuildRun -or
     $proof.signing.certificate_sha256 -cne $env:CERT_SHA256 -or $source.platform -cne "windows-$arch") {
     throw 'Unexpected package inputs'
 }
@@ -98,6 +102,7 @@ try {
     $private = Test-PrivateCore $desktop -Initialize
     Test-Pair $gui $private.engine
     $initial = $private.workspace
+    $item = $private.item
     $cli = Install-CheckedPackage cli '.msixbundle'
     $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\mcbtodo.exe'
     $aliasInfo = & $alias --build-info | Out-String | ConvertFrom-Json
@@ -110,18 +115,22 @@ try {
     Remove-TestPackage desktop
     $desktop = Install-CheckedPackage desktop "-$arch.msix"
     $cli = Install-CheckedPackage cli "-$arch.msix"
-    $gui = Join-Path $desktop 'mcbtodo-desktop.exe'
+    $gui = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\mcbtodo-desktop.exe'
     $cliInfo = & $alias --build-info | Out-String | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Standalone CLI did not start' }
     Test-Pair $gui $cliInfo
     Remove-TestPackage desktop
-    $after = & $alias --vault $vault workspace head | Out-String | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw 'Standalone CLI could not reopen workspace' }
+    $reopened = & $alias --vault $vault workspace show | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE -or $reopened.items.Count -ne 1 -or $reopened.items[0].title -cne 'MSIX handoff' -or
+        !$item -or $item -cne $private.item -or $item -cne $reopened.items[0].id) {
+        throw 'Standalone CLI did not reopen the same workspace item'
+    }
+    $after = $reopened.cursor
     foreach ($key in 'root','epoch','digest') {
         if (!$after.$key -or $initial.$key -cne $after.$key -or $initial.$key -cne $private.workspace.$key) { throw "Workspace $key changed" }
     }
     Remove-TestPackage cli
-    Write-Host 'PRESERVED external workspace root, epoch and digest after both removal orders'
+    Write-Host 'PRESERVED external workspace, item ID, title, root, epoch and digest after both removal orders'
 } finally {
     try {
         foreach ($kind in $ids.Keys) { Remove-TestPackage $kind }

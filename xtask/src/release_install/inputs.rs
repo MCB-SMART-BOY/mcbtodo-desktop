@@ -1,4 +1,4 @@
-//! Each repository publishes its own MSI and metadata. A CLI installer
+//! Each repository publishes its own installers and metadata. A CLI installer
 //! reported by a different Desktop build is not the published CLI installer.
 use super::{Mode, Options};
 use crate::{run, verified};
@@ -134,30 +134,34 @@ struct Asset {
 }
 
 impl Release<'_> {
-    fn file(&self, dir: &Path, name: &str) -> Result<String> {
+    fn download_asset(&self, dir: &Path, file: &str) -> Result<()> {
         let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        let url = format!(
+            "https://github.com/MCB-SMART-BOY/{}/releases/download/v{}/{file}",
+            self.repo, self.version
+        );
+        run(Command::new(curl)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .args([
+                "-q",
+                "-fsSL",
+                "--retry",
+                "3",
+                "--proto",
+                "=https",
+                "--max-time",
+                "180",
+                &url,
+                "-o",
+            ])
+            .arg(dir.join(file)))?;
+        Ok(())
+    }
+
+    fn file(&self, dir: &Path, name: &str) -> Result<String> {
         for suffix in ["", ".sha256"] {
-            let file = format!("{name}{suffix}");
-            let url = format!(
-                "https://github.com/MCB-SMART-BOY/{}/releases/download/v{}/{file}",
-                self.repo, self.version
-            );
-            run(Command::new(curl)
-                .env_remove("GH_TOKEN")
-                .env_remove("GITHUB_TOKEN")
-                .args([
-                    "-q",
-                    "-fsSL",
-                    "--retry",
-                    "3",
-                    "--proto",
-                    "=https",
-                    "--max-time",
-                    "180",
-                    &url,
-                    "-o",
-                ])
-                .arg(dir.join(&file)))?;
+            self.download_asset(dir, &format!("{name}{suffix}"))?;
         }
         let hash = verified(dir, name)?;
         println!("{} v{} {hash}  {name}", self.repo, self.version);
@@ -262,6 +266,12 @@ impl Release<'_> {
                     &record,
                 )?;
                 dir.to_owned()
+            }
+            #[cfg(windows)]
+            Mode::Msix => {
+                // Both repositories publish the same pinned build record.
+                super::msix::download(dir, core, |name| self.download_asset(dir, name))?;
+                dir.to_path_buf()
             }
             #[cfg(windows)]
             Mode::Msi => {
