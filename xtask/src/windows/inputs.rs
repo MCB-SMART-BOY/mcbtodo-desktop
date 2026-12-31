@@ -50,22 +50,45 @@ fn check_run(run: &Value, repo: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract(work: &Path, stem: &str, dir: &Path, members: &[&str]) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(File::open(work.join(format!("{stem}.zip")))?)?;
-    ensure!(!zip.has_duplicate_names(), "duplicate ZIP member in {stem}");
+pub(crate) fn extract(work: &Path, stem: &str, dir: &Path, members: &[&str]) -> Result<()> {
+    extract_files(
+        &work.join(format!("{stem}.zip")),
+        &format!("{stem}/"),
+        dir,
+        members,
+    )
+}
+
+pub(crate) fn extract_msix(file: &Path, dir: &Path, members: &[&str]) -> Result<()> {
+    extract_files(file, "", dir, members)
+}
+
+fn extract_files(file: &Path, prefix: &str, dir: &Path, members: &[&str]) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(File::open(file)?)?;
+    ensure!(
+        !zip.has_duplicate_names(),
+        "duplicate Windows package member"
+    );
     fs::create_dir(dir)?;
     // The core archive also contains examples. Never use an archive-supplied
     // path as an output name or unpack files outside the MSI allowlist.
     for &member in members {
-        let name = format!("{stem}/{member}");
+        let name = format!("{prefix}{member}");
         let mut entry = zip
             .by_name(&name)
             .with_context(|| format!("missing {name}"))?;
         ensure!(
-            entry.name()? == name && entry.is_file() && !entry.is_symlink(),
+            entry.name()? == name
+                && entry.is_file()
+                && !entry.is_symlink()
+                && (1..=268_435_456).contains(&entry.size()),
             "invalid member {name}"
         );
-        let size = io::copy(&mut entry, &mut File::create_new(dir.join(member))?)?;
+        let max = entry.size();
+        let size = io::copy(
+            &mut std::io::Read::take(&mut entry, max + 1),
+            &mut File::create_new(dir.join(member))?,
+        )?;
         ensure!(size != 0 && size == entry.size(), "incomplete {name}");
     }
     Ok(())
@@ -152,7 +175,7 @@ impl Product {
             ),
         };
         let stem = format!("{name}-windows-{arch}");
-        let archive = format!("{stem}.zip");
+
         let record = format!("{record}-windows-{arch}.json");
         let commit = output(
             Command::new("gh")
@@ -183,41 +206,69 @@ impl Product {
                 .arg(format!("desktop-windows-{arch}"))
                 .args(["--dir", "candidate"]))?;
         }
+        let public = if run_id.is_none() {
+            Some(crate::release_files::Download::open(
+                repo,
+                tag,
+                Some(&commit),
+            )?)
+        } else {
+            None
+        };
+        let installed = public.as_ref().is_some_and(|p| p.indexed());
+        let archive = format!("{stem}.{}", if installed { "msix" } else { "zip" });
         for name in [&archive, &record] {
             for file in [name.clone(), format!("{name}.sha256")] {
-                if run_id.is_some() {
+                if let Some(public) = &public {
+                    public.fetch(work, &file)?;
+                } else {
                     let source = work.join("candidate").join(&file);
                     ensure!(
                         source.symlink_metadata()?.is_file(),
                         "missing CI asset {file}"
                     );
                     fs::copy(source, work.join(&file))?;
-                } else {
-                    let url = format!("https://github.com/{repo}/releases/download/{tag}/{file}");
-                    run(Command::new("curl.exe")
-                        .current_dir(work)
-                        .env_remove("GH_TOKEN")
-                        .env_remove("GITHUB_TOKEN")
-                        .args([
-                            "-q", "-fsSL", "--retry", "3", "--proto", "=https", &url, "-o", &file,
-                        ]))?;
                 }
             }
         }
         let record_hash = verified(work, &record)?;
         let meta: Value = serde_json::from_reader(File::open(work.join(&record))?)?;
         self.check_record(&meta, tag, &commit, arch)?;
-        ensure!(
-            meta["asset_sha256"][&archive] == verified(work, &archive)?,
-            "archive digest differs from provenance for {archive}"
-        );
+        let hash = verified(work, &archive)?;
+        if installed {
+            let proof = "provenance-windows-msix.json";
+            public
+                .as_ref()
+                .context("missing public input")?
+                .verified(work, proof)?;
+            let detail: Value = serde_json::from_reader(File::open(work.join(proof))?)?;
+            let source = if self == Self::Core {
+                "core_provenance_sha256"
+            } else {
+                "desktop_provenance_sha256"
+            };
+            ensure!(
+                detail["asset_sha256"][&archive] == hash
+                    && detail["inputs"][arch][source] == record_hash,
+                "MSIX does not match the source build"
+            );
+        } else {
+            ensure!(
+                meta["asset_sha256"][&archive] == hash,
+                "archive digest differs from provenance for {archive}"
+            );
+        }
 
         let dir = work.join(folder);
         let mut members = vec![exe, "LICENSE", "third-party-notices.md"];
         if self == Self::Desktop {
             members.extend(["requires.json", "README.md"]);
         }
-        extract(work, &stem, &dir, &members)?;
+        if installed {
+            extract_msix(&work.join(&archive), &dir, &members)?;
+        } else {
+            extract(work, &stem, &dir, &members)?;
+        }
         let binary = dir.join(exe);
         ensure!(
             meta["binary_sha256"][binary_key] == sha256(&binary)?,

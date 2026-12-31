@@ -14,13 +14,14 @@ bin=/usr/bin
 "$bin/mcbtodo-desktop" --build-info
 ```
 
-**免安装**时，准备同一架构的桌面和核心两个 tar.gz 归档及各自的 .sha256 文件。把这四个文件放进新目录，进入该目录再运行。校验失败就停下，重新取得同版本原件。
+**免安装**　将同一架构的两个 tar.gz 放进**新目录**。将[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/SHA256SUMS.json)另存为 `mcbtodo.json`，[桌面清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json)另存为 `mcbtodo-desktop.json`。在该目录用 Bash 和 `jq` 执行以下命令，校验失败时停止。
 
 ```sh
 (
-  set -e
+  set -eo pipefail
   for name in mcbtodo mcbtodo-desktop; do
-    sha256sum -c "$name-linux-$(uname -m).tar.gz.sha256"
+    file="$name-linux-$(uname -m).tar.gz"
+    jq -er --arg file "$file" '.sha256[$file] + "  " + $file' "$name.json" | sha256sum -c -
   done
   tar -xzf "mcbtodo-linux-$(uname -m).tar.gz"
   tar -xzf "mcbtodo-desktop-linux-$(uname -m).tar.gz"

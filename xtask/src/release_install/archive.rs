@@ -1,20 +1,17 @@
 use super::{History, Pair};
+#[cfg(target_os = "linux")]
 use crate::run;
-use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
+#[cfg(target_os = "linux")]
 fn extract(archive: &Path, dir: &Path, members: &[String]) -> Result<()> {
-    let tar = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("SystemRoot").context("missing SystemRoot")?)
-            .join("System32/tar.exe")
-    } else {
-        PathBuf::from("/usr/bin/tar")
-    };
-    run(Command::new(tar)
+    run(std::process::Command::new("/usr/bin/tar")
         .env("COPYFILE_DISABLE", "1")
         .current_dir(dir)
         .arg("-xf")
@@ -46,19 +43,12 @@ fn install(pair: &Pair, root: &Path) -> Result<(PathBuf, PathBuf)> {
     };
     #[cfg(windows)]
     let (core, desktop) = {
-        use std::env::consts::{ARCH, EXE_SUFFIX, OS};
-        let cli = format!("mcbtodo-cli-{OS}-{ARCH}");
-        let app = format!("mcbtodo-desktop-{OS}-{ARCH}");
-        let name = format!("mcbtodo{EXE_SUFFIX}");
-        extract(&pair.core, root, &[format!("{cli}/{name}")])?;
-        let files: Vec<_> = crate::portable::WINDOWS_FILES
-            .into_iter()
-            .map(|file| format!("{app}/{file}"))
-            .collect();
-        extract(&pair.desktop, root, &files)?;
-        let installed = root.join(&app);
-        let core = installed.join(&name);
-        fs::rename(root.join(cli).join(&name), &core)?;
+        let command = root.join("cli");
+        let installed = root.join("desktop");
+        crate::windows::extract_msix(&pair.core, &command, &["mcbtodo.exe"])?;
+        crate::windows::extract_msix(&pair.desktop, &installed, &crate::portable::WINDOWS_FILES)?;
+        let core = installed.join("mcbtodo.exe");
+        fs::rename(command.join("mcbtodo.exe"), &core)?;
         let desktop = installed.join(crate::portable::EXE);
         (core, desktop)
     };

@@ -6,10 +6,11 @@
 
 ## 签名后核对
 
-在同一目录保存 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-android-0.17.0.apk)、[来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/provenance-android.json)和[独立校验表 SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-android)。在 Linux 上执行第一条命令应看到两个文件均为 `OK`。若有 JDK 和 Android SDK Build Tools，将工具目录加入 PATH，继续核对应用身份和签名。
+将 [APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-android-0.17.0.apk) 和 [Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json) 保存在同一目录。Linux 上可用 `jq` 和 `sha256sum` 比对 APK 摘要，成功时会显示 `OK`。再用 Android SDK Build Tools 核对应用身份和签名。
 
 ```bash
-sha256sum -c SHA256SUMS-android
+apk=mcbtodo-android-0.17.0.apk
+jq -er --arg file "$apk" '.sha256[$file] + "  " + $file' SHA256SUMS.json | sha256sum -c -
 apk=mcbtodo-android-0.17.0.apk
 apksigner verify --verbose --print-certs "$apk"
 aapt2 dump badging "$apk"
@@ -18,7 +19,7 @@ zipalign -c -P 16 4 "$apk"
 
 | 检查项 | 0.17.0 要求 |
 | --- | --- |
-| APK 文件 SHA-256 | 必须与发行页附件摘要和 `SHA256SUMS-android` 中同名行一致 |
+| APK 文件 SHA-256 | 必须与发行页附件摘要和 `SHA256SUMS.json` 的 `sha256` 下同名条目一致 |
 | 唯一签名者证书 SHA-256 | `7c42cc2b276e001133a710b4742d1901f5a9aa4fba2fd083fe21de22df26b278`，和 0.15.0、0.14.0、0.13.0 相同，v2 和 v3 都应通过 |
 | 包名与版本 | `io.github.mcbsmartboy.mcbtodo`，版本名 0.17.0，版本码 10 |
 | 设备与入口 | 最低 API 26，目标 API 37，arm64-v8a 和 x86_64，启动入口 `dev.gpui.mobile.GpuiActivity` |
@@ -77,7 +78,7 @@ cargo xtask build
 
 ## 从已发布的 SDK 构建
 
-[Android 0.17.0 来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/provenance-android.json)记录两个 `android-v0.17.0` 标签的提交、暂存锁和公开包摘要。应用和 SDK 都为 0.17.0，配套核心为 0.12.4，IPC 为 13。用标签检出后，对照来源证明核实两边完整提交号。
+[Desktop 校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json)中的 `records["provenance-android.json"].data` 记录两个 `android-v0.17.0` 标签的提交、暂存锁和公开包摘要。应用和 SDK 都为 0.17.0，配套核心为 0.12.4，IPC 为 13。用标签检出后，对照来源证明核实两边完整提交号。
 
 下表只用于[复验 Android 0.13.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.13.0/provenance-android.json)。其桌面标签 `v0.13.0` 另含安装包测试配对和文档，不能拿来替换 Android 来源。
 
@@ -109,7 +110,7 @@ cargo xtask registry-release ../../android-release
 
 ### 发布 Android 安装包
 
-把同批正式签名 APK、`SHA256SUMS-android` 和 `provenance-android.json` 一起放到 Desktop 同版发行页。核心仓的设备检查使用同仓临时草稿里的原件。先核对资产 ID 与 SHA-256，验收后只把同一批文件公开到 Desktop，保留原始来源记录和桌面端校验表。上传后从公开链接取回三件，按[签名后核对](#签名后核对)复验。旧版 0.13.0 仍保留[核心仓首次发布的原件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)。
+核心仓的设备检查从临时草稿读取正式签名 APK。先核对附件 ID 和 SHA-256。通过后由 `cargo xtask ship` 把同一 APK 放到 Desktop 发行页，来源记录并入 `SHA256SUMS.json`。从公开链接取回 APK 和清单，按[签名后核对](#签名后核对)复验。旧版 0.13.0 仍保留[核心仓首次发布的原件](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/android-v0.13.0)。
 
 ### 怎样比对复建结果
 

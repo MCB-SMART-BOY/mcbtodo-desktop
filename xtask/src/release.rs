@@ -205,7 +205,8 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
         ],
     )?;
     let source = source_name(&version);
-    let src_hash = verified(dist, &source)?;
+    let downloads = crate::release_files::Local::open(dist, REPO, &tag, &commit)?;
+    let src_hash = downloads.digest(&source)?;
     let src = source_tree(root, work.path(), dist, &version, &commit)?;
     let expected = sdk::expected(&src)?;
     ensure!(
@@ -216,10 +217,9 @@ pub fn verify_archives(root: &Path, dist: &Path) -> Result<Verified> {
     let mut paired = None;
     for cpu in arches("linux") {
         let archive = tar_name(cpu);
-        let hash = verified(dist, &archive)?;
+        let hash = downloads.digest(&archive)?;
         let filename = record(cpu);
-        verified(dist, &filename)?;
-        let provenance: Provenance = serde_json::from_reader(File::open(dist.join(filename))?)?;
+        let provenance: Provenance = serde_json::from_str(&downloads.record(&filename)?)?;
         let stage = work.path().join(cpu);
         unpack_desktop(&dist.join(&archive), &stage, cpu)?;
         let info = BuildInfo {
@@ -311,49 +311,6 @@ fn collect(builds: &Path, dist: &Path, version: &str) -> Result<BTreeSet<String>
     Ok(all)
 }
 
-fn release_notes(info: &BuildInfo, core_version: &str) -> String {
-    use crate::guide::{MIGRATION, PLATFORMS};
-    let version = &info.version;
-    let tag = format!("v{version}");
-    let download = format!("https://github.com/{REPO}/releases/download/{tag}");
-    let core_repo = "https://github.com/MCB-SMART-BOY/mcbtodo";
-    let core = format!("{core_repo}/releases/download/v{core_version}");
-    format!(
-        r#"## 本次更新
-
-- Linux 上的 Codex、OpenCode、Pi 和 OMP 可以[共用服务](https://github.com/{REPO}/blob/{tag}/docs/agents.md)，分别选择模型。输入 `/` 查找命令，`@` 选材料。连接后，候选会随接收方公布的能力更新。Pi 和 OMP 可按需保留本次文字对话。
-- 在[会话里写 Markdown](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md)。改进了 Wayland 连续输入时的响应。回复中断时先核对原请求，避免重复发送。用 mcbharness 0.2.0 [交接工作](https://github.com/{REPO}/blob/{tag}/docs/session-workspace.md#从项目交接到下一项工作)时，交接单只传递选中的内容，权限保持不变。
-- 在日程勾选工作范围会同时选中可见子范围。按住 `Shift` 点选只切换本级。左侧箭头只控制折叠，新建工作仍归属当前范围。
-- 「我的一周」按时刻排列，能筛选重叠或逾期的工作。点箭头折叠，点日期跳到当天日程。用 `F9` 查看当前范围和子范围的工作依赖。
-- 在[手账和资料](https://github.com/{REPO}/blob/{tag}/docs/markdown-writing.md)里按章节折叠，查找正文时可定位到折叠内容。实时排版、公式和反向链接仍可用。按 `Ctrl+K` 查找可读文档，选好材料、核对后提问。遇到「部分可查」时，搜索只覆盖已读取的内容。
-- 时段提醒仅本窗口有效，确认提醒不会完成工作。系统托盘可用时，可从托盘隐藏和恢复窗口。升级后请重新审阅未完成的计划。
-
-{MIGRATION}
-
-## 下载与安装
-
-使用归档或 Linux 系统包时，按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。任一字段不同都不能与本版混用。
-
-| 系统 | x64 · Intel / AMD | ARM64 |
-| --- | --- | --- |
-| Windows ZIP | [桌面]({download}/{NAME}-windows-x86_64.zip) · [核心]({core}/mcbtodo-cli-windows-x86_64.zip) | [桌面]({download}/{NAME}-windows-aarch64.zip) · [核心]({core}/mcbtodo-cli-windows-aarch64.zip) |
-| Ubuntu / Debian | [桌面]({download}/{NAME}_{version}-1_amd64.deb) · [核心]({core}/mcbtodo_{core_version}-1_amd64.deb) | [桌面]({download}/{NAME}_{version}-1_arm64.deb) · [核心]({core}/mcbtodo_{core_version}-1_arm64.deb) |
-| Fedora | [桌面]({download}/{NAME}-{version}-1.x86_64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.x86_64.rpm) | [桌面]({download}/{NAME}-{version}-1.aarch64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.aarch64.rpm) |
-| 其他 Linux | [桌面]({download}/{NAME}-linux-x86_64.tar.gz) · [核心]({core}/mcbtodo-linux-x86_64.tar.gz) | [桌面]({download}/{NAME}-linux-aarch64.tar.gz) · [核心]({core}/mcbtodo-linux-aarch64.tar.gz) |
-
-安装前请核对同名 `.sha256` 文件。Windows ZIP 将 `mcbtodo.exe` 放在桌面程序旁。也可将 `MCB_RUNTIME_DIR` 设为独立核心所在目录。本页如有 Desktop MSIX，请先核对证书和安装包。桌面包已含核心，无需另装 CLI。
-
-[安装和启动](https://github.com/{REPO}/blob/{tag}/README.md) · [桌面归档校验和]({download}/SHA256SUMS) · [SDK {sdk}](https://crates.io/crates/mcbtodo-client/{sdk})
-
-## 平台支持
-
-{PLATFORMS}"#,
-        ipc = info.workspace_ipc,
-        contract = info.workspace_contract,
-        sdk = info.sdk
-    )
-}
-
 fn check_builds(builds: &Path) -> Result<()> {
     let mut expected = BTreeSet::from(crate::TARGETS.map(|(os, cpu)| {
         if os == "linux" {
@@ -375,7 +332,7 @@ fn check_builds(builds: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result<()> {
+pub fn assemble(root: &Path, builds: &Path, out: &Path) -> Result<()> {
     let version = sdk::expected(root)?.version;
     let tag = format!("v{version}");
     let commit = package::git(root, &["rev-parse", &format!("refs/tags/{tag}^{{commit}}")])?;
@@ -383,22 +340,8 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
         package::git(root, &["rev-parse", "HEAD"])? == commit,
         "check out {tag} first"
     );
-    if publish {
-        let reference = format!("refs/tags/{tag}");
-        for (key, expected) in [
-            ("GITHUB_REPOSITORY", REPO),
-            ("GITHUB_SHA", commit.as_str()),
-            ("GITHUB_REF", reference.as_str()),
-            ("GITHUB_EVENT_NAME", "push"),
-        ] {
-            ensure!(
-                std::env::var(key).as_deref() == Ok(expected),
-                "publishing requires the original tagged push (missing or incorrect {key})"
-            );
-        }
-    }
     check_builds(builds)?;
-    let (files, info) = new_output(out, |stage| {
+    let info = new_output(out, |stage| {
         let mut files = collect(builds, stage, &version)?;
         let info = verify_archives(root, stage)?.info;
         native::collect(builds, stage, &commit, &info, &mut files)?;
@@ -407,104 +350,18 @@ pub fn assemble(root: &Path, builds: &Path, out: &Path, publish: bool) -> Result
             sums.push_str(&fs::read_to_string(stage.join(format!("{name}.sha256")))?);
         }
         fs::write(stage.join("SHA256SUMS"), sums)?;
-        files.insert("SHA256SUMS".to_string());
-        Ok((files, info))
+        Ok(info)
     })?;
     eprintln!(
         "Verified Desktop {version}, SDK {}, workspace IPC {}",
         info.sdk, info.workspace_ipc
     );
-    if publish {
-        let notes = release_notes(&info, &crate::CoreFixture::read(root)?.version);
-        run(Command::new("gh")
-            .args([
-                "release",
-                "create",
-                &tag,
-                "--repo",
-                REPO,
-                "--verify-tag",
-                "--title",
-                &format!("{NAME} {tag}"),
-                "--notes",
-                &notes,
-            ])
-            .args(files.iter().map(|f| out.join(f))))?;
-    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn notes_link_the_correct_desktop_and_core_releases() -> Result<()> {
-        let info = BuildInfo {
-            version: "0.13.0".into(),
-            sdk: "0.13.0".into(),
-            workspace_ipc: 13,
-            workspace_contract: "segments-v2.plan-set-v2.vault-v1.errors-v1".into(),
-        };
-        let notes = release_notes(&info, "0.12.0");
-        assert!(notes.contains("无需转换"));
-        assert!(notes.contains("重新审阅"));
-        assert!(notes.contains("Ctrl+K") && notes.contains("核对后提问"));
-        assert!(notes.contains("系统托盘"));
-        assert!(notes.contains("F9") && notes.contains("子范围"));
-        assert!(notes.contains("Markdown") && notes.contains("仅本窗口"));
-        assert!(notes.contains("/v0.13.0/docs/session-workspace.md"));
-        assert!(notes.contains("工作范围") && notes.contains("当前范围"));
-        assert!(notes.contains("实时排版") && notes.contains("反向链接"));
-        assert!(notes.contains("Pi 和 OMP") && notes.contains("分别选择模型"));
-        assert!(notes.contains("按章节折叠") && notes.contains("点日期跳到当天日程"));
-        assert!(notes.contains("核对原请求"));
-        assert!(notes.contains(crate::guide::MIGRATION));
-        assert!(notes.contains("0.12.3 的 SQLite 工作区无需转换"));
-        assert!(notes.contains(crate::guide::PLATFORMS));
-        assert!(notes.contains("Linux 和 Windows 均支持本机库主"));
-        assert!(notes.contains("保全新旧两份完整工作区和回执"));
-        assert!(!crate::guide::PLATFORMS.contains("升级"));
-        assert!(!crate::guide::PLATFORMS.contains("恢复"));
-        assert!(!notes.to_lowercase().contains("macos"));
-        assert!(!notes.contains("Apple Silicon"));
-        let mut expected = BTreeSet::new();
-        for cpu in arches("linux") {
-            let deb = deb_arch(cpu)?;
-            let [_, tar, deb_file, rpm] = assets(&info.version, cpu)?;
-            for file in [tar, deb_file, rpm, format!("{NAME}-windows-{cpu}.zip")] {
-                expected.insert(format!(
-                    "https://github.com/{REPO}/releases/download/v0.13.0/{file}"
-                ));
-            }
-            for file in [
-                format!("mcbtodo-linux-{cpu}.tar.gz"),
-                format!("mcbtodo_0.12.0-1_{deb}.deb"),
-                format!("mcbtodo-0.12.0-1.{cpu}.rpm"),
-                format!("mcbtodo-cli-windows-{cpu}.zip"),
-            ] {
-                expected.insert(format!(
-                    "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.0/{file}"
-                ));
-            }
-        }
-        expected.extend([
-            format!("https://github.com/{REPO}/releases/download/v0.13.0/SHA256SUMS"),
-            format!("https://github.com/{REPO}/blob/v0.13.0/README.md"),
-            format!("https://github.com/{REPO}/blob/v0.13.0/docs/agents.md"),
-            format!("https://github.com/{REPO}/blob/v0.13.0/docs/markdown-writing.md"),
-            format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md"),
-            format!("https://github.com/{REPO}/blob/v0.13.0/docs/session-workspace.md#从项目交接到下一项工作"),
-            "https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.0".into(),
-            "https://crates.io/crates/mcbtodo-client/0.13.0".into(),
-        ]);
-        for link in notes.split("](").skip(1) {
-            let (url, _) = link.split_once(')').context("unterminated link")?;
-            ensure!(expected.remove(url), "unexpected or duplicate link: {url}");
-        }
-        ensure!(expected.is_empty(), "missing links: {expected:?}");
-        Ok(())
-    }
 
     // These fixtures exercise metadata and file selection. They are never installed.
     fn builds() -> Result<tempfile::TempDir> {

@@ -47,7 +47,7 @@ Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcb
 | 系统 | 最短路径 | 先确认 |
 | --- | --- | --- |
 | Linux | [两份 tar.gz 解到同一目录](docs/install.md#linux-免安装)，也可用 [DEB、RPM 或 AUR](docs/install.md#linux-系统包) | 图形会话、Vulkan 和中文字体。[试用与系统服务共存](docs/install.md#linux-试用与系统服务) |
-| Windows | [Desktop MSIX 自动选择架构](docs/install.md#windows)，自带核心。也可用 ZIP | 本机 NTFS 工作区。MSIX 使用自签名证书，请先[核对证书](distro/windows/README.md#先核对签名) |
+| Windows | [Desktop MSIX 自动选择架构](docs/install.md#windows)，自带核心。也可使用 MSI | 本机 NTFS 工作区。MSIX 使用自签名证书，请先[核对证书](distro/windows/README.md#先核对签名) |
 
 官方桌面发行覆盖 Linux 和 Windows，各提供 x86_64 与 ARM64。旧版 Mac 用户可查阅 [0.13.0 的归档说明](docs/install.md#macos)。
 
@@ -67,9 +67,9 @@ Linux 和 Windows 都能使用本地 SQLite 工作区。Linux 可通过服务与
 
 ## Android
 
-[下载 Android 0.17.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-android-0.17.0.apk) · [核对 SHA-256](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-android) · [来源证明](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/provenance-android.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
+[下载 Android 0.17.0 APK](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-android-0.17.0.apk) · [校验清单与构建来源](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json) · [Desktop 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0) · [用两项工作试一次](android/README.md#用两项工作试一次)
 
-请先在发行页确认 APK、手机校验表和来源证明已齐。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
+文件摘要可在发行页末尾展开查看。APK 自带核心，支持 ARM64 和 x86_64，使用应用私有的本机工作区。手机与桌面共用 GPUI 工作台，手机在一个系统窗口中切换视图，不能启动 Linux 外部程序。同包升级请[保留旧工作区](android/README.md#保留旧工作区)，勿先卸载或清除数据。导出的[备份](android/README.md#备份与恢复正式版)未加密。
 
 ## 独立构建与启动
 

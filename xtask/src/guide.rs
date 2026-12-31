@@ -26,16 +26,14 @@ pub fn portable(
     crate::check_target(os, arch)?;
     anyhow::ensure!(os == "windows", "unsupported portable platform {os}");
     let launch = r".\mcbtodo-desktop.exe";
-    let archive = crate::core_archive(os, arch);
-    let url = format!(
-        "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{core_version}/{archive}"
-    );
+    let base =
+        format!("https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v{core_version}");
     Ok(format!(
         r#"# mcbtodo Desktop {version} · {os} {arch}
 
-使用 ZIP 时，将解压出的 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁，双击桌面程序启动。使用 Desktop MSIX 时请先核对包签名，安装后从开始菜单打开，包内已含核心。使用 Desktop MSI 时，默认选项 **Private core** 已含核心，可从开始菜单打开。请勿手动覆盖 MSI 安装的私有核心。
+使用 Desktop MSIX 时先核对包签名，安装后从开始菜单打开，包内已含核心。Desktop MSI 的默认选项 **Private core** 已含核心，请勿手动覆盖。
 
-使用便携包时，请下载[配套核心 {core_version}]({url}) 并核对 [SHA-256]({url}.sha256)。使用其他位置的独立核心时，将 `MCB_RUNTIME_DIR` 设为核心所在目录。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。
+如需独立命令行，可下载[配套 CLI {core_version}]({base}/mcbtodo-cli-windows-{arch}.msix) 并核对 [SHA-256 清单]({base}/SHA256SUMS.json)。使用其他位置的独立核心时，将 `MCB_RUNTIME_DIR` 设为核心所在目录。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。
 
 首次启动可新建工作区或打开已有的 SQLite 工作区。也可在程序目录里打开终端，替换示例路径后执行以下命令。
 
@@ -75,13 +73,11 @@ mod tests {
             if os == "linux" {
                 continue;
             }
-            let ext = crate::extension(os);
             let guide = portable(&info, "0.11.0", os, arch)?;
-            let url = format!(
-                "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0/mcbtodo-cli-{os}-{arch}.{ext}"
-            );
-            assert!(guide.contains(&format!("]({url})")));
-            assert!(guide.contains(&format!("]({url}.sha256)")));
+            let base = "https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.11.0";
+            assert!(guide.contains(&format!("]({base}/mcbtodo-cli-windows-{arch}.msix)")));
+            assert!(guide.contains(&format!("]({base}/SHA256SUMS.json)")));
+            assert!(!guide.contains(".zip") && !guide.contains(".sha256"));
             assert_eq!(guide.contains("Private core"), os == "windows");
             assert!(guide.contains(MIGRATION) && guide.contains(PLATFORMS));
             assert!(guide.contains(&info.workspace_contract));

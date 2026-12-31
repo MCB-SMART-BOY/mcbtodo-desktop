@@ -56,7 +56,7 @@ MCB_RUNTIME_DIR="$(cd ../mcbtodo/target/debug && pwd)" cargo xtask sources ../mc
 
 ### 更新 CI 核心样本
 
-收齐配套核心的四份发行归档（Linux 和 Windows 各两份）、每个平台的 `provenance-平台-架构.json` 和各自的 `.sha256` 后，把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.4` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
+下载两个架构的核心 Linux tar.gz、两个架构的 CLI 单包 MSIX 和核心 `SHA256SUMS.json`。把 `CORE_DIST` 设为这些文件所在目录的绝对路径，`CORE_COMMIT` 设为已核实的核心 `v0.12.4` 标签指向的完整提交号。以下命令在同一临时目录构建桌面、输出 JSON，再与仓库里的样本比较。
 
 ```sh
 build=$(mktemp -d) &&
@@ -129,9 +129,9 @@ cargo xtask release-install archive \
 
 公开归档和传统安装器的检查用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
 
-- `archive` 校验公开归档。Linux 检查服务套接字和进程映像。Windows 验证 Authenticode 状态，未签名会明确记录。
+- `archive` 在 Linux 上解压 tar.gz，检查服务套接字和进程映像。在 Windows 上从已核准的 MSIX 提取程序，核对两端构建摘要，另记 EXE 的 Authenticode 状态。
 - Linux 使用 `packages` 在 Bubblewrap 内验证 DEB、RPM 的依赖拒绝、安装与卸载。需要 dpkg、RPM 构建工具、desktop-file-utils 和可用的用户命名空间。外部库与字体使用测试包提供。Arch 的本机验收见[配方说明](../distro/aur/README.md)。
-- Windows 的 `msix` 仅在 GitHub 托管的一次性 Windows 主机执行。先从独立构建记录取得 `provenance-windows-msix.json` 的 SHA-256，核准来源和证书，再更新[安装验收代码中的 `APPROVED`](../xtask/src/release_install/msix.rs)。请勿用待验收下载页自行声明的摘要替代。`cargo xtask release-install msix` 使用与 `archive` 相同的四个版本和提交参数，交叉核对两仓的校验清单、证书、来源、私有核心与独立 CLI。通用包与单架构包按不同顺序安装卸载，检查执行别名和包外工作区。
+- Windows 的 `msix` 仅在 GitHub 托管的一次性 Windows 主机执行。先从独立构建记录取得 `provenance-windows-msix.json` 的 SHA-256，核准来源和证书，在 `msix_run_id` 填入成功的构建号。只有已核准的 0.12.4 与 0.17.0 组合可用[内置摘要](../xtask/src/release_install/msix.rs)。请勿用待验收下载页自行声明的摘要替代。`cargo xtask release-install msix` 使用与 `archive` 相同的四个版本和提交参数，交叉核对两仓的校验清单、证书、来源、私有核心与独立 CLI。通用包与单架构包按不同顺序安装卸载，检查执行别名和包外工作区。
 - Windows 的 `msi` 限一次性原生 GitHub 托管运行器。检查私有核心来源、注册表、快捷方式、修复、选装和卸载。x64 运行器必须用 WinGet 验证两份公开清单，ARM64 有工具时也校验两份。各机只安装本机架构的 MSI。
 
 ## 第三方声明
@@ -160,7 +160,7 @@ Windows 使用 x86_64 和 ARM64 原生机器。在每台机器上先运行 `carg
 将两份 Windows 输出分别放入 `BUILDS/desktop-windows-x86_64` 和 `BUILDS/desktop-windows-aarch64`。加上下面两套 Linux 输出，`BUILDS` 下须恰好有四个目录。复核历史版本时按原标签的来源证明和校验表取件，不把历史附件放进新发行目录。
 
 1. 在两台 Linux 原生构建机上分别运行 `cargo xtask package NEW_OUT`，将输出分别放在 `BUILDS/desktop-x86_64`、`BUILDS/desktop-aarch64`。
-2. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。默认只在本地合并验证。只有原仓库推送对应标签的 CI 显式传入 `--publish` 才调用 GitHub CLI 发布。
+2. 在同一标签检出中运行 `cargo xtask release BUILDS NEW_OUT`。此命令只校验并汇集四个平台的内部产物。桌面 CI 提供 `desktop-distribution`，由[核心仓库的发布流程](https://github.com/MCB-SMART-BOY/mcbtodo/blob/main/docs/ship.md)统一生成发行说明和下载清单。
 3. [生成 Arch 配方](../distro/aur/README.md)只需源码、桌面归档、来源记录及对应摘要。生成器读取 ELF 头检查外来架构，不执行另一架构的程序。
 
 DEB 和 RPM 升级回归需要允许用户命名空间的 Linux 和 util-linux。用普通账户运行以下命令，工具会用 `unshare` 单独为升级测试映射用户身份。前两个目录各放一对当前架构的 DEB 和 RPM，第三项是契约不变的更高版本桌面可执行文件，第四项是同契约的更新核心包目录。只使用可信的本地包。测试在临时根目录和私有包数据库中检查依赖拒绝、文件归属、核心与桌面的分别升级、卸载、重装和示例工作区数据。

@@ -11,7 +11,7 @@
 
 ## 先核对签名
 
-这两套包使用**本次构建专用的自签名证书**，仅用于代码签名，没有公共受信任机构的背书。直接双击时 Windows 可能报发布者不受信任。来源有疑问或摘要不符时，请停止安装。设备受管或不愿更改证书信任时，若已确认软件来源，可用[已发布的 ZIP](../../docs/install.md#按平台下载)。MSIX 的签名覆盖内部程序，原始 EXE 和之前的 MSI 仍未单独签名。
+这两套包使用**本次构建专用的自签名证书**，仅用于代码签名，没有公共受信任机构的背书。直接双击时 Windows 可能报发布者不受信任。来源有疑问或摘要不符时，请停止安装。设备受管或不愿更改证书信任时，请咨询管理员，或在策略允许时选择[同架构的 MSI](../../docs/install.md#按平台下载)。MSIX 的签名覆盖内部程序，原始 EXE 和之前的 MSI 仍未单独签名。
 
 本次[公钥证书](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-windows-msix.cer)到期日为 2028-12-31（UTC）。它的 SHA-256 见下方。
 
@@ -19,8 +19,8 @@
 b41e381d372cf4a9f68fa827952c582a234afaaac35dee2bfa5d2fd8b84a76b2
 ```
 
-1. 从[桌面][d]或[核心][c]发行页选择对应的包、`mcbtodo-windows-msix.cer` 和该页的 `SHA256SUMS-windows-msix`。两页提供同一份公钥证书。不要导入他人提供的私钥文件。
-2. 运行下方命令，核对包和证书各自的 SHA-256。另从[本次 Windows 构建记录](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/actions/runs/52890863493)的 `package` 日志核对证书摘要，并确认来源可信。单独一个相同的发布者名称不足以证明身份。
+1. 从[桌面][d]或[核心][c]发行页选择对应的包、`mcbtodo-windows-msix.cer` 和该页的 `SHA256SUMS.json`。两页提供同一份公钥证书。不要导入他人提供的私钥文件。
+2. 运行下方命令，将包和证书的 SHA-256 与发行说明末尾的同名条目逐一比对。另从[本次 Windows 构建记录](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/actions/runs/52890863493)的 `package` 日志核对证书摘要，并确认来源可信。单独一个相同的发布者名称不足以证明身份。
 3. 按照 [Microsoft 关于软件包签名证书的说明](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)，如决定信任本次证书，双击 `.cer`，点「安装证书」→「本地计算机」→「将所有的证书都放入下列存储」→「受信任人」（`Trusted People`）。这一步需要管理员权限，影响这台设备。**请勿放进「受信任的根证书颁发机构」**。
 
 ```powershell
@@ -38,7 +38,7 @@ Get-FileHash .\mcbtodo-windows-msix.cer -Algorithm SHA256
 
 ## 可选设置
 
-- **安装位置**　Windows 为当前用户管理包文件夹。可用 `Get-AppxVolume -Online` 查看系统已登记的应用卷。要指定卷，按 [Add-AppxPackage](https://learn.microsoft.com/powershell/module/appx/add-appxpackage) 的 `-Volume` 方式安装，见下例。没有可用的其他应用卷时使用默认位置。需要任意目录时可选 ZIP。
+- **安装位置**　Windows 为当前用户管理包文件夹。可用 `Get-AppxVolume -Online` 查看系统已登记的应用卷。要指定卷，按 [Add-AppxPackage](https://learn.microsoft.com/powershell/module/appx/add-appxpackage) 的 `-Volume` 方式安装，见下例。没有可用的其他应用卷时使用默认位置。
 - **桌面快捷方式**　在「运行」中输入 `shell:AppsFolder`，找到 mcbtodo Desktop 后选择「创建快捷方式」。也可自行固定到开始菜单或任务栏。
 - **命令入口**　在系统设置里搜索「应用执行别名」。图形程序提供 `mcbtodo-desktop.exe`，只有独立 CLI 包提供 `mcbtodo.exe`。两个开关互不影响。包不会手动改写 PATH，遇到旧命令优先时可用 `Get-Command mcbtodo -All` 查实际位置。
 - **工作区**　首次启动时选本机 NTFS 上包目录和应用数据目录以外的位置。跨版本打开旧库或移除旧程序前，请备份并关闭相关进程。保留旧库和备份到新版本验证完成。MSIX 的移除或重置可能清除该包的本地状态。
@@ -73,7 +73,7 @@ Add-AppxPackage -Path .\mcbtodo-desktop-windows.msixbundle -Volume $volume
 
 ### 已安装核心或需要独立升级核心
 
-仅在已经有配套核心、并能核对它的位置时取消 **Private core**。准备使用独立安装器时，先在[核心 0.12.4 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4)确认同架构的独立 MSI 和校验值已经公开。缺件时可用默认的 **Private core**，也可以改用[桌面与核心两个 ZIP](../../docs/install.md#按平台下载)。
+仅在已经有配套核心、并能核对它的位置时取消 **Private core**。准备使用独立安装器时，先在[核心 0.12.4 发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4)确认同架构的独立 MSI 和校验值已经公开。缺件时可用默认的 **Private core**。
 
 在功能选择页将 **Private core** 设为不可用，保留 **Desktop**。已安装后也可再次打开 MSI，选择 **Change** 修改。若要静默安装，在管理员终端执行 `msiexec.exe /i mcbtodo-desktop-windows-x86_64.msi ADDLOCAL=Desktop /qn /norestart`，ARM64 请替换文件名。
 
@@ -90,9 +90,22 @@ $env:MCB_RUNTIME_DIR = "$env:ProgramFiles\mcbtodo"
 
 ### 通过 WinGet 选择独立核心
 
-这条路线只安装**独立核心**。同一版核心发行页必须同时提供对应架构的 `.winget.yaml`、清单中引用的独立 MSI 和两份文件的摘要。只有 ZIP 时请按[免安装方式](../../docs/install.md#windows)使用两个 ZIP，或使用默认带 **Private core** 的桌面 MSI。
+这条路线只安装**独立核心**，适用于提供 MSI 的核心版本。WinGet 从发行页下载对应架构的 MSI 并核对摘要。
 
-这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，从[核心发行页](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4)下载对应架构的 `*.winget.yaml`，按同一页的 `SHA256SUMS-windows-msi` 核对清单后在下载目录执行一条对应命令。WinGet 会从该版本核心的 GitHub Release 下载并校验独立 MSI。
+这是[本地清单安装](https://learn.microsoft.com/windows/package-manager/winget/install#local-install)，尚未提交至 WinGet 社区源。已安装 WinGet 且所在设备允许本地清单时，下载[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/SHA256SUMS.json)。在新的空目录中打开 PowerShell，将下面的 `$arch` 设为 `x86_64` 或 `aarch64`，从清单取出同名 YAML，保留原始换行。
+
+```powershell
+$arch = 'x86_64'
+$name = "mcbtodo-cli-windows-$arch.winget.yaml"
+$index = Get-Content .\SHA256SUMS.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$record = $index.records.$name
+if (!$record.data -or (Test-Path $name)) { throw "缺少记录或文件已存在" }
+$path = Join-Path (Get-Location).Path $name
+[IO.File]::WriteAllText($path, $record.data, [Text.UTF8Encoding]::new($false))
+if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $record.sha256) { throw "清单校验失败" }
+```
+
+通过校验后，按架构选择一条命令。
 
 ```powershell
 # Windows x64
@@ -117,6 +130,6 @@ MSI 只更新程序文件。转换旧库前先保留旧程序和完整数据，�
 
 [MSIX 工作流](../../.github/workflows/windows-installer.yml) 在原生 x64 和 ARM64 主机分别执行 `cargo xtask msix-prepare`，逐件检查 Desktop、核心的版本、来源、PE 架构、程序与归档摘要、SDK 和工作区契约。Windows SDK 的 MakeAppx 从核准文件构建两种单架构包及各自的通用包。SignTool 用同一份临时证书签署六个包，构建机在签名后删除密钥。仅导出公钥证书。
 
-两台一次性主机分别部署通用包和本机架构包，检查实际架构、安装字节与协议。桌面包的私有核心在包身份下运行，独立 CLI 从执行别名启动。验收在包外创建工作区并写入一项工作。分别先移除 CLI 和先移除桌面，用保留的程序核对工作编号、标题以及工作区标识、世代和摘要。主机最后移除测试证书。工作流只上传 Actions 产物。[公开安装验收](../../docs/xtask.md#公开安装包验收)会再从两个发行页下载，按打包时核准的来源检查签名和内容。每个发行页单独提供 `SHA256SUMS-windows-msix`，`provenance-windows-msix.json` 记录两个产品的共同来源。
+两台一次性主机分别部署通用包和本机架构包，检查实际架构、安装字节与协议。桌面包的私有核心在包身份下运行，独立 CLI 从执行别名启动。验收在包外创建工作区并写入一项工作。分别先移除 CLI 和先移除桌面，用保留的程序核对工作编号、标题以及工作区标识、世代和摘要。主机最后移除测试证书。工作流只上传 Actions 产物。[公开安装验收](../../docs/xtask.md#公开安装包验收)会再从两个发行页下载，按打包时核准的来源检查签名和内容。两页的 `SHA256SUMS.json` 都在 `records["provenance-windows-msix.json"].data` 中保存相同的签名构建记录。
 
-[旧版 MSI 构建流程](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.0/.github/workflows/windows-installer.yml) 保留在原标签中。原有 MSI、ZIP 和本地 WinGet 清单继续使用各自的摘要。
+[旧版 MSI 构建流程](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.0/.github/workflows/windows-installer.yml) 保留在原标签中。如需复核历史版本，请使用对应版本的文件和清单。

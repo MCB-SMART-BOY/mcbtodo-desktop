@@ -6,9 +6,9 @@
 
 ## 下载与安装
 
-Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mcbtodo 或手里有备份时，先看[保留旧工作区](#保留旧工作区)。** 卸载或清空应用存储会删除私有工作区、旧副本和本机待查请求。若发行页暂未列出这一版的 APK 和手机校验表，请保留原安装。
+Android 8.0 及以上，ARM64 和 x86_64 用同一份 APK。**手机上已有 mcbtodo 或手里有备份时，先看[保留旧工作区](#保留旧工作区)。** 卸载或清空应用存储会删除私有工作区、旧副本和本机待查请求。若发行页暂未列出这一版的 APK 和校验清单，请保留原安装。
 
-1. 在 [Desktop 0.17.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0)顶部的 Android 区域选择 `mcbtodo-android-0.17.0.apk`。下载后把文件的 SHA-256 与手机专用的 [SHA256SUMS-android](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-android) 里 APK 那一行比对。也可以在电脑上[核对文件和签名](BUILD.md#签名后核对)。
+1. 在 [Desktop 0.17.0 发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0)顶部的 Android 区域选择 `mcbtodo-android-0.17.0.apk`。在页末展开「SHA-256 校验清单」即可按文件名比对，也可在电脑上[核对文件和签名](BUILD.md#签名后核对)。
 2. 从手机的下载目录打开核对过的 APK。首次安装选「安装」，已有相同正式应用时应看到更新提示。包名是 `io.github.mcbsmartboy.mcbtodo`，版本码为 10。若系统提示签名冲突、要求卸载或降级，请停止，保留原应用和数据。
 3. 打开应用。只有从未使用过、也没有数据要导入时，才选「新建本地工作区」。不需要登录、联网或另装命令行工具。
 

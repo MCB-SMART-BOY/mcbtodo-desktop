@@ -1,5 +1,7 @@
 //! Build the two native Windows installers from independently verified releases.
 mod inputs;
+#[cfg(windows)]
+pub(crate) use inputs::{extract as extract_staged, extract_msix};
 pub mod msix;
 
 use crate::{output, root, run, save_digest};

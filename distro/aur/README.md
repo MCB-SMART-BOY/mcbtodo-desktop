@@ -59,11 +59,11 @@ bin=/usr/bin
 
 ## 发行与构建
 
-维护者请在桌面仓库的 Git 检出根目录运行以下命令，需要 Rust stable、Bash 和 makepkg。先用 `git rev-parse --verify refs/tags/v0.17.0^{commit}` 核对本地标签指向的完整提交号。解开的源码包没有 Git 标签，只能作为待验证的输入。从[该版桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0)下载以下五个文件和各自的 `.sha256`，同名放进新的 `desktop-assets` 目录。两个架构的文件都要取。
+维护者请在桌面仓库的 Git 检出根目录运行以下命令，需要 Rust stable、Bash 和 makepkg。先用 `git rev-parse --verify refs/tags/v0.17.0^{commit}` 核对本地标签指向的完整提交号。解开的源码包没有 Git 标签，只能作为待验证的输入。从[该版桌面发行页](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0)下载以下四个文件，同名放进新的 `desktop-assets` 目录。两个架构的文件都要取。
 
 - `mcbtodo-desktop-0.17.0-source.tar.gz`
 - `mcbtodo-desktop-linux-{x86_64,aarch64}.tar.gz`
-- `provenance-desktop-linux-{x86_64,aarch64}.json`
+- `SHA256SUMS.json`，含两个平台的构建记录
 
 ```sh
 recipes=$(mktemp -d) &&

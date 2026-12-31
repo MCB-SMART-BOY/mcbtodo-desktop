@@ -36,13 +36,12 @@ Windows 可以直接选[自动匹配架构的 Desktop MSIX](https://github.com/M
 | Linux DEB | [桌面][debian-x64] · [核心][debian-x64-core] | [桌面][debian-arm] · [核心][debian-arm-core] |
 | Linux RPM | [桌面][fedora-x64] · [核心][fedora-x64-core] | [桌面][fedora-arm] · [核心][fedora-arm-core] |
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
-| Win ZIP | [桌面][windows-x64] · [核心][windows-x64-core] | [桌面][windows-arm] · [核心][windows-arm-core] |
 
-归档文件请核对[桌面][desktop]和[核心][core]发行页的同名 `.sha256`。桌面安装器分别提供 [MSIX 清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-windows-msix)和 [MSI 清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-windows-msi)。文件名和摘要必须都匹配。校验值只能帮助检查文件完整性，请先确认下载页所属仓库。离线使用前带齐程序和校验值。
+在[桌面][desktop]或[核心][core]发行页末尾展开「SHA-256 校验清单」，即可按文件名比对。脚本可直接读取[桌面清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json)和[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/SHA256SUMS.json)中的 `sha256` 字段。请先确认下载来源。
 
 ## Windows
 
-只用图形界面时选 [Desktop MSIX](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows.msixbundle)。它使用本次构建的自签名证书。请先[核对公钥证书、信任位置和安装包](../distro/windows/README.md#先核对签名)，再打开文件安装。没有管理员权限或不想更改信任设置时，可将两份 ZIP 中的 `mcbtodo.exe` 和 `mcbtodo-desktop.exe` 放在同一目录运行。原始 EXE 和旧 MSI 未附发布者签名。
+只用图形界面时选 [Desktop MSIX](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows.msixbundle)。它使用本次构建的自签名证书。请先[核对公钥证书、信任位置和安装包](../distro/windows/README.md#先核对签名)，再打开文件安装。设备不便更改证书信任时，请咨询管理员。若允许使用未签名的 MSI，可按上表选择对应架构。
 
 从开始菜单打开 **mcbtodo Desktop**。SQLite 工作区、冷备份和恢复副本都须放在包外的本机 NTFS 卷上。仅在终端也需要 `mcbtodo` 时另装[独立 CLI](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows.msixbundle)。安装两份包后可运行[两项工作练习](first-work.md#windows-在新目录建库)。
 
@@ -58,13 +57,14 @@ Windows 可以直接选[自动匹配架构的 Desktop MSIX](https://github.com/M
 
 ## Linux 免安装
 
-需要图形会话、Vulkan 驱动和中文字体。将本机架构的两份 tar.gz 和同名 .sha256 文件放入**新目录**，在该目录打开 Bash。先校验两份原件，再解压。失败时停下核对文件名和对应版本。
+需要图形会话、Vulkan 驱动和中文字体。将同一架构的两个 tar.gz 放进**新目录**。将[核心清单](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/SHA256SUMS.json)另存为 `mcbtodo.json`，[桌面清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS.json)另存为 `mcbtodo-desktop.json`。在该目录用 Bash 和 `jq` 执行以下命令，校验失败时停止。
 
 ```bash
 (
-  set -e
+  set -eo pipefail
   for name in mcbtodo mcbtodo-desktop; do
-    sha256sum -c "$name-linux-$(uname -m).tar.gz.sha256"
+    file="$name-linux-$(uname -m).tar.gz"
+    jq -er --arg file "$file" '.sha256[$file] + "  " + $file' "$name.json" | sha256sum -c -
   done
   tar -xzf "mcbtodo-linux-$(uname -m).tar.gz"
   tar -xzf "mcbtodo-desktop-linux-$(uname -m).tar.gz"
@@ -91,7 +91,7 @@ bin="$PWD/usr/bin"
 
 ## Linux 系统包
 
-Debian 和 Ubuntu 用 DEB，Fedora 用 RPM。这些命令会修改系统，请只运行当前发行版的一组。示例为 x64，ARM64 须把 `amd64` 换成 `arm64`、`x86_64` 换成 `aarch64`。在下载目录用 `sha256sum -c 文件名.sha256` 逐一校验。
+Debian 和 Ubuntu 用 DEB，Fedora 用 RPM。这些命令会修改系统，请只运行当前发行版的一组。示例为 x64，ARM64 须把 `amd64` 换成 `arm64`、`x86_64` 换成 `aarch64`。在下载目录用 `sha256sum 文件名` 计算摘要，与对应发行页同名行比对。
 
 ```sh
 # Debian / Ubuntu
@@ -125,7 +125,3 @@ sudo dnf install ./mcbtodo-0.12.4-1.x86_64.rpm ./mcbtodo-desktop-0.17.0-1.x86_64
 [linux-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-linux-x86_64.tar.gz
 [linux-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-linux-aarch64.tar.gz
 [linux-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-linux-aarch64.tar.gz
-[windows-x64]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-x86_64.zip
-[windows-x64-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows-x86_64.zip
-[windows-arm]: https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-aarch64.zip
-[windows-arm-core]: https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows-aarch64.zip

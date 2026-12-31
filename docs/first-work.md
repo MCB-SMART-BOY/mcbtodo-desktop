@@ -93,7 +93,7 @@ read -r demo
 
 ## Windows 在新目录建库
 
-请在普通 PowerShell 窗口中开始。以下练习同时用到终端与桌面。使用 [MSIX](../distro/windows/README.md) 时，分别安装 CLI 和 Desktop，启用两个应用执行别名。平时只用图形界面无须安装 CLI。使用默认带 **Private core** 的 MSI 时改用 `$bin = "$env:ProgramFiles\mcbtodo Desktop"`。使用 ZIP 时，先进入放有两个程序的文件夹，改用 `$bin = $PWD.Path`。将练习目录放在本机 NTFS 卷上，避开应用安装目录、`AppData` 和同步目录。这次练习使用新的工作区，程序仍会使用当前 Windows 账号的桌面设置。
+请在普通 PowerShell 窗口中开始。以下练习同时用到终端与桌面。使用 [MSIX](../distro/windows/README.md) 时，分别安装 CLI 和 Desktop，启用两个应用执行别名。平时只用图形界面无须安装 CLI。使用默认带 **Private core** 的 MSI 时改用 `$bin = "$env:ProgramFiles\mcbtodo Desktop"`。将练习目录放在本机 NTFS 卷上，避开应用安装目录、`AppData` 和同步目录。这次练习使用新的工作区，程序仍会使用当前 Windows 账号的桌面设置。
 
 ```powershell
 $bin = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"

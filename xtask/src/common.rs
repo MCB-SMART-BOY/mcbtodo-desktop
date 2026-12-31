@@ -147,6 +147,14 @@ pub struct CoreFixture {
 
 #[cfg(any(test, target_os = "linux", windows))]
 impl CoreFixture {
+    pub fn pin(os: &str, arch: &str) -> String {
+        if os == "windows" {
+            format!("mcbtodo-cli-windows-{arch}.exe")
+        } else {
+            core_archive(os, arch)
+        }
+    }
+
     pub fn read(root: &Path) -> Result<Self> {
         let fixture: Self =
             serde_json::from_reader(File::open(root.join("tests/core-release.json"))?)?;
@@ -155,13 +163,38 @@ impl CoreFixture {
             fixture.sha256.len() == TARGETS.len()
                 && TARGETS
                     .iter()
-                    .all(|&(os, arch)| fixture.sha256.contains_key(&core_archive(os, arch))),
+                    .all(|&(os, arch)| fixture.sha256.contains_key(&Self::pin(os, arch))),
             "core fixture must cover exactly the supported targets"
         );
         Ok(fixture)
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(windows)]
+    pub fn windows_runtime(&self, stage: &Path, arch: &str) -> Result<PathBuf> {
+        let files = crate::release_files::Download::open(
+            "MCB-SMART-BOY/mcbtodo",
+            &format!("v{}", self.version),
+            None,
+        )?;
+        let stem = format!("mcbtodo-cli-windows-{arch}");
+        let runtime = stage.join(&stem);
+        if files.indexed() {
+            let input = format!("{stem}.msix");
+            files.verified(stage, &input)?;
+            crate::windows::extract_msix(&stage.join(input), &runtime, &["mcbtodo.exe"])?;
+        } else {
+            let input = format!("{stem}.zip");
+            files.verified(stage, &input)?;
+            crate::windows::extract_staged(stage, &stem, &runtime, &["mcbtodo.exe"])?;
+        }
+        ensure!(
+            sha256(&runtime.join("mcbtodo.exe"))? == self.sha256[&Self::pin("windows", arch)],
+            "unexpected Windows core executable"
+        );
+        Ok(runtime)
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn fetch(&self, dir: &Path, name: &str, local: Option<&Path>) -> Result<PathBuf> {
         let path = dir.join(name);
         let digest = self

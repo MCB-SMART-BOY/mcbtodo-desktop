@@ -1,15 +1,15 @@
 //! Each repository publishes its own installers and metadata. A CLI installer
 //! reported by a different Desktop build is not the published CLI installer.
 use super::{Mode, Options};
-use crate::{run, verified};
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde_json::Value;
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     env::consts::{ARCH, OS},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Clone, Copy)]
@@ -134,40 +134,6 @@ struct Asset {
 }
 
 impl Release<'_> {
-    fn download_asset(&self, dir: &Path, file: &str) -> Result<()> {
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        let url = format!(
-            "https://github.com/MCB-SMART-BOY/{}/releases/download/v{}/{file}",
-            self.repo, self.version
-        );
-        run(Command::new(curl)
-            .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN")
-            .args([
-                "-q",
-                "-fsSL",
-                "--retry",
-                "3",
-                "--proto",
-                "=https",
-                "--max-time",
-                "180",
-                &url,
-                "-o",
-            ])
-            .arg(dir.join(file)))?;
-        Ok(())
-    }
-
-    fn file(&self, dir: &Path, name: &str) -> Result<String> {
-        for suffix in ["", ".sha256"] {
-            self.download_asset(dir, &format!("{name}{suffix}"))?;
-        }
-        let hash = verified(dir, name)?;
-        println!("{} v{} {hash}  {name}", self.repo, self.version);
-        Ok(hash)
-    }
-
     fn record(&self, meta: &Value, platform: &str) -> Result<()> {
         let version = if self.repo == "mcbtodo" {
             &meta["versions"]["mcbtodo"]
@@ -205,13 +171,18 @@ impl Release<'_> {
     fn download(&self, dir: &Path, mode: Mode, arch: &str) -> Result<Asset> {
         crate::check_target(OS, arch)?;
         fs::create_dir_all(dir)?;
+        let files = crate::release_files::Download::open(
+            &format!("MCB-SMART-BOY/{}", self.repo),
+            &format!("v{}", self.version),
+            Some(self.commit),
+        )?;
         let core = self.repo == "mcbtodo";
         let platform = format!("{OS}-{arch}");
         #[cfg(windows)]
         let product = if core { "mcbtodo-cli" } else { self.repo };
         let prefix = if core { "" } else { "desktop-" };
         let record = format!("provenance-{prefix}{platform}.json");
-        let record_hash = self.file(dir, &record)?;
+        let record_hash = files.verified(dir, &record)?;
         let meta: Value = serde_json::from_slice(&fs::read(dir.join(&record))?)?;
         self.record(&meta, &platform)?;
         let key = if core && cfg!(windows) {
@@ -225,7 +196,7 @@ impl Release<'_> {
             .context("missing release binary digest")?
             .to_owned();
         let check = |name: &str, record: &Value| -> Result<PathBuf> {
-            let digest = self.file(dir, name)?;
+            let digest = files.verified(dir, name)?;
             ensure!(
                 record["asset_sha256"][name] == digest,
                 "release record does not match {name}"
@@ -233,6 +204,13 @@ impl Release<'_> {
             Ok(dir.join(name))
         };
         let path = match mode {
+            #[cfg(windows)]
+            Mode::Archive => {
+                // Use the same externally pinned MSIX input as the install test.
+                super::msix::download(dir, core, |name| files.fetch(dir, name))?;
+                dir.join(format!("{product}-{platform}.msix"))
+            }
+            #[cfg(target_os = "linux")]
             Mode::Archive => {
                 let archive = if core {
                     crate::core_archive(OS, arch)
@@ -245,7 +223,7 @@ impl Release<'_> {
             Mode::Packages => {
                 let record = if core {
                     let file = format!("provenance-core-packages-{platform}.json");
-                    self.file(dir, &file)?;
+                    files.verified(dir, &file)?;
                     let system: Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
                     ensure!(
                         system["inputs"]["mcbtodo"] == meta
@@ -270,13 +248,13 @@ impl Release<'_> {
             #[cfg(windows)]
             Mode::Msix => {
                 // Both repositories publish the same pinned build record.
-                super::msix::download(dir, core, |name| self.download_asset(dir, name))?;
+                super::msix::download(dir, core, |name| files.fetch(dir, name))?;
                 dir.to_path_buf()
             }
             #[cfg(windows)]
             Mode::Msi => {
                 let file = format!("provenance-msi-{platform}.json");
-                self.file(dir, &file)?;
+                files.verified(dir, &file)?;
                 let msi: Value = serde_json::from_slice(&fs::read(dir.join(file))?)?;
                 let part = if core { "core" } else { "desktop" };
                 ensure!(
@@ -293,7 +271,7 @@ impl Release<'_> {
                 let installed = check(&name, &msi)?;
                 if core {
                     let manifest = format!("{product}-{platform}.winget.yaml");
-                    self.file(dir, &manifest)?;
+                    files.verified(dir, &manifest)?;
                     check_manifest(
                         &fs::read_to_string(dir.join(&manifest))?,
                         self.version,

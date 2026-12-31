@@ -1,6 +1,6 @@
 //! Produce the CI core pin from a complete, trusted set of release artifacts.
 //! Never guess a checksum or change a tracked file on partial input.
-use crate::{BuildInfo, verified};
+use crate::BuildInfo;
 use anyhow::{Result, ensure};
 use semver::Version;
 use serde_json::{Value, json};
@@ -19,14 +19,40 @@ pub fn generate(dir: &Path, version: &str, commit: &str, desktop: &BuildInfo) ->
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
         "expected the complete core release commit"
     );
+    let downloads = crate::release_files::Local::open(
+        dir,
+        "MCB-SMART-BOY/mcbtodo",
+        &format!("v{version}"),
+        commit,
+    )?;
     let mut hashes = BTreeMap::new();
     for (os, arch) in crate::TARGETS {
         let platform = format!("{os}-{arch}");
-        let asset = crate::core_archive(os, arch);
+        let msix = os == "windows" && downloads.indexed();
+        let asset = if msix {
+            format!("mcbtodo-cli-windows-{arch}.msix")
+        } else {
+            crate::core_archive(os, arch)
+        };
         let record = format!("provenance-{platform}.json");
-        verified(dir, &record)?;
-        let meta: Value = serde_json::from_reader(File::open(dir.join(&record))?)?;
-        let digest = verified(dir, &asset)?;
+        let source = downloads.record(&record)?;
+        let meta: Value = serde_json::from_str(&source)?;
+        let digest = downloads.digest(&asset)?;
+        if msix {
+            let proof: Value =
+                serde_json::from_str(&downloads.record("provenance-windows-msix.json")?)?;
+            ensure!(
+                proof["asset_sha256"][&asset] == digest
+                    && proof["inputs"][arch]["core_provenance_sha256"]
+                        == crate::digest(source.as_bytes())?,
+                "MSIX and native build do not match"
+            );
+        } else {
+            ensure!(
+                meta["asset_sha256"][&asset] == digest,
+                "unexpected input {asset}"
+            );
+        }
         ensure!(
             meta["repository"] == "MCB-SMART-BOY/mcbtodo"
                 && meta["platform"] == platform
@@ -34,12 +60,35 @@ pub fn generate(dir: &Path, version: &str, commit: &str, desktop: &BuildInfo) ->
                 && meta["commit"] == commit
                 && meta["profile"] == "release"
                 && meta["versions"]["mcbtodo"] == version
-                && meta["asset_sha256"][&asset] == digest
                 && meta["workspace_ipc"] == desktop.workspace_ipc
                 && meta["workspace_contract"] == desktop.workspace_contract,
             "core release identity, checksum or Desktop contract mismatch for {asset}"
         );
-        hashes.insert(asset, digest);
+        let pin = if os == "windows" {
+            let binary = meta["binary_sha256"]["mcbtodo.exe"]
+                .as_str()
+                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| anyhow::anyhow!("missing executable hash"))?;
+            let mut archive = zip::ZipArchive::new(File::open(dir.join(&asset))?)?;
+            ensure!(
+                !archive.has_duplicate_names(),
+                "duplicate core archive member"
+            );
+            let name = if msix {
+                "mcbtodo.exe".to_string()
+            } else {
+                format!("mcbtodo-cli-windows-{arch}/mcbtodo.exe")
+            };
+            let entry = archive.by_name(&name)?;
+            ensure!(
+                entry.is_file() && !entry.is_symlink() && crate::digest(entry)? == binary,
+                "different Windows executable"
+            );
+            binary.to_string()
+        } else {
+            digest
+        };
+        hashes.insert(crate::CoreFixture::pin(os, arch), pin);
     }
     Ok(json!({"version":version, "sha256":hashes}))
 }
@@ -66,11 +115,23 @@ mod tests {
             let platform = format!("{os}-{arch}");
             let asset = crate::core_archive(os, arch);
             let record = format!("provenance-{platform}.json");
-            fs::write(dir.join(&asset), &platform)?;
+            if os == "windows" {
+                use std::io::Write;
+                let mut writer = zip::ZipWriter::new(File::create_new(dir.join(&asset))?);
+                writer.start_file(
+                    format!("mcbtodo-cli-windows-{arch}/mcbtodo.exe"),
+                    zip::write::SimpleFileOptions::default(),
+                )?;
+                writer.write_all(platform.as_bytes())?;
+                writer.finish()?;
+            } else {
+                fs::write(dir.join(&asset), &platform)?;
+            }
             let digest = save_digest(dir, &asset)?;
             let meta = json!({
                 "repository":"MCB-SMART-BOY/mcbtodo","commit":commit,"platform":platform,
                 "tag":"v1.0.0","profile":"release","versions":{"mcbtodo":"1.0.0"},
+                "binary_sha256":{"mcbtodo.exe":crate::digest(platform.as_bytes())?},
                 "asset_sha256":{(asset):digest},"workspace_ipc":12,"workspace_contract":"test"
             });
             fs::write(dir.join(&record), meta.to_string())?;
@@ -97,7 +158,10 @@ mod tests {
         for (os, arch) in crate::TARGETS {
             let name = crate::core_archive(os, arch);
             let mut missing = pin.clone();
-            missing["sha256"].as_object_mut().unwrap().remove(&name);
+            missing["sha256"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&crate::CoreFixture::pin(os, arch));
             fs::write(&path, missing.to_string())?;
             assert!(crate::CoreFixture::read(dir).is_err());
             let saved = dir.join("held");

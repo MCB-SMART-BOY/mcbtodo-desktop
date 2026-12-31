@@ -163,13 +163,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Identify coordinated tags
-        id: release
+      - name: Verify the original tag and commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -184,10 +183,6 @@ jobs:
             tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$ref")
             jq -e --arg sha "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" \
               '.object.type == "commit" and .object.sha == $sha and .tag == $tag' <<< "$tag" >/dev/null
-            subject=$(jq -er .message <<< "$tag")
-            if [[ "$subject" == "mcbtodo ship $GITHUB_REF_NAME" ]]; then
-              echo 'coordinated=true' >> "$GITHUB_OUTPUT"
-            fi
           else
             [[ "$ref" == "$GITHUB_SHA" ]]
           fi
@@ -195,7 +190,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked --manifest-path xtask/Cargo.toml
-      - name: Verify all four builds and publish one desktop release
+      - name: Stage all four builds for the coordinated release
         env:
           RUSTUP_TOOLCHAIN: stable
           GH_TOKEN: ${{ github.token }}
@@ -204,13 +199,8 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --dir "$RUNNER_TEMP/builds" \
             --name desktop-x86_64 --name desktop-aarch64 \
             --name desktop-windows-x86_64 --name desktop-windows-aarch64
-          if [[ "${{ steps.release.outputs.coordinated }}" == true ]]; then
-            cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist"
-          else
-            cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist" --publish
-          fi
+          cargo xtask release "$RUNNER_TEMP/builds" "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.release.outputs.coordinated == 'true'
         with:
           name: desktop-distribution
           path: ${{ runner.temp }}/dist/

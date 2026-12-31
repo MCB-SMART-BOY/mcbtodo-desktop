@@ -2,7 +2,7 @@
 mod aur;
 mod common;
 mod core_fixture;
-#[cfg(any(test, target_os = "linux", windows))]
+#[cfg(any(test, windows))]
 mod guide;
 mod local_sdk;
 mod msi_test;
@@ -12,6 +12,7 @@ mod package;
 mod portable;
 #[cfg(target_os = "linux")]
 mod release;
+mod release_files;
 #[cfg(any(target_os = "linux", windows))]
 mod release_install;
 #[cfg(target_os = "linux")]
@@ -72,7 +73,7 @@ enum Task {
         #[arg(long)]
         binary: PathBuf,
     },
-    /// Prepare MSIX packages on a native Windows host from paired, verified release ZIPs.
+    /// Prepare MSIX packages on a native Windows host from verified native builds or published MSIX files.
     MsixPrepare {
         #[arg(long, value_parser = ["x86_64", "aarch64"])]
         arch: String,
@@ -182,14 +183,9 @@ enum Task {
         next: PathBuf,
         next_core: PathBuf,
     },
-    /// Verify and combine all four native builds. Upload only with --publish.
+    /// Verify and stage all four builds for the coordinated release.
     #[cfg(target_os = "linux")]
-    Release {
-        builds: PathBuf,
-        out: PathBuf,
-        #[arg(long)]
-        publish: bool,
-    },
+    Release { builds: PathBuf, out: PathBuf },
 }
 
 fn main() -> Result<()> {
@@ -325,10 +321,6 @@ fn main() -> Result<()> {
             next_core,
         } => aur::upgrade(&core, &first, &next, &next_core),
         #[cfg(target_os = "linux")]
-        Task::Release {
-            builds,
-            out,
-            publish,
-        } => release::assemble(&root, &builds, &out, publish),
+        Task::Release { builds, out } => release::assemble(&root, &builds, &out),
     }
 }

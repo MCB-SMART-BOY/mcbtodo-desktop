@@ -85,11 +85,7 @@ mod native {
 
     // Use the exact published CLI, never a checkout or a runtime from the host.
     fn test_cli(fixture: &crate::CoreFixture, stage: &Path, info: &BuildInfo) -> Result<PathBuf> {
-        let stem = format!("mcbtodo-cli-{OS}-{ARCH}");
-        let name = crate::core_archive(OS, ARCH);
-        fixture.fetch(stage, &name, None)?;
-        run(tar()?.current_dir(stage).args(["-xf", &name]))?;
-        let runtime = stage.join(stem);
+        let runtime = fixture.windows_runtime(stage, ARCH)?;
         let cli = runtime.join(format!("mcbtodo{EXE_SUFFIX}"));
         check_windows(&cli, ARCH)?;
         crate::check_core(
