@@ -19,31 +19,34 @@ mcbtodo-desktop --build-info
 
 ## 先核对配套
 
-[桌面 0.17.0][desktop] 配套[核心 0.12.4][core]。在 Windows MSI 中保留默认勾选的 **Private core** 即可装入配套核心。选择其他安装方式时，请同时下载对应架构的桌面和核心。运行两个程序的 `--build-info`，确认 `workspace_ipc` 都是 13，`workspace_contract` 都是 `segments-v2.plan-set-v2.vault-v1.errors-v1`。
+[桌面 0.17.0][desktop] 配套[核心 0.12.4][core]。Windows Desktop MSIX 自带核心。旧版 MSI 也可保留默认选中的 **Private core**。使用独立程序时，请同时下载对应架构的桌面和核心，运行两个程序的 `--build-info`，确认 `workspace_ipc` 都是 13，`workspace_contract` 都是 `segments-v2.plan-set-v2.vault-v1.errors-v1`。
 
 IPC 是两个程序通信时的协议号，契约说明它们对工作区数据和操作的约定。两项都要一致。桌面已内置 SDK 0.17.0，无需另装。遇到「找不到核心程序」或版本不符，先查程序路径、版本和执行权限，**不要新建、转换或删除工作区**。
 
 ## 按平台下载
 
+Windows 可以直接选[自动匹配架构的 Desktop MSIX](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows.msixbundle)，安装前先[核对自签名证书](../distro/windows/README.md#先核对签名)。
+
 官方桌面发行只覆盖 Linux 和 Windows，各有 x64 和 ARM64。Windows 的 Intel 和 AMD 电脑选 x64，Windows on Arm 选 ARM64。Linux 可用 `uname -m` 查看，`x86_64` 对应 x64，`aarch64` 对应 ARM64。
 
 | 安装包 | x64 | ARM64 |
 | --- | --- | --- |
-| Windows | [安装 MSI][msi-x64] | [安装 MSI][msi-arm] |
+| [Windows MSIX](#windows) | [桌面 x64](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-x86_64.msix) | [桌面 ARM64](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows-aarch64.msix) |
+| Windows MSI | [安装 MSI][msi-x64] | [安装 MSI][msi-arm] |
 | Linux DEB | [桌面][debian-x64] · [核心][debian-x64-core] | [桌面][debian-arm] · [核心][debian-arm-core] |
 | Linux RPM | [桌面][fedora-x64] · [核心][fedora-x64-core] | [桌面][fedora-arm] · [核心][fedora-arm-core] |
 | Linux tar.gz | [桌面][linux-x64] · [核心][linux-x64-core] | [桌面][linux-arm] · [核心][linux-arm-core] |
 | Win ZIP | [桌面][windows-x64] · [核心][windows-x64-core] | [桌面][windows-arm] · [核心][windows-arm-core] |
 
-安装前请在[桌面][desktop]和[核心][core]发行页核对同名的 `.sha256` 文件。MSI 使用独立的 [Windows 安装包校验清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-windows-msi)。文件名和摘要必须都匹配。校验值只能帮助检查文件完整性，请先确认下载页所属仓库。离线使用前带齐程序和校验值。
+归档文件请核对[桌面][desktop]和[核心][core]发行页的同名 `.sha256`。桌面安装器分别提供 [MSIX 清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-windows-msix)和 [MSI 清单](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/SHA256SUMS-windows-msi)。文件名和摘要必须都匹配。校验值只能帮助检查文件完整性，请先确认下载页所属仓库。离线使用前带齐程序和校验值。
 
 ## Windows
 
-Windows 的 ZIP 和安装程序分批提供。先在[桌面发行页][desktop]确认同版本同架构的 Desktop MSI 和校验文件都在，再选 MSI。若尚无 MSI，下载[表中 Win ZIP 一行](#按平台下载)的桌面和核心两份程序包。不要拿旧版安装器配新版核心。
+只用图形界面时选 [Desktop MSIX](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/download/v0.17.0/mcbtodo-desktop-windows.msixbundle)。它使用本次构建的自签名证书。请先[核对公钥证书、信任位置和安装包](../distro/windows/README.md#先核对签名)，再打开文件安装。没有管理员权限或不想更改信任设置时，可将两份 ZIP 中的 `mcbtodo.exe` 和 `mcbtodo-desktop.exe` 放在同一目录运行。原始 EXE 和旧 MSI 未附发布者签名。
 
-安装 MSI 需要管理员权限。安装后从开始菜单打开 **mcbtodo Desktop**。使用 ZIP 时，将 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁。SQLite 工作区、冷备份和恢复副本都须放在本机 NTFS 卷上。程序和安装包未附发布者签名。[安装选项与 WinGet 本地清单](../distro/windows/README.md)
+从开始菜单打开 **mcbtodo Desktop**。SQLite 工作区、冷备份和恢复副本都须放在包外的本机 NTFS 卷上。仅在终端也需要 `mcbtodo` 时另装[独立 CLI](https://github.com/MCB-SMART-BOY/mcbtodo/releases/download/v0.12.4/mcbtodo-cli-windows.msixbundle)。安装两份包后可运行[两项工作练习](first-work.md#windows-在新目录建库)。
 
-在 PowerShell 里以 x64 MSI 为例，运行 `Get-FileHash .\mcbtodo-desktop-windows-x86_64.msi -Algorithm SHA256`，将输出与校验清单逐字对照。ZIP 也可用同一命令换成实际文件名。默认安装后运行[两项工作练习](first-work.md#windows-在新目录建库)。若要单独更新核心，先读[取消 Private core 的条件](../distro/windows/README.md)。
+[安装卷、快捷方式和命令别名](../distro/windows/README.md#可选设置) · [保留原有 MSI](../distro/windows/README.md#兼容原有-msi-安装)
 
 ## macOS
 

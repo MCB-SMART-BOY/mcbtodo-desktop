@@ -38,16 +38,16 @@
 
 ## 下载与安装
 
-选择 [Desktop 0.17.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0) 和 [mcbtodo 核心 0.12.4](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4)，两者使用 IPC 13。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
+[Desktop 0.17.0](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/releases/tag/v0.17.0) 和 [mcbtodo 核心 0.12.4](https://github.com/MCB-SMART-BOY/mcbtodo/releases/tag/v0.12.4)，使用 IPC 13。Windows 的 [Desktop MSIX](distro/windows/README.md) 已含配套核心。[按平台和架构选包并核对版本](docs/install.md)。使用发行包无需安装 Rust。若对应平台的新附件还未列出，请保留现有组合。
 
-Desktop 0.17.0 和核心 0.12.4 在 crates.io 发布后，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
+Desktop 0.17.0 和核心 0.12.4 已发布至 crates.io，可用 [Cargo 从源码安装](docs/install.md#用-cargo-安装)。核心和桌面分别安装，两个程序必须使用相同的工作区协议。
 
 Arch 用户请看[配方与升级](distro/aur/README.md)。从 0.14.0 起，`mcbtodo-desktop-bin` 依赖 `mcbtodo-bin` 和配套协议。要保留源码核心，请选源码桌面。
 
 | 系统 | 最短路径 | 先确认 |
 | --- | --- | --- |
 | Linux | [两份 tar.gz 解到同一目录](docs/install.md#linux-免安装)，也可用 [DEB、RPM 或 AUR](docs/install.md#linux-系统包) | 图形会话、Vulkan 和中文字体。[试用与系统服务共存](docs/install.md#linux-试用与系统服务) |
-| Windows | [MSI 保留 Private core](docs/install.md#windows)，或把两个 ZIP 中的程序放在一起 | 本机 NTFS 工作区。安装包和程序未附发布者签名 |
+| Windows | [Desktop MSIX 自动选择架构](docs/install.md#windows)，自带核心。也可用 ZIP | 本机 NTFS 工作区。MSIX 使用自签名证书，请先[核对证书](distro/windows/README.md#先核对签名) |
 
 官方桌面发行覆盖 Linux 和 Windows，各提供 x86_64 与 ARM64。旧版 Mac 用户可查阅 [0.13.0 的归档说明](docs/install.md#macos)。
 

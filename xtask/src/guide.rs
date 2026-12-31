@@ -14,7 +14,7 @@ Linux 和 Windows 均支持本机库主从启动向导升级旧库或恢复受�
 
 pub const PLATFORMS: &str = r#"Linux 和 Windows 均支持收件整理、工作指派、执行记录和复核。仅 Linux 桌面支持本机多进程共享服务、同窗切换账号、原生与后台 Agent、独立终端、独立 Markdown 工作台和 Vault 资料来源。
 
-Windows 使用私有核心进程。同一进程可开多个窗口，其他进程需等它释放工作区写锁。Windows 程序和安装包未附发布者签名。"#;
+Windows 使用私有核心进程。同一进程可开多个窗口，其他进程需等它释放工作区写锁。Windows EXE 和 MSI 未附发布者签名。MSIX 采用自签名证书，使用前请按发行页核对。"#;
 
 #[cfg(any(test, windows))]
 pub fn portable(
@@ -33,7 +33,7 @@ pub fn portable(
     Ok(format!(
         r#"# mcbtodo Desktop {version} · {os} {arch}
 
-使用 ZIP 时，将解压出的 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁，双击桌面程序启动。使用 Desktop MSI 时，默认选项 **Private core** 已含核心，可从开始菜单打开。请勿手动覆盖 MSI 安装的私有核心。
+使用 ZIP 时，将解压出的 `mcbtodo.exe` 放在 `mcbtodo-desktop.exe` 旁，双击桌面程序启动。使用 Desktop MSIX 时请先核对包签名，安装后从开始菜单打开，包内已含核心。使用 Desktop MSI 时，默认选项 **Private core** 已含核心，可从开始菜单打开。请勿手动覆盖 MSI 安装的私有核心。
 
 使用便携包时，请下载[配套核心 {core_version}]({url}) 并核对 [SHA-256]({url}.sha256)。使用其他位置的独立核心时，将 `MCB_RUNTIME_DIR` 设为核心所在目录。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。
 

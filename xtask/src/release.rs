@@ -332,7 +332,7 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
 
 ## 下载与安装
 
-按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。任一字段不同都不能与本版混用。
+使用归档或 Linux 系统包时，按系统和处理器选择桌面与[配套核心 {core_version}]({core_repo}/releases/tag/v{core_version})。首次安装或协议不匹配时，请同时安装两者。外部接口和协议兼容时，独立核心可单独升级。分别运行两个程序的 `--build-info`，确认 `workspace_ipc` 均为 {ipc}，`workspace_contract` 均为 `{contract}`。任一字段不同都不能与本版混用。
 
 | 系统 | x64 · Intel / AMD | ARM64 |
 | --- | --- | --- |
@@ -341,7 +341,7 @@ fn release_notes(info: &BuildInfo, core_version: &str) -> String {
 | Fedora | [桌面]({download}/{NAME}-{version}-1.x86_64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.x86_64.rpm) | [桌面]({download}/{NAME}-{version}-1.aarch64.rpm) · [核心]({core}/mcbtodo-{core_version}-1.aarch64.rpm) |
 | 其他 Linux | [桌面]({download}/{NAME}-linux-x86_64.tar.gz) · [核心]({core}/mcbtodo-linux-x86_64.tar.gz) | [桌面]({download}/{NAME}-linux-aarch64.tar.gz) · [核心]({core}/mcbtodo-linux-aarch64.tar.gz) |
 
-安装前请核对同名 `.sha256` 文件。Windows ZIP 将 `mcbtodo.exe` 放在桌面程序旁。也可将 `MCB_RUNTIME_DIR` 设为独立核心所在目录。若本页另附 Windows Desktop MSI，保留默认的 **Private core** 即可，无需单独下载核心。
+安装前请核对同名 `.sha256` 文件。Windows ZIP 将 `mcbtodo.exe` 放在桌面程序旁。也可将 `MCB_RUNTIME_DIR` 设为独立核心所在目录。本页如有 Desktop MSIX，请先核对证书和安装包。桌面包已含核心，无需另装 CLI。
 
 [安装和启动](https://github.com/{REPO}/blob/{tag}/README.md) · [桌面归档校验和]({download}/SHA256SUMS) · [SDK {sdk}](https://crates.io/crates/mcbtodo-client/{sdk})
 

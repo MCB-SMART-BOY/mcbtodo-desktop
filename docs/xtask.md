@@ -68,11 +68,17 @@ build=$(mktemp -d) &&
 
 同一发行组合应无差异。更换配套版本时同步调整版本号和标签，`diff` 退出 1 表示样本有差异。逐项核准四份摘要和来源后，才在同一终端执行 `cp "$build/core-release.json" tests/core-release.json` 更新样本。若构建或校验失败，请保留仓库原件并重新核对下载。
 
-### Windows 安装包
+### Windows MSIX
+
+[MSIX 工作流](../.github/workflows/windows-installer.yml) 以两份正式标签为输入。在干净的 Windows 原生环境执行 `cargo xtask msix-prepare --arch x86_64 --desktop-tag v0.17.0 --core-tag v0.12.4`，ARM64 改用 `--arch aarch64`。只在发行前演练时指定 `--desktop-run-id`。每台主机检查下载来源、归档、程序摘要、PE 架构和 SDK 契约，写入 `target/msix/stage`。
+
+`pack.ps1` 汇总两台主机的输出，使用 Windows SDK 打包并签名。`verify.ps1` 在两个一次性 Windows 环境安装通用包和单架构包，检查内置核心和独立 CLI，并在卸载桌面后用 CLI 重开包外工作区。构建不自动修改发行页。详见[签名与安装](../distro/windows/README.md)。
+
+### 旧版 Windows MSI
 
 在 Windows x64 或 ARM64 原生构建机运行 `cargo xtask windows-build --arch x86_64 --desktop-tag v0.17.0 --core-tag v0.12.4`。ARM64 使用 `--arch aarch64`。可选的 `--desktop-run-id` 接收 Desktop 标签对应的 CI 运行编号。工具先校验来源、摘要、PE 架构和两端工作区契约，再用 WiX 构建两份安装包。必须从无 `target/msi` 的干净检出开始。
 
-[安装器工作流](../.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
+[旧版安装器工作流](https://github.com/MCB-SMART-BOY/mcbtodo-desktop/blob/v0.17.0/.github/workflows/windows-installer.yml)在一次性 GitHub 托管的 Windows 主机执行 `cargo xtask windows-test --arch x86_64`，验证安装、修复、升级、选装和卸载。分别使用私有核心和独立核心执行所选标签的原生工作区测试，包括目录冲突与核对恢复。最后执行 `cargo xtask winget target/msi/dist` 生成本地清单和摘要，不会提交 WinGet。详见[安装指南](../distro/windows/README.md)。
 
 ## Linux 窗口复测
 
@@ -111,7 +117,7 @@ cargo test --locked --test gui -- --ignored --nocapture --test-threads=1 --skip 
 
 0.x 主线允许破坏性变更，只验证当前工作区契约。桌面、SDK 和核心须按当前发行要求配套，IPC 号和完整契约必须一致。历史版本的验收材料随当时的标签保留。核心仓库的套件工作流仍调用四参数 `test-upgrade`，在当前契约内验证独立替换，不要求下载历史核心。
 
-两仓发行附件齐备后，手动运行[公开安装验收](../.github/workflows/release-install.yml)，输入一对版本号。工作流只读，分别解析两个标签，在 Linux 和 Windows 的 x64、ARM64 上核对来源、摘要、平台、实际安装字节、SDK 和运行契约。在本机复验时，从两个可信标签取得完整提交号并运行下列命令。
+两仓发行附件齐备后，手动运行[公开安装验收](../.github/workflows/release-install.yml)，输入一对版本号。Windows 默认检查 `msix`，可选 `msi` 验收旧版，或选 `both` 同时复核两种安装方式。工作流只读，分别解析两个标签，在 Linux 和 Windows 的 x64、ARM64 上核对来源、摘要、平台、实际安装字节、SDK 和运行契约。在本机复验时，从两个可信标签取得完整提交号并运行下列命令。
 
 ```sh
 cargo xtask release-install archive \
@@ -119,10 +125,11 @@ cargo xtask release-install archive \
   --desktop-version 0.17.0 --desktop-commit "$DESKTOP_COMMIT"
 ```
 
-每条路径都用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
+公开归档和传统安装器的检查用实际安装的核心创建临时工作区，写入任务，验证备份并恢复到新目录。新进程须能重读两次写入的完整回执和任务。卸载后逐项核对源库、备份、副本、选择与偏好。
 
 - `archive` 校验公开归档。Linux 检查服务套接字和进程映像。Windows 验证 Authenticode 状态，未签名会明确记录。
 - Linux 使用 `packages` 在 Bubblewrap 内验证 DEB、RPM 的依赖拒绝、安装与卸载。需要 dpkg、RPM 构建工具、desktop-file-utils 和可用的用户命名空间。外部库与字体使用测试包提供。Arch 的本机验收见[配方说明](../distro/aur/README.md)。
+- Windows 的 `msix` 仅在 GitHub 托管的一次性 Windows 主机执行。先从独立构建记录取得 `provenance-windows-msix.json` 的 SHA-256，核准来源和证书，再更新[安装验收代码中的 `APPROVED`](../xtask/src/release_install/msix.rs)。请勿用待验收下载页自行声明的摘要替代。`cargo xtask release-install msix` 使用与 `archive` 相同的四个版本和提交参数，交叉核对两仓的校验清单、证书、来源、私有核心与独立 CLI。通用包与单架构包按不同顺序安装卸载，检查执行别名和包外工作区。
 - Windows 的 `msi` 限一次性原生 GitHub 托管运行器。检查私有核心来源、注册表、快捷方式、修复、选装和卸载。x64 运行器必须用 WinGet 验证两份公开清单，ARM64 有工具时也校验两份。各机只安装本机架构的 MSI。
 
 ## 第三方声明
